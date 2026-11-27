@@ -367,14 +367,16 @@ func (r *ReadSet) status(input *Input) (StatusInfo, bool) {
 // GetArtifact captures fetched content or accepted output for a dependency.
 func (r *ReadSet) GetArtifact(id manifest.NamedResource, read ArtifactRead) Artifact {
 	input := r.input(id)
-	details := r.details(input)
-	var acquisition uint64
 	captured := input.derived&capturedArtifact != 0
 	if !captured {
 		r.Capture(input)
 		if input.object.head == nil {
 			return r.store.GetArtifact(id, read)
 		}
+	}
+	details := r.details(input)
+	var acquisition uint64
+	if !captured {
 		acquisition = r.captureArtifact(input, details)
 	}
 	if source, ok := details.artifact.(*SourceArtifact); ok && id != r.id && !source.Reads.Valid() {
@@ -408,7 +410,12 @@ func (r *ReadSet) GetArtifact(id manifest.NamedResource, read ArtifactRead) Arti
 // ReadableSourceArtifact can return a descriptor without a file system.
 func (r *ReadSet) ReadableSourceArtifact(id manifest.NamedResource, read ArtifactRead) (*SourceArtifact, bool) {
 	artifact, _ := r.GetArtifact(id, read).(*SourceArtifact)
-	return artifact, artifact != nil && artifact.FS != nil
+	readable := artifact.hasContent()
+	// A producer's self-read requires a valid acquisition.
+	if id == r.id {
+		readable = artifact.Available()
+	}
+	return artifact, readable
 }
 
 func (r *ReadSet) captureArtifact(input *Input, details *inputDetails) uint64 {

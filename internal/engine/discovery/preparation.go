@@ -335,6 +335,7 @@ func (d *Session) Close() {
 	d.generatorPackages = nil
 	d.publicOperands = nil
 	d.entryBuilder = entryBuilderLookup{}
+	d.plannedEntry = nil
 	d.pendingSources = nil
 	d.lookupSources = nil
 	d.sourceGroups = nil
@@ -367,9 +368,15 @@ func (d *Session) hasEntryOperands() bool {
 
 func (d *Session) finishEntryOperands(ctx context.Context, repoRoot string) error {
 	hasPrivate := len(d.entryPackagesToQualify) != 0
-	if d.hasEntryOperands() && d.requiresEntry() && !d.admission().entryBound.Load() {
-		if _, err := d.bindEntry(ctx, repoRoot); err != nil {
+	if d.hasEntryOperands() {
+		build, err := d.requiresEntry()
+		if err != nil {
 			return err
+		}
+		if build && !d.admission().entryBound.Load() {
+			if _, err := d.bindEntry(ctx, repoRoot); err != nil {
+				return err
+			}
 		}
 	}
 	l := d.loader

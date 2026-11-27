@@ -246,8 +246,9 @@ func (o *Orchestrator) collectResult(ctx context.Context, runErr error) (*Result
 	// Completed inventory survives a failed successor; diagnostics remain attached to its input.
 	decision := o.selection.Snapshot()
 	failed := o.resourceFailures(decision)
-	res.Manifests, res.emissions = o.collectCompletedManifests(assessment.GeneratedOverlaps)
 	res.catalog = o.loader.DetachCatalog()
+	snapshot := o.snapshot(o.index, decision, res.catalog)
+	res.Manifests, res.emissions = collectCompletedManifests(&snapshot, assessment.GeneratedOverlaps)
 	if res.catalog.EntryScopes != nil {
 		for owner, scope := range *res.catalog.EntryScopes {
 			if !scope.Current() && failed[owner].Outcome() == store.OutcomeFailed &&
@@ -258,17 +259,10 @@ func (o *Orchestrator) collectResult(ctx context.Context, runErr error) (*Result
 		slices.SortFunc(res.lookupFailures, manifest.NamedResource.Compare)
 	}
 	discovered := o.index
-	o.index = selection.ProjectIndex(o.index, o.selection.Snapshot())
+	o.index = selection.ProjectIndex(discovered, decision)
 	o.store.SetDiscoveryIndex(o.index)
 	maps.Copy(res.Failed, failed)
-	snapshot := selection.Snapshot{
-		Store:    o.store,
-		Index:    o.index,
-		Facts:    res.catalog,
-		Decision: decision,
-		Failed:   failed,
-		Entry:    o.entryBinding.Projection(),
-	}
+	snapshot.Index, snapshot.Failed = o.index, failed
 	for id, prediction := range snapshot.Predictions() {
 		var reads store.ReadSet
 		reads.Init(o.store, id, nil)
@@ -292,20 +286,21 @@ func (o *Orchestrator) collectResult(ctx context.Context, runErr error) (*Result
 }
 
 // Accepted completed output MUST remain available after a failed successor.
-func (o *Orchestrator) collectCompletedManifests(
+func collectCompletedManifests(
+	snapshot *selection.Snapshot,
 	overlaps map[manifest.NamedResource]map[manifest.NamedResource]struct{},
 ) ([]manifest.DocumentBatch, []selection.EmissionFacts) {
 	var emissions []selection.EmissionFacts
 	var objects []manifest.BaseManifest
 	for info := range manifest.Kinds() {
 		if info.Runnable {
-			objects = append(objects, o.store.ListObjects(info.Group, info.Kind)...)
+			objects = append(objects, snapshot.Store.ListObjects(info.Group, info.Kind)...)
 		}
 	}
 	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) })
 	for _, obj := range objects {
 		id := obj.Named()
-		effective, _, attempt := o.store.GetEmission(id)
+		effective, _, attempt := snapshot.Store.GetEmission(id)
 		attempt.Finish()
 		if effective == nil || len(attempt.Manifests) == 0 {
 			continue
@@ -314,8 +309,8 @@ func (o *Orchestrator) collectCompletedManifests(
 			Emitter: obj, Parent: obj, ParentAttributed: !manifest.KindOf(obj).Render,
 		}
 		if emission.ParentAttributed {
-			parent, recorded := o.store.Parent(id, o.index)
-			emission.Parent, emission.ParentRecorded = o.store.GetObject(parent), recorded
+			parent, recorded := snapshot.Store.Parent(id, snapshot.Index)
+			emission.Parent, emission.ParentRecorded = snapshot.Store.GetObject(parent), recorded
 		}
 		policy := obj.EmissionPolicy()
 		emission.Documents = make([]selection.DocumentFact, len(attempt.Manifests))
@@ -330,18 +325,7 @@ func (o *Orchestrator) collectCompletedManifests(
 		}
 		emissions = append(emissions, emission)
 	}
-	snapshot := selection.Snapshot{
-		Store:            o.store,
-		Index:            o.index,
-		Decision:         o.selection.Snapshot(),
-		RestrictedLookup: o.cfg.Selection.RestrictedPackageLookup(),
-		Emissions:        emissions,
-		Entry:            o.entryBinding.Projection(),
-	}
-	if o.loader != nil {
-		catalog := o.loader.DetachCatalog()
-		snapshot.Facts, snapshot.EntryScopes = catalog, catalog.EntryScopes
-	}
+	snapshot.Emissions = emissions
 	snapshot.CollectEmissions(nil)
 	return snapshot.Manifests, emissions
 }

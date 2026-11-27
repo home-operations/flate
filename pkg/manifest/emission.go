@@ -63,24 +63,27 @@ func IsOwnershipLabel(key string) bool {
 // The returned document MUST remain immutable and can share unchanged containers.
 func WithoutOwnershipLabels(document map[string]any) map[string]any {
 	metadata, _ := document[metadataKey].(map[string]any)
-	labels, _ := metadata["labels"].(map[string]any)
-	stamped := false
+	labels, present := metadata["labels"].(map[string]any)
+	if !present {
+		return document
+	}
+	var retained map[string]any
 	for key := range labels {
 		if IsOwnershipLabel(key) {
-			stamped = true
-			break
+			if retained == nil {
+				retained = maps.Clone(labels)
+			}
+			delete(retained, key)
 		}
 	}
-	if !stamped {
+	if len(labels) != 0 && retained == nil {
 		return document
 	}
 	metadata = maps.Clone(metadata)
-	labels = maps.Clone(labels)
-	maps.DeleteFunc(labels, func(key string, _ any) bool { return IsOwnershipLabel(key) })
-	if len(labels) == 0 {
+	if len(retained) == 0 {
 		delete(metadata, "labels")
 	} else {
-		metadata["labels"] = labels
+		metadata["labels"] = retained
 	}
 	out := maps.Clone(document)
 	out[metadataKey] = metadata

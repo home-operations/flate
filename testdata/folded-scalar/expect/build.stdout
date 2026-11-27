@@ -1,0 +1,16 @@
+---
+apiVersion: v1
+data:
+  expr: |
+    dyn(results).all(pod,
+
+      pod.Object.status.phase == "Running" &&
+      pod.Object.status.conditions.exists(c, c.type == "Ready" && c.status == "True")
+    )
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: app
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: platform-health
+  namespace: apps

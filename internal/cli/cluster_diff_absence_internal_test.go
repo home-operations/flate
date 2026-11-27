@@ -211,9 +211,15 @@ func runClusterGroupsDiffAbsenceAndFailureName(t *testing.T, tc *struct {
 	)
 	stdout, stderr, code := cluster.stdout, cluster.stderr, cluster.code
 	assert.FatalIf(t, code != 0, "group comparison: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	type decodedChange struct {
+		diff.Change
+
+		Old map[string]any `json:"old"`
+		New map[string]any `json:"new"`
+	}
 	var groups []struct {
 		Cluster    string             `json:"cluster"`
-		Changes    []diff.Change      `json:"changes"`
+		Changes    []decodedChange    `json:"changes"`
 		Suppressed []diff.Suppression `json:"suppressed"`
 	}
 	assert.NoError(t, json.Unmarshal([]byte(stdout), &groups))
@@ -248,7 +254,7 @@ func runClusterGroupsDiffAbsenceAndFailureName(t *testing.T, tc *struct {
 			diagnostics,
 		)
 		var control struct {
-			Changes []diff.Change `json:"changes"`
+			Changes []decodedChange `json:"changes"`
 		}
 		assert.NoError(t, json.Unmarshal([]byte(out), &control))
 		assert.Diff(t, groups[i].Changes, control.Changes)

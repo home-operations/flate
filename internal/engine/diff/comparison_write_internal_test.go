@@ -2,6 +2,7 @@ package diff
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"html"
 	"maps"
@@ -22,18 +23,29 @@ func TestComparison_WriteEntryProducer(t *testing.T) {
 	old, current := doc, doc
 	old.Producer = manifest.DiagnosticIdentity{ID: entryID, Path: "app"}
 	current.Producer = manifest.DiagnosticFor(ownerID, nil)
+	const wantMove = "ConfigMap apps/root-output producer: entry path \"app\" -> Kustomization apps/owner\n"
 	for _, format := range []Format{FormatHuman, FormatDiff} {
 		t.Run(string(format), func(t *testing.T) {
 			t.Parallel()
 			out, _, err := renderDocuments([]Doc{old}, []Doc{current}, &Options{Format: format})
 			assert.NoError(t, err)
-			assert.Equal(
-				t,
-				string(out),
-				"ConfigMap apps/root-output producer: entry path \"app\" -> Kustomization apps/owner\n",
-			)
+			assert.Equal(t, string(out), wantMove)
 		})
 	}
+	t.Run("native move after invalid document", func(t *testing.T) {
+		t.Parallel()
+		invalid := ncm("invalid-first", "key", "value")
+		invalid.Manifest["bad"] = make(chan int)
+		options := Options{Format: FormatHuman}
+		snapshots := documentSnapshots([]Doc{invalid, old}, []Doc{invalid, current}, &options)
+		comparison, err := Compare([]Group{{Orig: snapshots[0], Current: snapshots[1]}}, options)
+		_, wrapped := errors.AsType[*json.UnsupportedTypeError](err)
+		assert.FatalIf(t, !wrapped || !strings.HasPrefix(err.Error(), "marshal from: "),
+			"Compare error = %v, want wrapped original-side encoding error", err)
+		var out bytes.Buffer
+		assert.NoError(t, comparison.Write(&out, nil))
+		assert.Equal(t, out.String(), wantMove)
+	})
 }
 
 func TestComparison_WriteTwice(t *testing.T) {

@@ -3,12 +3,15 @@ package discovery
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"weak"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -19,6 +22,65 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestEntryCapture_DeclarationReferences(t *testing.T) {
+	t.Parallel()
+	t.Run("matching declaration retains derived chart dependencies", testEntryCaptureChartDependencies)
+	for _, tc := range []struct {
+		name       string
+		record     manifest.DiscoveryRecord
+		present    bool
+		dependency string
+	}{
+		{
+			name: "live replacement", record: manifest.DiscoveryRecord{Builder: "package"}, present: true,
+			dependency: "current",
+		},
+		{name: "indexed declaration", record: manifest.DiscoveryRecord{Builder: "package"}, dependency: "indexed"},
+		{name: "supplied after captured absence", record: manifest.DiscoveryRecord{Origin: manifest.SuppliedDeclaration}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			live := &manifest.Kustomization{
+				Name:      "consumer",
+				Namespace: "apps",
+				DependsOn: []kustomizev1.DependencyReference{
+					{Name: "current", Namespace: "apps"},
+				},
+			}
+			id := live.Named()
+			st := store.New()
+			if tc.present {
+				st.AddObject(live)
+			}
+			var reads store.ReadSet
+			reads.Init(st, id, nil)
+			defer reads.ReleaseCapture()
+			defer st.Retire(&reads)
+			assert.Equal(t, reads.GetDeclaration(id) != nil, tc.present)
+			if !tc.present {
+				st.AddObject(live)
+			}
+			record := tc.record
+			if record.Builder != "" || record.Origin == manifest.SuppliedDeclaration {
+				indexed := *live
+				indexed.DependsOn = []kustomizev1.DependencyReference{{Name: "indexed", Namespace: "apps"}}
+				record.Declaration = &indexed
+				record.Refs = []manifest.NamedResource{testutil.KustomizationID("apps", "stale")}
+			}
+			l := loader.New(st)
+			t.Cleanup(l.Close)
+			l.Index = &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{id: record}}
+			capture := entryCapture{reads: &reads, qualification: &entryQualification{loader: l}}
+			capture.collectRelations(id)
+			var want []manifest.NamedResource
+			if tc.dependency != "" {
+				want = []manifest.NamedResource{testutil.KustomizationID("apps", tc.dependency)}
+			}
+			assert.Diff(t, capture.queue, want)
+		})
+	}
+}
 
 func TestEntryQualification_ReceiptInputs(t *testing.T) {
 	t.Parallel()
@@ -670,6 +732,64 @@ func testRunPrivateEntryQualificationLifetime(t *testing.T) {
 			assert.Equal(t, len(a.PrivateEntryOperands()), 0)
 			runtime.GC()
 			assert.Equal(t, captured.Value(), (*applicationEvidence)(nil))
+		})
+	}
+}
+
+func TestBindEntry_ReplacementPackageReadFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, declaration string
+	}{
+		{name: "bind entry"},
+		{name: "ordinary path source", declaration: `apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: entry, namespace: apps}
+spec:
+  path: ./
+  sourceRef: {kind: GitRepository, name: checkout}
+`},
+		{name: "generated pair", declaration: `apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: instance, namespace: apps}
+spec:
+  sync: {kind: OCIRepository, name: sync, url: oci://fixture.invalid/checkout, ref: latest, path: ./}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			files := fstest.MapFS{}
+			if tc.declaration != "" {
+				files["declaration.yaml"] = &fstest.MapFile{Data: []byte(tc.declaration)}
+			}
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
+			st := store.New()
+			d, err := Begin(t.Context(), Config{Input: input, Path: root, Store: st})
+			assert.NoError(t, err)
+			t.Cleanup(d.Close)
+			replacement := &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: root, Content: "replacement",
+				FS: unreadableEntryFS{FS: fstest.MapFS{"kustomization.yaml": {Data: []byte("resources: []")}}},
+			}
+			object, _ := manifest.BootstrapSourceID.BindLocal(root)
+			d.bindBootstrapArtifact(&entryResolution{object: object, artifact: replacement})
+			if tc.declaration != "" {
+				reachErr := d.addPathSources(make(map[manifest.NamedResource]*entrySourceGroup), false)
+				assert.FatalIf(
+					t, !errors.Is(reachErr, fs.ErrPermission),
+					"replacement entry error: %v, want permission error", reachErr,
+				)
+				return
+			}
+			_, binding, err := d.admission().BindEntry(t.Context(), st)
+			assert.FatalIf(
+				t,
+				!errors.Is(err, fs.ErrPermission),
+				"replacement entry error: %v, want permission error",
+				err,
+			)
+			assert.Equal(t, binding, Binding{})
 		})
 	}
 }

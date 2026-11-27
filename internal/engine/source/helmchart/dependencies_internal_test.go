@@ -26,12 +26,19 @@ func TestFetchDependency_IndexedAdmission(t *testing.T) {
 		URL: "oci://registry.example/charts/", SecretRef: &manifest.LocalObjectReference{Name: "credentials"},
 	}
 	other := *repository
-	other.Namespace = "elsewhere"
+	other.Namespace = "before-charts"
 	other.Name = "unrelated"
+	live := *repository
+	live.Name = "live"
+	live.URL = "oci://registry.example/other"
 	st := store.New()
 	st.AddObject(&other)
+	st.AddObject(&live)
 	index := &manifest.DiscoveryIndex{
-		Records: map[manifest.NamedResource]manifest.DiscoveryRecord{repository.Named(): {Declaration: repository}},
+		Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			repository.Named(): {Declaration: repository},
+			other.Named():      {Declaration: &other},
+		},
 	}
 	stub := new(stubOCI)
 	fetcher := &Fetcher{oci: stub}
@@ -65,6 +72,12 @@ func TestFetchDependency_IndexedAdmission(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, probe.Fetch == nil && probe.Close == nil, true)
 	assert.Equal(t, stub.got == nil, true)
+	liveDep := *dep
+	liveDep.Repository = live.URL
+	prepared, err = fetcher.FetchDependency(t.Context(), "charts", &liveDep, index, &admitted, &cache.Policy{}, false)
+	assert.NoError(t, err)
+	assert.Equal(t, len(prepared.Inputs), 0)
+	assert.Equal(t, stub.got.URL, live.URL+"/child")
 }
 
 func TestFetchDependency_AdmissionCancellation(t *testing.T) {

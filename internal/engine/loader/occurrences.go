@@ -3,7 +3,6 @@ package loader
 import (
 	"context"
 	"fmt"
-	"iter"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -61,7 +60,8 @@ type occurrenceFacts struct {
 	reverse                         []manifest.NamedResource
 	derivedInputs                   int
 	refs                            []manifest.Reference
-	implicitGate                    [1]manifest.Reference
+	implicitGate                    manifest.Reference
+	hasImplicitGate                 bool
 	templateInputs                  []manifest.TemplateInput
 	templateObjects                 []manifest.BaseManifest
 	roots                           []string
@@ -71,14 +71,6 @@ type occurrenceFacts struct {
 	policy                          *manifest.EmissionPolicy
 	labels                          map[string]string
 	labeled                         bool
-}
-
-// The implicit source precedes authored relations and MUST stay outside graph evidence.
-func (f *occurrenceFacts) relations() []manifest.Reference {
-	if len(f.refs) != 0 && f.refs[0].Use == "" && f.refs[0].Gate != 0 {
-		return f.refs[1:]
-	}
-	return f.refs
 }
 
 func (o *authoredOccurrence) indexed() bool {
@@ -155,11 +147,12 @@ func (f *occurrenceFacts) compactOccurrence(
 		f.labels, f.labeled = f.catalog.GetLabels(), true
 	}
 	for ref := range manifest.References(obj, manifest.ReferenceAll) {
-		if f.refs == nil && ref.Use == "" && ref.Gate != 0 {
-			f.refs = f.implicitGate[:0]
+		if ref.Use == "" && ref.Gate != 0 {
+			f.implicitGate, f.hasImplicitGate = ref.Clone(), true
+			continue
 		}
 		f.refs = append(f.refs, ref.Clone())
-		if ref.Use != "" && ref.AffectedInput() {
+		if ref.AffectedInput() {
 			f.reverse = append(f.reverse, ref.NamedResource)
 		}
 	}
@@ -597,13 +590,6 @@ func (l *Loader) OccurrenceObject(
 		child.Warnings[i].Resource = occurrence.Identity
 	}
 	return child, nil
-}
-
-func (o *authoredOccurrence) references() iter.Seq[manifest.Reference] {
-	return func(yield func(manifest.Reference) bool) {
-		view := selection.OccurrenceFacts{Identity: o.Identity, Refs: o.facts.relations(), Witness: o.facts}
-		view.VisitReferences(manifest.ReferenceRelations, yield)
-	}
 }
 
 // IndexedDeclarationFile supplies file evidence only when discovery knows the effective identity.

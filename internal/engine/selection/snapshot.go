@@ -78,24 +78,37 @@ func (d *Decision) restricted() bool { return d != nil && !d.unrestricted }
 
 // CollectEmissions applies committed membership without mutating the captured emission facts.
 func (s *Snapshot) CollectEmissions(other *Snapshot) {
-	s.collectEmissions(other)
+	s.collectEmissions(other, nil, other != nil)
 	s.Manifests = collapseOverlaps(s.Manifests, s.owners)
 }
 
-func (s *Snapshot) collectEmissions(other *Snapshot) {
+func (s *Snapshot) collectEmissions(other *Snapshot, reads *store.ReadSet, project bool) {
 	if s.Emissions == nil {
 		return
 	}
 	s.owners = nil
 	s.Manifests = make([]manifest.DocumentBatch, 0, len(s.Emissions))
-	positions := make(map[manifest.NamedResource]int, len(s.Emissions))
-	scope := s.entryScope()
+	collection := emissionCollection{
+		positions: make(map[manifest.NamedResource]int, len(s.Emissions)),
+		scope:     s.entryScope(),
+		other:     other,
+		paired:    s.pairsOutput(other),
+		project:   project,
+	}
 	for i := range s.Emissions {
-		s.collectEmission(&s.Emissions[i], other, scope, positions)
+		s.collectEmission(&s.Emissions[i], reads, &collection)
 	}
 }
 
-func (s *Snapshot) emissionParent(emission *EmissionFacts) manifest.BaseManifest {
+type emissionCollection struct {
+	scope     map[manifest.NamedResource]bool
+	positions map[manifest.NamedResource]int
+	other     *Snapshot
+	paired    bool
+	project   bool
+}
+
+func (s *Snapshot) emissionParent(emission *EmissionFacts, reads *store.ReadSet) manifest.BaseManifest {
 	// A bound application owns output at the literal entry's comparison key.
 	if s.Entry.Producer != (manifest.NamedResource{}) && s.Entry.Producer != s.Entry.Key &&
 		emission.Emitter.Named() == s.Entry.Key {
@@ -111,20 +124,60 @@ func (s *Snapshot) emissionParent(emission *EmissionFacts) manifest.BaseManifest
 		return nil
 	}
 	id := emission.Emitter.Named()
-	var reads store.ReadSet
-	reads.Init(s.Store, id, nil)
-	defer reads.ReleaseCapture()
-	defer s.Store.Retire(&reads)
-	root := Root(CaptureRoot(s.Facts.RootEvidence(id, &reads), &reads, s.Index))
+	if reads == nil && s.Store != nil {
+		var capture store.ReadSet
+		capture.Init(s.Store, id, nil)
+		defer capture.ReleaseCapture()
+		defer s.Store.Retire(&capture)
+		reads = &capture
+	}
+	root := Root(s.captureRoot(id, reads))
 	if root.Admitted && root.Independent {
 		return emission.Emitter
 	}
 	return nil
 }
 
-func (s *Snapshot) emissionDocumentScope(emission *EmissionFacts) bool {
-	return emission.Emitter.EmissionPolicy().DocumentScope ||
-		s.Entry.Descendant != "" && emission.Emitter.Named() == s.Entry.Producer
+func documentScoped(emitter, reporting manifest.BaseManifest, entry *EntryIdentity) bool {
+	if manifest.KindOf(emitter).Parent && emitter.EmissionPolicy().DocumentScope ||
+		manifest.KindOf(reporting).Parent && reporting.EmissionPolicy().DocumentScope {
+		return true
+	}
+	return emitter != nil && entry != nil && entry.Descendant != "" && emitter.Named() == entry.Producer
+}
+
+func (s *Snapshot) documentProjection(
+	id, parent manifest.NamedResource, collection *emissionCollection, scoped bool,
+) documentProjection {
+	var result documentProjection
+	other := collection.other
+	producer := s.producerOutput(id, other, scoped)
+	if !producer.local {
+		result |= documentLocallyExcluded
+	}
+	output := producer.output
+	if other != nil && id != parent {
+		reconciled := s.Decision.Reconcile(id)
+		if collection.paired || !output && reconciled {
+			if s.producerOutput(parent, other, false).output {
+				result |= documentParentSelected
+				output = output || reconciled
+			}
+		}
+	}
+	if !output {
+		result |= documentPeerExcluded
+	}
+	if scoped {
+		result |= documentScopedProjection
+		if other != nil && !other.Absent {
+			peer := producer.peer
+			if peer == (manifest.NamedResource{}) || !other.Decision.Reconcile(peer) {
+				result |= documentDeclarationUnpaired
+			}
+		}
+	}
+	return result
 }
 
 func (s *Snapshot) eligibleDocument(emission *EmissionFacts, doc *DocumentFact, scoped bool) bool {
@@ -146,53 +199,58 @@ func (s *Snapshot) eligibleDocument(emission *EmissionFacts, doc *DocumentFact, 
 
 func (s *Snapshot) collectEmission(
 	emission *EmissionFacts,
-	other *Snapshot,
-	scope map[manifest.NamedResource]bool,
-	positions map[manifest.NamedResource]int,
+	reads *store.ReadSet,
+	collection *emissionCollection,
 ) {
-	paired := s.pairsOutput(other)
-	parentObject := s.emissionParent(emission)
+	id := emission.Emitter.Named()
+	subject := manifest.DiagnosticFor(id, emission.Emitter)
+	scoped := documentScoped(emission.Emitter, emission.Parent, &s.Entry)
+	var rootFacts projectionFacts
+	if collection.project && scoped && subject.Resource == (manifest.NamedResource{}) {
+		rootFacts = s.Facts
+	}
+	parentObject := s.emissionParent(emission, reads)
 	if parentObject == nil {
 		return
 	}
-	id, parent := emission.Emitter.Named(), parentObject.Named()
+	parent := parentObject.Named()
 	var producer *manifest.DiagnosticIdentity
 	if id != parent {
-		subject := manifest.DiagnosticFor(id, emission.Emitter)
-		producer = &subject
+		producer = new(subject)
 	}
-	documentScope := s.emissionDocumentScope(emission)
-	output := s.outputsProducer(id, other) || s.outputsReconciledEmitter(id, parent, other)
+	projection := s.documentProjection(id, parent, collection, scoped)
+	var ownerProjection documentProjection
+	if collection.project {
+		ownerProjection = projection
+	}
 	entryScope := s.EntryScopes.Scope(id)
-	retainInventory := documentScope && !s.RestrictedLookup
+	retainInventory := scoped && !s.RestrictedLookup
+	owners := s.owners[parent]
 	for i := range emission.Documents {
 		document := &emission.Documents[i]
 		if !entryScope.Allows(cmp.Or(document.Child, document.Identity)) ||
-			!s.eligibleDocument(emission, document, documentScope) ||
-			!s.entryIncludesDocument(scope, id, document) {
+			!s.eligibleDocument(emission, document, scoped) ||
+			!s.entryIncludesDocument(collection.scope, id, document) {
 			continue
 		}
-		peerOnly := !retainInventory && !output && !s.Decision.Reconcile(document.Identity)
-		if peerOnly && (!paired || !s.Decision.Reconcile(id)) {
+		peerOnly := !retainInventory && projection&documentPeerExcluded != 0 && !s.Decision.Reconcile(document.Identity)
+		if peerOnly && (!collection.paired || !s.Decision.Reconcile(id)) {
 			continue
 		}
-		position, found := positions[parent]
+		position, found := collection.positions[parent]
 		if !found {
 			position = len(s.Manifests)
-			positions[parent] = position
+			collection.positions[parent] = position
 			s.Manifests = append(s.Manifests, manifest.DocumentBatch{Parent: parentObject})
 		}
-		owner := documentOwner{producer: producer, original: document.Original, peerOnly: peerOnly}
-		if entryScope != nil {
-			owner.declaration = &document.Child
+		owner := documentOwner{
+			producer: producer, original: document.Original, peerOnly: peerOnly, projection: ownerProjection,
 		}
-		if document.GeneratedOverlap {
-			owner.child = document.Child
-		}
-		s.owners.record(parent, len(s.Manifests[position].Documents), &owner)
+		owners.recordEmission(len(s.Manifests[position].Documents), &owner, document, rootFacts)
 		s.Manifests[position].Documents = append(s.Manifests[position].Documents, document.Document)
 		s.Manifests[position].Identities = append(s.Manifests[position].Identities, document.Identity)
 	}
+	s.owners.set(parent, owners)
 }
 
 func (s *Snapshot) pairsOutput(other *Snapshot) bool {
@@ -254,7 +312,7 @@ func (s *Snapshot) entryDocumentChildren(scope map[manifest.NamedResource]bool) 
 	}
 	var children []manifest.NamedResource
 	emission := &s.Emissions[i]
-	scoped := s.emissionDocumentScope(emission)
+	scoped := documentScoped(emission.Emitter, emission.Parent, &s.Entry)
 	for j := range emission.Documents {
 		doc := &emission.Documents[j]
 		child := doc.Child
@@ -270,16 +328,26 @@ func (s *Snapshot) entryDocumentChildren(scope map[manifest.NamedResource]bool) 
 	return children
 }
 
-// Both sides MUST project completed output when either side selects the same producer.
-func (s *Snapshot) outputsProducer(id manifest.NamedResource, other *Snapshot) bool {
-	if s.Decision.Output(id) {
-		return true
-	}
-	return other != nil && !other.Absent && s.Decision.Reconcile(id) && other.Decision.Output(id)
+type producerSelection struct {
+	peer          manifest.NamedResource
+	local, output bool
 }
 
-func (s *Snapshot) outputsReconciledEmitter(id, parent manifest.NamedResource, other *Snapshot) bool {
-	return other != nil && parent != id && s.Decision.Reconcile(id) && s.outputsProducer(parent, other)
+// Both sides MUST project completed output when either side selects the same producer.
+func (s *Snapshot) producerOutput(id manifest.NamedResource, other *Snapshot, scoped bool) producerSelection {
+	local := s.Decision.Output(id)
+	result := producerSelection{local: local, output: local}
+	if other == nil || other.Absent {
+		return result
+	}
+	needsPeerOutput := !local && s.Decision.Reconcile(id)
+	if scoped || needsPeerOutput {
+		result.peer = store.Bindings(s.Index).Peer(id, store.Bindings(other.Index))
+	}
+	if needsPeerOutput && result.peer != (manifest.NamedResource{}) {
+		result.output = other.Decision.Output(result.peer)
+	}
+	return result
 }
 
 func prepareProjectionSides(runs []Snapshot, request Request) []selectionSide {
@@ -293,10 +361,10 @@ func prepareProjectionSides(runs []Snapshot, request Request) []selectionSide {
 		sides[i].prepareNamespaces(request.Roots[0].Namespace, run)
 	}
 	if len(runs) == comparisonSides {
-		sides[0].run.collectEmissions(&runs[1])
-		sides[1].run.collectEmissions(&runs[0])
+		sides[0].run.collectEmissions(&runs[1], sides[0].rootCapture(), true)
+		sides[1].run.collectEmissions(&runs[0], sides[1].rootCapture(), true)
 	} else {
-		sides[0].run.collectEmissions(nil)
+		sides[0].run.collectEmissions(nil, sides[0].rootCapture(), true)
 	}
 	return sides
 }
@@ -340,11 +408,22 @@ func (s *selectionSide) catalogObject(id manifest.NamedResource) manifest.BaseMa
 	return record.Declaration
 }
 
-func (s *selectionSide) rootEvidence(id manifest.NamedResource, _ *manifest.DiscoveryRecord) RootEvidence {
-	if s.run.Facts != nil {
-		return CaptureRoot(s.run.Facts.RootEvidence(id, &s.reads), &s.reads, s.run.Index)
+func (s *selectionSide) rootCapture() *store.ReadSet {
+	if s.run.Facts != nil && s.run.Store != nil {
+		return &s.reads
 	}
-	return RootEvidence{}
+	return nil
+}
+
+func (s *Snapshot) captureRoot(id manifest.NamedResource, reads *store.ReadSet) RootEvidence {
+	if s.Facts == nil {
+		return RootEvidence{}
+	}
+	facts := s.Facts.RootEvidence(id, reads)
+	if reads == nil || s.Index == nil {
+		return facts
+	}
+	return CaptureRoot(facts, reads, s.Index)
 }
 
 func (s *selectionSide) diagnostic(id manifest.NamedResource) manifest.DiagnosticIdentity {

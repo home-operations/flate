@@ -32,10 +32,9 @@ func TestPair_DistinguishesByIdentity(t *testing.T) {
 			old.Manifest["kind"], old.Manifest["apiVersion"] = "Deployment", "apps/v1"
 			current.Manifest["kind"], current.Manifest["apiVersion"] = "Deployment", tc.apiVersion
 			left, right := []Doc{old}, []Doc{current}
-			result := prepare(left, right, &Options{})
+			result := prepareFixtureDocs(left, right, &Options{})
 			changes := publicChanges(result)
-			lines, err := prepareLines(result)
-			assert.NoError(t, err)
+			lines := prepareLines(result)
 			out := renderDiff(t, left, right, &Options{Format: FormatGitHub})
 			if !tc.paired {
 				assert.Equal(t, len(lines), 2)
@@ -191,7 +190,7 @@ func testPairPathIsPresentationCase(t *testing.T, testCaseInput *testPairPathIsP
 	}
 	right := []Doc{cmDoc(new(rightParent), manifest.NamedResource{Name: "shared", Namespace: "apps"}, "old", "")}
 	{
-		got := publicChanges(prepare(left, right, new(Options{})))
+		got := publicChanges(prepareFixtureDocs(left, right, new(Options{})))
 		assert.FatalIf(t, len(got) != 0, "path-only move produced changes: %+v", got)
 	}
 	for _, format := range []Format{FormatDiff, FormatHTML, FormatGitHub} {
@@ -206,7 +205,7 @@ func testPairPathIsPresentationCase(t *testing.T, testCaseInput *testPairPathIsP
 		)
 	}
 	right[0].Manifest["data"] = map[string]any{"k": "new"}
-	changes := publicChanges(prepare(left, right, new(Options{})))
+	changes := publicChanges(prepareFixtureDocs(left, right, new(Options{})))
 	assert.FatalIf(
 		t,
 		len(changes) != 1 || changes[0].Status != ChangeStatus("changed") || changes[0].Parent != rightParent,
@@ -246,7 +245,7 @@ func testPairPathIsPresentationCase(t *testing.T, testCaseInput *testPairPathIsP
 			assert.ErrorIf(t, !strings.Contains(string(out), want), "HTML parent heading missing %q", want)
 		}
 	}
-	removed := publicChanges(prepare(left, nil, new(Options{})))
+	removed := publicChanges(prepareFixtureDocs(left, nil, new(Options{})))
 	assert.ErrorIf(
 		t,
 		len(removed) != 1 || removed[0].Parent != (*testCaseInput.leftParent),

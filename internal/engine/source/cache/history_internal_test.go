@@ -142,7 +142,7 @@ func TestProducersForPaths_SourcePaths(t *testing.T) {
 		Paths:  []historyPath{{Path: "apps/blue", Subtree: true}, {Path: "shared/values.yaml"}},
 	}})
 	assert.Equal(t, manifest.Fingerprint(&decoded), manifest.Fingerprint(record))
-	_, _, _, err = cache.Blob(
+	_, _, lookup, err := cache.Blob(
 		t.Context(),
 		BlobKey{Content: "history-producer", Render: RenderAccepted},
 		&Policy{},
@@ -155,6 +155,13 @@ func TestProducersForPaths_SourcePaths(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, cache.Close())
 	cache = cachetest.New(t, root, New)
+	if persistent {
+		desc, err := cache.store.Resolve(t.Context(), lookup)
+		assert.NoError(t, err)
+		desc.Annotations = maps.Clone(desc.Annotations)
+		desc.Annotations[historyAnnotation] = `{"Owner":{"Name":"incomplete"}}`
+		assert.NoError(t, cache.store.Tag(t.Context(), desc, "render-zz"))
+	}
 	for _, tc := range []struct {
 		name   string
 		source manifest.SourceIdentity

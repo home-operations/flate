@@ -98,6 +98,8 @@ type cachedOccurrenceFacts struct {
 	Retained           bool                      `json:"Retained,omitempty"`
 	Collection         bool                      `json:"Collection,omitempty"`
 	Reverse            []manifest.NamedResource  `json:"Reverse,omitempty"`
+	ImplicitGate       *manifest.Reference       `json:"ImplicitGate,omitempty"`
+	ImplicitGateRole   referencerole.Roles       `json:"ImplicitGateRole,omitempty"`
 	Refs               []manifest.Reference      `json:"Refs,omitempty"`
 	SourceRoles        []referencerole.Roles     `json:"SourceRoles,omitempty"` // Wire bytes follow Refs order.
 	TemplateInputs     []manifest.TemplateInput  `json:"TemplateInputs,omitempty"`
@@ -186,10 +188,14 @@ func (r documentReader) restoreCachedFile(absolute string) {
 		f := &saved.Facts
 		facts := &occurrenceFacts{
 			namespaced: f.Namespaced, uncertain: f.Uncertain, retained: f.Retained,
-			catalog: catalog, reverse: f.Reverse, refs: f.Refs, templateInputs: f.TemplateInputs,
-			roots: f.Roots, targets: f.Targets, authoredTargets: f.AuthoredTargets,
+			catalog: catalog, reverse: f.Reverse, refs: f.Refs,
+			templateInputs: f.TemplateInputs,
+			roots:          f.Roots, targets: f.Targets, authoredTargets: f.AuthoredTargets,
 			needsCandidates: f.NeedsCandidates, policy: f.Policy, labels: f.Labels, labeled: f.Labeled,
 			substituteDisabled: f.SubstituteDisabled, collection: f.Collection,
+		}
+		if f.ImplicitGate != nil {
+			facts.implicitGate, facts.hasImplicitGate = *f.ImplicitGate, true
 		}
 		facts.census = facts
 		facts.structural, _ = catalog.(*manifest.Kustomization)
@@ -403,6 +409,9 @@ func cacheInput(name, digest string, doc *document) (cachedInput, bool, error) {
 				Labeled: facts.labeled,
 			},
 		})
+		if facts.hasImplicitGate {
+			saved.Objects[len(saved.Objects)-1].Facts.ImplicitGate = &facts.implicitGate
+		}
 	}
 	return saved, true, nil
 }
@@ -616,13 +625,13 @@ func (l *Loader) restoreLoadDirectories(state *inputCache, load *cachedLoad) {
 		doc.pathState, doc.sourceRoot = pathDirectory, root
 		if !doc.searched {
 			doc.searched = true
-			for range kustomizeinput.Builders(directory.Path, func(file string) bool {
+			for range kustomizeinput.Builders(directory.Path, func(file string) (bool, bool) {
 				if reader.mountedRoot(filepath.Join(root, file)) != root {
-					return true
+					return true, false
 				}
 				// Only a known directory can rule out a present candidate from cached type bits.
 				mode, present := state.types[filepath.ToSlash(file)]
-				return kustomizeinput.BuilderEligible(present, mode == fs.ModeDir)
+				return present, mode == fs.ModeDir
 			}) {
 				doc.searched = false
 				break

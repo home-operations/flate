@@ -98,6 +98,7 @@ type Config struct {
 type Session struct {
 	bootstrapInput         *store.SourceArtifact
 	entryBuilder           entryBuilderLookup
+	plannedEntry           *Entry
 	aggregate              bool
 	aggregateRequiresBuild bool
 	entryPackagesToQualify [][]selection.OccurrenceFacts
@@ -341,7 +342,7 @@ func newDiscoverer(config *Config) *Session {
 		return d
 	}
 	prepared := cfg.Entry.prepared
-	input := cfg.Store.BootstrapInput(cfg.Input)
+	input := store.BootstrapInput(cfg.Input, cfg.Store.GetArtifact)
 	if input == nil {
 		return d
 	}
@@ -548,9 +549,8 @@ func (d *Session) bindEntry(ctx context.Context, _ string) (*manifest.Kustomizat
 	defer func() { d.entryState.changed = progressed }()
 	admission := d.admission()
 	if q := admission.qualification; q != nil && q.previous.Receipt == nil && d.cfg.Trees != nil {
-		needsHistory := d.hasEntryOperands() || d.entryReceiptRequest != nil || !d.hasEntryBuilder(d.cfg.Input)
-		if needsHistory {
-			d.entryReceipt(ctx, admission, admission.Input())
+		if err := d.readEntryHistory(ctx, admission, d.hasEntryOperands() || d.entryReceiptRequest != nil); err != nil {
+			return nil, err
 		}
 	}
 	for {

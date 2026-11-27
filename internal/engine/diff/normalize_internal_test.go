@@ -217,7 +217,7 @@ func testComparisonNormalizeBeforePairCase(t *testing.T, testCaseInput *string,
 	}}
 	switch *testCaseInput {
 	case "changes":
-		comparison := prepare([]Doc{left}, []Doc{right}, new(opts))
+		comparison := prepareFixtureDocs([]Doc{left}, []Doc{right}, new(opts))
 		changes, warnings := publicChanges(comparison), comparison.Warnings
 		assert.Equal(t, len(changes), 0)
 		assert.Equal(t, len(warnings), 0)
@@ -269,7 +269,7 @@ func TestComparison_GeneratorNormalization(t *testing.T) {
 					tc.normalize(m)
 				}
 			}}
-			got := prepare([]Doc{old}, []Doc{current}, &opts)
+			got := prepareFixtureDocs([]Doc{old}, []Doc{current}, &opts)
 			assert.Equal(t, len(got.Pairs), tc.pairs)
 			assert.Equal(t, calls, 2)
 			assert.Diff(t, []map[string]any{old.Manifest, current.Manifest}, before)
@@ -330,4 +330,19 @@ func TestComparison_ProducerLabels(t *testing.T) {
 			assert.Diff(t, right.Manifest, after)
 		})
 	}
+
+	t.Run("empty and ownership-only labels", func(t *testing.T) {
+		t.Parallel()
+		old, current := ncm("greeting", "key", "same"), ncm("greeting", "key", "same")
+		old.Parent.Kind, old.Parent.Name = manifest.KindKustomization, "base"
+		current.Parent.Kind, current.Parent.Name = manifest.KindKustomization, "head"
+		old.Manifest["metadata"].(map[string]any)["labels"] = map[string]any{}
+		current.Manifest["metadata"].(map[string]any)["labels"] = map[string]any{keys[0]: "head"}
+		changes := jsonChanges(t, []Doc{old}, []Doc{current}, &Options{})
+		assert.FatalIf(t, len(changes) != 1 || changes[0].ProducerChange == nil, "want a producer-only move")
+		assert.Diff(t, changes[0].Old, changes[0].New)
+		_, oldLabels := old.Manifest["metadata"].(map[string]any)["labels"]
+		assert.Equal(t, oldLabels, true)
+		assert.Diff(t, current.Manifest["metadata"].(map[string]any)["labels"], map[string]any{keys[0]: "head"})
+	})
 }

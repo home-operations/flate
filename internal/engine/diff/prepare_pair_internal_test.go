@@ -54,7 +54,7 @@ func pairDuplicateDocumentsWarnAndLastWinsSide(t *testing.T, parent *Parent, sid
 	if (*side) == "right" {
 		left, right = right, left
 	}
-	result := prepare(
+	result := prepareFixtureDocs(
 		left,
 		right,
 		&Options{
@@ -137,7 +137,7 @@ func TestPair_EntryComparisonPreservesCurrentParent(t *testing.T) {
 	old := Parent{NamedResource: testutil.KustomizationID("apps", "old"), Path: "entry"}
 	current := Parent{NamedResource: testutil.KustomizationID("apps", "current"), Path: "entry"}
 	id := manifest.NamedResource{Kind: manifest.KindConfigMap, Name: "payload", Namespace: "apps"}
-	result := prepare(
+	result := prepareFixtureDocs(
 		[]Doc{preparedCMDoc(&old, id, "before", "")},
 		[]Doc{preparedCMDoc(&current, id, "after", "")},
 		&Options{},
@@ -146,7 +146,7 @@ func TestPair_EntryComparisonPreservesCurrentParent(t *testing.T) {
 	assert.Equal(t, len(result.Warnings), 0)
 	entry := result.Pairs[0]
 	assert.Equal(t, entry.Parent, current)
-	assert.Equal(t, entry.status(), "changed")
+	assert.Equal(t, entry.Status, "changed")
 	assert.Equal(t, entry.Old["data"].(map[string]any)["k"], any("before"))
 	assert.Equal(t, entry.New["data"].(map[string]any)["k"], any("after"))
 	assert.Equal(t, entry.ProducerChange.From.ID, old.NamedResource)
@@ -185,14 +185,14 @@ func TestPair_GeneratorRename(t *testing.T) {
 			before := []Doc{old, current}
 			before[0].Manifest = manifest.DeepCopyMap(old.Manifest)
 			before[1].Manifest = manifest.DeepCopyMap(current.Manifest)
-			got := prepare([]Doc{old}, []Doc{current}, &Options{StripAttrs: []string{"helm.sh/chart"}})
+			got := prepareFixtureDocs([]Doc{old}, []Doc{current}, &Options{StripAttrs: []string{"helm.sh/chart"}})
 			assert.Equal(t, len(got.Pairs), 1)
 			assert.Equal(t, len(got.Warnings), 0)
 			if len(got.Pairs) != 1 {
 				t.FailNow()
 			}
 			entry := got.Pairs[0]
-			assert.Equal(t, entry.status(), "changed")
+			assert.Equal(t, entry.Status, "changed")
 			assert.Equal(t, entry.Resource, manifest.DocIdentity(current.Manifest))
 			assert.Equal(t, entry.Parent, current.Parent)
 			assert.Equal(t, entry.APIVersion, "v2")
@@ -284,11 +284,11 @@ func TestPair_GeneratorBoundaries(t *testing.T) {
 			old := withGeneratorHash(t, new(preparedCMDoc(&parent, id, "before", "")))
 			current := withGeneratorHash(t, new(preparedCMDoc(&parent, id, "after", "")))
 			tc.edit(&old, &current)
-			got := prepare([]Doc{old}, []Doc{current}, &Options{})
+			got := prepareFixtureDocs([]Doc{old}, []Doc{current}, &Options{})
 			assert.Equal(t, len(got.Pairs), tc.pairs)
 			assert.Equal(t, len(got.Warnings), 0)
 			if tc.pairs == 1 {
-				assert.Equal(t, got.Pairs[0].status(), "changed")
+				assert.Equal(t, got.Pairs[0].Status, "changed")
 			}
 		})
 	}
@@ -325,12 +325,10 @@ func TestPair_GeneratorHashInputs(t *testing.T) {
 				current.Manifest["type"] = "kubernetes.io/basic-auth"
 			}
 			before := []map[string]any{manifest.DeepCopyMap(old.Manifest), manifest.DeepCopyMap(current.Manifest)}
-			got := prepare([]Doc{old}, []Doc{current}, &Options{})
+			got := prepareFixtureDocs([]Doc{old}, []Doc{current}, &Options{})
 			assert.Equal(t, len(got.Pairs), tc.pairs)
 			assert.Diff(t, []map[string]any{old.Manifest, current.Manifest}, before)
 			if tc.field == "binaryData" {
-				assert.Equal(t, got.leftCopied, true)
-				assert.Equal(t, got.rightCopied, true)
 				assert.Equal(
 					t,
 					strings.HasPrefix(
@@ -372,11 +370,11 @@ func TestPair_GeneratorAmbiguityAndExactPrecedence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			first := prepare(tc.old, tc.current, &Options{})
-			second := prepare(tc.old, tc.current, &Options{})
+			first := prepareFixtureDocs(tc.old, tc.current, &Options{})
+			second := prepareFixtureDocs(tc.old, tc.current, &Options{})
 			statuses := map[string]int{}
 			for _, p := range first.Pairs {
-				statuses[p.status()]++
+				statuses[string(p.Status)]++
 			}
 			assert.Diff(t, statuses, tc.statuses)
 			assert.Equal(t, len(first.Warnings), tc.warnings)
@@ -416,12 +414,12 @@ func TestPair_ReportingParentOrder(t *testing.T) {
 		preparedCMDoc(&a, manifest.NamedResource{Name: "added"}, "new", ""),
 		preparedCMDoc(&z, moved, "after", ""),
 	}
-	first := prepare(left, right, &Options{})
-	second := prepare(left, right, &Options{})
+	first := prepareFixtureDocs(left, right, &Options{})
+	second := prepareFixtureDocs(left, right, &Options{})
 	assert.Equal(t, len(first.Pairs), 3)
-	assert.Equal(t, first.Pairs[0].status(), "added")
-	assert.Equal(t, first.Pairs[1].status(), "removed")
-	assert.Equal(t, first.Pairs[2].status(), "changed")
+	assert.Equal(t, first.Pairs[0].Status, "added")
+	assert.Equal(t, first.Pairs[1].Status, "removed")
+	assert.Equal(t, first.Pairs[2].Status, "changed")
 	assert.Equal(t, first.Pairs[2].Parent, z)
 	assert.Diff(t, second.Pairs, first.Pairs)
 }

@@ -1,7 +1,6 @@
 package selection
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"iter"
@@ -32,7 +31,10 @@ func prepareCollections(
 	complete bool,
 	collections *[comparisonSides]selectionCollection,
 ) {
-	roots, labels := request.Roots, request.Labels
+	roots := request.Roots
+	structural := slices.ContainsFunc(roots, func(root manifest.NamedResource) bool {
+		return root.KindInfo().Structural
+	})
 	paired := len(sides) == comparisonSides && sides[0].run.pairsOutput(&sides[1].run)
 	var canPairDocuments [comparisonSides]bool
 	for i := range sides {
@@ -44,7 +46,7 @@ func prepareCollections(
 		if !complete || run.Absent {
 			sides[i].result = &Result{LookupFailed: len(run.LookupFailures) != 0}
 		} else {
-			collections[i] = sides[i].collect(roots, labels, other, paired)
+			collections[i] = sides[i].collect(request, other, paired, structural)
 			canPairDocuments[i] = len(run.Manifests) != 0 && len(sides[i].lookupFailures) == 0
 		}
 	}
@@ -55,19 +57,20 @@ func prepareCollections(
 }
 
 func (s *selectionSide) collect(
-	roots []manifest.NamedResource,
-	labels map[string]string,
+	request Request,
 	other *selectionSide,
-	paired bool,
+	paired, structural bool,
 ) selectionCollection {
+	roots := request.Roots
 	s.result = &Result{Counts: make(map[string]int, len(roots)), Bindings: store.Bindings(s.run.Index)}
 	c := selectionCollection{
-		side:   s,
-		intent: Request{Roots: roots},
-		labels: labels,
-		other:  other,
-		scope:  s.run.entryScope(),
-		paired: paired,
+		side:       s,
+		intent:     Request{Roots: roots},
+		labels:     request.Labels,
+		other:      other,
+		scope:      s.run.entryScope(),
+		paired:     paired,
+		structural: structural,
 	}
 	if batches := s.run.Manifests; len(batches) != 0 {
 		c.positions = make(map[manifest.NamedResource]int, len(batches))
@@ -86,17 +89,18 @@ func (s *selectionSide) collect(
 }
 
 type selectionCollection struct {
-	side      *selectionSide
-	intent    Request
-	labels    map[string]string
-	other     *selectionSide
-	emitters  []manifest.BaseManifest
-	scope     map[manifest.NamedResource]bool
-	positions map[manifest.NamedResource]int
-	peer      *selectionCollection
-	local     map[manifest.NamedResource]struct{}
-	indexed   bool
-	paired    bool
+	side       *selectionSide
+	intent     Request
+	labels     map[string]string
+	other      *selectionSide
+	emitters   []manifest.BaseManifest
+	scope      map[manifest.NamedResource]bool
+	positions  map[manifest.NamedResource]int
+	peer       *selectionCollection
+	local      map[manifest.NamedResource]struct{}
+	indexed    bool
+	paired     bool
+	structural bool
 }
 
 func (c *selectionCollection) collectObjects() {
@@ -209,7 +213,7 @@ func (s *selectionSide) selectedObject(obj manifest.BaseManifest, other *Snapsho
 	if !s.run.Decision.restricted() || manifest.KindOf(obj).Discovery {
 		return true
 	}
-	if s.run.outputsProducer(id, other) || s.run.Store.GetObject(id) == nil {
+	if s.run.producerOutput(id, other, false).output || s.run.Store.GetObject(id) == nil {
 		return true
 	}
 	parent, owned := s.run.Store.Parent(id, s.run.Index)
@@ -237,15 +241,15 @@ func (c *selectionCollection) localDocuments() map[manifest.NamedResource]struct
 	var selected map[manifest.NamedResource]struct{}
 	for batch := range c.batches() {
 		batch.prepare(true)
-		if !batch.documentScope && !matchesLabels(batch.object, c.labels) {
-			continue
-		}
+		labelsMatch := matchesLabels(batch.object, c.labels)
 		identity, _ := batch.batch.IdentityAccessor()
 		for i, doc := range batch.batch.Documents {
 			id := identity(i)
+			if id.Name == "" || id.Kind == "" || !c.side.includes(id.Namespace) {
+				continue
+			}
 			owner := batch.owners[i]
-			if id.Name == "" || id.Kind == "" || !c.side.includes(id.Namespace) ||
-				!batch.selects(doc, id, &owner) {
+			if !labelsMatch && !batch.scopesDocument(&owner) || !batch.includesDocument(doc, id, &owner) {
 				continue
 			}
 			if selected == nil {
@@ -289,119 +293,89 @@ func (c *selectionCollection) collectBatches() {
 }
 
 type batchSelection struct {
-	collection    *selectionCollection
-	object        manifest.BaseManifest
-	batch         manifest.DocumentBatch
-	owners        documentOwners
-	documentScope bool
-	allDocuments  bool
-	namespaced    bool
-	compared      bool
-	local         bool
+	collection *selectionCollection
+	object     manifest.BaseManifest
+	batch      manifest.DocumentBatch
+	owners     documentOwners
+	namespaced bool
+	local      bool
 }
 
 func (b *batchSelection) prepare(local bool) {
 	b.local = local
 	s, other := b.collection.side, b.collection.other
-	id := b.object.Named()
-	b.documentScope = manifest.KindOf(b.object).Parent && b.object.EmissionPolicy().DocumentScope
-	if !b.documentScope {
-		b.allDocuments = s.run.Decision.Output(id)
-		if !local {
-			b.allDocuments = s.run.outputsProducer(id, b.collection.counterpart())
-		}
-		return
-	}
 	b.namespaced = s.namespaces != nil && (other == nil || other.run.Absent || other.namespaces != nil)
-	b.compared = other == nil || other.run.Absent
-	if !b.compared {
-		key, _ := store.Bindings(s.run.Index).Slot(id)
-		producer, _ := store.Bindings(other.run.Index).Producer(key)
-		b.compared = other.run.Decision.Reconcile(producer)
-	}
 }
 
-func (b *batchSelection) selects(
-	doc map[string]any,
-	id manifest.NamedResource,
-	owner *documentOwner,
-) bool {
-	c := b.collection
-	s := c.side
-	producer, child := b.object.Named(), id
-	if owner.producer != nil {
-		producer = owner.producer.ID
-	}
-	if owner.declaration != nil {
-		child = cmp.Or(*owner.declaration, id)
-	}
-	if !s.run.EntryScopes.Scope(producer).Allows(child) {
-		return false
-	}
-	member := s.run.Decision.Output(id)
-	if b.includesDocument(doc, id, owner, member) {
-		return true
-	}
-	if b.local || member || c.peer == nil {
-		return false
-	}
-	if c.intent.Roots[0].Namespace != "" && !s.includes(id.Namespace) {
-		return false
-	}
-	return b.includesDocument(doc, id, owner, true) && c.hasPeerDocument(id)
+func (b *batchSelection) scopesDocument(owner *documentOwner) bool {
+	return owner.projection&documentScopedProjection != 0 && (owner.producer == nil || b.collection.structural)
 }
 
 func (b *batchSelection) includesDocument(
 	doc map[string]any,
 	id manifest.NamedResource,
 	owner *documentOwner,
-	member bool,
 ) bool {
 	c := b.collection
-	s, other := c.side, c.other
-	if owner.peerOnly && !member {
+	s := c.side
+	projection := owner.projection
+	scoped := b.scopesDocument(owner)
+	if scoped && (!c.structural || c.intent.Roots[0].Name != "" || projection&documentRootExcluded != 0) {
 		return false
 	}
-	if !b.documentScope {
-		if c.paired && owner.producer != nil {
-			emitted := s.run.Decision.Output(owner.producer.ID) && s.includes(id.Namespace)
-			return !b.local && b.allDocuments || emitted || member
+
+	member := s.run.Decision.Output(id)
+	accepted := member || !owner.peerOnly && b.includesNonMember(id, owner, scoped)
+	if !accepted {
+		peerEligible := !b.local && c.peer != nil && (c.intent.Roots[0].Namespace == "" || s.includes(id.Namespace))
+		if !peerEligible {
+			return false
 		}
-		return b.allDocuments || member
 	}
-	if !b.scopeIncludes(id, member) {
+	if scoped && !b.selectOutput(doc, id.Namespace) {
 		return false
 	}
-	if s.run.Decision.restricted() && !b.namespaced && !member && !b.comparesDeclaration(id) {
-		return false
+	return accepted || c.hasPeerDocument(id)
+}
+
+func (b *batchSelection) includesNonMember(id manifest.NamedResource, owner *documentOwner, scoped bool) bool {
+	c := b.collection
+	projection := owner.projection
+	if scoped {
+		if !b.scopeIncludes(id) {
+			return false
+		}
+		return b.namespaced || !c.side.run.Decision.restricted() ||
+			projection&documentDeclarationUnpaired == 0 && b.comparesDeclaration(id)
 	}
-	if selectOutput(doc, c.intent.Roots, s.namespaces, c.labels) {
-		return true
+
+	localOutput := projection&documentLocallyExcluded == 0
+	if c.paired && owner.producer != nil {
+		return !b.local && projection&documentParentSelected != 0 || localOutput && c.side.includes(id.Namespace)
 	}
-	return !b.local && other != nil && !other.run.Absent &&
-		selectOutput(doc, c.intent.Roots, other.namespaces, c.labels)
+	return b.local && localOutput || !b.local && projection&documentPeerExcluded == 0
 }
 
 func (b *batchSelection) selectDocuments() {
-	if b.allDocuments && b.collection.side.run.EntryScopes == nil && (!b.collection.paired || len(b.owners) == 0) {
+	if len(b.owners) == 0 {
 		return
 	}
-	identity, _ := b.batch.IdentityAccessor()
-	documents, owners := b.batch.Documents, b.owners
-	b.batch.Documents, b.batch.Identities, b.owners = nil, nil, nil
-	for i, doc := range documents {
-		id := identity(i)
-		owner := owners[i]
-		if b.selects(doc, id, &owner) {
-			b.owners.record(len(b.batch.Documents), &owner)
-			b.batch.Documents = append(b.batch.Documents, doc)
-			b.batch.Identities = append(b.batch.Identities, id)
+	if len(b.batch.Identities) == 0 && len(b.batch.Documents) != 0 {
+		identity, _ := b.batch.IdentityAccessor()
+		identities := make([]manifest.NamedResource, len(b.batch.Documents))
+		for i := range identities {
+			identities[i] = identity(i)
 		}
+		b.batch.Identities = identities
 	}
+	b.owners = filterDocuments(&b.batch, b.owners, func(i int) bool {
+		owner := b.owners[i]
+		return b.includesDocument(b.batch.Documents[i], b.batch.Identities[i], &owner)
+	})
 }
 
 func (b *batchSelection) comparesDeclaration(id manifest.NamedResource) bool {
-	return b.compared && slices.ContainsFunc(b.collection.intent.Roots, func(root manifest.NamedResource) bool {
+	return slices.ContainsFunc(b.collection.intent.Roots, func(root manifest.NamedResource) bool {
 		return root.Group == id.Group && root.Kind == id.Kind
 	})
 }

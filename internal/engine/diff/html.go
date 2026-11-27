@@ -49,8 +49,9 @@ type treeKind struct {
 }
 
 type treeItem struct {
-	ID, Name, Status string
-	Add, Del         int
+	ID, Name string
+	Status   ChangeStatus
+	Add, Del int
 }
 
 // htmlResource is one changed/added/removed resource, pre-rendered for both
@@ -61,7 +62,7 @@ type htmlResource struct {
 	Kind     string // resource kind (tree grouping)
 	Name     string // ns/name (tree leaf label)
 	Parent   string // producing KS/HR, e.g. "HelmRelease app/web"
-	Status   string // "changed" | "added" | "removed"
+	Status   ChangeStatus
 	Move     string
 	Add, Del int // changed-line counts (tree badges)
 	URows    []uRow
@@ -149,9 +150,9 @@ func (e encoder) html(changes []lineChange) error {
 		r.ID = fmt.Sprintf("r%d", len(data.Resources))
 		data.Resources = append(data.Resources, r)
 		switch r.Status {
-		case "added":
+		case statusAdded:
 			data.Added++
-		case "removed":
+		case StatusRemoved:
 			data.Removed++
 		default:
 			data.Changed++

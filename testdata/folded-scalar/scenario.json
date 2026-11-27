@@ -1,0 +1,110 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "89221c02e59cc750584982703cbead5c9a3bcd86",
+    "paths": [
+      "internal/engine/kustomize/flux.go"
+    ],
+    "reductions": "Preserve the folded expression from the ionfury/homelab platform health case inside a local ConfigMap."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.test/cluster.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/base",
+        "refs/remotes/origin/main"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "build",
+      "description": "Require the literal block bytes for a folded scalar with an indented continuation.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "manifest",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "app",
+              "-p",
+              "@@repo@@/cluster",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/build.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/cluster/flux.yaml",
+      "cases": [
+        "build"
+      ],
+      "purpose": "Declare the local Flux source and the Kustomization."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "build"
+      ],
+      "purpose": "Select the ConfigMap for Kustomize."
+    },
+    {
+      "path": "repo/apps/expression.yaml",
+      "cases": [
+        "build"
+      ],
+      "purpose": "Keep the folded expression with its more-indented continuation."
+    },
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "build"
+      ],
+      "purpose": "Require the complete rendered manifest and its literal-block blank line."
+    },
+    {
+      "path": "expect/build.stderr",
+      "cases": [
+        "build"
+      ],
+      "purpose": "Require empty diagnostics."
+    }
+  ]
+}

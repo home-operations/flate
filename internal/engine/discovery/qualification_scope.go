@@ -61,7 +61,7 @@ func (a *Admission) applicationReach(evidence *applicationEvidence, inventory st
 	if evidence.lookupReach && material != nil && material.Provider.Generated() {
 		return material.Available()
 	}
-	origin := a.entryOrigin(&evidence.application, material)
+	source := a.entryArtifact(evidence.application.Source, material, nil)
 	reach := entryReach{
 		entry: a.input.OriginPath(inventory), targets: a.entryTargets,
 		packageReaches: a.generatedEntryPackageReaches,
@@ -69,7 +69,7 @@ func (a *Admission) applicationReach(evidence *applicationEvidence, inventory st
 	if q := a.qualification; q != nil {
 		reach.winners = q.winners
 	}
-	return reach.includes(origin, evidence, true)
+	return reach.includes(source.ApplicationOrigin(evidence.application.Path), evidence, true)
 }
 
 type entryReach struct {
@@ -93,16 +93,14 @@ func (r entryReach) includes(origin string, evidence *applicationEvidence, captu
 		switch {
 		case !selected && relation == kustpath.HostEqual:
 			return true
-		case !evidence.visibleGeneration, selected && r.winners[target.occurrence] != (manifest.NamedResource{}):
+		case !evidence.visibleGeneration || selected && r.winners[target.occurrence] != (manifest.NamedResource{}):
 			continue
 		case !selected && relation == kustpath.HostDescendant:
 			return true
-		}
-		if !relation.Contains() ||
-			!kustpath.RelateHost(r.entry, target.origin).Contains() || !r.packageReaches(evidence, target.origin) {
+		case !relation.Contains() ||
+			!kustpath.RelateHost(r.entry, target.origin).Contains() || !r.packageReaches(evidence, target.origin):
 			continue
-		}
-		if !capture || !selected {
+		case !capture || !selected:
 			evidence.descendant = !selected
 			return true
 		}
@@ -392,16 +390,17 @@ func (w *qualificationWalk) projectedRootReaches(root manifest.BaseManifest, sou
 			return true
 		}
 	}
-	target := input.ApplicationOrigin(application.Path)
+	entry := w.admission.input.OriginPath(w.admission.path)
+	origin := input.ApplicationOrigin(application.Path)
 	// Named discovery can start before selection supplies the declaration coordinates.
-	if w.namedProjection && safepath.Contains(target, w.admission.input.OriginPath(w.admission.path)) {
+	if w.namedProjection && safepath.Contains(origin, entry) {
 		return true
 	}
 	reach := entryReach{
-		entry: w.admission.input.OriginPath(w.admission.path), targets: targets,
+		entry: entry, targets: targets,
 		winners: w.admission.qualification.winners, packageReaches: w.admission.generatedEntryPackageReaches,
 	}
-	return reach.includes(target, &applicationEvidence{
+	return reach.includes(origin, &applicationEvidence{
 		object: root, application: application, visibleGeneration: generated,
 		source: entryResolution{artifact: input},
 	}, false)

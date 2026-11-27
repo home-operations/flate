@@ -8,15 +8,26 @@ import (
 )
 
 type documentOwner struct {
-	child       manifest.NamedResource
-	declaration *manifest.NamedResource
-	producer    *manifest.DiagnosticIdentity
-	original    map[string]any
-	peerOnly    bool
+	child      manifest.NamedResource
+	producer   *manifest.DiagnosticIdentity
+	original   map[string]any
+	projection documentProjection
+	peerOnly   bool
 }
 
+type documentProjection uint8
+
+const (
+	documentScopedProjection documentProjection = 1 << iota
+	documentLocallyExcluded
+	documentPeerExcluded
+	documentParentSelected
+	documentDeclarationUnpaired
+	documentRootExcluded
+)
+
 func (o *documentOwner) empty() bool {
-	return o.child == (manifest.NamedResource{}) && o.declaration == nil && !o.hasMetadata() && !o.peerOnly
+	return o.child == (manifest.NamedResource{}) && o.projection == 0 && !o.hasMetadata() && !o.peerOnly
 }
 
 func (o *documentOwner) hasMetadata() bool {
@@ -47,13 +58,23 @@ func (o *batchOwners) set(parent manifest.NamedResource, owners documentOwners) 
 	(*o)[parent] = owners
 }
 
-func (o *batchOwners) record(parent manifest.NamedResource, position int, owner *documentOwner) {
-	if owner.empty() {
-		return
+func (o *documentOwners) recordEmission(
+	position int,
+	owner *documentOwner,
+	document *DocumentFact,
+	rootFacts projectionFacts,
+) {
+	if rootFacts != nil && document.Identity.KindInfo().Runnable {
+		// Initial membership depends on discovery evidence, before live owner support.
+		facts := rootFacts.RootEvidence(document.Identity, nil)
+		if !facts.Scope.NativeOperand && Root(facts).InitialIndependent {
+			owner.projection |= documentRootExcluded
+		}
 	}
-	owners := (*o)[parent]
-	owners.record(position, owner)
-	o.set(parent, owners)
+	if document.GeneratedOverlap {
+		owner.child = document.Child
+	}
+	o.record(position, owner)
 }
 
 func (o *batchOwners) documentMetadata(batches []manifest.DocumentBatch) map[int]map[int]DocumentMetadata {
@@ -91,6 +112,31 @@ func collapseOverlaps(
 		return batches
 	}
 	selected := make(map[manifest.NamedResource]selectedOccurrence)
+	selectPreferredOccurrences(batches, owners, selected)
+	if len(selected) == 0 {
+		return batches
+	}
+	for i := range batches {
+		batch := &batches[i]
+		if positions := owners[batch.Parent.Named()]; len(positions) != 0 {
+			owners[batch.Parent.Named()] = filterDocuments(batch, positions, func(j int) bool {
+				child := positions[j].child
+				if child == (manifest.NamedResource{}) {
+					return true
+				}
+				winner := selected[child]
+				return winner.batch == i && winner.position == j
+			})
+		}
+	}
+	return slices.DeleteFunc(batches, func(batch manifest.DocumentBatch) bool { return len(batch.Documents) == 0 })
+}
+
+func selectPreferredOccurrences(
+	batches []manifest.DocumentBatch,
+	owners batchOwners,
+	selected map[manifest.NamedResource]selectedOccurrence,
+) {
 	for i, batch := range batches {
 		parent := batch.Parent.Named()
 		positions := owners[parent]
@@ -112,46 +158,28 @@ func collapseOverlaps(
 			}
 		}
 	}
-	if len(selected) == 0 {
-		return batches
-	}
-	for i := range batches {
-		batch := &batches[i]
-		if positions := owners[batch.Parent.Named()]; len(positions) != 0 {
-			owners[batch.Parent.Named()] = dropOverlappingDocuments(batch, i, positions, selected)
-		}
-	}
-	return slices.DeleteFunc(batches, func(batch manifest.DocumentBatch) bool { return len(batch.Documents) == 0 })
 }
 
-func dropOverlappingDocuments(
-	batch *manifest.DocumentBatch,
-	batchIndex int,
-	owners documentOwners,
-	selected map[manifest.NamedResource]selectedOccurrence,
-) documentOwners {
+func filterDocuments(batch *manifest.DocumentBatch, owners documentOwners, keep func(int) bool) documentOwners {
 	var documents []map[string]any
 	var identities []manifest.NamedResource
 	var kept documentOwners
 	filtered := false
 	for i, doc := range batch.Documents {
-		owner := owners[i]
-		if owner.child != (manifest.NamedResource{}) {
-			winner := selected[owner.child]
-			if winner.batch != batchIndex || winner.position != i {
-				if !filtered {
-					documents = slices.Clone(batch.Documents[:i])
-					identities = slices.Clone(batch.Identities[:i])
-					for position := range i {
-						previous := owners[position]
-						kept.record(position, &previous)
-					}
-					filtered = true
+		if !keep(i) {
+			if !filtered {
+				documents = slices.Clone(batch.Documents[:i])
+				identities = slices.Clone(batch.Identities[:i])
+				for position := range i {
+					previous := owners[position]
+					kept.record(position, &previous)
 				}
-				continue
+				filtered = true
 			}
+			continue
 		}
 		if filtered {
+			owner := owners[i]
 			kept.record(len(documents), &owner)
 			documents = append(documents, doc)
 			identities = append(identities, batch.Identities[i])

@@ -440,11 +440,13 @@ func (p *substitutionResolution) resolveScalars(
 	occurrence.path = resolve(occurrence.path)
 	facts.roots = projectStrings(facts.roots, resolve)
 	facts.labels = projectLabels(facts.labels, resolve)
+	if facts.hasImplicitGate {
+		facts.implicitGate = projectReference(&facts.implicitGate, resolve)
+	}
 	facts.refs = projectReferences(facts.refs, resolve)
 	facts.reverse = nil
-	relations := facts.relations()
-	for i := range relations {
-		ref := &relations[i]
+	for i := range facts.refs {
+		ref := &facts.refs[i]
 		if ref.AffectedInput() {
 			facts.reverse = append(facts.reverse, ref.NamedResource)
 		}

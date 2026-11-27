@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -26,6 +28,7 @@ func snapshotDiff(want, got any) string {
 			occurrencePath{},
 			manifest.Reference{},
 		),
+		cmpopts.EquateComparable(store.ApplicationFacts{}),
 		cmp.Transformer("CompleteRecord", func(r manifest.DiscoveryRecord) record { return record(r) }),
 		// Immutable declarations MUST retain their exact object identity.
 		cmp.Comparer(func(a, b manifest.BaseManifest) bool { return a == b }),

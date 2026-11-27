@@ -45,11 +45,7 @@ func (pr *productionRecorder) recordFact(b *selfProduceBuilder, l *Loader, fact 
 	r := b.idx.Records[id]
 	if r.Authored == (manifest.NamedResource{}) {
 		r.Authored, r.Path, r.File = o.Authored, pr.visit.file, pr.coordinate
-		for ref := range o.references() {
-			if discoveryReference(new(ref)) {
-				r.Refs = append(r.Refs, ref.NamedResource)
-			}
-		}
+		r.Refs = authoredReferences(&o)
 	}
 	p := manifest.Production{
 		Owner:    pr.visit.owner,

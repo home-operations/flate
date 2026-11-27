@@ -110,15 +110,10 @@ func (l *Loader) SelectionIndex() *manifest.DiscoveryIndex {
 func (l *Loader) Occurrence(id manifest.NamedResource) (selection.OccurrenceFacts, bool) {
 	record, indexed := l.Index.Lookup(id)
 	occurrence, catalog := l.catalogOccurrence(id)
-	var facts selection.OccurrenceFacts
-	if catalog {
-		located := !occurrence.requiresBuild && occurrence.Identity.Name == occurrence.Authored.Name
-		occurrence.setIdentity(id)
-		facts = occurrenceView(&occurrence)
-		facts.Located, facts.CatalogKnown = located, true
-	} else {
-		facts.Identity = id
-	}
+	located := catalog && !occurrence.requiresBuild && occurrence.Identity.Name == occurrence.Authored.Name
+	occurrence.setIdentity(id)
+	facts := l.referenceOccurrence(&occurrence, catalog)
+	facts.Located = located
 	view := l.physicalView()
 	facts.Mounted = view.authoredMount(facts.Declaration)
 	facts.Traversed = l.documents.cache[record.Path].traversed
@@ -150,6 +145,12 @@ func (l *Loader) OccurrenceRoots(id manifest.NamedResource) (manifest.NamedResou
 	return source, occurrence.facts.roots
 }
 
+func (l *Loader) referenceOccurrence(occurrence *authoredOccurrence, catalog bool) selection.OccurrenceFacts {
+	view := occurrenceView(occurrence)
+	view.CatalogKnown, view.AllowAuthored = catalog, !l.documents.eager
+	return view
+}
+
 func occurrenceView(occurrence *authoredOccurrence) selection.OccurrenceFacts {
 	view := selection.OccurrenceFacts{
 		Declaration: selection.OccurrenceID{
@@ -169,10 +170,11 @@ func occurrenceView(occurrence *authoredOccurrence) selection.OccurrenceFacts {
 		view.Retained, view.Structural, view.NeedsCandidates = facts.retained ||
 			occurrence.hasPath, facts.structural, facts.needsCandidates
 		view.Labels, view.Labeled, view.Witness = facts.labels, facts.labeled, facts
-		view.Refs, view.Reverse = facts.relations(), facts.reverse
-		if len(view.Refs) != len(facts.refs) {
-			view.ImplicitGate = &facts.refs[0]
+		if facts.hasImplicitGate {
+			view.ImplicitGate = &facts.implicitGate
 		}
+		view.Refs, view.Reverse = facts.refs, facts.reverse
+		view.DerivedInputs = facts.derivedInputs
 		view.TemplateInputs, view.TemplateObjects = facts.templateInputs, facts.templateObjects
 		view.Roots, view.Targets, view.AuthoredTargets = facts.roots, facts.targets, facts.authoredTargets
 		view.Policy = facts.policy

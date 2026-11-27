@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -28,6 +29,7 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 		packagePath         string
 		explicitAncestor    bool
 		grouped             bool
+		denied              bool
 	}{
 		{
 			name: "repository root", scan: ".", builder: "cluster/flux/bootstrap/kustomization.yaml",
@@ -42,6 +44,10 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 			packagePath: "cluster/flux",
 		},
 		{
+			name: "unreadable sync builder", scan: ".", builder: "cluster/flux/kustomization.yaml",
+			denied: true,
+		},
+		{
 			name: "grouped roots", scan: ".", builder: "cluster/flux/bootstrap/kustomization.yaml",
 			packagePath: "cluster/flux/bootstrap", grouped: true,
 		},
@@ -53,7 +59,10 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			input := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{tt.builder: {}}}
+			input := &store.SourceArtifact{
+				LocalPath: root,
+				FS:        deniedBuilderFS{MapFS: fstest.MapFS{tt.builder: {}}, denied: tt.denied},
+			}
 			roots := []clusterRoot{{
 				Path: "cluster/flux/bootstrap", packageBuild: &plannedPackage{},
 				anchors:    []bootstrapAnchor{{target: "cluster/flux", source: manifest.BootstrapSourceID}},
@@ -68,7 +77,14 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 				wantPackages++
 			}
 			scan := filepath.Join(root, tt.scan)
-			entries := clusterEntries(roots, input, scan)
+			entries, err := new(Session).clusterEntries(roots, input, scan)
+			if tt.denied {
+				assert.Equal(t, errors.Is(err, fs.ErrPermission), true)
+				assert.Equal(t, errors.Is(err, manifest.ErrInput), true)
+				assert.Equal(t, len(entries), 0)
+				return
+			}
+			assert.NoError(t, err)
 			assert.FatalIf(t, len(entries) != 1, "entries = %+v", entries)
 			assert.Equal(t, entries[0].ID, manifest.ClusterID("cluster/flux"))
 			assert.Equal(t, entries[0].Path, scan)
@@ -85,7 +101,8 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 			entries[0].prepared = &entryInputs{input: *input, parsed: new(loader.ParsedInputs)}
 			session := newDiscoverer(&Config{Input: input, Path: scan, Store: store.New(), Entry: &entries[0]})
 			t.Cleanup(session.Close)
-			file, known := session.cachedEntryBuilder(input, target)
+			known := session.entryBuilder.matches(input, target)
+			file := session.entryBuilder.file
 			assert.Equal(t, known, !tt.explicitAncestor)
 			wantBuilder := ""
 			if tt.packagePath == "cluster/flux" {

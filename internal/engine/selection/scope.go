@@ -219,8 +219,10 @@ func (q *requiredSelection) addOtherParents(other *selectionSide, id manifest.Na
 		if !ok {
 			break
 		}
-		key, _ := store.Bindings(other.run.Index).Slot(parent)
-		actual, _ := store.Bindings(s.run.Index).Producer(key)
+		actual := store.Bindings(other.run.Index).Peer(parent, store.Bindings(s.run.Index))
+		if actual == (manifest.NamedResource{}) {
+			break
+		}
 		q.add(actual)
 		if actual != parent {
 			break
@@ -753,25 +755,15 @@ type FailuresError struct{ Message string }
 func (e *FailuresError) Error() string { return e.Message }
 func (*FailuresError) Unwrap() error   { return manifest.ErrFlux }
 
-func (b *batchSelection) scopeIncludes(id manifest.NamedResource, member bool) bool {
+func (b *batchSelection) scopeIncludes(id manifest.NamedResource) bool {
 	s := b.collection.side
-	if id.KindInfo().Runnable && s.run.Facts != nil &&
-		manifest.DiagnosticFor(b.object.Named(), b.object).Resource == (manifest.NamedResource{}) {
-		facts := s.run.Facts.RootEvidence(id, nil)
-		if !facts.Scope.NativeOperand && Root(facts).InitialIndependent {
-			return false
-		}
-	}
 	if !s.run.Decision.restricted() {
 		return true
 	}
 	owner, owned := s.run.Store.Parent(id, s.run.Index)
 	object := s.run.Store.GetObject(owner)
-	if !owned || owner == b.object.Named() || object == nil || object.EmissionPolicy().DocumentScope {
+	if !owned || owner == b.object.Named() || object == nil || documentScoped(object, nil, &s.run.Entry) {
 		return true
 	}
-	if s.run.Decision.Output(owner) {
-		return true
-	}
-	return member
+	return s.run.Decision.Output(owner)
 }

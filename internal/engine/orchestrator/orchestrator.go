@@ -7,7 +7,6 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/controllers/artifactgenerator"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/controllers/helmrelease"
@@ -356,12 +355,6 @@ func (o *Orchestrator) bindBootstrap(admission *discovery.Admission) {
 		o.cfg.BaseInput = input
 	}
 	o.cfg.Input = input
-}
-
-func (o *Orchestrator) qualifyLocalCommits(ctx context.Context) (*change.Set, error) {
-	var stores [2]*store.Store
-	stores[o.cfg.ID.Side] = o.store
-	return change.Qualify(ctx, o.cfg.ExternalChanges, change.SourcePair{Stores: stores}, o.cfg.work.Scope())
 }
 
 func (o *Orchestrator) completeBootstrap(ctx context.Context) error {

@@ -41,72 +41,129 @@ func (f builderProbeFS) Stat(name string) (fs.FileInfo, error) {
 
 func TestAggregateInput_PackageEvidence(t *testing.T) {
 	t.Parallel()
-	for _, authored := range []bool{false, true} {
-		name := "generated"
-		if authored {
-			name = "authored"
+	run := func(t *testing.T, authored bool) {
+		t.Helper()
+		const root = "/virtual/aggregate"
+		files := fstest.MapFS{
+			"package/kustomization.yaml": {Data: []byte("resources: [object.yaml]\nnamespace: transformed\n")},
+			"package/object.yaml": {
+				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n"),
+			},
+			"plain.yaml": {
+				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n"),
+			},
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			const root = "/virtual/aggregate"
-			files := fstest.MapFS{
-				"package/kustomization.yaml": {Data: []byte("resources: [object.yaml]\nnamespace: transformed\n")},
-				"package/object.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n"),
-				},
-				"plain.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n"),
-				},
-			}
+		if authored {
+			files["kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [plain.yaml]\n")}
+		}
+		probes := make(map[string]int)
+		input := &store.SourceArtifact{
+			Provider:  store.ProviderInput,
+			LocalPath: root, LocalRoot: "/virtual/origin", Content: "immutable-original",
+			FS: builderProbeFS{MapFS: files, probes: probes},
+		}
+		packages := []loader.PackageEvidence{
+			{Path: "package", Independent: true},
+			{Path: ".", Independent: true, Occurrences: []selection.OccurrenceFacts{
+				{Declaration: selection.OccurrenceID{Source: root, File: "plain.yaml"}},
+				{Declaration: selection.OccurrenceID{Source: root, File: "plain.yaml", Document: 1}},
+			}},
+		}
+		builder, err := nativeEntry(input.FS, ".")
+		assert.NoError(t, err)
+		entry := aggregateEntry{requested: root, directory: ".", authored: builder != ""}
+		rootProbes, childProbes := probes["."], probes["package"]
+		aggregate, err := aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
 			if authored {
-				files["kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [plain.yaml]\n")}
+				t.Fatal("authored input requested aggregate packages")
 			}
-			probes := make(map[string]int)
-			input := &store.SourceArtifact{
-				Provider:  store.ProviderInput,
-				LocalPath: root, LocalRoot: "/virtual/origin", Content: "immutable-original",
-				FS: builderProbeFS{MapFS: files, probes: probes},
-			}
-			packages := []loader.PackageEvidence{
-				{Path: "package", Independent: true},
-				{Path: ".", Independent: true, Occurrences: []selection.OccurrenceFacts{
-					{Declaration: selection.OccurrenceID{Source: root, File: "plain.yaml"}},
-					{Declaration: selection.OccurrenceID{Source: root, File: "plain.yaml", Document: 1}},
-				}},
-			}
-			entry := aggregateEntry{requested: root, directory: ".", authored: nativeEntry(input.FS, ".") != ""}
-			rootProbes, childProbes := probes["."], probes["package"]
-			aggregate, err := aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
-				if authored {
-					t.Fatal("authored input requested aggregate packages")
-				}
-				return packages, nil
-			})
-			if !authored {
-				assert.Equal(t, rootProbes > 0, true)
-				assert.Equal(t, probes["."], rootProbes)
-				assert.Equal(t, probes["package"] > childProbes, true)
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, input.Content, "immutable-original")
-			file := filepath.Join(root, "plain.yaml")
-			assert.Equal(t, aggregate.OriginPath(file), input.OriginPath(file))
-			data, err := fs.ReadFile(aggregate.FS, "kustomization.yaml")
-			assert.NoError(t, err)
-			var document kustypes.Kustomization
-			assert.NoError(t, yaml.Unmarshal(data, &document))
-			if authored {
-				assert.Equal(t, aggregate, input)
-				assert.Diff(t, document.Resources, []string{"plain.yaml"})
-			} else {
-				assert.Equal(t, aggregate.Content, "")
-				assert.Equal(t, aggregate.ContentFingerprint == nil, true)
-				assert.Diff(t, document.Resources, []string{"package", "plain.yaml"})
-				_, err := fs.Stat(input.FS, "kustomization.yaml")
-				assert.Equal(t, err != nil, true)
-			}
+			return packages, nil
 		})
+		if !authored {
+			assert.Equal(t, rootProbes > 0, true)
+			assert.Equal(t, probes["."], rootProbes)
+			assert.Equal(t, probes["package"] > childProbes, true)
+		}
+		assert.NoError(t, err)
+		assert.Equal(t, input.Content, "immutable-original")
+		file := filepath.Join(root, "plain.yaml")
+		assert.Equal(t, aggregate.OriginPath(file), input.OriginPath(file))
+		data, err := fs.ReadFile(aggregate.FS, "kustomization.yaml")
+		assert.NoError(t, err)
+		var document kustypes.Kustomization
+		assert.NoError(t, yaml.Unmarshal(data, &document))
+		if authored {
+			assert.Equal(t, aggregate, input)
+			assert.Diff(t, document.Resources, []string{"plain.yaml"})
+		} else {
+			assert.Equal(t, aggregate.Content, "")
+			assert.Equal(t, aggregate.ContentFingerprint == nil, true)
+			assert.Diff(t, document.Resources, []string{"package", "plain.yaml"})
+			_, statErr := fs.Stat(input.FS, "kustomization.yaml")
+			assert.Equal(t, statErr != nil, true)
+			a := &Admission{input: aggregate}
+			literal, literalErr := a.literalEntry(root, ".")
+			assert.NoError(t, literalErr)
+			assert.Equal(t, literal, nil)
+			a.entryDemand = true
+			literal, literalErr = a.literalEntry(root, ".")
+			assert.NoError(t, literalErr)
+			assert.Equal(t, literal != nil, true)
+		}
+
+		configured := *input
+		configured.LocalRoot = root
+		cfg := testConfig(t, Config{Input: &configured, Path: root})
+		st := store.New()
+		st.SetArtifact(manifest.BootstrapSourceID, &configured)
+		l := loader.New(st)
+		t.Cleanup(l.Close)
+		l.SourceRoot = root
+		configureSelection(t, l, selection.Request{})
+		_, err = l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+		assert.NoError(t, err)
+		a := &Admission{input: &configured, loader: l, packageRender: cfg.packagePreparation()}
+		owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{})
+		want := entryDocuments{{Kind: manifest.KindConfigMap, Name: "plain"}: {}}
+		if !authored {
+			want[manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "transformed", Name: "package"}] = struct{}{}
+		}
+		documents, children, err := a.requestedInventory(t.Context(), owner)
+		assert.NoError(t, err)
+		assert.Diff(t, documents, want)
+
+		a.qualification = &entryQualification{prepared: map[manifest.NamedResource]*declarationPreparation{
+			owner.Named(): {
+				declarationRender: declarationRender{owner: owner, source: &configured, children: children},
+				complete:          true,
+			},
+		}}
+		documents, prepared, err := a.requestedInventory(t.Context(), owner)
+		assert.NoError(t, err)
+		assert.Diff(t, documents, want)
+		assert.Equal(t, &prepared[0], &children[0])
+
+		if !authored {
+			entries, err := Plan(t.Context(), cfg)
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(entries) != 1 || !entries[0].aggregate, "expected one planned aggregate")
+			a.qualification = nil
+			a.plannedEntry = &entries[0]
+			a.loader = loader.New(store.New())
+			t.Cleanup(a.loader.Close)
+			documents, _, err := a.requestedInventory(t.Context(), owner)
+			assert.NoError(t, err)
+			assert.Diff(t, documents, want)
+		}
 	}
+	t.Run("generated", func(t *testing.T) {
+		t.Parallel()
+		run(t, false)
+	})
+	t.Run("authored", func(t *testing.T) {
+		t.Parallel()
+		run(t, true)
+	})
 }
 
 func TestAggregateInput_PackageAvailability(t *testing.T) {
@@ -315,7 +372,8 @@ func TestClusterEntries_CoalescesBootstrapEvidence(t *testing.T) {
 		operands = append(operands, operand)
 		roots[i].seeds = []selection.OccurrenceFacts{{Identity: operand}}
 	}
-	entries := clusterEntries(roots, input, input.LocalPath)
+	entries, err := new(Session).clusterEntries(roots, input, input.LocalPath)
+	assert.NoError(t, err)
 	assert.FatalIf(t, len(entries) != 1, "got %d entries for the same bootstrap target", len(entries))
 	assert.Equal(t, entries[0].ID, manifest.ClusterID("cluster"))
 	var prepared entryInputs
@@ -379,10 +437,11 @@ func TestClusterRoots_ListOccurrences(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, len(occurrences), 2)
 	assert.Equal(t, occurrences[0].Declaration == occurrences[1].Declaration, false)
-	entries := clusterEntries([]clusterRoot{
+	entries, err := new(Session).clusterEntries([]clusterRoot{
 		{Path: "a", Occurrences: occurrences[:1]},
 		{Path: "b", Occurrences: occurrences[1:]},
 	}, &store.SourceArtifact{LocalPath: root}, root)
+	assert.NoError(t, err)
 	assert.Equal(t, len(entries), 1)
 	assert.Equal(t, entries[0].aggregate, true)
 }
@@ -654,7 +713,9 @@ func TestBindEntry_BuilderView(t *testing.T) {
 	assert.Equal(t, aggregate.SameMaterial(authored, store.ArtifactContent), false)
 
 	session := &Session{cfg: Config{Input: aggregate, Path: requested}}
-	assert.Equal(t, session.hasEntryBuilder(session.cfg.Input), true)
+	authoredBuilder, err := session.hasEntryBuilder(session.cfg.Input)
+	assert.NoError(t, err)
+	assert.Equal(t, authoredBuilder, true)
 	for _, tc := range []struct {
 		name                  string
 		entryDemand, hasEntry bool
@@ -672,26 +733,49 @@ func TestBindEntry_BuilderView(t *testing.T) {
 	}
 }
 
+type entryBuilderReadFS struct {
+	fstest.MapFS
+
+	reads int
+}
+
+func (f *entryBuilderReadFS) ReadFile(name string) ([]byte, error) {
+	f.reads++
+	return f.MapFS.ReadFile(name)
+}
+
 func TestSession_EntryBuilderCache(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{}}
-	replace := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{
+	files := &entryBuilderReadFS{MapFS: fstest.MapFS{
 		"entry/kustomization.yml": {Data: []byte("resources: []\n")},
 	}}
+	replace := &store.SourceArtifact{LocalPath: root, FS: files}
 	d := Session{}
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
+	check := func(want bool) {
+		t.Helper()
+		present, err := d.hasEntryBuilder(d.cfg.Input)
+		assert.NoError(t, err)
+		assert.Equal(t, present, want)
+	}
+	check(false)
 	d.cfg.Input, d.cfg.Path = input, filepath.Join(root, "entry")
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
+	check(false)
 	replace.Content = "same"
 	d.cfg.Input = replace
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), true)
+	check(true)
+	assert.Equal(t, files.reads, 1)
+	same := *replace
+	d.cfg.Input = &same
+	check(true)
+	assert.Equal(t, files.reads, 1)
 	remounted := *replace
 	remounted.LocalPath = d.cfg.Path
 	d.cfg.Input = &remounted
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
+	check(false)
 	d.cfg.Input = replace
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), true)
+	check(true)
 	d.cfg.Path = root
-	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
+	check(false)
 }

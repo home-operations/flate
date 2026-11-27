@@ -2,6 +2,8 @@ package diff
 
 import (
 	"cmp"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -91,7 +93,7 @@ func TestComparison_UnsupportedFormat(t *testing.T) {
 		{FormatGitea, "marshal from: "},
 		{FormatDiff, "marshal: "},
 		{FormatHTML, "marshal: "},
-		{FormatJSON, ""},
+		{FormatJSON, "marshal: "},
 		{Format("bogus"), "unsupported diff format"},
 	} {
 		t.Run(string(tc.format), func(t *testing.T) {
@@ -114,6 +116,10 @@ func TestComparison_UnsupportedFormat(t *testing.T) {
 				err,
 				tc.prefix,
 			)
+			if tc.format != Format("bogus") {
+				_, wrapped := errors.AsType[*json.UnsupportedTypeError](err)
+				assert.FatalIf(t, !wrapped, "%s error lost its JSON cause: %v", tc.format, err)
+			}
 		})
 	}
 }

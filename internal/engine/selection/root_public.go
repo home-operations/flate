@@ -108,10 +108,14 @@ func publicRootPeer(facts *RootEvidence, owner manifest.NamedResource) bool {
 		return true
 	}
 	if !id.KindInfo().Structural || !facts.Scope.Application || !facts.Scope.LocalApplication ||
-		facts.Scope.Claim == "" {
+		len(facts.Scope.Claims) == 0 {
 		return false
 	}
-	group := facts.Scope.Claims[facts.Scope.Claim]
+	coordinate := facts.Scope.ClaimCoordinate()
+	if coordinate == "" {
+		return false
+	}
+	group := facts.Scope.Claims[coordinate+"/"]
 	return slices.Contains(group, owner) && slices.ContainsFunc(group, func(peer manifest.NamedResource) bool {
 		return peer == id || selfClaim(peer, facts.Record.Authored, facts.Scope.Records)
 	})

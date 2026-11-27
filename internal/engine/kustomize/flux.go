@@ -476,28 +476,9 @@ func (r *renderRequest) buildDocuments(
 	}()
 	work.Finish(cleanedAbsErr)
 	if cleanedAbsErr != nil {
-		prefix := "kustomize build " + subPath + ": "
-		cause := fmt.Errorf("%s%w", prefix, cleanedAbsErr)
-		paths := r.request.diagnosticPaths(memFS.root)
-		built := manifest.NewError(manifest.ErrFlux, cause, paths.buildMessage(prefix, cleanedAbsErr))
-		if !isDuplicateIDError(cleanedAbsErr) {
-			return nil, built
-		}
-
-		readFileData, readErr := memFS.ReadFile(files.control)
-		if readErr != nil {
-			return nil, readErr
-		}
-		if attr := duplicateProducers(memFS, files.dir, subPath, readFileData); attr != "" {
-			return nil, fmt.Errorf(
-				"%w\n%s\nselect an individual overlay with -p",
-				built,
-				attr,
-			)
-		}
-		return nil, built
+		return nil, r.buildFailure(memFS, files, cleanedAbsErr)
 	}
-	// AsYAML converts through JSON, so label scalar spelling MUST be retained first.
+	// Label scalar spelling MUST survive Kustomize's conversion.
 	if r.request.Spec != nil && r.request.Spec.EmissionPolicy().StringLabels {
 		if err := normalizeRenderedLabels(rm); err != nil {
 			return nil, err
@@ -507,15 +488,34 @@ func (r *renderRequest) buildDocuments(
 		return nil, errErr2
 	}
 
-	out, cleanedAbsErr := rm.AsYaml()
-	if cleanedAbsErr != nil {
-		return nil, fmt.Errorf("kustomize render %s: %w", subPath, cleanedAbsErr)
+	out, err := rm.AsYaml()
+	if err != nil {
+		return nil, fmt.Errorf("kustomize render %s: %w", subPath, err)
 	}
-	docs, cleanedAbsErr := manifest.DecodeDocs(bytes.NewReader(out), manifest.RequiredDocuments)
-	if cleanedAbsErr != nil {
-		return nil, cleanedAbsErr
+	return manifest.DecodeDocs(bytes.NewReader(out), manifest.RequiredDocuments)
+}
+
+func (r *renderRequest) buildFailure(memFS *treeFS, files buildFiles, buildErr error) error {
+	prefix := "kustomize build " + r.request.SubPath + ": "
+	cause := fmt.Errorf("%s%w", prefix, buildErr)
+	paths := r.request.diagnosticPaths(memFS.root)
+	built := manifest.NewError(manifest.ErrFlux, cause, paths.buildMessage(prefix, buildErr))
+	if !isDuplicateIDError(buildErr) {
+		return built
 	}
-	return docs, nil
+
+	readFileData, readErr := memFS.ReadFile(files.control)
+	if readErr != nil {
+		return readErr
+	}
+	if attr := duplicateProducers(memFS, files.dir, r.request.SubPath, readFileData); attr != "" {
+		return fmt.Errorf(
+			"%w\n%s\nselect an individual overlay with -p",
+			built,
+			attr,
+		)
+	}
+	return built
 }
 
 func (p renderPaths) buildMessage(prefix string, err error) string {

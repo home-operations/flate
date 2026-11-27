@@ -27,7 +27,7 @@ func TestPrepared_NativeInputs(t *testing.T) {
 	left.Parent, right.Parent = leftParent, rightParent
 	t.Run("producer-only move", func(t *testing.T) {
 		t.Parallel()
-		report, err := prepare([]Doc{left}, []Doc{right}, &Options{}).native()
+		report, err := prepareFixtureDocs([]Doc{left}, []Doc{right}, &Options{}).native()
 		assert.NoError(t, err)
 		assert.Equal(t, len(report.Diffs), 0)
 		assert.Diff(t, report.From.Names, []string{"v1/ConfigMap/apps/hello"})
@@ -37,7 +37,7 @@ func TestPrepared_NativeInputs(t *testing.T) {
 		t.Parallel()
 		right := right
 		right.Manifest = preparedCM("new", "greeting", "same").Manifest
-		report, err := prepare([]Doc{left}, []Doc{right}, &Options{}).native()
+		report, err := prepareFixtureDocs([]Doc{left}, []Doc{right}, &Options{}).native()
 		assert.NoError(t, err)
 		assert.FatalIf(t, len(report.Diffs) != 2, "want two report diffs, got %+v", report.Diffs)
 		for i, want := range []struct {
@@ -66,7 +66,7 @@ func TestPrepared_NativeInputs(t *testing.T) {
 		absent, empty := preparedCM("cluster", "greeting", "old"), preparedCM("empty", "greeting", "old")
 		delete(absent.Manifest["metadata"].(map[string]any), "namespace")
 		empty.Manifest["metadata"].(map[string]any)["namespace"] = ""
-		report, err := prepare([]Doc{absent, empty}, nil, &Options{}).native()
+		report, err := prepareFixtureDocs([]Doc{absent, empty}, nil, &Options{}).native()
 		assert.NoError(t, err)
 		assert.Equal(t, report.Diffs[0].Path.RootDescription(), "v1/ConfigMap/cluster")
 		assert.Equal(t, report.Diffs[1].Path.RootDescription(), "v1/ConfigMap//empty")
@@ -84,7 +84,7 @@ func TestPrepared_NativeOrder(t *testing.T) {
 			preparedCM("a", "greeting", "old-a"),
 		}
 		right := []Doc{preparedCM("a", "greeting", "new-a"), preparedCM("z", "greeting", "new-z")}
-		report, err := prepare(left, right, &Options{}).native()
+		report, err := prepareFixtureDocs(left, right, &Options{}).native()
 		assert.NoError(t, err)
 		assert.FatalIf(
 			t,
@@ -108,7 +108,7 @@ func TestPrepared_NativeOrder(t *testing.T) {
 		preparedCM("z-modified", "greeting", "new"),
 	}
 
-	report, err := prepare(left, right, &Options{}).native()
+	report, err := prepareFixtureDocs(left, right, &Options{}).native()
 	assert.NoError(t, err)
 	assert.FatalIf(
 		t,

@@ -1,6 +1,8 @@
 package discovery
 
 import (
+	"errors"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 
@@ -47,4 +49,24 @@ func TestRun_DiscoveryOnlyEntry(t *testing.T) {
 			t.Fatalf("discovery-only entry published %s", obj.Named())
 		}
 	}
+}
+
+func TestBegin_EntryDemandPackageReadFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	input := &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: root,
+		FS: unreadableEntryFS{FS: fstest.MapFS{
+			"kustomization.yaml": {Data: []byte("resources: []\n")},
+		}},
+	}
+	session, err := Begin(t.Context(), Config{Input: input, Path: root, Store: store.New()})
+	if session != nil {
+		t.Cleanup(session.Close)
+	}
+	assert.FatalIf(
+		t, !errors.Is(err, manifest.ErrInput) || !errors.Is(err, fs.ErrPermission),
+		"entry demand lost the package permission error: %v", err,
+	)
+	assert.Equal(t, session, nil)
 }

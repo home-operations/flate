@@ -234,9 +234,12 @@ func TestRun_DataProducerFailure_ConsumerScope(t *testing.T) {
 					}
 					assert.NoError(t, json.Unmarshal([]byte(got.stdout), &result))
 					assert.Equal(t, len(result.Changes), 1)
-					assert.Diff(t, result.Changes[0].New["data"], any(want))
+					var old, current map[string]any
+					assert.NoError(t, json.Unmarshal(result.Changes[0].Old, &old))
+					assert.NoError(t, json.Unmarshal(result.Changes[0].New, &current))
+					assert.Diff(t, current["data"], any(want))
 					want["revision"] = "before"
-					assert.Diff(t, result.Changes[0].Old["data"], any(want))
+					assert.Diff(t, old["data"], any(want))
 				} else {
 					var documents []map[string]any
 					assert.NoError(t, json.Unmarshal([]byte(got.stdout), &documents))

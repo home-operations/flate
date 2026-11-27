@@ -108,7 +108,8 @@ func TestCollectManifests_GeneratedOverlap(t *testing.T) {
 			assert.Equal(t, warning.Message, "conflicting producers; using "+winnerLabel)
 
 			o := &Orchestrator{store: st}
-			_, emissions := o.collectCompletedManifests(assessment.GeneratedOverlaps)
+			snapshot := o.reportingSnapshot()
+			_, emissions := collectCompletedManifests(&snapshot, assessment.GeneratedOverlaps)
 			projected, errs := selection.Project(
 				[]selection.Snapshot{{Store: st, Complete: true, Emissions: emissions}},
 				nil,

@@ -73,8 +73,8 @@ func (a *Admission) captureApplication(
 		}
 		slices.Sort(c.files)
 	}
-	generatedEntry := owner.visibleGeneration && receiptRenderOwner(support) && owner.source.artifact.WorkingTree() &&
-		a.input.MatchesOrigin(a.path, owner.source.artifact.ApplicationOrigin(owner.application.Path))
+	generatedEntry := owner.visibleGeneration && receiptRenderOwner(support) &&
+		owner.source.artifact.ApplicationFacts("", a.input.OriginPath(a.path), owner.application.Path).SameEntryOrigin
 	evidence, err := q.trees.ApplicationReceipt(ctx, request, kustomize.EntryEvidence{
 		GeneratedEntry: generatedEntry,
 		Producer:       producer,
@@ -209,11 +209,7 @@ func (c *entryCapture) collectRelations(id manifest.NamedResource) {
 		c.queue = append(c.queue, ref.NamedResource)
 		return true
 	}
-	if object := st.GetDeclaration(id); object != nil {
-		manifest.References(object, manifest.ReferenceRelations)(collect)
-		return
-	}
-	q.loader.References(id)(collect)
+	q.loader.WalkReferences(id, selection.ReferenceEvidence{Declaration: st.GetDeclaration(id)}, collect)
 }
 
 func (c *entryCapture) mapFiles() bool {
@@ -364,6 +360,9 @@ func (a *Admission) captureBinding(
 		a.cancelQualification()
 		return nil, Binding{}, fmt.Errorf("context: %w", err)
 	}
+	if a.entryDemandErr != nil {
+		return nil, Binding{}, a.entryDemandErr
+	}
 	a.store = st
 	if a.assessment != nil && a.assessment.Valid() && a.session == nil && a.applications.Load() == nil {
 		return nil, Binding{}, nil
@@ -498,15 +497,12 @@ func (a *Admission) literalEntry(directory, relative string) (*manifest.Kustomiz
 	if !a.entryDemand {
 		input = inputprojection.Authored(input)
 	}
-	file, known := a.session.cachedEntryBuilder(input, directory)
-	if !known {
-		file = nativeEntry(input.FS, relative)
+	file, err := a.session.lookupEntryBuilder(input, directory, relative)
+	if err != nil {
+		return nil, err
 	}
 	if file == "" {
 		return nil, nil
-	}
-	if _, err := fs.ReadFile(input.FS, filepath.ToSlash(file)); err != nil {
-		return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("inspect entry package: %w", err), "")
 	}
 	return manifest.NewEntryKustomization(manifest.BootstrapSourceID, relative, manifest.NamedResource{}), nil
 }

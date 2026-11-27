@@ -69,6 +69,25 @@ func TestKustomizeInputPair_CatalogAndIncomingAdmission(t *testing.T) {
 			assert.Equal(t, head.store.GetObject(id), manifest.BaseManifest(successor))
 		})
 	}
+	t.Run("missing_peer", func(t *testing.T) {
+		t.Parallel()
+		owners, changes := pairedCatalogReaders(t, "next")
+		head := owners[manifest.TreeHead]
+		head.cfg.ExternalChanges = changes
+		assert.NoError(t, head.qualifyDeclarationPair(t.Context(), nil, nil, false))
+		assert.Equal(t, head.cfg.ExternalChanges.Paired(), false)
+		id := testutil.KustomizationID("apps", "reader")
+		reader := head.loader.CatalogObject(id).(*manifest.Kustomization)
+		_, snapshots, _ := changes.ForSource(reader.EffectiveSourceID())
+		for ref := range manifest.References(reader, manifest.ReferenceRelations) {
+			got := head.loader.ReadReference(t.Context(), &selection.SourceReadRequest{
+				Reader: id, Reference: &ref, Input: snapshots[manifest.TreeHead], Peer: true,
+			})
+			assert.Equal(t, got.Handled, true)
+			assert.Equal(t, got.Complete, false)
+			assert.Equal(t, len(got.Files), 0)
+		}
+	})
 }
 
 func pairedCatalogReaders(t *testing.T, changed string) ([2]*Orchestrator, *change.Set) {
@@ -143,7 +162,7 @@ func (f *catalogReaderFiles) ReadFile(name string) ([]byte, error) {
 	return f.MapFS.ReadFile(name)
 }
 
-func TestOrchestrator_BindDeclaredReadersReturnsCancellation(t *testing.T) {
+func TestOrchestrator_QualifyDeclarationPairReturnsCancellation(t *testing.T) {
 	t.Parallel()
 	owners, changes := pairedCatalogReaders(t, "next")
 	artifact := (&manifest.ExternalArtifact{Name: "generated", Namespace: "apps"}).Named()

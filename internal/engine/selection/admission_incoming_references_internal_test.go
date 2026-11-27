@@ -165,7 +165,7 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 	t.Parallel()
 	old := &manifest.HelmRelease{Name: "release", Namespace: "apps"}
 	replacement := old.Clone()
-	replacement.Values = map[string]any{"changed": true}
+	replacement.ValuesFrom = []helmv2.ValuesReference{{Kind: manifest.KindConfigMap, Name: "incoming"}}
 	repository := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
 		Kind:      manifest.KindHelmRepository,
@@ -175,7 +175,9 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 	ref := manifest.Reference{NamedResource: repository, Content: true}
 	facts := &solverFacts{
 		index: manifest.DiscoveryIndex{
-			Records: map[manifest.NamedResource]manifest.DiscoveryRecord{old.Named(): {Declaration: old}},
+			Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				old.Named(): {Builder: "kustomization.yaml", Declaration: old},
+			},
 		},
 		occurrences: map[manifest.NamedResource]OccurrenceFacts{
 			old.Named(): {
@@ -196,8 +198,15 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 		}
 		return false
 	}
-	closure := solverClosure(t, store.New(), facts)
+	st := store.New()
+	st.AddObject(old)
+	closure := solverClosure(t, st, facts)
 	assert.Equal(t, reverse(&closure, old, repository), true)
+	st.AddObject(replacement)
+	live := slices.Collect(closure.references(old.Named(), closure.object(old.Named())))
+	assert.Equal(t, len(live), 1)
+	assert.Equal(t, live[0].Name, "incoming")
+	assert.Equal(t, reverse(&closure, replacement, repository), false)
 	closure.generation = []store.Child{{Obj: replacement}}
 	closure.states[old.Named()] = admissionState{incoming: 1}
 	assert.Equal(
@@ -209,6 +218,9 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 		false,
 	)
 	assert.Equal(t, reverse(&closure, replacement, repository), false)
+	incoming := slices.Collect(closure.references(old.Named(), replacement))
+	assert.Equal(t, len(incoming), 1)
+	assert.Equal(t, incoming[0].Name, "incoming")
 	currentRepository := repository
 	currentRepository.Name = "current"
 	current := manifest.Reference{NamedResource: currentRepository, Content: true}
@@ -216,7 +228,7 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 		Identity: old.Named(), Object: replacement, Catalog: replacement, CatalogKnown: true,
 		Refs: []manifest.Reference{current}, Reverse: []manifest.NamedResource{currentRepository},
 	}
-	facts.index.Records[old.Named()] = manifest.DiscoveryRecord{Declaration: replacement}
+	facts.index.Records[old.Named()] = manifest.DiscoveryRecord{Builder: "kustomization.yaml", Declaration: replacement}
 	closure = solverClosure(t, store.New(), facts)
 	assert.Equal(
 		t,
@@ -228,6 +240,28 @@ func TestReferences_IncomingRetiresProjectedInputs(t *testing.T) {
 	)
 	assert.Equal(t, reverse(&closure, replacement, currentRepository), true)
 	assert.Equal(t, reverse(&closure, replacement, repository), false)
+
+	facts.index.Records[old.Named()] = manifest.DiscoveryRecord{
+		Builder: "kustomization.yaml", Refs: []manifest.NamedResource{repository},
+	}
+	closure = solverClosure(t, store.New(), facts)
+	refs := slices.Collect(closure.references(old.Named(), nil))
+	assert.Equal(t, len(refs), 1)
+	assert.Equal(t, refs[0].NamedResource, repository)
+
+	facts.index.Records[old.Named()] = manifest.DiscoveryRecord{Declaration: old}
+	facts.occurrences[old.Named()] = OccurrenceFacts{
+		Identity: old.Named(), Object: old, CatalogKnown: true, AllowAuthored: true,
+		Refs: []manifest.Reference{ref, current}, DerivedInputs: 1,
+	}
+	closure = solverClosure(t, store.New(), facts)
+	refs = slices.Collect(closure.references(old.Named(), old))
+	assert.FatalIf(t, len(refs) != 2, "got %d current references, want 2", len(refs))
+	assert.Equal(t, refs[0].NamedResource, repository)
+	assert.Equal(t, refs[1].NamedResource, currentRepository)
+	refs = slices.Collect(closure.references(old.Named(), replacement))
+	assert.Equal(t, len(refs), 1)
+	assert.Equal(t, refs[0].Name, "incoming")
 }
 
 func TestReferences_ReverseTargetSharesEvidence(t *testing.T) {
@@ -272,7 +306,7 @@ func (f *countedReverseFacts) Occurrence(id manifest.NamedResource) (OccurrenceF
 
 func TestReferences_EarlyStop(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"current", "projected", "indexed", "historical"} {
+	for _, mode := range []string{"current", "projected", "projected without declaration", "indexed", "historical"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			object := &manifest.HelmRelease{Name: "release", Namespace: "apps"}
@@ -290,15 +324,28 @@ func TestReferences_EarlyStop(t *testing.T) {
 					{Kind: first.Kind, Name: first.Name}, {Kind: second.Kind, Name: second.Name},
 				}
 			case "projected":
+				facts.index.Records[object.Named()] = manifest.DiscoveryRecord{
+					Builder: "kustomization.yaml", Declaration: object,
+				}
+				authoredFirst := first
+				authoredFirst.Namespace = "authored"
 				facts.occurrences = map[manifest.NamedResource]OccurrenceFacts{object.Named(): {
 					Identity:     object.Named(),
 					Object:       object,
 					CatalogKnown: true,
 					Refs: []manifest.Reference{
-						{NamedResource: first, Content: true},
+						{NamedResource: authoredFirst, Content: true, NamespaceDefault: true},
 						{NamedResource: second, Content: true},
 					},
 				}}
+			case "projected without declaration":
+				current = nil
+				want = 2
+				object.ValuesFrom = []helmv2.ValuesReference{
+					{Kind: first.Kind, Name: first.Name}, {Kind: second.Kind, Name: second.Name},
+				}
+				facts.index.Records[object.Named()] = manifest.DiscoveryRecord{Builder: "kustomization.yaml"}
+				facts.candidates = map[manifest.NamedResource]store.Child{object.Named(): {Obj: object}}
 			case "indexed":
 				current = nil
 				facts.index.Records[object.Named()] = manifest.DiscoveryRecord{
@@ -308,17 +355,25 @@ func TestReferences_EarlyStop(t *testing.T) {
 				want = 2
 			}
 			closure := solverClosure(t, store.New(), facts)
-			owner := testutil.KustomizationID("apps", "owner")
-			closure.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
-				owner: {object.Named(): {Refs: []manifest.NamedResource{first, second}}},
+			counted := &countedReverseFacts{solverFacts: facts}
+			closure.facts = counted
+			if mode != "projected without declaration" {
+				owner := testutil.KustomizationID("apps", "owner")
+				closure.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
+					owner: {object.Named(): {Refs: []manifest.NamedResource{first, second}}},
+				}
 			}
 			assert.Equal(t, len(slices.Collect(closure.references(object.Named(), current))), want)
 			calls := 0
-			closure.references(object.Named(), current)(func(manifest.Reference) bool {
+			closure.references(object.Named(), current)(func(ref manifest.Reference) bool {
+				assert.Equal(t, ref.NamedResource, first)
 				calls++
 				return false
 			})
 			assert.Equal(t, calls, 1)
+			if mode == "projected without declaration" {
+				assert.Equal(t, counted.lookups, 0)
+			}
 		})
 	}
 }

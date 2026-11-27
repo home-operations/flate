@@ -361,11 +361,8 @@ func (c *admissionClosure) reverse(
 		if (!original.Ordering || original.Optional) && !slices.Contains(occurrence.Reverse, original.NamedResource) {
 			continue
 		}
-		input := original.NamedResource
-		if original.NamespaceDefault {
-			input.Namespace = id.Namespace
-		}
-		if input == target {
+		input, _ := ResolveReferenceNamespace(*original, id.Namespace, replaceDefaultNamespace)
+		if input.NamedResource == target {
 			return true
 		}
 	}

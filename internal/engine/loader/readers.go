@@ -12,6 +12,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/source/helmchart"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -174,9 +175,7 @@ func (rf *readerFinalizer) project(ctx context.Context,
 		ref.Files = append(slices.Clone(ref.Files), ".")
 		ref.Subtree = true
 	}
-	if ref.NamespaceDefault && ref.Namespace == "" {
-		ref.Namespace = consumer.Namespace
-	}
+	ref, _ = selection.ResolveReferenceNamespace(ref, consumer.Namespace, selection.FillDefaultNamespace)
 	return rf.observe(ctx, new(ref), consumer, true)
 }
 
@@ -312,11 +311,9 @@ func (l *Loader) retainRootApplication(id manifest.NamedResource, file string, s
 	}
 	doc := l.documents.cache[file]
 	if doc.rootApplications == nil {
-		doc.rootApplications = map[manifest.NamedResource]rootApplication{}
+		doc.rootApplications = map[manifest.NamedResource]store.ApplicationFacts{}
 	}
-	doc.rootApplications[id] = rootApplication{
-		local: scope.LocalApplication, input: scope.InputApplication, sameOrigin: scope.SameEntryOrigin,
-	}
+	doc.rootApplications[id] = scope.ApplicationFacts
 	l.documents.cache[file] = doc
 }
 
@@ -775,7 +772,7 @@ func (rf *readerFinalizer) observeRepositories(
 		record.Declaration = candidate
 		rf.loader.Index.Records[id] = record
 		ref := manifest.Reference{NamedResource: id, Content: true}
-		if !slices.ContainsFunc(facts.relations(), func(r manifest.Reference) bool { return r.NamedResource == id }) {
+		if !slices.ContainsFunc(facts.refs, func(r manifest.Reference) bool { return r.NamedResource == id }) {
 			facts.refs = append(facts.refs, ref)
 			facts.reverse = append(facts.reverse, id)
 			facts.derivedInputs++
@@ -800,19 +797,7 @@ func (rf *readerFinalizer) repositoryInputs(namespace string) []manifest.NamedRe
 	}
 	ids, known := rf.repositories[namespace]
 	if !known {
-		for id := range rf.loader.Index.Records {
-			if id.Group == manifest.SourceDomain && id.Kind == manifest.KindHelmRepository &&
-				id.Namespace == namespace {
-				ids = append(ids, id)
-			}
-		}
-		for _, object := range rf.loader.Store.ListObjects(manifest.SourceDomain, manifest.KindHelmRepository) {
-			if object.Named().Namespace == namespace {
-				ids = append(ids, object.Named())
-			}
-		}
-		slices.SortFunc(ids, manifest.NamedResource.Compare)
-		ids = slices.Compact(ids)
+		ids = helmchart.DependencyRepositories(namespace, rf.loader.Index, rf.loader.Store.ListObjects)
 		rf.repositories[namespace] = ids
 	}
 	return ids

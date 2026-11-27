@@ -132,8 +132,12 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 		{name: "local alias", mode: "alias", owned: true, localApplication: true},
 		{name: "foreign", mode: "foreign", localApplication: true},
 		{name: "pinned", mode: "pinned"},
-		{name: "nested", mode: "local", nested: true, owned: true, localApplication: true, claim: "../payload/"},
-		{name: "nested alias", mode: "alias", nested: true, owned: true, claim: "../payload/"},
+		{name: "fetched", mode: "fetched"},
+		{name: "generated", mode: "generated"},
+		{name: "declared without material", mode: "unavailable", claim: "payload"},
+		{name: "undeclared source", mode: "undeclared", claim: "payload"},
+		{name: "nested", mode: "local", nested: true, owned: true, localApplication: true, claim: "../payload"},
+		{name: "nested alias", mode: "alias", nested: true, owned: true, claim: "../payload"},
 		{name: "failed", mode: "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,7 +152,14 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 				assert.NoError(t, err)
 				assert.NoError(t, l.FinalizeIndex(t.Context(), l.SourceRoot, true))
 			}
-			if tc.mode != "local" {
+			switch tc.mode {
+			case "undeclared":
+				l.Store.DeleteObject(source.Named())
+				fallthrough
+			case "unavailable":
+				l.Store.SetArtifact(source.Named(), nil)
+			case "local":
+			default:
 				other := *local
 				other.LocalPath = t.TempDir()
 				other.LocalRoot = other.LocalPath
@@ -163,6 +174,10 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 				case "pinned":
 					other.Provider = store.ProviderCommit
 					other.Content, other.Key, other.LocalRoot = "pinned-content", "pinned-key", local.LocalRoot
+				case "fetched":
+					other.Provider = store.ProviderFetch
+				case "generated":
+					other.Provider = store.ProviderGenerator
 				case "failed":
 					other.Provider, other.LocalRoot = store.ProviderAlias, "relative"
 				}
@@ -185,8 +200,8 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 			assert.Equal(t, slices.Contains(proposal.Needed, otherOwner.Named()), tc.owned)
 			evidence := rootEvidenceForTest(l, child, nil)
 			assert.Equal(t, evidence.Scope.LocalApplication, tc.localApplication)
-			if tc.nested || tc.mode == "failed" {
-				assert.Equal(t, evidence.Scope.Claim, tc.claim)
+			if tc.nested || tc.mode == "failed" || tc.claim != "" {
+				assert.Equal(t, evidence.Scope.ClaimCoordinate(), tc.claim)
 			}
 			assert.Equal(
 				t,
@@ -530,6 +545,66 @@ func TestEntryRoots_NativeOperand(t *testing.T) {
 			)
 		})
 	}
+}
+
+func TestEntryRoots_NativeEntryApplicationProjection(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	entryPath := filepath.Join(root, "entry")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [applier.yaml]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/applier.yaml",
+		testutil.KustomizationYAML(
+			"applier",
+			"apps",
+			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: alias}\n",
+		),
+	)
+	st := store.New()
+	input := &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: os.DirFS(root),
+	}
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	alias := (&manifest.GitRepository{Name: "alias", Namespace: "apps"}).Named()
+	st.SetArtifact(alias, &store.SourceArtifact{
+		Provider: store.ProviderAlias, Extent: store.ExtentComposed, ComposedFrom: input,
+		LocalPath: filepath.Join(root, "mount"), FS: input.FS,
+	})
+	l := New(st)
+	t.Cleanup(l.Close)
+	l.SourceRoot, l.Options.ConfiguredInput = root, input
+	configureSelection(t, l, selection.Request{Changed: true})
+	_, err := l.Load(t.Context(), entryPath, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	assert.NoError(t, l.Admit(t.Context(), root, alias))
+	assert.NoError(t, l.FinalizeIndex(t.Context(), root, true))
+	id := testutil.KustomizationID("apps", "applier")
+	evidence := l.RootEvidence(id, nil)
+	assert.FatalIf(t, !evidence.Scope.NativeOperand, "entry package did not inventory its native operand")
+	assert.FatalIf(t, !selection.Root(evidence).InitialIndependent,
+		"native operand did not retain an independent initial entry application: %+v", evidence.Scope)
+	applier := l.CatalogObject(id)
+	assert.FatalIf(t, applier == nil, "entry package did not inventory its applier")
+	emitter := l.nativeEntry
+	st.AddObject(emitter)
+	catalog := l.DetachCatalog()
+	t.Cleanup(catalog.Close)
+	runs := []selection.Snapshot{{
+		Store: st, Complete: true, Index: l.Index, Facts: catalog,
+		Emissions: []selection.EmissionFacts{{
+			Emitter: emitter, Parent: emitter,
+			Documents: []selection.DocumentFact{{Document: testutil.ObjectDocument(applier), Identity: id}},
+		}},
+	}}
+	results, errs := selection.Project(runs, nil, selection.Request{Roots: []manifest.NamedResource{
+		testutil.KustomizationID("", ""),
+	}})
+	assert.NoError(t, errs.Selected)
+	assert.NoError(t, errs.Remaining)
+	assert.FatalIf(t, len(results[0].Manifests) != 1, "entry lost its native application document")
+	assert.Diff(t, results[0].Manifests[0].Identities, []manifest.NamedResource{id})
 }
 
 func TestEntryRoots_UnavailableOutputCapturesAvailability(t *testing.T) {

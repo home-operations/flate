@@ -2,7 +2,6 @@ package diff
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -17,17 +16,13 @@ type pair struct {
 	Old, New           map[string]any
 	OldChart, NewChart string
 	ProducerChange     *producerTransition
+	Serialized         [2][]byte
+	Status             ChangeStatus
+	ContentChanged     bool
 }
 
 type producerTransition struct {
 	From, To manifest.DiagnosticIdentity
-}
-
-func (d *Doc) producer() manifest.DiagnosticIdentity {
-	if d.Producer.ID != (manifest.NamedResource{}) {
-		return d.Producer
-	}
-	return manifest.DiagnosticFor(d.Parent.NamedResource, nil)
 }
 
 type pairIndex struct {
@@ -49,11 +44,11 @@ func prepare(left, right []Doc, opts *Options) prepared {
 		entries:    make([]pair, 0, len(left)+len(right)),
 		originals:  [2][]Doc{left, right},
 	}
-	normalizedLeft, leftCopied := normalizeDocs(left, opts.StripAttrs, opts.StripFields, opts.Normalize)
+	normalizedLeft := normalizeDocs(left, opts.StripAttrs, opts.StripFields, opts.Normalize)
 	for i := range normalizedLeft {
 		index.add(0, &normalizedLeft[i], i, opts.subjects[0])
 	}
-	normalizedRight, rightCopied := normalizeDocs(right, opts.StripAttrs, opts.StripFields, opts.Normalize)
+	normalizedRight := normalizeDocs(right, opts.StripAttrs, opts.StripFields, opts.Normalize)
 	for i := range normalizedRight {
 		index.add(1, &normalizedRight[i], i, opts.subjects[1])
 	}
@@ -62,7 +57,7 @@ func prepare(left, right []Doc, opts *Options) prepared {
 	for _, entry := range index.byIdentity {
 		p := &index.entries[entry]
 		if p.Old != nil && p.New != nil {
-			from, to := left[p.OldPos].producer(), right[p.NewPos].producer()
+			from, to := left[p.OldPos].Producer, right[p.NewPos].Producer
 			if from.ID != to.ID {
 				p.ProducerChange = &producerTransition{
 					From: producerSubject(&from, opts.subjects[0]),
@@ -78,11 +73,9 @@ func prepare(left, right []Doc, opts *Options) prepared {
 	})
 	slices.SortFunc(index.warnings, manifest.CompareWarning)
 	return prepared{
-		Pairs:       out,
-		Warnings:    index.warnings,
-		Subjects:    opts.subjects,
-		leftCopied:  leftCopied,
-		rightCopied: rightCopied,
+		Pairs:    out,
+		Warnings: index.warnings,
+		Subjects: opts.subjects,
 	}
 }
 
@@ -108,7 +101,7 @@ func (ix *pairIndex) add(
 	}
 	original := &ix.originals[sideIndex][pos]
 	if *dst != nil {
-		prev, next := ix.originals[sideIndex][*dstPos].producer().ID, original.producer().ID
+		prev, next := ix.originals[sideIndex][*dstPos].Producer.ID, original.Producer.ID
 		if prev == next || ix.seenCompetitor(sideIndex, entry, prev, next) {
 			parent := d.Parent.String()
 			if subject, found := subjects[d.Parent.NamedResource]; found {
@@ -155,16 +148,5 @@ func producerSubject(
 
 // WithoutOwnerLabels removes producer stamps and empty label maps for comparison.
 func WithoutOwnerLabels(doc map[string]any) map[string]any {
-	meta, _ := doc["metadata"].(map[string]any)
-	labels, ok := meta["labels"].(map[string]any)
-	if !ok {
-		return doc
-	}
-	if len(labels) != 0 {
-		return manifest.WithoutOwnershipLabels(doc)
-	}
-	doc, meta = maps.Clone(doc), maps.Clone(meta)
-	delete(meta, "labels")
-	doc["metadata"] = meta
-	return doc
+	return manifest.WithoutOwnershipLabels(doc)
 }

@@ -500,7 +500,8 @@ func (b *selfProduceBuilder) recordApplication(l *Loader, declaration *producerD
 	if !valid {
 		return
 	}
-	if !l.rootFactsForApplication(&application).sameOrigin {
+	view := l.physicalView()
+	if !view.applicationFacts(l.Store, application.Source, application.Path).SameEntryOrigin {
 		return
 	}
 	relative, _ := filepath.Rel(l.SourceRoot, l.entryPath)

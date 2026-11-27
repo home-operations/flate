@@ -15,12 +15,17 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func (o *Orchestrator) reportingSnapshot() selection.Snapshot {
+	var catalog *loader.Catalog
+	if o.selection != nil {
+		catalog = o.loader.DetachCatalog()
+	}
+	return o.snapshot(o.index, o.selection.Snapshot(), catalog)
+}
+
 func (o *Orchestrator) reportingIndex() *manifest.DiscoveryIndex {
 	candidates := o.store.ListAs[*manifest.Kustomization](manifest.FluxKustomizeDomain, manifest.KindKustomization)
-	snapshot := selection.Snapshot{Store: o.store, Index: o.index, Decision: o.selection.Snapshot()}
-	if o.selection != nil {
-		snapshot.Facts = o.loader.DetachCatalog()
-	}
+	snapshot := o.reportingSnapshot()
 	for object := range snapshot.UnchangedDeclarations(o.cfg.Selection) {
 		if ks, ok := object.(*manifest.Kustomization); ok {
 			candidates = append(candidates, ks)
@@ -110,12 +115,8 @@ func (o *Orchestrator) resourceFailures(decision *selection.Decision) map[manife
 }
 
 func (o *Orchestrator) finalize() error {
-	decision := o.selection.Snapshot()
-	failed := o.resourceFailures(decision)
-	snapshot := selection.Snapshot{Store: o.store, Index: o.index, Decision: decision}
-	if o.selection != nil {
-		snapshot.Facts = o.loader.DetachCatalog()
-	}
+	snapshot := o.reportingSnapshot()
+	failed := o.resourceFailures(snapshot.Decision)
 	counts := snapshot.ReportCounts(o.cfg.Selection)
 	ksCount, hrCount := counts[manifest.KindKustomization], counts[manifest.KindHelmRelease]
 	for _, id := range slices.SortedFunc(maps.Keys(o.orphans), manifest.NamedResource.Compare) {

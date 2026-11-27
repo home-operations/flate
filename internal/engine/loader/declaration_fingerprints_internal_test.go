@@ -80,6 +80,20 @@ func TestParsedInputs_DeclarationFingerprints(t *testing.T) {
 			assert.Equal(t, observation.Complete, true)
 		})
 	}
+
+	t.Run("empty labels", func(t *testing.T) {
+		t.Parallel()
+		nilLabels := map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": "data", "namespace": "apps"},
+		}
+		emptyLabels := manifest.DeepCopyMap(nilLabels)
+		emptyLabels["metadata"].(map[string]any)["labels"] = map[string]any{}
+		content := New(store.New()).DeclarationContents()
+		assert.Diff(t, content(emptyLabels), content(nilLabels))
+		_, retained := emptyLabels["metadata"].(map[string]any)["labels"]
+		assert.Equal(t, retained, true)
+	})
 }
 
 func TestParsedInputs_DeclarationKindsAndRoles(t *testing.T) {

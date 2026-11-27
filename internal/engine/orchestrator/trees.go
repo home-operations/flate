@@ -411,27 +411,8 @@ func (r *Invocation) qualifyReaders(ctx context.Context, i int) error {
 		return nil
 	}
 	changes := current.cfg.ExternalChanges
-	if other == nil && !found {
-		qualified, err := current.qualifyLocalCommits(ctx)
-		if err != nil {
-			r.stopDeclarationFailures(i, j, found, err)
-			return nil
-		}
-		changes = qualified
-	} else if current.hasComparison(other, changes) {
-		base, head := current, other
-		if current.cfg.ID.Side == manifest.TreeHead {
-			base, head = other, current
-		}
-		qualified, err := change.Qualify(
-			ctx,
-			changes,
-			change.SourcePair{
-				Stores:  [2]*store.Store{base.store, head.store},
-				Indexes: [2]*manifest.DiscoveryIndex{base.index, head.index},
-			},
-			current.cfg.work.Scope(),
-		)
+	if other == nil && !found || current.hasComparison(other, changes) {
+		qualified, err := current.qualifySources(ctx, other)
 		if err != nil {
 			r.stopDeclarationFailures(i, j, found, err)
 			return nil
@@ -442,21 +423,14 @@ func (r *Invocation) qualifyReaders(ctx context.Context, i int) error {
 		r.stopDeclarationFailures(i, j, found, err)
 		return nil
 	}
-	readers := current.readerInputs(other, r.results[i].ID.Side)
-	resolved, err := changes.WithReaders(
-		ctx,
-		readers.indexes,
-		readers.inputs,
-		current.cfg.work.Scope(),
-	)
-	if err != nil {
+	if err := current.bindDeclaredReaders(ctx, other, changes); err != nil {
 		return err
 	}
-	current.cfg.ExternalChanges = resolved
 	if other != nil {
-		other.cfg.ExternalChanges = resolved
-		current.bindReferenceReads(ctx, other, resolved)
-		if err := current.session.BindEntryApplications(ctx, other.session, resolved, !r.Config.HeadOnly); err != nil {
+		err := current.session.BindEntryApplications(
+			ctx, other.session, current.cfg.ExternalChanges, !r.Config.HeadOnly,
+		)
+		if err != nil {
 			return err
 		}
 	}
@@ -466,6 +440,16 @@ func (r *Invocation) qualifyReaders(ctx context.Context, i int) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func (o *Orchestrator) qualifySources(ctx context.Context, other *Orchestrator) (*change.Set, error) {
+	side := o.cfg.ID.Side
+	pair := change.SourcePair{Indexes: o.readerInputs(other, side).indexes}
+	pair.Stores[side] = o.store
+	if other != nil {
+		pair.Stores[1-side] = other.store
+	}
+	return change.Qualify(ctx, o.cfg.ExternalChanges, pair, o.cfg.work.Scope())
 }
 
 func (o *Orchestrator) hasComparison(peer *Orchestrator, changes *change.Set) bool {
@@ -651,27 +635,15 @@ func (o *Orchestrator) completeDeclarations(ctx context.Context, other *Orchestr
 }
 
 func (o *Orchestrator) bindDeclaredReaders(ctx context.Context, other *Orchestrator, changes *change.Set) error {
-	if err := o.completeDeclarations(ctx, other, changes); err != nil {
+	readers := o.readerInputs(other, o.cfg.ID.Side)
+	resolved, err := changes.WithReaders(ctx, readers.indexes, readers.inputs, o.cfg.work.Scope())
+	if err != nil {
 		return err
 	}
-	readers := o.readerInputs(other, o.cfg.ID.Side)
-	for _, current := range []*Orchestrator{o, other} {
-		if current == nil {
-			continue
-		}
-		resolved, err := changes.WithReaders(
-			ctx,
-			readers.indexes,
-			readers.inputs,
-			current.cfg.work.Scope(),
-		)
-		if err != nil {
-			return err
-		}
-		current.cfg.ExternalChanges = resolved
-	}
+	o.cfg.ExternalChanges = resolved
 	if other != nil {
-		o.bindReferenceReads(ctx, other, o.cfg.ExternalChanges)
+		other.cfg.ExternalChanges = resolved
+		o.bindReferenceReads(ctx, other, resolved)
 	}
 	return ctx.Err()
 }

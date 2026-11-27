@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
+	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	enginesource "github.com/home-operations/flate/internal/engine/source"
@@ -26,6 +28,97 @@ import (
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestDeclarationPair_RoutesReadersWithAuthoritativeComparison(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		entry   bool
+		missing bool
+	}{
+		{name: "declarations"},
+		{name: "entries", entry: true},
+		{name: "entries_missing_peer", entry: true, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testDeclarationReaderPair(t, tc.entry, tc.missing)
+		})
+	}
+}
+
+func testDeclarationReaderPair(t *testing.T, entry, missing bool) {
+	t.Helper()
+	ctx := t.Context()
+	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./app"}
+	child := testutil.HelmReleaseID("apps", "reader")
+	var trees [2]*Orchestrator
+	for side, content := range []string{"base", "head"} {
+		root := t.TempDir()
+		testutil.WriteFile(t, root, "app/trigger.txt", content)
+		testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
+		tree, err := newTestOrchestrator(t, Tree{
+			RepoRoot: root,
+			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
+		}, Config{CacheDir: t.TempDir(), Concurrency: 2, Selection: selection.Request{Changed: true}})
+		assert.NoError(t, err)
+		tree.store.SetArtifact(manifest.BootstrapSourceID, tree.cfg.Input)
+		tree.store.AddObject(parent)
+		tree.index = tree.loader.Index
+		tree.index.Records = map[manifest.NamedResource]manifest.DiscoveryRecord{
+			parent.Named(): {File: "parent.yaml", Authored: parent.Named(), Inputs: []string{"app/trigger.txt"}},
+			child:          {File: "child.yaml", Authored: child, Parent: parent.Named()},
+		}
+		tree.store.SetDiscoveryIndex(tree.index)
+		trees[side] = tree
+	}
+
+	if entry {
+		var branches [2]pairedDAG
+		for side, tree := range trees {
+			tree.selection.DeferEntryComparison(&selection.EntryApplicationPair{
+				{{Patched: true}}, {{Patched: true}},
+			})
+			assert.Equal(t, tree.selection.EntryComparisonPending(), true)
+			if missing && side == int(manifest.TreeHead) {
+				continue
+			}
+			tree.entryBinding.Producer = parent.Named()
+			tree.store.RecordEmitted(parent.Named(), &store.Emission{Complete: true}, nil)
+			output, _ := tree.store.GetArtifact(parent.Named(), store.ArtifactContent).(*store.Emission)
+			assert.FatalIf(t, output == nil || !output.Complete, "side %d has no completed entry", side)
+			tree.configureControllers()
+			done, err := tree.beginDAG(ctx)
+			assert.NoError(t, err)
+			t.Cleanup(func() {
+				defer done()
+				assert.NoError(t, tree.finishDAG(context.WithoutCancel(ctx), nil))
+				assert.Equal(t, tree.tasks.Failures(), 0)
+			})
+		}
+		comparison := pairedDeclarationComparison{trees: trees, branches: &branches, entry: true}
+		comparison.compare(ctx, nil)
+		for side, tree := range trees {
+			assert.NoError(t, branches[side].err)
+			assert.Equal(t, tree.selection.EntryComparisonPending(), false)
+		}
+	} else {
+		for side, tree := range trees {
+			assert.NoError(t, tree.qualifyDeclarationPair(ctx, trees[1-side], nil, false))
+		}
+	}
+
+	changes := trees[manifest.TreeHead].cfg.ExternalChanges
+	assert.Equal(t, changes, trees[manifest.TreeBase].cfg.ExternalChanges)
+	if missing {
+		assert.Equal(t, changes, (*change.Set)(nil))
+		return
+	}
+	delta, _, _ := changes.ForSource(manifest.BootstrapSourceID)
+	assert.Equal(t, delta.Contains("app/trigger.txt"), true)
+	_, routed := maps.Collect(delta.Inputs(manifest.NamedResource{}))[child]
+	assert.Equal(t, routed, false)
+}
 
 func TestPatchedOrderingOwners_SurvivingIdentity(t *testing.T) {
 	t.Parallel()

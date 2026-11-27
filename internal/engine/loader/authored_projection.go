@@ -172,10 +172,10 @@ func (l *Loader) inAuthoredNamespace(occurrenceValue *authoredOccurrence, namesp
 }
 
 func authoredReferences(occurrenceValue *authoredOccurrence) []manifest.NamedResource {
-	projected := *occurrenceValue
-	refs := []manifest.NamedResource{}
-	for ref := range projected.references() {
-		if discoveryReference(new(ref)) {
+	occurrence := occurrenceView(occurrenceValue)
+	var refs []manifest.NamedResource
+	for ref := range occurrence.References(manifest.ReferenceRelations) {
+		if discoveryReference(&ref) {
 			refs = append(refs, ref.NamedResource)
 		}
 	}

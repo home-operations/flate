@@ -219,9 +219,10 @@ func TestFilter_CopiedInputsPairedSides(t *testing.T) {
 				}
 				occurrence := new(occurrenceFacts).compactOccurrence(raw, manifest.TemplateProjection{})
 				occurrence.Identity = id
+				view := occurrenceView(&occurrence)
 				assert.Equal(t, cmp.Diff(
 					slices.Collect(manifest.References(raw.WithNamespace("effective"), manifest.ReferenceRelations)),
-					slices.Collect(occurrence.references()),
+					slices.Collect(view.References(manifest.ReferenceRelations)),
 					cmp.AllowUnexported(manifest.Reference{}),
 				), "")
 				if side == 0 {
@@ -345,44 +346,131 @@ func TestFilter_UnavailableArtifactSource(t *testing.T) {
 
 func TestFinalizeRecords_PendingPackageReaders(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	l := New(store.New())
-	l.SourceRoot = root
-	raw := &manifest.Kustomization{Name: "pending", PostBuild: &kustomizev1.PostBuild{
-		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "settings"}},
-	}}
-	pending := new(occurrenceFacts).compactOccurrence(raw, manifest.TemplateProjection{})
-	pending.requiresBuild = true
-	l.locations = map[manifest.NamedResource]authoredOccurrence{raw.Named(): pending}
-	r := manifest.DiscoveryRecord{
-		Declaration: raw,
-		Refs:        []manifest.NamedResource{{Kind: manifest.KindConfigMap, Name: "settings"}},
-	}
-	want := make([]manifest.FileReader, 0, 2)
-	for _, ns := range []string{"first", "second"} {
-		owner := &manifest.Kustomization{Name: "package", Namespace: ns, TargetNamespace: ns}
-		settings := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: ns, Name: "settings"}
-		l.Store.AddObject(owner)
-		l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{
-			Declaration: owner,
-			Refs:        []manifest.NamedResource{settings},
-		}
-		l.Index.Records[settings] = manifest.DiscoveryRecord{File: "settings.yaml"}
-		r.Productions = append(
-			r.Productions,
-			manifest.Production{Owner: owner.Named(), Source: manifest.BootstrapSourceID},
-		)
-		want = append(want, manifest.FileReader{
-			Reader: owner.Named(), Source: manifest.BootstrapSourceID, Declaration: settings, Exact: true,
+	for _, tc := range []struct {
+		name, authored string
+		targets        [2]string
+	}{
+		{name: "distinct emissions", authored: "authored", targets: [2]string{"first", "second"}},
+		{name: "unnamespaced declaration", targets: [2]string{"first", "second"}},
+		{name: "occurrence fallback", authored: "authored", targets: [2]string{"first", ""}},
+		{name: "missing namespace", targets: [2]string{"first", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			l := New(store.New())
+			l.SourceRoot = root
+			explicit := (&manifest.GitRepository{Name: "source", Namespace: "explicit"}).Named()
+			cluster := manifest.NamedResource{Kind: "Namespace", Name: "cluster"}
+			settings := manifest.NamedResource{
+				Kind: manifest.KindConfigMap, Namespace: tc.authored, Name: "settings",
+			}
+			raw := &manifest.Kustomization{
+				Name: "pending", Namespace: tc.authored,
+				SourceRef: kustomizev1.CrossNamespaceSourceReference{
+					Kind: explicit.Kind, Name: explicit.Name, Namespace: explicit.Namespace,
+				},
+				PostBuild: &kustomizev1.PostBuild{
+					SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: settings.Kind, Name: settings.Name}},
+				},
+			}
+			pending := new(occurrenceFacts).compactOccurrence(raw, manifest.TemplateProjection{})
+			pending.requiresBuild = true
+			pending.facts.refs = append(pending.facts.refs, manifest.Reference{
+				NamedResource: cluster, Content: true, NamespaceDefault: tc.authored == "",
+			})
+			l.locations = map[manifest.NamedResource]authoredOccurrence{raw.Named(): pending}
+			r := manifest.DiscoveryRecord{Declaration: raw, Refs: []manifest.NamedResource{settings, explicit, cluster}}
+
+			l.Index.Records[explicit] = manifest.DiscoveryRecord{File: "source.yaml"}
+			l.Index.Records[cluster] = manifest.DiscoveryRecord{File: "cluster.yaml"}
+			l.Index.Records[settings] = manifest.DiscoveryRecord{File: "settings.yaml"}
+			l.Index.Records[manifest.NamedResource{Kind: settings.Kind, Name: settings.Name}] = manifest.DiscoveryRecord{
+				File: "settings.yaml",
+			}
+
+			wantSettings := make([]manifest.FileReader, 0, 2)
+			wantSource := make([]manifest.FileReader, 0, 2)
+			wantCluster := make([]manifest.FileReader, 0, 2)
+			for i, ns := range [2]string{"first", "second"} {
+				owner := &manifest.Kustomization{Name: "package", Namespace: ns, TargetNamespace: tc.targets[i]}
+				l.Store.AddObject(owner)
+				l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner, Refs: r.Refs}
+				r.Productions = append(
+					r.Productions,
+					manifest.Production{Owner: owner.Named(), Source: manifest.BootstrapSourceID},
+				)
+				reader := manifest.FileReader{Reader: owner.Named(), Source: manifest.BootstrapSourceID, Exact: true}
+				reader.Declaration = explicit
+				wantSource = append(wantSource, reader)
+				reader.Declaration = cluster
+				wantCluster = append(wantCluster, reader)
+
+				projected := manifest.Resolve(settings, tc.targets[i], "")
+				if projected.Namespace != "" {
+					l.Index.Records[projected] = manifest.DiscoveryRecord{File: "settings.yaml"}
+					reader.Declaration = projected
+					wantSettings = append(wantSettings, reader)
+				}
+			}
+			l.Index.Records[raw.Named()] = r
+			for range 2 {
+				l.Index.Readers = map[string][]manifest.FileReader{}
+				assert.NoError(t, l.finalizeRecords(t.Context(), root, nil))
+				assert.Diff(t, slices.Collect(l.Index.ReadersOfFile("settings.yaml")), wantSettings)
+				assert.Diff(t, slices.Collect(l.Index.ReadersOfFile("source.yaml")), wantSource)
+				assert.Diff(t, slices.Collect(l.Index.ReadersOfFile("cluster.yaml")), wantCluster)
+			}
+			assert.Equal(t, pending.facts.refs[1].NamedResource, settings)
+			assert.Equal(t, slices.Contains(pending.facts.reverse, settings), true)
 		})
 	}
-	l.Index.Records[manifest.NamedResource{Kind: manifest.KindConfigMap, Name: "settings"}] = manifest.DiscoveryRecord{
-		File: "settings.yaml",
-	}
-	l.Index.Records[raw.Named()] = r
-	for range 2 {
-		l.Index.Readers = map[string][]manifest.FileReader{}
-		assert.NoError(t, l.finalizeRecords(t.Context(), root, nil))
-		assert.Diff(t, slices.Collect(l.Index.ReadersOfFile("settings.yaml")), want)
+}
+
+func TestFinalizeRecords_TemplateReferenceNamespace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, projected, want string
+	}{
+		{name: "resolved", projected: "template", want: "template"},
+		{name: "unresolved", want: "consumer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			l := New(store.New())
+			l.SourceRoot = root
+			l.Index.Readers = map[string][]manifest.FileReader{}
+			consumer := &manifest.ResourceSet{Name: "consumer", Namespace: "consumer"}
+			projection, err := new(manifest.ProducerProjections).ProjectTemplate(t.Context(), []byte(`
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: reader
+spec:
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: settings
+`), tc.projected)
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(projection.Inputs) != 1, "template yielded %d inputs", len(projection.Inputs))
+			assert.Equal(t, projection.Inputs[0].Reference.NamespaceDefault, true)
+			occurrence := new(occurrenceFacts).compactOccurrence(consumer, projection)
+			l.locations = map[manifest.NamedResource]authoredOccurrence{consumer.Named(): occurrence}
+			l.Index.Records[consumer.Named()] = manifest.DiscoveryRecord{Declaration: consumer}
+			for _, namespace := range []string{"", "template", "consumer"} {
+				id := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: namespace, Name: "settings"}
+				l.Index.Records[id] = manifest.DiscoveryRecord{File: "settings.yaml"}
+			}
+
+			assert.NoError(t, l.finalizeRecords(t.Context(), root, nil))
+			assert.Diff(t, slices.Collect(l.Index.ReadersOfFile("settings.yaml")), []manifest.FileReader{{
+				Reader: consumer.Named(), Source: manifest.BootstrapSourceID,
+				Declaration: manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: tc.want, Name: "settings"},
+				Exact:       true, Materialize: true,
+			}})
+			assert.Equal(t, projection.Inputs[0].Reference.Namespace, tc.projected)
+		})
 	}
 }

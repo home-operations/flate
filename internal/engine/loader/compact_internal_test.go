@@ -577,6 +577,11 @@ func TestLoader_CompactOutsideInventoryCoverage(t *testing.T) {
 				mismatch,
 			)
 			assert.Equal(t, store.RawDeclarationAuthority(l.Index, id, false), true)
+
+			l.EntryReachPath = ""
+			view := l.physicalView()
+			unsplit := view.rootScope(nil, &rootScopeInput{identity: id, record: record})
+			assert.Equal(t, unsplit.scope.OutsideInventory, false)
 		})
 	}
 }

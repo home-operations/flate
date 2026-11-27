@@ -348,8 +348,11 @@ spec:
 			assert.Equal(t, c.Parent.Name, parent.Name)
 			assert.Equal(t, c.Parent.Namespace, parent.Namespace)
 			assert.Equal(t, c.Status, diff.ChangeStatus("changed"))
-			assert.Diff(t, c.Old["data"], map[string]any{"key": "v1"})
-			assert.Diff(t, c.New["data"], map[string]any{"key": "v2"})
+			var old, current map[string]any
+			assert.NoError(t, json.Unmarshal(c.Old, &old))
+			assert.NoError(t, json.Unmarshal(c.New, &current))
+			assert.Diff(t, old["data"], map[string]any{"key": "v1"})
+			assert.Diff(t, current["data"], map[string]any{"key": "v2"})
 		}
 	}
 	assert.Equal(t, generatedChanges, 1)

@@ -35,6 +35,15 @@ type rootAdmission struct {
 	peers  [][]manifest.NamedResource
 }
 
+func (s *rootAdmission) hasOwner(id manifest.NamedResource) bool {
+	for i := range s.owners {
+		if s.owners[i].Identity == id {
+			return true
+		}
+	}
+	return false
+}
+
 type rootEvidence struct {
 	identity          manifest.NamedResource
 	occurrence        authoredOccurrence
@@ -267,16 +276,8 @@ func (l *Loader) entryRootAvailable(
 
 func (l *Loader) rootAdmission(file, coordinate string, structural bool) rootAdmission {
 	scope := rootAdmission{}
-	hasOwner := func(id manifest.NamedResource) bool {
-		for i := range scope.owners {
-			if scope.owners[i].Identity == id {
-				return true
-			}
-		}
-		return false
-	}
 	l.fileOwners(file, coordinate, func(owner manifest.NamedResource) bool {
-		if hasOwner(owner) {
+		if scope.hasOwner(owner) {
 			return true
 		}
 		record, indexed := l.Index.Lookup(owner)
@@ -290,7 +291,7 @@ func (l *Loader) rootAdmission(file, coordinate string, structural bool) rootAdm
 	})
 	if structural && len(scope.owners) != 0 {
 		for _, group := range l.Index.Claims {
-			if !slices.ContainsFunc(group, hasOwner) {
+			if !slices.ContainsFunc(group, scope.hasOwner) {
 				continue
 			}
 			if !l.documents.cache[file].bootstrap ||

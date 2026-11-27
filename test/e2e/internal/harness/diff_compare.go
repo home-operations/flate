@@ -40,8 +40,22 @@ type changeGroup struct {
 	Cluster    string             `json:"cluster"`
 	Added      bool               `json:"added"`
 	Removed    bool               `json:"removed"`
-	Changes    []diff.Change      `json:"changes"`
+	Changes    []reportedChange   `json:"changes"`
 	Suppressed []diff.Suppression `json:"suppressed"`
+}
+
+type reportedChange struct {
+	APIVersion     string            `json:"apiVersion"`
+	Kind           string            `json:"kind"`
+	Namespace      string            `json:"namespace"`
+	Name           string            `json:"name"`
+	Status         diff.ChangeStatus `json:"status"`
+	Old            document          `json:"old"`
+	New            document          `json:"new"`
+	ProducerChange *struct {
+		From *diff.Parent `json:"from"`
+		To   *diff.Parent `json:"to"`
+	} `json:"producerChange"`
 }
 
 func decodeJSON(input string, value any) error {
@@ -394,7 +408,7 @@ func resourceIdentity(id *objectID) rowIdentity {
 
 func compareRow(
 	cluster string,
-	row *diff.Change,
+	row *reportedChange,
 	changes [2]map[objectID][]document,
 	expected map[objectID]expectedRow,
 ) []string {
@@ -440,7 +454,7 @@ func compareRow(
 	return problems
 }
 
-func verifyRow(row *diff.Change, id *objectID, want *expectedRow) error {
+func verifyRow(row *reportedChange, id *objectID, want *expectedRow) error {
 	status := "changed"
 	switch {
 	case !want.present[0]:

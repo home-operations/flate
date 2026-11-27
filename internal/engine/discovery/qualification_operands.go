@@ -234,15 +234,17 @@ func (w *qualificationWalk) unavailableProjection(ctx context.Context, id manife
 		return false
 	}
 	waiter := depwait.Waiter{Store: w.reads, Parent: id, Missing: l.Options.Missing}
-	available := occurrence.VisitReferences(manifest.ReferenceRelations, func(ref manifest.Reference) bool {
+	for ref := range occurrence.References(manifest.ReferenceRelations) {
 		if ref.Use != "dependsOn" || l.IsFileIndexed(ref.NamedResource) {
-			return true
+			continue
 		}
 		gate := ref.DependencyRef
 		gate.RequiresDeclaration = true
-		return waiter.Classify(ctx, gate, manifest.DrainCascade).Kind != schedule.DependencyFailed
-	})
-	return !available
+		if waiter.Classify(ctx, gate, manifest.DrainCascade).Kind == schedule.DependencyFailed {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *qualificationWalk) visitActiveOperands(ctx context.Context) (manifest.NamedResource, error) {
@@ -390,12 +392,12 @@ func (w *qualificationWalk) admitOperandPackage(operands []selection.OccurrenceF
 }
 
 func (p *entryPlanner) followReferences(ctx context.Context, root *clusterRoot, application *rootApplication) error {
-	var err error
-	application.visit.occurrence.VisitReferences(manifest.ReferenceRelations, func(ref manifest.Reference) bool {
-		err = p.followReference(ctx, root, application, &ref)
-		return err == nil
-	})
-	return err
+	for ref := range application.visit.occurrence.References(manifest.ReferenceRelations) {
+		if err := p.followReference(ctx, root, application, &ref); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *entryPlanner) followReference(

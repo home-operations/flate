@@ -11,6 +11,25 @@ import (
 
 func TestProject_PassedProducerAncestry(t *testing.T) {
 	t.Parallel()
+	t.Run("a producer without a peer adds no required identity", func(t *testing.T) {
+		t.Parallel()
+		parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
+		child := &manifest.Kustomization{Name: "child", Namespace: "apps"}
+		original := selectionSide{run: Snapshot{
+			Store: store.New(), Index: &manifest.DiscoveryIndex{
+				ProducerKeys: map[manifest.NamedResource]manifest.NamedResource{parent.Named(): child.Named()},
+			},
+		}}
+		original.run.Store.AddObject(parent)
+		original.run.Store.RecordEmitted(parent.Named(), &store.Emission{
+			Children: []store.Child{{Obj: child}}, Complete: true,
+		}, nil)
+		assert.Equal(t, original.run.Store.EmissionOwner(child.Named()), parent.Named())
+		current := selectionSide{run: Snapshot{Store: store.New()}}
+		required := requiredSelection{side: &current, seen: make(map[manifest.NamedResource]struct{})}
+		required.addOtherParents(&original, child.Named())
+		assert.Equal(t, len(required.seen), 0)
+	})
 	for _, name := range []string{"independent", "emitted", "withdrawn"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

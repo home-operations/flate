@@ -540,15 +540,7 @@ func (l *Loader) recordOccurrence(path string, o *authoredOccurrence) {
 		Path:     path,
 		File:     l.fileCoordinate(path),
 	}
-	{
-		refValues := o.facts.relations()
-		for refIndex := range refValues {
-			ref := refValues[refIndex]
-			if discoveryReference(new(ref)) {
-				r.Refs = append(r.Refs, ref.NamedResource)
-			}
-		}
-	}
+	r.Refs = authoredReferences(o)
 	l.Index.Records[o.Identity] = r
 }
 
@@ -786,7 +778,7 @@ func (l *Loader) loadRootIgnore(ctx context.Context, abs string) (*ignoreSet, bo
 		if statErr != nil {
 			return nil, false, fmt.Errorf("stat root: %w", statErr)
 		}
-		ignore, err = new(l.documents).loadIgnoreFile(ctx, l.IgnoreFile, abs)
+		ignore, err = new(l.documents).loadIgnoreFile(ctx, l.IgnoreFile)
 	} else {
 		ignore, err = new(l.documents).loadIgnore(abs)
 	}

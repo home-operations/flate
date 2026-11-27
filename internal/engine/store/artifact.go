@@ -114,7 +114,11 @@ func (a *SourceArtifact) ClaimSource(source manifest.NamedResource) manifest.Nam
 
 // Available requires material from the current acquisition.
 func (a *SourceArtifact) Available() bool {
-	return a != nil && a.FS != nil && a.Reads.Valid()
+	return a.hasContent() && a.Reads.Valid()
+}
+
+func (a *SourceArtifact) hasContent() bool {
+	return a != nil && a.FS != nil
 }
 
 func (*SourceArtifact) artifact() {}
@@ -319,12 +323,14 @@ func (s *Store) SourceArtifactIDs() []manifest.NamedResource {
 	return ids
 }
 
-// BootstrapInput prefers the configured input over the effective bootstrap artifact.
-func (s *Store) BootstrapInput(configured *SourceArtifact) *SourceArtifact {
+// BootstrapInput takes a lazy read so the caller keeps its artifact view.
+func BootstrapInput(
+	configured *SourceArtifact, read func(manifest.NamedResource, ArtifactRead) Artifact,
+) *SourceArtifact {
 	if configured != nil {
 		return configured
 	}
-	input, _ := s.GetArtifact(manifest.BootstrapSourceID, ArtifactContent).(*SourceArtifact)
+	input, _ := read(manifest.BootstrapSourceID, ArtifactContent).(*SourceArtifact)
 	return input
 }
 
@@ -481,13 +487,19 @@ func (sh *shard) clearFacetsLocked(id manifest.NamedResource) {
 
 // MatchesOrigin requires an artifact-local path and a projected origin.
 func (a *SourceArtifact) MatchesOrigin(path, origin string) bool {
-	path = a.OriginPath(path)
+	return sameOrigin(a.OriginPath(path), origin)
+}
+
+func sameOrigin(path, origin string) bool {
 	return path == origin || kustpath.RelateHost(path, origin) == kustpath.HostEqual
 }
 
 // OriginPath projects checkout material onto its physical input origin.
 // file MUST be within the admitted artifact's LocalPath.
 func (a *SourceArtifact) OriginPath(file string) string {
+	if file == "" {
+		return ""
+	}
 	if a != nil && a.LocalRoot != "" && a.Extent != ExtentComposed && a.projectsCheckout() {
 		if a.LocalRoot == a.LocalPath {
 			return filepath.Clean(file)
@@ -514,8 +526,63 @@ func (a *SourceArtifact) projectsCheckout() bool {
 	return a.Provider == ProviderAlias || a.Provider == ProviderInput && a.Revision == "" || committedSubtree
 }
 
+// ApplicationFacts describes the accepted source and its candidate claim.
+type ApplicationFacts struct {
+	source           *SourceArtifact
+	root, path       string
+	origin           string
+	LocalApplication bool
+	InputApplication bool
+	SameEntryOrigin  bool
+}
+
+// ClaimCoordinate projects the indexed claim only when selection needs it.
+func (f *ApplicationFacts) ClaimCoordinate() string {
+	coordinate, _ := f.source.IndexPath(f.root, f.path)
+	return coordinate
+}
+
+// Origin reuses the projection from entry equality when the caller needs containment.
+func (f *ApplicationFacts) Origin() string {
+	if f.origin != "" {
+		return f.origin
+	}
+	return f.source.ApplicationOrigin(f.path)
+}
+
+// ApplicationFacts keeps indexed coordinates available independently of checkout access.
+func (a *SourceArtifact) ApplicationFacts(root, entryOrigin, path string) ApplicationFacts {
+	facts := ApplicationFacts{source: a, root: root, path: path}
+	if !a.Available() {
+		return facts
+	}
+	relative := a.checkoutApplicationPath(path)
+	if relative == "" {
+		return facts
+	}
+	if entryOrigin != "" {
+		facts.origin = a.applicationSource().applicationOrigin(relative)
+		facts.SameEntryOrigin = sameOrigin(facts.origin, entryOrigin)
+	}
+	coordinate, known := a.IndexPath(root, ".")
+	if !known {
+		return facts
+	}
+	facts.InputApplication = a.Provider == ProviderInput
+	facts.LocalApplication = facts.InputApplication || filepath.IsLocal(coordinate)
+	return facts
+}
+
 // ApplicationOrigin resolves a checkout application through its accepted source origin.
 func (a *SourceArtifact) ApplicationOrigin(path string) string {
+	relative := a.checkoutApplicationPath(path)
+	if relative == "" {
+		return ""
+	}
+	return a.applicationSource().applicationOrigin(relative)
+}
+
+func (a *SourceArtifact) checkoutApplicationPath(path string) string {
 	if !a.WorkingTree() || a.FS == nil {
 		return ""
 	}
@@ -523,10 +590,18 @@ func (a *SourceArtifact) ApplicationOrigin(path string) string {
 	if !filepath.IsLocal(path) {
 		return ""
 	}
+	return path
+}
+
+func (a *SourceArtifact) applicationSource() *SourceArtifact {
 	if a.ComposedFrom != nil {
-		a = a.ComposedFrom
+		return a.ComposedFrom
 	}
-	return a.OriginPath(filepath.Join(a.LocalPath, path))
+	return a
+}
+
+func (a *SourceArtifact) applicationOrigin(relative string) string {
+	return a.OriginPath(filepath.Join(a.LocalPath, relative))
 }
 
 // IndexPath maps source coordinates without granting filesystem access.

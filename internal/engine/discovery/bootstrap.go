@@ -146,7 +146,7 @@ func (p *entrySourcePublisher) publish(candidate *entryResolution, addObject boo
 }
 
 func (d *Session) admitBootstrapInput(ctx context.Context) (*store.SourceArtifact, error) {
-	admitted := d.cfg.Store.BootstrapInput(d.cfg.Input)
+	admitted := store.BootstrapInput(d.cfg.Input, d.cfg.Store.GetArtifact)
 	if admitted == nil {
 		var err error
 		admitted, d.cfg.Path, err = baseline.AdmitDirectory(ctx, d.cfg.Path, d.cfg.RepoRoot, d.cfg.Work)
@@ -417,15 +417,17 @@ type Admission struct {
 	remotes               []string
 	sourceRoots           *PreparedSourceRoots
 	// Construction MUST finish all view writes before runtime admission.
-	aliasViews    sourceViews
-	entryDemand   bool
-	qualification *entryQualification
-	store         *store.Store
-	acceptedEntry *selection.EntryRoute
-	assessment    *store.ReadSet
-	loader        *loader.Loader
-	trees         *kustomize.TreeCache
-	session       *Session
+	aliasViews     sourceViews
+	entryDemand    bool
+	entryDemandErr error
+	plannedEntry   *Entry
+	qualification  *entryQualification
+	store          *store.Store
+	acceptedEntry  *selection.EntryRoute
+	assessment     *store.ReadSet
+	loader         *loader.Loader
+	trees          *kustomize.TreeCache
+	session        *Session
 }
 
 // Input returns the admitted checkout view at its original mount.
@@ -448,7 +450,7 @@ func (d *Session) admission() *Admission {
 		d.refreshAdmission(admission)
 		return admission
 	}
-	input := d.cfg.Store.BootstrapInput(d.cfg.Input)
+	input := store.BootstrapInput(d.cfg.Input, d.cfg.Store.GetArtifact)
 	admission := &Admission{
 		packageRender:     d.cfg.packagePreparation(),
 		generatorPackages: d.generatorPackages,
@@ -463,6 +465,7 @@ func (d *Session) admission() *Admission {
 		loader:            d.loader,
 		trees:             d.cfg.Trees,
 		session:           d,
+		plannedEntry:      d.plannedEntry,
 	}
 	admission.requestedEntry = manifest.EntryApplication{
 		Source: manifest.BootstrapSourceID, Path: admission.relativeInventoryPath(d.cfg.Path),
@@ -474,7 +477,8 @@ func (d *Session) admission() *Admission {
 		trees:       d.cfg.Trees,
 		session:     d,
 	}
-	admission.entryDemand = d.requiresEntry()
+	d.plannedEntry = nil
+	admission.entryDemand, admission.entryDemandErr = d.requiresEntry()
 	d.entryState.closed = !admission.entryDemand
 	admission.qualification = &d.entryState
 	d.entryAdmission = admission
@@ -487,7 +491,7 @@ func (d *Session) admission() *Admission {
 
 func (d *Session) refreshAdmission(admission *Admission) {
 	admission.resolvedSources = d.resolvedSources
-	admission.entryDemand = d.requiresEntry()
+	admission.entryDemand, admission.entryDemandErr = d.requiresEntry()
 	if admission.entryDemand {
 		admission.session = d
 	}

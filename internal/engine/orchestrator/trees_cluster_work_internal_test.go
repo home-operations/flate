@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/home-operations/flate/internal/engine/diff"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -221,6 +222,98 @@ func TestRenderTrees_ClusterSourceQualifiedChanges(t *testing.T) {
 			full[side] = isolated[0]
 		}
 		assert.Equal(t, string(clusterDiffForTest(t, pair)), string(clusterDiffForTest(t, full)))
+	}
+}
+
+func TestRenderTrees_ChangedOnlyEffectiveChartReach(t *testing.T) {
+	t.Parallel()
+	const (
+		url         = "https://fixture.invalid/repo"
+		chartSpec   = "  chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: charts, namespace: flux-system}}}\n"
+		releasePath = "app/release.yaml"
+		prodCluster = "clusters/prod"
+		testCluster = "clusters/test"
+	)
+	chartFixture := newGeneratedChartFixture(t)
+	chartURL := chartFixture.server(t).server.URL
+	files := map[string]string{
+		"clusters/test/kustomization.yaml": "resources: [source.yaml, charts.yaml, apps.yaml]\n",
+		"clusters/test/apps.yaml": testutil.KustomizationYAML("apps", "flux-system",
+			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n"+
+				"  patches:\n  - target: {kind: Kustomization, name: app}\n"+
+				"    patch: '[{\"op\":\"add\",\"path\":\"/spec/postBuild\",\"value\":{\"substitute\":{\"SUFFIX\":\"effective\"}}}]'\n"),
+		"apps/kustomization.yaml": "resources: [app.yaml, unrelated.yaml]\n",
+		"clusters/test/source.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\n" +
+			"metadata: {name: flux, namespace: flux-system}\nspec:\n" +
+			"  sync: {name: cluster, kind: GitRepository, url: " + url + ", ref: refs/heads/main, path: ./clusters/test}\n",
+		"apps/app.yaml": testutil.KustomizationYAML("app", "flux-system",
+			"  path: ./app\n  targetNamespace: apps\n  sourceRef: {kind: GitRepository, name: cluster}\n"),
+		"apps/unrelated.yaml": testutil.KustomizationYAML("unrelated", "flux-system",
+			"  path: ./unrelated\n  sourceRef: {kind: GitRepository, name: cluster}\n"),
+		"clusters/prod/kustomization.yaml": "resources: [source.yaml]\n",
+		releasePath: "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
+			"metadata: {name: app}\nspec:\n  interval: 1h\n" +
+			chartSpec +
+			"  values: {payload: 'before-${SUFFIX}'}\n",
+		"clusters/test/charts.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\n" +
+			"metadata: {name: charts, namespace: flux-system}\nspec: {url: " + chartURL + ", interval: 1h}\n",
+		"unrelated/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
+			"metadata: {name: unrelated, namespace: apps}\nspec:\n  interval: 1h\n  values: {payload: same}\n" +
+			chartSpec,
+	}
+	files["clusters/prod/source.yaml"] = strings.Replace(
+		files["clusters/test/source.yaml"], "./clusters/test", "./clusters/prod", 1,
+	)
+	roots := [2]string{writeWitness(t, files), ""}
+	changed := []string{releasePath}
+	files[releasePath] = strings.Replace(files[releasePath], "before-", "after-", 1)
+	roots[1] = writeWitness(t, files)
+	inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
+	changes := detectChanges(t, changed, changed)
+	trees := make([]Tree, 2)
+	for side, root := range roots {
+		trees[side] = Tree{
+			ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)}, RepoRoot: root,
+			Path: root, SelfURLs: []string{url},
+			Input: inputs[side], BaseInput: inputs[1-side], ExternalChanges: changes,
+		}
+	}
+	runs, err := renderTreesForTest(t.Context(), t, trees, Config{
+		CacheDir: t.TempDir(), RecordWork: true, Concurrency: 2, Selection: selection.Request{Changed: true},
+	})
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(runs) != 4, "got %d runs, want two sides per cluster", len(runs))
+	app := testutil.HelmReleaseID("apps", "app")
+	unrelated := testutil.HelmReleaseID("apps", "unrelated")
+	unrelatedOwner := testutil.KustomizationID("flux-system", "unrelated")
+	for _, run := range runs {
+		t.Run(fmt.Sprintf("%s/%d", run.ID.Cluster, run.ID.Side), func(t *testing.T) {
+			t.Parallel()
+			assert.NoError(t, run.Err)
+			admissions := witnessWork(run.Result.Work, manifest.WorkAdmission)
+			helm := witnessWork(run.Result.Work, manifest.WorkHelm)
+			kustomize := witnessWork(run.Result.Work, manifest.WorkKustomize)
+			assert.Equal(t, admissions[unrelated], uint64(0))
+			assert.Equal(t, workCounts(run.Result.Work, unrelated, manifest.WorkPreparation).Attempts, uint64(0))
+			assert.Equal(t, workCounts(run.Result.Work, unrelatedOwner, manifest.WorkPreparation).Attempts, uint64(0))
+			assert.ErrorIf(t, len(run.Result.Warnings) != 0, "unexpected warnings: %+v", run.Result.Warnings)
+			if run.ID.Cluster == prodCluster {
+				assert.Equal(t, len(helm), 0)
+				assert.Equal(t, len(kustomize), 0)
+				return
+			}
+			assert.Equal(t, run.ID.Cluster, manifest.ClusterID(testCluster))
+			assert.Equal(t, admissions[app], uint64(1))
+			assert.Diff(t, helm, map[manifest.NamedResource]uint64{app: 1})
+			assert.Diff(t, kustomize, map[manifest.NamedResource]uint64{
+				testutil.KustomizationID("flux-system", "app"):  1,
+				testutil.KustomizationID("flux-system", "apps"): 1,
+			})
+			docs := outputByParent(run.Result.Manifests)[app]
+			assert.FatalIf(t, len(docs) != 1, "got %d app documents, want 1", len(docs))
+			payload := []string{"before-effective", "after-effective"}[run.ID.Side]
+			assert.Diff(t, docs[0]["data"], map[string]any{"payload": payload})
+		})
 	}
 }
 

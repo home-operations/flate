@@ -3,8 +3,12 @@ package loader
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -140,4 +144,98 @@ func TestLoader_ProjectedEvidence(t *testing.T) {
 	for _, obj := range l.documents.cache[filepath.Join(root, "objects.yaml")].objects {
 		assert.Equal(t, obj.Obj.Named().Namespace, "")
 	}
+}
+
+func TestWalkReferences_DeclarationAuthority(t *testing.T) {
+	t.Parallel()
+	authored := &manifest.Kustomization{
+		Name: "workload", Namespace: "apps",
+		SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "authored"},
+	}
+	current := authored.Clone()
+	current.SourceRef.Name = "current"
+	id := authored.Named()
+
+	t.Run("captured absence", func(t *testing.T) {
+		t.Parallel()
+		l := New(store.New())
+		t.Cleanup(l.Close)
+		var reads store.ReadSet
+		reads.Init(l.Store, manifest.BootstrapSourceID, nil)
+		t.Cleanup(reads.Close)
+		declaration := reads.GetDeclaration(id)
+		assert.Equal(t, declaration, nil)
+		l.AdmitDeclarations([]store.Declaration{{Obj: current, Role: store.SuppliedDeclaration}})
+		l.WalkReferences(id, selection.ReferenceEvidence{Declaration: declaration, ReadAuthored: true},
+			func(ref manifest.Reference) bool {
+				t.Errorf("read %s after capturing declaration absence", ref.NamedResource)
+				return true
+			})
+	})
+
+	expected := []manifest.NamedResource{(&manifest.GitRepository{Name: "current", Namespace: "apps"}).Named()}
+	for _, tc := range []struct {
+		name             string
+		index, candidate manifest.BaseManifest
+		eager, build     bool
+		projected        bool
+	}{
+		{name: "eager catalog", eager: true, index: current},
+		{name: "build-required catalog", build: true},
+		{name: "projected catalog with stale authored facts", projected: true, index: current, candidate: authored},
+		{name: "projected catalog with a newer declaration", eager: true, projected: true, index: authored},
+		{name: "projected candidate without an indexed declaration", projected: true, candidate: current},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := New(store.New())
+			t.Cleanup(l.Close)
+			evidence := selection.ReferenceEvidence{ReadAuthored: true}
+			configureSelection(t, l, selection.Request{Changed: !tc.eager})
+			l.configureDocuments()
+			occurrence := new(occurrenceFacts).compactOccurrence(authored, manifest.TemplateProjection{})
+			occurrence.requiresBuild = tc.build
+			if tc.eager {
+				occurrence.object = authored
+			}
+			l.locations = map[manifest.NamedResource]authoredOccurrence{id: occurrence}
+			record := manifest.DiscoveryRecord{Declaration: tc.index, Authored: id}
+			if tc.projected {
+				record.Builder = "kustomization.yaml"
+			}
+			l.Index.Records[id] = record
+			if tc.candidate != nil {
+				l.candidates = map[manifest.NamedResource]store.Child{id: {Obj: tc.candidate}}
+			}
+			if !tc.projected || tc.index != nil {
+				l.Store.AddObject(current)
+				evidence.Declaration = l.Store.GetDeclaration(id)
+			}
+			var got []manifest.NamedResource
+			l.WalkReferences(id, evidence, func(ref manifest.Reference) bool {
+				got = append(got, ref.NamedResource)
+				return true
+			})
+			assert.Diff(t, got, expected)
+		})
+	}
+}
+
+func TestOccurrence_IndexOnlyReferences(t *testing.T) {
+	t.Parallel()
+	l := New(store.New())
+	t.Cleanup(l.Close)
+	object := &manifest.Kustomization{
+		Name: "workload", Namespace: "apps",
+		SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "content"},
+	}
+	l.AdmitDeclarations([]store.Declaration{{Obj: object, Role: store.SuppliedDeclaration}})
+	occurrence, known := l.Occurrence(object.Named())
+	assert.Equal(t, known, true)
+	assert.Equal(t, occurrence.CatalogKnown, false)
+	assert.Equal(t, occurrence.Object, nil)
+	want := (&manifest.GitRepository{Name: "content", Namespace: "apps"}).Named()
+	refs := slices.Collect(occurrence.References(manifest.ReferenceRelations))
+	assert.FatalIf(t, len(refs) != 1, "got %d references from index-only evidence, want 1", len(refs))
+	assert.Equal(t, refs[0].NamedResource, want)
 }

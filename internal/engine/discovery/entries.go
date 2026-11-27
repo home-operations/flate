@@ -20,6 +20,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/loader"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/tree"
@@ -44,6 +45,7 @@ type entryBuilderLookup struct {
 	input *store.SourceArtifact
 	path  string
 	file  string
+	err   error
 }
 
 type entryCoordinates struct {
@@ -115,7 +117,10 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 	case err != nil:
 		return nil, err
 	}
-	entries := clusterEntries(roots, input, d.cfg.Path)
+	entries, err := d.clusterEntries(roots, input, d.cfg.Path)
+	if err != nil {
+		return nil, err
+	}
 	for i := range entries {
 		if !entries[i].aggregate {
 			continue
@@ -124,7 +129,11 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 		if relErr != nil {
 			return nil, fmt.Errorf("entry path: %w", relErr)
 		}
-		entry := aggregateEntry{requested: d.cfg.Path, directory: relative, authored: d.hasEntryBuilder(d.cfg.Input)}
+		authored, err := d.hasEntryBuilder(d.cfg.Input)
+		if err != nil {
+			return nil, err
+		}
+		entry := aggregateEntry{requested: d.cfg.Path, directory: relative, authored: authored}
 		entries[i].Input, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
 			return d.packages, nil
 		})
@@ -248,7 +257,11 @@ func (d *Session) plannedGeneratorPackages(
 		if pkg == relative || slices.Contains(packages, pkg) {
 			continue
 		}
-		if nativeEntry(input.FS, pkg) != "" {
+		file, err := nativeEntry(input.FS, pkg)
+		if err != nil {
+			return nil, err
+		}
+		if file != "" {
 			packages = slices.Insert(packages, 0, pkg)
 		}
 	}
@@ -351,7 +364,7 @@ func (d *Session) loadPlan(ctx context.Context) error {
 	return nil
 }
 
-func clusterEntries(roots []clusterRoot, input *store.SourceArtifact, scan string) []Entry {
+func (d *Session) clusterEntries(roots []clusterRoot, input *store.SourceArtifact, scan string) ([]Entry, error) {
 	owned := ownedRoots(roots)
 	entries := map[string]Entry{}
 	for i := range roots {
@@ -380,31 +393,36 @@ func clusterEntries(roots []clusterRoot, input *store.SourceArtifact, scan strin
 		return []Entry{{
 			ID: manifest.ClusterID(filepath.ToSlash(coordinate)), Path: scan, Input: input,
 			aggregate: true, roots: members,
-		}}
+		}}, nil
 	}
 	result := make([]Entry, 0, len(entries))
 	for _, coordinate := range slices.Sorted(maps.Keys(entries)) {
 		entry := entries[coordinate]
+		inventory := entry.Path
 		if len(entries) == 1 {
-			// An explicit ancestor retains its own output inventory.
-			if scan != input.LocalPath && scan != entry.Path {
-				entry.target = ""
-			}
-			entry.Path = scan
+			inventory = scan
 		}
+		// An explicit ancestor retains its own output inventory.
+		if inventory != input.LocalPath && inventory != entry.Path {
+			entry.target = ""
+		}
+		entry.Path = inventory
 		entry.partitioned = entry.Path != scan
 		if entry.target != "" {
-			entry.packagePath = entry.plannedBootstrapPath(coordinate, roots)
+			file, err := d.lookupEntryBuilder(input, entry.target, coordinate)
+			if err != nil {
+				return nil, err
+			}
+			entry.builder = &file
+			entry.packagePath = entry.plannedBootstrapPath(coordinate, roots, file)
 		}
 		result = append(result, entry)
 	}
-	return result
+	return result, nil
 }
 
-func (e *Entry) plannedBootstrapPath(coordinate string, roots []clusterRoot) string {
-	file := nativeEntry(e.Input.FS, coordinate)
-	e.builder = &file
-	if file != "" {
+func (e *Entry) plannedBootstrapPath(coordinate string, roots []clusterRoot, builder string) string {
+	if builder != "" {
 		return coordinate
 	}
 	for _, index := range e.roots {
@@ -512,7 +530,10 @@ func aggregateInput(
 		return nil, err
 	}
 	directory := filepath.ToSlash(entry.directory)
-	resources := aggregateResources(input, entry, evidence)
+	resources, err := aggregateResources(input, entry, evidence)
+	if err != nil {
+		return nil, err
+	}
 	if len(resources) == 0 {
 		return input, nil
 	}
@@ -562,7 +583,7 @@ func aggregateResources(
 	input *store.SourceArtifact,
 	entry aggregateEntry,
 	packages []loader.PackageEvidence,
-) []string {
+) ([]string, error) {
 	knownDirectory := filepath.Join(input.LocalPath, entry.directory)
 	requested := entry.requested
 	var resources []string
@@ -572,8 +593,15 @@ func aggregateResources(
 		if !pkg.Independent || !safepath.Contains(requested, absolute) {
 			continue
 		}
-		if kustpath.RelateHost(knownDirectory, absolute) != kustpath.HostEqual &&
-			nativeEntry(input.FS, pkg.Path) != "" {
+		var builder string
+		if kustpath.RelateHost(knownDirectory, absolute) != kustpath.HostEqual {
+			var err error
+			builder, err = nativeEntry(input.FS, pkg.Path)
+			if err != nil {
+				return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("inspect aggregate package: %w", err), "")
+			}
+		}
+		if builder != "" {
 			resource, _ := filepath.Rel(requested, absolute)
 			resources = append(resources, filepath.ToSlash(resource))
 			continue
@@ -590,7 +618,7 @@ func aggregateResources(
 	}
 	slices.Sort(resources)
 	resources = slices.Compact(resources)
-	return resources
+	return resources, nil
 }
 
 type entryDocuments map[manifest.NamedResource]struct{}
@@ -631,14 +659,23 @@ func (a *Admission) requestedInventory(
 	if frame := a.preparedInventory(owner, input); frame != nil {
 		return inventoryDocuments(frame.children, frame.failedDocuments), frame.children, frame.inventoryError()
 	}
-	entry := aggregateEntry{
-		requested: a.path, directory: owner.Path, authored: nativeEntry(input.FS, owner.Path) != "",
-	}
-	input, err := aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
-		return a.loader.Packages(ctx)
-	})
-	if err != nil {
-		return nil, nil, err
+	requested := filepath.Join(input.LocalPath, filepath.FromSlash(owner.Path))
+	if planned := a.plannedEntry; planned != nil && planned.Path == requested &&
+		(planned.Input == input || input.SameMaterial(inputprojection.Authored(planned.Input),
+			store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)) {
+		input = planned.Input
+	} else {
+		file, err := a.session.lookupEntryBuilder(input, requested, owner.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		entry := aggregateEntry{requested: requested, directory: owner.Path, authored: file != ""}
+		input, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
+			return a.loader.Packages(ctx)
+		})
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	frame, err := a.packageInventory(ctx, owner, input)
 	if err != nil {
@@ -662,26 +699,33 @@ func inventoryDocuments(children []store.Child, failed []manifest.DocOccurrence)
 	return documents
 }
 
-func nativeEntry(input fs.FS, dir string) string {
-	for file := range kustomizeinput.Builders(dir, func(file string) bool {
-		return kustomizeinput.BuilderFile(fs.Stat(input, filepath.ToSlash(file)))
+func nativeEntry(input fs.FS, dir string) (string, error) {
+	var builder gittree.InspectedFile
+	for file := range kustomizeinput.Builders(dir, func(file string) (bool, bool) {
+		info, inspected, err := gittree.InspectFile(input, filepath.ToSlash(file))
+		builder = inspected
+		return kustomizeinput.BuilderStat(info, err)
 	}) {
-		return file
+		if err := builder.CheckReadable(); err != nil {
+			return "", fmt.Errorf("inspect builder in %q: %w", dir, err)
+		}
+		return file, nil
 	}
-	return ""
+	return "", nil
 }
 
 func (d *Session) beginRootPlan(ctx context.Context) error {
+	authored, err := d.hasEntryBuilder(d.cfg.Input)
+	if err != nil {
+		return err
+	}
 	packages, err := d.loader.Packages(ctx)
 	if err != nil {
 		return err
 	}
-	if _, err := filepath.Rel(d.cfg.Input.LocalPath, d.cfg.Path); err != nil {
-		return fmt.Errorf("entry path: %w", err)
-	}
 	d.packages = slices.Clone(packages)
 	d.planner = &entryPlanner{
-		directoryInventory: !d.hasEntryBuilder(d.cfg.Input),
+		directoryInventory: !authored,
 		session:            d,
 		inputs:             map[string]*store.SourceArtifact{d.cfg.Input.LocalPath: d.cfg.Input},
 		coordinates:        map[selection.OccurrenceID]bool{},
@@ -713,42 +757,54 @@ func (d *Session) beginRootPlan(ctx context.Context) error {
 	return nil
 }
 
-func (d *Session) requiresEntry() bool {
+func (d *Session) requiresEntry() (bool, error) {
 	if d.loader == nil || d.loader.Options.Session.Snapshot().Output(manifest.NamedResource{}) {
-		return d.hasEntryOperands() || d.hasEntryBuilder(d.cfg.Input)
+		if d.hasEntryOperands() {
+			return true, nil
+		}
+		return d.hasEntryBuilder(d.cfg.Input)
 	}
 	if d.entryDemand || d.entryReceiptRequest != nil {
-		return true
+		return true, nil
 	}
-	return d.aggregateRequiresBuild && d.hasEntryBuilder(d.cfg.Input)
+	if d.aggregateRequiresBuild {
+		return d.hasEntryBuilder(d.cfg.Input)
+	}
+	return false, nil
 }
 
 func (d *Session) entryScanPath() string {
 	return d.entryCoordinates.scanPath(d.cfg.Path)
 }
 
-func (d *Session) hasEntryBuilder(input *store.SourceArtifact) bool {
-	if input == nil {
-		return false
+func (d *Session) hasEntryBuilder(input *store.SourceArtifact) (bool, error) {
+	if input == nil || input.FS == nil {
+		return false, nil
 	}
-	root := d.entryScanPath()
-	if file, known := d.cachedEntryBuilder(input, root); known {
-		return file != ""
+	directory := d.entryScanPath()
+	relative, err := filepath.Rel(input.LocalPath, directory)
+	if err != nil {
+		return false, fmt.Errorf("entry path: %w", err)
 	}
-	d.entryBuilder = entryBuilderLookup{input: input, path: root}
-	relative, err := filepath.Rel(input.LocalPath, root)
-	if err == nil {
-		d.entryBuilder.file = nativeEntry(input.FS, relative)
-	}
-	return d.entryBuilder.file != ""
+	file, err := d.lookupEntryBuilder(input, directory, relative)
+	d.entryBuilder = entryBuilderLookup{input: input, path: directory, file: file, err: err}
+	return file != "", err
 }
 
-func (d *Session) cachedEntryBuilder(input *store.SourceArtifact, absolute string) (string, bool) {
-	if d != nil && d.entryBuilder.input != nil && d.entryBuilder.path == absolute &&
-		input.SameMaterial(d.entryBuilder.input, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
-		return d.entryBuilder.file, true
+func (d *Session) lookupEntryBuilder(input *store.SourceArtifact, absolute, relative string) (string, error) {
+	if d != nil && d.entryBuilder.matches(input, absolute) {
+		return d.entryBuilder.file, d.entryBuilder.err
 	}
-	return "", false
+	file, err := nativeEntry(input.FS, relative)
+	if err != nil {
+		return "", manifest.NewError(manifest.ErrInput, fmt.Errorf("inspect entry package: %w", err), "")
+	}
+	return file, nil
+}
+
+func (b *entryBuilderLookup) matches(input *store.SourceArtifact, absolute string) bool {
+	return b.input != nil && b.path == absolute &&
+		input.SameMaterial(b.input, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)
 }
 
 func (d *Session) unresolvedEntry() error {
@@ -760,8 +816,9 @@ func (d *Session) unresolvedEntry() error {
 	if d.entryCoordinates != nil {
 		input, requested = d.entryCoordinates.bootstrap, d.entryCoordinates.requestedPath
 	}
-	if !d.hasEntryBuilder(input) {
-		return nil
+	builder, err := d.hasEntryBuilder(input)
+	if err != nil || !builder {
+		return err
 	}
 	if relative, err := filepath.Rel(input.LocalPath, requested); err == nil && filepath.IsLocal(relative) {
 		requested = filepath.Join(cmp.Or(input.LocalRoot, input.LocalPath), relative)

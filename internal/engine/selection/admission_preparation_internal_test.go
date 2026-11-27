@@ -15,6 +15,45 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestAdmission_ReferenceRecordWithoutBuilder(t *testing.T) {
+	t.Parallel()
+	candidate := &manifest.Kustomization{
+		Name: "consumer", Namespace: "apps",
+		DependsOn: []kustomizev1.DependencyReference{{Name: "candidate"}},
+	}
+	id := candidate.Named()
+	recordRef := (&manifest.Kustomization{Name: "record", Namespace: "apps"}).Named()
+	st := store.New()
+	facts := &solverFacts{
+		index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			id: {Refs: []manifest.NamedResource{recordRef}},
+		}},
+		candidates: map[manifest.NamedResource]store.Child{id: {Obj: candidate}},
+	}
+	closure := admissionClosure{session: &Session{store: st}, objects: st, facts: facts}
+	refs := slices.Collect(closure.references(id, closure.object(id)))
+	assert.FatalIf(t, len(refs) != 1, "got %d references, want one", len(refs))
+	assert.Equal(t, refs[0].NamedResource, recordRef)
+	assert.Equal(t, refs[0].Content, true)
+}
+
+func TestAdmission_RecordInitialEntry(t *testing.T) {
+	t.Parallel()
+	sourceID := manifest.BootstrapSourceID
+	source := &manifest.GitRepository{Name: sourceID.Name, Namespace: sourceID.Namespace}
+	entry := manifest.NewEntryKustomization(sourceID, ".", manifest.NamedResource{})
+	st := store.New()
+	st.AddObject(entry)
+	st.AddObject(source)
+	closure := admissionClosure{objects: st}
+
+	var selected manifest.NamedResource
+	closure.recordInitialEntry(entry.Named(), &selected)
+	assert.Equal(t, selected, entry.Named())
+	closure.recordInitialEntry(source.Named(), &selected)
+	assert.Equal(t, selected, entry.Named())
+}
+
 func TestAdmission_ConsumedSourceReplacementInvalidatesPreparation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

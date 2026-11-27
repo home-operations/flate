@@ -2,6 +2,7 @@ package diff
 
 import (
 	"bytes"
+	"encoding/json"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -11,6 +12,8 @@ type ChangeStatus string
 
 // StatusRemoved identifies a resource present only in the original snapshot.
 const StatusRemoved ChangeStatus = "removed"
+
+const statusAdded ChangeStatus = "added"
 
 // Change describes one resource comparison.
 type Change struct {
@@ -25,8 +28,8 @@ type Change struct {
 	// Old / New are the NORMALIZED manifests (Options strip + binaryData
 	// redaction + the optional Normalize hook applied). Old is nil for an
 	// add; New is nil for a remove.
-	Old map[string]any `json:"old"`
-	New map[string]any `json:"new"`
+	Old json.RawMessage `json:"old"`
+	New json.RawMessage `json:"new"`
 	// OldChart / NewChart are the resource's "helm.sh/chart" label
 	// ("<name>-<version>") captured BEFORE normalization stripped it —
 	// "" when absent. Surfaces a chart-version bump the stripped Old/New
@@ -76,22 +79,18 @@ func renderJSON(
 	return buf.Bytes(), err
 }
 
-func publicChanges(prepared prepared) []Change {
-	out := make([]Change, 0, len(prepared.Pairs))
-	for c, status := range prepared.changes() {
-		var move *producerChange
-		if c.ProducerChange != nil {
-			move = &producerChange{
-				From: producerEndpoint(&c.ProducerChange.From),
-				To:   producerEndpoint(&c.ProducerChange.To),
-			}
+func (p *pair) jsonChange() Change {
+	var move *producerChange
+	if p.ProducerChange != nil {
+		move = &producerChange{
+			From: producerEndpoint(&p.ProducerChange.From),
+			To:   producerEndpoint(&p.ProducerChange.To),
 		}
-		out = append(out, Change{
-			Parent: c.Parent, ProducerChange: move, APIVersion: c.APIVersion,
-			Kind: c.Resource.Kind, Namespace: c.Resource.Namespace, Name: c.Resource.Name,
-			Status: ChangeStatus(status), Old: c.Old, New: c.New,
-			OldChart: c.OldChart, NewChart: c.NewChart,
-		})
 	}
-	return out
+	return Change{
+		Parent: p.Parent, ProducerChange: move, APIVersion: p.APIVersion,
+		Kind: p.Resource.Kind, Namespace: p.Resource.Namespace, Name: p.Resource.Name,
+		Status: p.Status, Old: p.Serialized[0], New: p.Serialized[1],
+		OldChart: p.OldChart, NewChart: p.NewChart,
+	}
 }

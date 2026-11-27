@@ -83,11 +83,14 @@ func TestFinishPreparation_CapturesStoredAndIncomingProductions(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		incomingReads int
+		storedReads   int
 		used          bool
+		awaitEmission bool
 	}{
-		{name: "stored"},
-		{name: "incoming", incomingReads: 1},
-		{name: "incoming already used", incomingReads: 1, used: true},
+		{name: "stored", storedReads: 1},
+		{name: "incoming", incomingReads: 1, storedReads: 1},
+		{name: "incoming already used", incomingReads: 1, storedReads: 1, used: true},
+		{name: "owned incoming emission", incomingReads: 1, awaitEmission: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,23 +102,33 @@ func TestFinishPreparation_CapturesStoredAndIncomingProductions(t *testing.T) {
 			c := solverClosure(t, st, &solverFacts{store: st})
 			c.objects = counted
 			c.states[id] = admissionState{initialKnown: true}
+			owner := testutil.KustomizationID("apps", "parent")
+			want := []manifest.Production{{Owner: owner}}
 			if tc.incomingReads != 0 {
+				productions := want
+				if tc.awaitEmission {
+					c.proposal.Request.Owner = owner
+					c.proposal.Request.AwaitEmission = true
+					productions = nil
+				}
 				c.generation = []store.Child{{
 					Obj:         child,
-					Productions: []manifest.Production{{Owner: testutil.KustomizationID("apps", "parent")}},
+					Productions: productions,
 				}}
 				c.captureIncoming()
 			}
 			child.names = 0
 			if tc.used {
-				want := c.generation[0].Productions
 				assert.Diff(t, c.productions(id), want)
 				assert.Diff(t, c.currentProductions(id), want)
 			}
 			assert.NoError(t, c.finishPreparation(t.Context(), nil))
-			assert.Equal(t, counted.stored, 1)
+			assert.Equal(t, counted.stored, tc.storedReads)
 			assert.Equal(t, counted.reads, tc.incomingReads)
 			assert.Equal(t, counted.resolutions, tc.incomingReads)
+			if tc.awaitEmission {
+				assert.Diff(t, c.states[id].observedProductions, want)
+			}
 		})
 	}
 }

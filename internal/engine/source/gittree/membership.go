@@ -3,6 +3,7 @@ package gittree
 import (
 	"cmp"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -261,6 +262,20 @@ func (f InspectedFile) Open() (fs.File, error) {
 		return openLocalFile(f.path)
 	}
 	return openRegular(f.input, f.name)
+}
+
+// CheckReadable must retain the read errors of the inspected filesystem.
+func (f InspectedFile) CheckReadable() error {
+	if f.path == "" {
+		_, err := fs.ReadFile(f.input, f.name)
+		return err //nolint:wrapcheck // The caller attributes the input read error.
+	}
+	file, err := f.Open()
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, file)
+	return errors.Join(err, file.Close())
 }
 
 // Lstat MUST enforce membership without following aliases.

@@ -44,9 +44,8 @@ func versionString() string {
 
 // tuneGC raises the GC target for flate's short-lived, allocation-heavy
 // batch runs. A cold reconcile churns hundreds of GC cycles at the
-// default GOGC=100; a higher target trades transient memory (bounded at
-// ~4x the live set) for fewer collections, measurably cutting cold-start
-// CPU. It also derives a soft memory limit from the cgroup limit.
+// default GOGC=100. A higher heap goal reduces collections at the cost
+// of peak resident memory. The cgroup limit sets a separate soft limit.
 // GOGC overrides the GC target; GOMEMLIMIT or AUTOMEMLIMIT=off overrides
 // the soft memory limit.
 func tuneGC(setMemoryLimit func(...memlimit.Option) (int64, error)) {

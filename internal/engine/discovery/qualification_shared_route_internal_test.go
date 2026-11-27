@@ -535,6 +535,23 @@ spec:
 	assert.NoError(t, d.addGenerationSources(groups, instance, &occurrence))
 	assert.Equal(t, groups[app.Source].object, manifest.BaseManifest(other))
 	assert.FatalIf(t, groups[app.Source].sync != nil, "competing declaration received the generated pair")
+
+	unlocated := &manifest.RawObject{
+		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+		Name: "unlocated", Namespace: app.Source.Namespace,
+		Spec: map[string]any{"sync": map[string]any{
+			"kind": manifest.KindOCIRepository, "name": app.Source.Name,
+			"url": "oci://fixture.invalid/checkout", "ref": "latest", "path": "./entry",
+		}},
+	}
+	unlocatedOccurrence := d.loader.RootEvidence(unlocated.Named(), nil).Occurrence
+	assert.Equal(t, unlocatedOccurrence.Declaration.File, "")
+	group := &entrySourceGroup{entry: true}
+	groups[app.Source] = group
+	assert.NoError(t, d.addGenerationSources(groups, unlocated, &unlocatedOccurrence))
+	assert.FatalIf(t, group.object == nil, "fixture did not select the generated source")
+	assert.Equal(t, group.entry, true)
+	assert.FatalIf(t, group.sync != nil, "prior group reach granted an unlocated application sync authority")
 }
 
 func TestPreparedEntryReach_CurrentSyncSource(t *testing.T) {

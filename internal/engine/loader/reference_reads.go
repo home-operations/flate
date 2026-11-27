@@ -39,6 +39,7 @@ type referenceFootprints struct {
 
 type referenceDeclaration struct {
 	object    manifest.BaseManifest
+	charts    []manifest.Reference
 	published bool
 }
 
@@ -116,7 +117,7 @@ func (l *Loader) captureIndexedReferences(
 		if object == nil {
 			object = l.CatalogObject(id)
 		}
-		declarations[id] = referenceDeclaration{object: object, published: published}
+		declaration := referenceDeclaration{object: object, published: published}
 		if structural {
 			spec, source := localReferenceRecipe(object)
 			if input := sources[source]; input != nil && input.Content != "" {
@@ -126,21 +127,35 @@ func (l *Loader) captureIndexedReferences(
 			}
 		}
 		if readsChartSource {
-			reads.captureIndexedCharts(ctx, object, sources)
+			declaration.charts = l.captureIndexedCharts(ctx, id, declaration, sources)
 		}
+		declarations[id] = declaration
 	}
 	return declarations
 }
 
-func (c *referenceFootprints) captureIndexedCharts(
-	ctx context.Context, object manifest.BaseManifest, sources map[manifest.NamedResource]*store.SourceArtifact,
-) {
-	for ref := range manifest.References(object, manifest.ReferenceRelations) {
-		input := sources[ref.NamedResource]
-		if ref.BindsSource() && ref.ChartPath != "" && input != nil && input.Content != "" {
-			c.chartReference(ctx, input, ref.ChartPath)
-		}
+func (l *Loader) captureIndexedCharts(
+	ctx context.Context, id manifest.NamedResource,
+	declaration referenceDeclaration, sources map[manifest.NamedResource]*store.SourceArtifact,
+) []manifest.Reference {
+	evidence := selection.ReferenceEvidence{ReadAuthored: true}
+	if declaration.published {
+		evidence.Incoming = declaration.object
 	}
+	reads := l.footprints()
+	var charts []manifest.Reference
+	l.WalkReferences(id, evidence, func(ref manifest.Reference) bool {
+		if !ref.BindsSource() || ref.ChartPath == "" {
+			return true
+		}
+		charts = append(charts, ref)
+		input := sources[ref.NamedResource]
+		if input != nil && input.Content != "" {
+			reads.chartReference(ctx, input, ref.ChartPath)
+		}
+		return true
+	})
+	return charts
 }
 
 // ReadReference borrows the files and subtrees for one accepted reference input.
@@ -195,7 +210,7 @@ func (v *referenceView) kustomizeReference(
 func (v *referenceView) readerDeclaration(req *selection.SourceReadRequest, peer bool) (manifest.BaseManifest, bool) {
 	object := req.Declaration
 	if peer || object == nil {
-		object = v.footprints.reader(req.Reader, req.Reference.ChartPath == "")
+		object = v.footprints.reader(req.Reader, true)
 	}
 	if object != nil {
 		return object, true
@@ -228,14 +243,21 @@ func (v *referenceView) peerChartReference(
 	req *selection.SourceReadRequest,
 ) selection.SourceReadPaths {
 	ref := req.Reference
-	peer, indexed := v.readerDeclaration(req, true)
+	peer := v.footprints.reader(req.Reader, false)
+	indexed, found := v.declarations[req.Reader]
 	if peer == nil {
-		if indexed {
+		if !found {
+			return v.footprints.chartReference(ctx, req.Input, ref.ChartPath)
+		}
+		if indexed.published || indexed.object == nil && len(indexed.charts) == 0 {
 			return selection.SourceReadPaths{Handled: true}
 		}
-		return v.footprints.chartReference(ctx, req.Input, ref.ChartPath)
 	}
-	for candidate := range manifest.References(peer, manifest.ReferenceRelations) {
+	references := slices.Values(indexed.charts)
+	if peer != nil && (!indexed.published || peer != indexed.object) {
+		references = manifest.References(peer, manifest.ReferenceRelations)
+	}
+	for candidate := range references {
 		sameUse := candidate.Use == ref.Use && candidate.Position == ref.Position
 		if sameUse && candidate.BindsSource() && candidate.NamedResource == ref.NamedResource &&
 			candidate.ChartPath != "" {

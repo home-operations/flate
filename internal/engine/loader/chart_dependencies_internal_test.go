@@ -222,36 +222,76 @@ func TestReadReference_ChartCaptureLifetime(t *testing.T) {
 
 func TestReadReference_IndexedPeerChart(t *testing.T) {
 	t.Parallel()
-	base, head := New(store.New()), New(store.New())
-	t.Cleanup(base.Close)
-	t.Cleanup(head.Close)
-	reader := &manifest.HelmChartSource{
-		Name: "reader", Namespace: "apps", Chart: "before",
-		SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: manifest.KindGitRepository, Name: "repo"},
+	for _, tc := range []struct {
+		name, publishedChart string
+		want                 []string
+	}{
+		{name: "index only", want: []string{"before/Chart.yaml", "before/templates/peer.yaml", "before/.helmignore"}},
+		{name: "published replacement", publishedChart: "after", want: []string{"after/Chart.yaml", "after/.helmignore"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base, head := New(store.New()), New(store.New())
+			t.Cleanup(base.Close)
+			t.Cleanup(head.Close)
+			configureSelection(t, base, selection.Request{Changed: true})
+			base.configureDocuments()
+			reader := &manifest.HelmChartSource{
+				Name: "reader", Namespace: "apps", Chart: "before",
+				SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: manifest.KindGitRepository, Name: "repo"},
+			}
+			id := reader.Named()
+			ref := slices.Collect(manifest.References(reader, manifest.ReferenceRelations))[0]
+			candidate := *reader
+			candidate.Chart = "candidate"
+			base.candidates = map[manifest.NamedResource]store.Child{id: {Obj: &candidate}}
+			base.Index.Records[id] = manifest.DiscoveryRecord{
+				Declaration: reader, Refs: []manifest.NamedResource{ref.NamedResource},
+			}
+			base.locations = map[manifest.NamedResource]authoredOccurrence{
+				id: new(occurrenceFacts).compactOccurrence(reader, manifest.TemplateProjection{}),
+			}
+			peerChart := reader.Chart
+			var published manifest.BaseManifest
+			if tc.publishedChart != "" {
+				replacement := *reader
+				replacement.Chart = tc.publishedChart
+				base.Store.AddObject(&replacement)
+				published, peerChart = &replacement, tc.publishedChart
+			}
+			const chart = "apiVersion: v2\nname: chart\nversion: 1.0.0\n"
+			input := &store.SourceArtifact{Content: "before", FS: fstest.MapFS{
+				"before/Chart.yaml":              {Data: []byte(chart)},
+				"before/templates/peer.yaml":     {},
+				"candidate/Chart.yaml":           {Data: []byte(chart)},
+				"candidate/templates/other.yaml": {},
+				"after/Chart.yaml":               {Data: []byte(chart)},
+			}}
+			head.referencePair.Store(&referencePair{
+				local: referenceView{footprints: head.footprints()},
+				peer: referenceView{
+					footprints: base.footprints(),
+					declarations: base.captureIndexedReferences(t.Context(),
+						map[manifest.NamedResource]*store.SourceArtifact{ref.NamedResource: input}, nil),
+				},
+			})
+			assert.Equal(t, base.Store.GetDeclaration(id), published)
+			key := referenceFootprintKey{input: input.Input(store.ArtifactContent), chart: peerChart}
+			footprints := base.footprints()
+			captured := findFootprint(footprints.footprintBucket(&key).Load(), &key, input, nil)
+			if captured == nil {
+				t.Error("binding did not capture the peer chart footprint")
+			} else {
+				assert.Diff(t, captured.paths.Files, tc.want)
+			}
+			ref.ChartPath = "head"
+			got := head.ReadReference(t.Context(), &selection.SourceReadRequest{
+				Reader: id, Reference: &ref, Input: input, Peer: true,
+			})
+			assert.Equal(t, got.Complete, true)
+			assert.Diff(t, got.Files, tc.want)
+		})
 	}
-	ref := slices.Collect(manifest.References(reader, manifest.ReferenceRelations))[0]
-	base.Index.Records[reader.Named()] = manifest.DiscoveryRecord{
-		Declaration: reader, Refs: []manifest.NamedResource{ref.NamedResource},
-	}
-	input := &store.SourceArtifact{Content: "before", FS: fstest.MapFS{
-		"before/Chart.yaml":          {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
-		"before/templates/peer.yaml": {},
-	}}
-	head.referencePair.Store(&referencePair{
-		local: referenceView{footprints: head.footprints()},
-		peer: referenceView{
-			footprints: base.footprints(),
-			declarations: base.captureIndexedReferences(t.Context(),
-				map[manifest.NamedResource]*store.SourceArtifact{ref.NamedResource: input}, nil),
-		},
-	})
-	assert.Equal(t, base.Store.GetDeclaration(reader.Named()), nil)
-	ref.ChartPath = "after"
-	got := head.ReadReference(t.Context(), &selection.SourceReadRequest{
-		Reader: reader.Named(), Reference: &ref, Input: input, Peer: true,
-	})
-	assert.Equal(t, got.Complete, true)
-	assert.Diff(t, got.Files, []string{"before/Chart.yaml", "before/templates/peer.yaml", "before/.helmignore"})
 }
 
 type observedChartFS struct {
@@ -416,7 +456,7 @@ func assertChartDependencyReaders(t *testing.T, l *Loader, want bool) {
 
 func TestReaderFinalizer_RepositoryProjection(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"indexed", "live", "emitted"} {
+	for _, name := range []string{"indexed", "live", "emitted", "already derived"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
@@ -448,9 +488,20 @@ func TestReaderFinalizer_RepositoryProjection(t *testing.T) {
 			occurrence.object = release
 			original := occurrence.facts
 			l.locations = map[manifest.NamedResource]authoredOccurrence{release.Named(): occurrence}
+			if name == "already derived" {
+				facts := *original
+				facts.refs = []manifest.Reference{{NamedResource: repository.Named(), Content: true}}
+				facts.reverse = []manifest.NamedResource{repository.Named()}
+				facts.derivedInputs = 1
+				occurrence.facts = &facts
+				l.locations[release.Named()] = occurrence
+			}
+			liveOnly := &manifest.HelmRepository{Name: "live-only", Namespace: repository.Namespace}
 			if name == "live" {
 				st.AddObject(release)
 				st.AddObject(repository)
+				st.AddObject(liveOnly)
+				st.AddObject(unrelated)
 			}
 			if name == "emitted" {
 				l.locations = nil
@@ -464,9 +515,26 @@ func TestReaderFinalizer_RepositoryProjection(t *testing.T) {
 			}
 			assert.NoError(t, rf.observeRepositories(t.Context(), release.Named(), release.Namespace, false))
 			refs := slices.Collect(l.References(release.Named()))
+			assert.Equal(
+				t,
+				len(
+					slices.Collect(
+						slices.Values(slices.DeleteFunc(slices.Clone(refs), func(ref manifest.Reference) bool {
+							return ref.NamedResource != repository.Named()
+						})),
+					),
+				),
+				1,
+			)
 			assert.Equal(t, slices.ContainsFunc(refs, func(ref manifest.Reference) bool {
 				return ref.NamedResource == repository.Named() && ref.ContentInput() && ref.Gate == 0
 			}), true)
+			assert.Equal(t, slices.ContainsFunc(refs, func(ref manifest.Reference) bool {
+				return ref.NamedResource == liveOnly.Named() && ref.ContentInput()
+			}), name == "live")
+			assert.Equal(t, slices.ContainsFunc(refs, func(ref manifest.Reference) bool {
+				return ref.NamedResource == unrelated.Named()
+			}), false)
 			assert.Equal(t, len(original.refs), 0)
 			assert.Equal(t, len(l.Index.Readers["repository.yaml"]), 1)
 			assert.Equal(t, len(l.Index.Readers["secret.yaml"]), 1)
@@ -474,6 +542,10 @@ func TestReaderFinalizer_RepositoryProjection(t *testing.T) {
 			view, found := l.Occurrence(release.Named())
 			assert.Equal(t, found, true)
 			assert.Equal(t, slices.Contains(view.Reverse, repository.Named()), true)
+			if name == "already derived" {
+				assert.Equal(t, view.DerivedInputs, 1)
+				assert.Diff(t, view.Reverse, []manifest.NamedResource{repository.Named()})
+			}
 			for _, file := range []string{"repository.yaml", "secret.yaml"} {
 				l.Options.Changes = detectChanges(t, []string{file}, []string{file})
 				configureSelection(t, l, selection.Request{Changed: true})

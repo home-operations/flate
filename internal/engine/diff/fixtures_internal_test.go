@@ -2,8 +2,12 @@ package diff
 
 import (
 	"bytes"
+	"encoding/json"
+	"slices"
+	"testing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -63,4 +67,46 @@ func renderDocuments(left, right []Doc, opts *Options) ([]byte, []manifest.Warni
 		return nil, warnings, err
 	}
 	return buf.Bytes(), warnings, nil
+}
+
+// Fixture documents carry the producer facts that comparison normally collects from snapshots.
+func prepareFixtureDocs(left, right []Doc, options *Options) *prepared {
+	for _, docs := range []*[]Doc{&left, &right} {
+		*docs = slices.Clone(*docs)
+		for i := range *docs {
+			doc := &(*docs)[i]
+			if doc.Producer.ID == (manifest.NamedResource{}) {
+				doc.Producer = manifest.DiagnosticFor(doc.Parent.NamedResource, nil)
+			}
+		}
+	}
+	result := prepare(left, right, options)
+	_, _ = result.classify(options.Format == FormatJSON)
+	return &result
+}
+
+type fixtureChange struct {
+	Change
+
+	Old map[string]any `json:"old"`
+	New map[string]any `json:"new"`
+}
+
+func publicChanges(p *prepared) []fixtureChange {
+	out := make([]fixtureChange, 0, len(p.Pairs))
+	for pair := range p.changes() {
+		change := pair.jsonChange()
+		change.Old, change.New = nil, nil
+		out = append(out, fixtureChange{
+			Change: change, Old: manifest.DeepCopyMap(pair.Old), New: manifest.DeepCopyMap(pair.New),
+		})
+	}
+	return out
+}
+
+func fixtureJSON(t *testing.T, doc map[string]any) json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(doc)
+	assert.NoError(t, err)
+	return data
 }

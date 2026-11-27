@@ -1,6 +1,8 @@
 package loader
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"maps"
@@ -13,6 +15,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"oras.land/oras-go/v2/errdef"
 
+	"github.com/home-operations/flate/internal/core/referencerole"
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -129,7 +132,9 @@ func TestInputCache_CurrentConstructionMatchesCold(t *testing.T) {
 			assert.FatalIf(t, !found, "cold discovery omitted %v", id)
 			got, found := restored.catalogOccurrence(id)
 			assert.FatalIf(t, !found, "restored discovery omitted %v", id)
-			wantRefs, gotRefs := want.facts.relations(), got.facts.relations()
+			wantView, gotView := occurrenceView(&want), occurrenceView(&got)
+			wantRefs := slices.Collect(wantView.References(manifest.ReferenceRelations))
+			gotRefs := slices.Collect(gotView.References(manifest.ReferenceRelations))
 			assert.FatalIf(t, len(wantRefs) != 1, "cold discovery has %d references, want 1", len(wantRefs))
 			assert.FatalIf(t, len(gotRefs) != 1, "restored discovery has %d references, want 1", len(gotRefs))
 			wantRef, gotRef := wantRefs[0], gotRefs[0]
@@ -362,4 +367,57 @@ func restoreGeneratorInputFrame(t *testing.T, cold, warm *Loader, file string) {
 	assert.NoError(t, warm.restoreFrameFiles(state, frame))
 	_, restored := state.files[inputCoordinate{name: file}]
 	assert.Equal(t, restored, true)
+}
+
+func TestInputFrame_ReferenceRoles(t *testing.T) {
+	t.Parallel()
+	repo := (&manifest.HelmRepository{Name: "repo", Namespace: "apps"}).Named()
+	refs := []manifest.Reference{{Use: "valuesFrom"}, {Use: "chart", NamedResource: repo}, {Use: "source"}}
+	referencerole.Restore(&refs[1], referencerole.BindSource)
+	referencerole.Restore(&refs[2], referencerole.BindSource|referencerole.ReadSourceTree)
+	roleFree := []manifest.Reference{
+		{Use: "valuesFrom"},
+		{Use: "artifact", ArtifactOnly: true},
+	}
+	gate := manifest.Reference{NamedResource: manifest.BootstrapSourceID, Gate: manifest.GateInputs}
+	referencerole.Restore(&gate, referencerole.BindSource|referencerole.ReadSourceTree)
+	doc := document{objects: []parsedObject{
+		{fact: &authoredOccurrence{facts: &occurrenceFacts{refs: refs, implicitGate: gate, hasImplicitGate: true}}},
+		{fact: &authoredOccurrence{facts: &occurrenceFacts{refs: roleFree}}},
+	}}
+	saved, known, err := cacheInput("object.yaml", "digest", &doc)
+	assert.NoError(t, err)
+	assert.FatalIf(t, !known, "input was not cached")
+	encoded := encodeInputFrame(t, &inputFrame{Files: []cachedInput{saved}})
+	assert.Equal(t, bytes.Count(encoded, []byte(`"SourceRoles":`)), 1)
+	assert.Equal(t, bytes.Count(encoded, []byte(`"ImplicitGateRole":`)), 1)
+	owner, err := cache.New(t.Context(), "")
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, owner.Close()) }()
+	generation, _, _, err := owner.Blob(t.Context(), cache.BlobKey{Content: "frame"}, &cache.Policy{},
+		func(_ context.Context, out cache.ProducerInput) (cache.ProducerResult, error) {
+			_, writeErr := out.Write(encoded)
+			return cache.ProducerResult{}, writeErr
+		})
+	assert.NoError(t, err)
+	restored, err := readInputFrame(t.Context(), generation)
+	assert.NoError(t, err)
+	restoredGate := restored.Files[0].Objects[0].Facts.ImplicitGate
+	assert.FatalIf(t, restoredGate == nil, "missing restored implicit gate")
+	assert.Equal(t, restoredGate.NamedResource, gate.NamedResource)
+	assert.Equal(t, restoredGate.Gate, gate.Gate)
+	assert.Equal(t, referencerole.Capture(restoredGate), referencerole.Capture(&gate))
+	assert.Equal(t, restored.Files[0].Objects[1].Facts.ImplicitGate, nil)
+	for occurrence, want := range [][]manifest.Reference{refs, roleFree} {
+		facts := &restored.Files[0].Objects[occurrence].Facts
+		assert.Equal(t, facts.SourceRoles == nil, true)
+		got := facts.Refs
+		assert.FatalIf(t, len(got) != len(want), "got %d references, want %d", len(got), len(want))
+		for i := range want {
+			assert.Equal(t, got[i].Use, want[i].Use)
+			assert.Equal(t, got[i].NamedResource, want[i].NamedResource)
+			assert.Equal(t, got[i].BindsSource(), want[i].BindsSource())
+			assert.Equal(t, got[i].ReadsSourceTree(), want[i].ReadsSourceTree())
+		}
+	}
 }

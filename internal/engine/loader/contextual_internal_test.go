@@ -663,7 +663,8 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 			assert.Equal(t, fact.path, "./${DIR:-a}")
 			assert.Equal(t, fact.facts.structural.SourceRef.Name, "${SOURCE:-repo}")
 			refs := make(map[string]manifest.Reference)
-			for ref := range projected.references() {
+			view := occurrenceView(&projected)
+			for ref := range view.References(manifest.ReferenceRelations) {
 				refs[ref.Use] = ref
 			}
 			assert.Equal(t, refs["source"].Name, want("${SOURCE:-repo}", "repo"))
@@ -700,8 +701,9 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 				set.version,
 			)
 			assert.NoError(t, err)
+			setView := occurrenceView(&setProjection)
 			references := slices.DeleteFunc(
-				slices.Collect(setProjection.references()),
+				slices.Collect(setView.References(manifest.ReferenceRelations)),
 				func(ref manifest.Reference) bool {
 					return ref.Use != "inputsFrom"
 				},
@@ -716,9 +718,13 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 				assert.Equal(t, ref.Position, 0)
 			}
 			assert.Equal(t, len(references), 1)
-			authored := slices.DeleteFunc(slices.Collect(setFact.references()), func(ref manifest.Reference) bool {
-				return ref.Use != "inputsFrom"
-			})
+			authoredView := occurrenceView(&setFact)
+			authored := slices.DeleteFunc(
+				slices.Collect(authoredView.References(manifest.ReferenceRelations)),
+				func(ref manifest.Reference) bool {
+					return ref.Use != "inputsFrom"
+				},
+			)
 			for _, ref := range authored {
 				assert.Equal(t, ref.Selector.MatchExpressions[0].Key, "${KEY:-peer}")
 				assert.Equal(t, ref.Selector.MatchLabels["${LABEL:-role}"], "${VALUE:-y}")

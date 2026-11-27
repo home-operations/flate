@@ -91,7 +91,7 @@ func (c *Client) describeChart(
 		return chartDescription{}, err
 	}
 	selector := chartSelector{Pin: pin, Path: location, Auto: auto}
-	loaded, err := c.describeInput(ctx, input, selector, art.OriginPath(art.LocalPath))
+	loaded, err := c.describeInput(ctx, input, selector, art)
 	if err != nil {
 		return chartDescription{}, err
 	}
@@ -106,7 +106,7 @@ func (c *Client) describeInput(
 	ctx context.Context,
 	input fs.FS,
 	selector chartSelector,
-	root string,
+	artifact *store.SourceArtifact,
 ) (chartDescription, error) {
 	location := selector.Path
 	var err error
@@ -114,11 +114,12 @@ func (c *Client) describeInput(
 	var fingerprint string
 	var freshBuild bool
 	capture := func() error {
-		captured, location, err = selector.capture(ctx, input, root)
-		if err == nil {
+		var captureErr error
+		captured, location, captureErr = selector.capture(ctx, input, artifact, artifact.OriginPath(artifact.LocalPath))
+		if captureErr == nil {
 			fingerprint = captured.fingerprint()
 		}
-		return err
+		return captureErr
 	}
 	var cacheKey string
 	if selector.Pin != "" {
@@ -157,10 +158,11 @@ func (c *Client) describeInput(
 		loaded.location = location
 	}
 	if loaded.needsBuild {
+		location = loaded.location
 		loaded, err = c.completeDescription(ctx, input, &loaded, freshBuild)
 	}
 	if err != nil {
-		return chartDescription{}, chartLoadError(location, root, err)
+		return chartDescription{}, chartLoadError(location, artifact, artifact.OriginPath(artifact.LocalPath), err)
 	}
 	return loaded, nil
 }
@@ -272,11 +274,7 @@ func (c *Client) decodeChart(ctx context.Context, d *chartDescription, input *Re
 		if _, ok := errors.AsType[chart.ValidationError](err); ok {
 			err = manifest.NewError(manifest.ErrInput, err, "")
 		}
-		label := d.location
-		if d.artifact.LocalPath != "" {
-			label = d.artifact.OriginPath(filepath.Join(d.artifact.LocalPath, filepath.FromSlash(d.location)))
-		}
-		return fmt.Errorf("load chart %s: %w", label, err)
+		return chartLoadError(d.location, &d.artifact, d.artifact.OriginPath(d.artifact.LocalPath), err)
 	}
 	*d = c.rememberDescription(d, nil)
 	return nil
@@ -348,7 +346,12 @@ type chartSelector struct {
 	Auto bool   `json:"Auto"`
 }
 
-func (s chartSelector) capture(ctx context.Context, input fs.FS, root string) (capturedChart, string, error) {
+func (s chartSelector) capture(
+	ctx context.Context,
+	input fs.FS,
+	artifact *store.SourceArtifact,
+	root string,
+) (capturedChart, string, error) {
 	location := s.Path
 	archiveShape := false
 	if s.Auto {
@@ -359,18 +362,14 @@ func (s chartSelector) capture(ctx context.Context, input fs.FS, root string) (c
 		}
 	}
 	captured, missing, err := captureInput(ctx, input, location, archiveShape)
-	if missing {
-		return captured, location, err
+	if err != nil && !missing {
+		err = chartLoadError(location, artifact, root, err)
 	}
-	if err != nil {
-		return captured, location, chartLoadError(location, root, err)
-	}
-	return captured, location, nil
+	return captured, location, err
 }
 
-func chartLoadError(location, root string, err error) error {
-	if root != "" {
-		location = filepath.Join(root, filepath.FromSlash(location))
-	}
+func chartLoadError(location string, artifact *store.SourceArtifact, root string, err error) error {
+	root = artifact.DiagnosticRoot(root, ".")
+	location = filepath.Join(root, filepath.FromSlash(location))
 	return fmt.Errorf("load chart %s: %w", location, err)
 }

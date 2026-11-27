@@ -56,6 +56,15 @@
   ],
   "commits": [
     {
+      "name": "kustomize-error",
+      "repository": "repo",
+      "overlay": "kustomize-error",
+      "author": "Fixture",
+      "email": "fixture@example.com",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
       "name": "generator-base",
       "repository": "repo",
       "overlay": "generator-base",
@@ -234,6 +243,14 @@
       "directory": "overlays/chart-root-values"
     },
     {
+      "name": "chart-error",
+      "directory": "overlays/chart-error"
+    },
+    {
+      "name": "kustomize-error",
+      "directory": "overlays/kustomize-error"
+    },
+    {
       "name": "chart-generated-source",
       "directory": "overlays/chart-generated-source"
     },
@@ -299,6 +316,84 @@
     }
   ],
   "cases": [
+    {
+      "name": "kustomize-error",
+      "description": "Report the malformed YAML file within the artifact.",
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "--path",
+              "flux",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/kustomize-error-build.stdout",
+              "stderr": "expect/kustomize-error-build.stderr",
+              "code": 1
+            }
+          }
+        }
+      ],
+      "setup": [
+        {
+          "commit": "kustomize-error"
+        }
+      ]
+    },
+    {
+      "name": "chart-error",
+      "description": "Reject invalid chart metadata at the artifact root.",
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "add-invalid-content",
+          "edit": {
+            "overlay": "chart-error"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "--path",
+              "flux",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/chart-error-build.stdout",
+              "stderr": "expect/chart-error-build.stderr",
+              "code": 1
+            }
+          }
+        }
+      ],
+      "setup": [
+        {
+          "commit": "chart-generated"
+        }
+      ]
+    },
     {
       "name": "generator-app",
       "description": "Compare a generator app edit against the committed tree.",
@@ -1318,6 +1413,69 @@
   ],
   "files": [
     {
+      "path": "expect/chart-error-build.stderr",
+      "cases": [
+        "chart-error"
+      ],
+      "purpose": "Record the chart root and validation error."
+    },
+    {
+      "path": "expect/chart-error-build.stdout",
+      "cases": [
+        "chart-error"
+      ],
+      "purpose": "Require empty standard output for chart validation failure."
+    },
+    {
+      "path": "expect/kustomize-error-build.stderr",
+      "cases": [
+        "kustomize-error"
+      ],
+      "purpose": "Record the YAML file path and parser error."
+    },
+    {
+      "path": "expect/kustomize-error-build.stdout",
+      "cases": [
+        "kustomize-error"
+      ],
+      "purpose": "Require empty standard output for YAML scan failure."
+    },
+    {
+      "path": "overlays/chart-error/repo/content/charts/app/Chart.yaml",
+      "cases": [
+        "chart-error"
+      ],
+      "purpose": "Give the chart an invalid version."
+    },
+    {
+      "path": "overlays/chart-error/repo/flux/resourceset.yaml",
+      "cases": [
+        "chart-error"
+      ],
+      "purpose": "Replace the ResourceSet with a HelmRelease that directly names the artifact."
+    },
+    {
+      "path": "overlays/kustomize-error/repo/content/templates/cm.yaml",
+      "cases": [
+        "kustomize-error"
+      ],
+      "purpose": "Supply malformed YAML for the generated resource scan."
+    },
+    {
+      "path": "overlays/kustomize-error/repo/flux/consumer.yaml",
+      "cases": [
+        "kustomize-error"
+      ],
+      "purpose": "Build the generated artifact from its root."
+    },
+    {
+      "path": "overlays/kustomize-error/repo/flux/generator.yaml",
+      "cases": [
+        "kustomize-error"
+      ],
+      "purpose": "Copy the broken YAML into the generated artifact."
+    },
+    {
       "path": "expect/chart-generated-source-diff.stderr",
       "cases": [
         "chart-generated-source"
@@ -1589,7 +1747,8 @@
       "path": "overlays/chart-generated/repo/flux/generator.yaml",
       "cases": [
         "chart-generated-source",
-        "chart-unrelated-in-generated-source"
+        "chart-unrelated-in-generated-source",
+        "chart-error"
       ],
       "purpose": "Fixture input."
     },

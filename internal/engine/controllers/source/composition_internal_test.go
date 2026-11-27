@@ -514,16 +514,14 @@ func TestSource_ComposedFamiliesShareBase(t *testing.T) {
 	t.Parallel()
 	c, st, first, input := compositionFixture(t)
 	root := t.TempDir()
-	c.Fetchers[first.Named().Kind] = compositionFetcher{
-		&store.SourceArtifact{
-			Kind:      "TestSource",
-			URL:       "same-base",
-			LocalPath: root,
-			LocalRoot: root,
-			Content:   "base",
-			FS:        fstest.MapFS{"base": {Data: []byte("base")}},
-		},
-	}
+	baseFS := fstest.MapFS{"base": {Data: []byte("base")}}
+	c.Fetchers[first.Named().Kind] = compositionFetcher{&store.SourceArtifact{
+		Kind: "TestSource", URL: "same-base", LocalPath: root, LocalRoot: root, Content: "base", FS: baseFS,
+	}}
+	cacheOwner := cachetest.New(t, "", cache.New)
+	mountRoot := filepath.Join(filepath.Dir(root), ".flate-sources", manifest.Fingerprint(
+		struct{ Kind, URL, Root string }{"TestSource", "same-base", root},
+	))
 	second := *first
 	second.Name = "second"
 	second.includes = slices.Clone(first.includes)
@@ -548,13 +546,8 @@ func TestSource_ComposedFamiliesShareBase(t *testing.T) {
 	publication.Init(st, producer.Named(), nil)
 	t.Cleanup(publication.Retire)
 	for _, generation := range []string{"before", "outside-only"} {
-		st.SetArtifact(
-			input.Named(),
-			&store.SourceArtifact{
-				Content: generation,
-				FS:      fstest.MapFS{"file": {Data: []byte("included")}, "outside": {Data: []byte(generation)}},
-			},
-		)
+		inputFS := fstest.MapFS{"file": {Data: []byte("included")}, "outside": {Data: []byte(generation)}}
+		st.SetArtifact(input.Named(), &store.SourceArtifact{Content: generation, FS: inputFS})
 		run := sourcePass(t, c, first.Named(), schedule.Result{})
 		t.Cleanup(run.Close)
 		otherRun := sourcePass(t, c, second.Named(), schedule.Result{})
@@ -567,8 +560,20 @@ func TestSource_ComposedFamiliesShareBase(t *testing.T) {
 		assert.Equal(t, a.HistoryIdentity() == b.HistoryIdentity(), false)
 		for _, read := range []struct {
 			artifact *store.SourceArtifact
+			id       manifest.NamedResource
 			file     string
-		}{{a, "included"}, {b, "other"}} {
+		}{{a, first.Named(), "included"}, {b, second.Named(), "other"}} {
+			mount := filepath.Join(mountRoot, read.id.Namespace, read.id.Name)
+			_, _, key, err := cacheOwner.Compose(t.Context(), cache.Composition{
+				Base:   cache.CompositionInput{FS: baseFS, Content: "base"},
+				Inputs: []cache.CompositionInput{{FS: inputFS, Content: generation}},
+				Copies: []cache.Copy{{From: "file", To: read.file, Mode: cache.PlaceTree}},
+				Policy: "source",
+			}, &cache.Policy{})
+			assert.NoError(t, err)
+			assert.Equal(t, read.artifact.LocalPath, mount)
+			assert.Equal(t, read.artifact.LocalRoot, mount)
+			assert.Equal(t, read.artifact.Key, key)
 			data, err := fs.ReadFile(read.artifact.FS, read.file)
 			assert.NoError(t, err)
 			assert.Equal(t, string(data), "included")

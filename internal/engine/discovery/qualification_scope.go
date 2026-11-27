@@ -58,7 +58,7 @@ func (a *Admission) applicationReach(evidence *applicationEvidence, inventory st
 		return false
 	}
 	material := evidence.source.artifact
-	if evidence.lookupReach && material != nil && material.Provider == store.ProviderGenerator {
+	if evidence.lookupReach && material != nil && material.Provider.Generated() {
 		return material.Available()
 	}
 	origin := a.entryOrigin(&evidence.application, material)

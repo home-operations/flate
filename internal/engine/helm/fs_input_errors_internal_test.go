@@ -3,6 +3,8 @@ package helm
 import (
 	"errors"
 	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -73,6 +75,38 @@ func TestLoadFSChart_AutomaticInputErrors(t *testing.T) {
 		},
 		)
 	}
+	t.Run("checkout", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		artifact := &store.SourceArtifact{
+			Provider:  store.ProviderAlias,
+			LocalPath: filepath.Join(root, "mount"),
+			LocalRoot: filepath.Join(root, "checkout"),
+		}
+		for _, tc := range []struct {
+			name  string
+			cause error
+			want  string
+		}{
+			{
+				name: "unreadable", cause: fs.ErrPermission,
+				want: "load chart " + artifact.LocalRoot + ": open .: permission denied",
+			},
+			{name: "missing", cause: fs.ErrNotExist, want: "chart not found at .: open .: file does not exist"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				input := chartOpenFS{FS: fstest.MapFS{}, open: func(name string) (fs.File, error) {
+					return nil, &fs.PathError{Op: "open", Path: name, Err: tc.cause}
+				}}
+				client := NewClient(nil, nil)
+				_, err := client.describeInput(t.Context(), input, chartSelector{Auto: true}, artifact)
+				assert.FatalIf(t, !errors.Is(err, manifest.ErrInput) || !errors.Is(err, manifest.ErrFlux) ||
+					!errors.Is(err, tc.cause), "capture lost its category or cause: %v", err)
+				assert.Equal(t, err.Error(), tc.want)
+			})
+		}
+	})
 }
 
 func testLoadFSChartAutomaticInputErrorsCase(
@@ -121,14 +155,17 @@ func testLoadFSChartAutomaticInputErrorsCase(
 		},
 	}
 	st := store.New()
-	st.SetArtifact(hr.ChartSource(), &store.SourceArtifact{FS: input})
+	st.SetArtifact(hr.ChartSource(), &store.SourceArtifact{
+		FS: input, Provider: store.ProviderGenerator, LocalPath: "/.flate-sources/digest/default/source",
+	})
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	docs, _, err := testutil.RenderMaps(
 		cli.Template(t.Context(), hr, nil, RenderOptions{Sources: NewSources(st, nil)}),
 	)
 	assert.FatalIf(
 		t,
-		!errors.Is(err, fs.ErrPermission) || !errors.Is(err, manifest.ErrInput) || docs != nil,
+		!errors.Is(err, fs.ErrPermission) || !errors.Is(err, manifest.ErrInput) || docs != nil ||
+			!strings.HasPrefix(err.Error(), "load chart .:"),
 		"%s failure selected another chart: docs=%v, error=%v", (*testCaseInput), docs,
 		err,
 	)

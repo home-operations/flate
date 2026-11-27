@@ -95,7 +95,11 @@ func TestPreparation_ExplicitAggregateDoesNotScan(t *testing.T) {
 	assert.NoError(t, overlay.AddFile("kustomization.yaml", []byte(resources), 0o644))
 	input, err := overlay.Build()
 	assert.NoError(t, err)
-	file, err := findOrGenerateKustomization(aggregateNativeFS{newTreeFS(input, root, nil)}, root)
+	file, err := findOrGenerateKustomization(
+		aggregateNativeFS{newTreeFS(input, root, nil)},
+		root,
+		renderPaths{mount: root, explicit: true},
+	)
 	assert.NoError(t, err)
 	assert.Equal(t, file.existing, true)
 	assert.Equal(t, string(file.data), resources)

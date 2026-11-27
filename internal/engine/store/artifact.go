@@ -87,6 +87,11 @@ func (p SourceProvider) WorkingTree() bool {
 	return p == ProviderInput || p == ProviderAlias
 }
 
+// Generated includes ArtifactGenerator content whose production is still pending.
+func (p SourceProvider) Generated() bool {
+	return p == ProviderGenerator
+}
+
 // CheckoutView requires checkout origin without a remount for composition.
 func (a *SourceArtifact) CheckoutView() bool {
 	return a.WorkingTree() && a.Extent != ExtentComposed
@@ -491,6 +496,14 @@ func (a *SourceArtifact) OriginPath(file string) string {
 		return filepath.Join(a.LocalRoot, rel)
 	}
 	return file
+}
+
+// DiagnosticRoot uses a logical root when published content has no single checkout location.
+func (a *SourceArtifact) DiagnosticRoot(root, logical string) string {
+	if a.Provider.Generated() || a.ComposedFrom != nil && a.LocalPath != a.ComposedFrom.LocalPath {
+		return logical
+	}
+	return root
 }
 
 func (a *SourceArtifact) projectsCheckout() bool {

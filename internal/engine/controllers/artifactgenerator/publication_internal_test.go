@@ -92,9 +92,9 @@ func TestArtifactGenerator_ManagedPublication(t *testing.T) {
 		}
 		const digest = "shared-digest"
 		payloads := []*store.SourceArtifact{
-			{Content: "first", Digest: digest, FS: fstest.MapFS{}},
-			{Content: "second", Digest: digest, FS: fstest.MapFS{}},
-			{Content: "first", Digest: digest, FS: fstest.MapFS{}},
+			{Provider: store.ProviderGenerator, Content: "first", Digest: digest, FS: fstest.MapFS{}},
+			{Provider: store.ProviderGenerator, Content: "second", Digest: digest, FS: fstest.MapFS{}},
+			{Provider: store.ProviderGenerator, Content: "first", Digest: digest, FS: fstest.MapFS{}},
 		}
 		assert.NoError(t, p.publish(t.Context(), docs, payloads, true))
 		for i, id := range []manifest.NamedResource{

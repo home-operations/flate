@@ -567,6 +567,27 @@ func testSourceArtifactHistoryIdentityCase(t *testing.T, testCaseInput *testSour
 	}
 }
 
+func TestSourceArtifact_DiagnosticRoot(t *testing.T) {
+	t.Parallel()
+	const mount = "/.flate-sources/digest/default/source"
+	base := &SourceArtifact{Provider: ProviderInput, LocalPath: "/checkout"}
+	for _, tc := range []struct {
+		name   string
+		source *SourceArtifact
+		want   string
+	}{
+		{name: "ordinary", source: base, want: "/checkout"},
+		{name: "generated", source: &SourceArtifact{Provider: ProviderGenerator, LocalPath: mount}, want: "/flate-source"},
+		{name: "composed checkout", source: &SourceArtifact{Provider: ProviderInput, LocalPath: mount, ComposedFrom: base}, want: "/flate-source"},
+		{name: "composed bootstrap", source: &SourceArtifact{Provider: ProviderInput, LocalPath: "/checkout", ComposedFrom: base}, want: "/checkout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.source.DiagnosticRoot(tc.source.LocalPath, "/flate-source"), tc.want)
+		})
+	}
+}
+
 func TestSourceArtifact_MatchesOrigin(t *testing.T) {
 	t.Parallel()
 	local, backing := t.TempDir(), t.TempDir()

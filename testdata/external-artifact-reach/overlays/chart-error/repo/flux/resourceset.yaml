@@ -1,0 +1,5 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: app, namespace: flux-system}
+spec:
+  chartRef: {kind: ExternalArtifact, name: generated-charts}

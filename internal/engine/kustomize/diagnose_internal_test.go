@@ -8,12 +8,15 @@ import (
 	"strings"
 	"testing"
 
+	fluxfilesys "github.com/fluxcd/pkg/kustomize/filesys"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	kustomizestate "github.com/home-operations/flate/internal/engine/kustomize/krusty"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -152,38 +155,182 @@ func TestRender_DistinctIDs_NoDiagnostic(t *testing.T) {
 	}
 }
 
+func generatedDiagnosticSource(t *testing.T) store.SourceArtifact {
+	t.Helper()
+	id := manifest.NamedResource{Kind: manifest.KindExternalArtifact, Namespace: "default", Name: "source"}
+	artifact := store.SourceArtifact{
+		Provider: store.ProviderGenerator,
+		Digest:   "sha256:" + manifest.Fingerprint(t.Name()),
+	}
+	gittree.LabelPublication(&artifact, id)
+	return artifact
+}
+
 func TestRender_NonDuplicateError_Unannotated(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	generated := generatedDiagnosticSource(t)
+	mount := generated.LocalPath
+	const subPath = "a: b"
 	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", "resources:\n- missing.yaml\n")
 
-	_, _, err := testutil.RenderMaps(
-		Render(
-			t.Context(),
-			newTestTreeCache(t, ""),
-			RenderRequest{
-				Source: localSource(t, root),
-				Label:  root,
-
-				SubPath: "apps",
-				Spec:    fluxKS(),
+	for _, tc := range []struct {
+		name, field, path string
+		want              []string
+	}{
+		{
+			name: "outside component", field: "components", path: "/outside/team/file.yaml",
+			want: []string{"new root '/outside/team/file.yaml' cannot be absolute"},
+		},
+		{
+			name: "mounted component", field: "components", path: mount + "/nested",
+			want: []string{"new root '/flate-source/nested' cannot be absolute"},
+		},
+		{
+			name: "mounted resource", field: "resources", path: mount + "/other(folder/missing.yaml",
+			want: []string{
+				"accumulating resources from '/flate-source/other(folder/missing.yaml':",
+				"resolve other(folder/missing.yaml:",
+				"new root '/flate-source/other(folder/missing.yaml' cannot be absolute",
 			},
-			sourcecache.RetryConfig{},
-		),
-	)
-	assert.FatalIf(t, err == nil, "%s", "expected a build failure")
-	assert.ErrorIf(
-		t,
-		!errors.Is(err, manifest.ErrFlux) || !strings.HasPrefix(err.Error(), "kustomize build apps: "),
-		"build failure lost renderer attribution: %v",
-		err,
-	)
-	assert.ErrorIf(
-		t,
-		strings.Contains(err.Error(), "duplicate resource(s) produced"),
-		"a non-duplicate error must not carry the diagnostic:\n%s",
-		err,
-	)
+		},
+		{
+			name: "mounted apostrophe", field: "resources", path: mount + "/team's.yaml",
+			want: []string{
+				"accumulating resources from '/flate-source/team's.yaml':",
+				"resolve team's.yaml:",
+				"new root '/flate-source/team's.yaml' cannot be absolute",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			escaped := strings.ReplaceAll(tc.path, "'", "''")
+			testutil.WriteFile(t, dir, subPath+"/kustomization.yaml", tc.field+":\n- '"+escaped+"'\n")
+			artifact := generated
+			artifact.FS = localSource(t, dir).FS
+			_, _, err := testutil.RenderMaps(Render(t.Context(), newTestTreeCache(t, ""), RenderRequest{
+				Source: &artifact, SubPath: subPath, Spec: fluxKS(),
+			}, sourcecache.RetryConfig{}))
+			assert.FatalIf(t, err == nil, "%s", "expected a build failure")
+			for _, want := range tc.want {
+				assert.ErrorIf(t, !strings.Contains(err.Error(), want), "missing %q in build diagnostic: %v", want, err)
+			}
+		})
+	}
+
+	testutil.WriteFile(t, root, "scan/nested/cm.yaml", "metadata: {name: test\n")
+	checkoutMount, _ := gittree.Label(gittree.LabelOptions{
+		Root: root, Mode: gittree.Source, Content: root,
+		Source: manifest.NamedResource{Kind: manifest.KindGitRepository, Namespace: "default", Name: "source"},
+	})
+	for _, tc := range []struct {
+		name, mount, label, want string
+		provider                 store.SourceProvider
+	}{
+		{name: "checkout", mount: checkoutMount, want: root, provider: store.ProviderInput},
+		{name: "generated", mount: mount, want: defaultRenderLabel, provider: store.ProviderGenerator},
+		{name: "explicit label", mount: mount, label: checkoutMount, want: checkoutMount, provider: store.ProviderGenerator},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			artifact := localSource(t, root)
+			artifact.Provider, artifact.LocalPath, artifact.LocalRoot = tc.provider, tc.mount, root
+			_, _, err := testutil.RenderMaps(
+				Render(t.Context(), newTestTreeCache(t, ""), RenderRequest{
+					Source: artifact, Label: tc.label, SubPath: "apps", Spec: fluxKS(),
+				}, sourcecache.RetryConfig{}),
+			)
+			assert.FatalIf(t, err == nil, "%s", "expected a build failure")
+			buildErr, ok := errors.AsType[*manifest.Error](err)
+			assert.FatalIf(t, !ok || buildErr.Cause() == nil, "missing upstream build error: %v", err)
+			assert.ErrorIf(t,
+				!errors.Is(err, manifest.ErrFlux) || !strings.HasPrefix(err.Error(), "kustomize build apps: "),
+				"build failure lost renderer attribution: %v", err,
+			)
+			buildMount := tc.mount
+			if tc.label != "" {
+				buildMount = tc.label
+			}
+			assert.Equal(t, err.Error(), strings.ReplaceAll(buildErr.Cause().Error(), buildMount, tc.want))
+			assert.ErrorIf(
+				t,
+				!strings.Contains(buildErr.Cause().Error(), "path '"+filepath.Join(buildMount, "apps", "a")+"'"),
+				"upstream build error lost its mount: %v",
+				buildErr.Cause(),
+			)
+			assert.ErrorIf(t,
+				!strings.Contains(err.Error(), "path '"+filepath.Join(tc.want, "apps", "a")+"'") ||
+					!strings.Contains(err.Error(), "missing.yaml: file does not exist") ||
+					strings.Contains(err.Error(), tc.mount) ||
+					strings.Contains(err.Error(), "duplicate resource(s) produced"),
+				"unexpected build diagnostic: %v", err,
+			)
+			_, _, scanErr := testutil.RenderMaps(
+				Render(t.Context(), newTestTreeCache(t, ""), RenderRequest{
+					Source: artifact, Label: tc.label, SubPath: "scan", Spec: fluxKS(),
+				}, sourcecache.RetryConfig{}),
+			)
+			assert.FatalIf(t, scanErr == nil, "%s", "expected a scan failure")
+			assert.Equal(t, scanErr.Error(), "flux kustomize generator: failed to decode Kubernetes YAML from "+
+				filepath.Join(tc.want, "scan", "nested", "cm.yaml")+
+				": MalformedYAMLError: yaml: line 1: did not find expected ',' or '}'")
+		})
+	}
+}
+
+func TestProjectBuildPath_DiagnosticText(t *testing.T) {
+	t.Parallel()
+	mount := generatedDiagnosticSource(t).LocalPath
+	for _, tc := range []struct {
+		name, message, root, want string
+	}{
+		{
+			name: "resource quote", message: "resource '" + mount + "/team's.yaml'",
+			root: defaultRenderLabel, want: "resource '/flate-source/team's.yaml'",
+		},
+		{
+			name: "two occurrences", message: "directory " + mount + ", fall back to:\n" + mount + "/nested//cm.yaml",
+			root: defaultRenderLabel, want: "directory /flate-source, fall back to:\n/flate-source/nested//cm.yaml",
+		},
+		{
+			name: "absent mount", message: "directory 'team: ops, east' is empty",
+			root: defaultRenderLabel, want: "directory 'team: ops, east' is empty",
+		},
+		{
+			name: "equal roots", message: "directory '" + mount + "'", root: mount,
+			want: "directory '" + mount + "'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, projectBuildPath(tc.message, mount, tc.root), tc.want)
+		})
+	}
+}
+
+func TestRenderPaths_BuildMessageConstraint(t *testing.T) {
+	t.Parallel()
+	artifact := generatedDiagnosticSource(t)
+	mount := artifact.LocalPath
+	paths := renderPaths{mount: mount, source: &artifact}
+	for _, tc := range []struct {
+		name, path, want string
+	}{
+		{name: "mounted file", path: mount + "/path with spaces.yaml", want: "/flate-source/path with spaces.yaml"},
+		{name: "mounted root", path: mount, want: "/flate-source"},
+		{name: "relative file", path: "dir/file.yaml", want: "dir/file.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			constraint := &fluxfilesys.ConstraintError{Op: "read", Path: tc.path, Err: fs.ErrPermission}
+			err := fmt.Errorf("load %w", constraint)
+			assert.Equal(t, paths.buildMessage("kustomize build apps: ", err),
+				"kustomize build apps: load fs-security-constraint read "+tc.want+": permission denied")
+			assert.Equal(t, constraint.Path, tc.path)
+		})
+	}
 }
 
 func TestRender_NonDuplicateError_DuplicatesBehindIt(t *testing.T) {

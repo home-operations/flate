@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -98,7 +97,7 @@ func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource
 		return false
 	}
 	bound := c.boundSource(source)
-	if bound.PendingGeneration || bound.Input != nil && bound.Input.Provider == store.ProviderGenerator {
+	if bound.PendingGeneration || bound.Input != nil && bound.Input.Provider.Generated() {
 		return true
 	}
 	generated := func(production manifest.Production) bool {

@@ -190,7 +190,7 @@ func (l *Loader) sourceViewFacts(e *admissionSource, derived bool) selection.Sou
 		InitialKnown:      e.initialKnown,
 		Pinned:            location.Pinned,
 		External:          e.provider == store.ProviderFetch,
-		PendingGeneration: e.provider == store.ProviderGenerator && !available,
+		PendingGeneration: e.provider.Generated() && !available,
 		Derived:           derived,
 	}
 	if !e.filesKnown {

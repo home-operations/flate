@@ -50,16 +50,17 @@ type generatedManifest struct {
 	path string
 }
 
-func generateFiles(spec *manifest.Kustomization, memFS *treeFS, dir string) (generatedManifest, error) {
-	if spec == nil {
+func generateFiles(req *RenderRequest, memFS *treeFS, dir string) (generatedManifest, error) {
+	if req.Spec == nil {
 		file, _ := kustomizationFileIn(memFS, dir)
 		return generatedManifest{path: file}, nil
 	}
-	document, err := spec.RenderDocument()
+	document, err := req.Spec.RenderDocument()
 	if err != nil {
 		return generatedManifest{}, err
 	}
-	generated, err := generateManifest(memFS, dir, document)
+	paths := req.diagnosticPaths(memFS.root)
+	generated, err := generateManifest(memFS, dir, document, paths)
 	if err != nil {
 		return generatedManifest{}, fmt.Errorf("flux kustomize generator: %w", err)
 	}
@@ -86,10 +87,13 @@ func writeGeneratedManifest(memFS *treeFS, generated *generatedManifest) error {
 // encoder, so the output is byte-identical to flux's. The admitted filesystem
 // already applies source-controller's file exclusions before the scan.
 // CleanedAbs supplies the mounted base path used by the resource scan.
-func generateManifest(fsys filesys.FileSystem, dirPath string, obj map[string]any) (generatedManifest, error) {
+func generateManifest(
+	fsys filesys.FileSystem, dirPath string, obj map[string]any, diagnostic renderPaths,
+) (generatedManifest, error) {
 	findOrGenerateKustomizationResult1, findOrGenerateKustomizationResult1Err := findOrGenerateKustomization(
 		fsys,
 		dirPath,
+		diagnostic,
 	)
 	data, kfile, foundExisting, err := findOrGenerateKustomizationResult1.data, findOrGenerateKustomizationResult1.path, findOrGenerateKustomizationResult1.existing, findOrGenerateKustomizationResult1Err
 	if err != nil {
@@ -213,6 +217,7 @@ type kustomizationFile struct {
 func findOrGenerateKustomization(
 	fsys filesys.FileSystem,
 	dirPath string,
+	diagnostic renderPaths,
 ) (kustomizationFile, error) {
 	if kpath, ok := kustomizationFileIn(fsys, dirPath); ok {
 		b, rerr := fsys.ReadFile(kpath)
@@ -227,7 +232,7 @@ func findOrGenerateKustomization(
 		//nolint:wrapcheck // Preserve Flux's filesystem diagnostic, including its path and cause.
 		return kustomizationFile{data: nil, path: "", existing: false}, err
 	}
-	files, err := scanManifests(fsys, base.String())
+	files, err := scanManifests(fsys, base.String(), diagnostic)
 	if err != nil {
 		return kustomizationFile{data: nil, path: "", existing: false}, err
 	}
@@ -266,7 +271,7 @@ func findOrGenerateKustomization(
 // once it parses as Kubernetes YAML. Mirrors the like-named flux function
 // (filter==false: no sourceignore consulted — that filtering happens at the
 // filesystem, see ignorefs.go).
-func scanManifests(fsys filesys.FileSystem, base string) ([]string, error) {
+func scanManifests(fsys filesys.FileSystem, base string, diagnostic renderPaths) ([]string, error) {
 	var paths []string
 	rf := provider.NewDefaultDepProvider().GetResourceFactory()
 
@@ -304,7 +309,7 @@ func scanManifests(fsys filesys.FileSystem, base string) ([]string, error) {
 			// without metadata.name and fails cryptically. The usual cause is a
 			// misnamed kustomization file (e.g. "kustomzation.yaml"), which the
 			// scan then treats as a resource — say so plainly instead.
-			return resourceDecodeError(contents, path, err)
+			return resourceDecodeError(contents, diagnostic.file(path), err)
 		}
 		paths = append(paths, path)
 		return nil

@@ -533,7 +533,7 @@ func (a *Admission) Resolve(
 
 func (r *entryResolution) reusesMaterial(current *store.SourceArtifact) bool {
 	if r.artifact == nil {
-		return current.Provider == store.ProviderGenerator
+		return current.Provider.Generated()
 	}
 	return current.SameMaterial(r.artifact, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)
 }

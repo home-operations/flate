@@ -368,7 +368,7 @@ func (w *qualificationWalk) observe(ctx context.Context) error {
 		if seen[object.Named()] {
 			continue
 		}
-		if _, valid := runnableApplication(object); !valid {
+		if _, valid := runnableApplication(object, nil); !valid {
 			continue
 		}
 		evidence := &applicationEvidence{object: object, root: object.Named()}

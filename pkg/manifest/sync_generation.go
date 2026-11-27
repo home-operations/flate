@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -34,6 +35,32 @@ func (n NamedResource) isFluxInstance() bool {
 	return n.Kind == kindFluxInstance && n.Group == FluxOperatorDomain
 }
 
+// ProjectSync returns the FluxInstance declaration with its resolved sync name and path.
+// The returned declaration can share immutable fields with r.
+func (r *RawObject) ProjectSync(name, path string) *RawObject {
+	sync, ok := r.Spec["sync"].(map[string]any)
+	if !ok || sync == nil || !r.Named().isFluxInstance() {
+		return r
+	}
+	nameValue, pathValue := sync[nameKey], sync["path"]
+	authoredName, nameOK := nameValue.(string)
+	authoredPath, pathOK := pathValue.(string)
+	invalidName := !nameOK && nameValue != nil
+	invalidPath := !pathOK && pathValue != nil
+	if invalidName || invalidPath {
+		return r
+	}
+	if authoredPath == path && r.syncName(authoredName) == name {
+		return r
+	}
+	projected := *r
+	projected.Spec = maps.Clone(r.Spec)
+	fields := maps.Clone(sync)
+	fields[nameKey], fields["path"] = name, path
+	projected.Spec["sync"] = fields
+	return &projected
+}
+
 //nolint:nilnil // An absent sync field leaves an empty generation recipe.
 func (r *RawObject) syncSpec() (*operatorv1.Sync, error) {
 	if !r.Named().isFluxInstance() || r.Spec["sync"] == nil {
@@ -54,7 +81,7 @@ func (r *RawObject) syncApplication(sync *operatorv1.Sync, err error) (EntryAppl
 	if err != nil || !hasSyncSource(sync) {
 		return EntryApplication{}, false
 	}
-	name := cmp.Or(sync.Name, r.Namespace)
+	name := r.syncName(sync.Name)
 	if name == "" {
 		return EntryApplication{}, false
 	}
@@ -62,6 +89,10 @@ func (r *RawObject) syncApplication(sync *operatorv1.Sync, err error) (EntryAppl
 		Source: NamedResource{Group: SourceDomain, Kind: sync.Kind, Name: name, Namespace: r.Namespace},
 		Path:   sync.Path,
 	}, true
+}
+
+func (r *RawObject) syncName(name string) string {
+	return cmp.Or(name, r.Namespace)
 }
 
 func hasSyncSource(sync *operatorv1.Sync) bool {

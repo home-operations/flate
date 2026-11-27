@@ -120,6 +120,21 @@ func TestAdmission_MaterializerClassificationReused(t *testing.T) {
 	close(start)
 	workers.Wait()
 	assert.Equal(t, producer.classifications.Load(), int64(1))
+
+	t.Run("unresolved identity", func(t *testing.T) {
+		t.Parallel()
+		l := New(store.New())
+		producer := &manifest.ResourceSet{Name: "${NAME}", Namespace: "${NAMESPACE}"}
+		initial := l.ProducerFacts(producer)
+		cached := l.ProducerFacts(producer)
+		want := producer.Named()
+		want.Name, want.Namespace = "", ""
+		assert.Equal(t, initial.Derived, true)
+		assert.Equal(t, cached.Derived, false)
+		assert.Equal(t, initial.Occurrence.Identity, want)
+		assert.Equal(t, cached.Occurrence.Identity, want)
+		assert.Equal(t, cached.Occurrence.Authored, producer.Named())
+	})
 }
 
 func TestAdmission_MaterializerInventoryAuthority(t *testing.T) {

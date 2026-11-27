@@ -1,8 +1,6 @@
 package loader
 
 import (
-	"cmp"
-	"maps"
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -81,23 +79,12 @@ func (o *authoredOccurrence) setIdentity(id manifest.NamedResource) {
 
 // ProjectedSyncDeclaration preserves authored sync data outside the resolved source and path.
 func ProjectedSyncDeclaration(o *selection.OccurrenceFacts, object manifest.BaseManifest) manifest.BaseManifest {
-	raw := object.(*manifest.RawObject) //nolint:errcheck // An admitted generated entry is a FluxInstance.
-	sync, ok := raw.Spec["sync"].(map[string]any)
+	raw, ok := object.(*manifest.RawObject)
 	if !ok {
-		return raw
+		return object
 	}
 	source, path, _ := o.SourcePath()
-	authoredName, _ := sync["name"].(string)
-	authoredPath, _ := sync["path"].(string)
-	if authoredPath == path && cmp.Or(authoredName, raw.Namespace) == source.Name {
-		return raw
-	}
-	projected := *raw
-	projected.Spec = maps.Clone(raw.Spec)
-	fields := maps.Clone(sync)
-	fields["path"], fields["name"] = path, source.Name
-	projected.Spec["sync"] = fields
-	return &projected
+	return raw.ProjectSync(source.Name, path)
 }
 
 func (f *occurrenceFacts) projectTemplateNamespace(namespace string) {

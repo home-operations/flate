@@ -21,7 +21,7 @@ type clusterRoot struct {
 	Path         string
 	Occurrences  []selection.OccurrenceFacts
 	anchors      []bootstrapAnchor
-	pinned       manifest.DiscoveryIndex
+	pinned       map[string]struct{}
 	sources      map[manifest.NamedResource]entryResolution
 	views        sourceViews
 	parsed       *loader.ParsedInputs
@@ -146,7 +146,7 @@ func (d *Session) unpinnedRoots(pending []clusterRoot) []clusterRoot {
 	claims, _, owners := loader.NewPackageClaimIndex(len(pending), func(i int) string { return pending[i].Path },
 		func(add func(int, string)) {
 			for i := range pending {
-				for prefix := range pending[i].pinned.Claims {
+				for prefix := range pending[i].pinned {
 					add(i, prefix)
 				}
 			}

@@ -309,6 +309,7 @@ func TestClusterRoots_PinnedOwnership(t *testing.T) {
 		want   []string
 	}{
 		{name: "unclaimed", want: []string{"a", "b", "c"}},
+		{name: "repeated claim", claims: [][2]string{{"a", "b"}, {"a", "b"}}, want: []string{"a", "c"}},
 		{name: "retired claims", claims: [][2]string{{"a", "b"}, {"b", "c"}}, want: []string{"a", "c"}},
 		{name: "owner sorts later", claims: [][2]string{{"c", "a"}}, want: []string{"b", "c"}},
 		{name: "mutual owner with downstream", claims: [][2]string{{"b", "c"}, {"c", "b"}, {"b", "a"}}, want: []string{"b"}},
@@ -319,16 +320,12 @@ func TestClusterRoots_PinnedOwnership(t *testing.T) {
 			t.Parallel()
 			roots := []clusterRoot{{Path: "a"}, {Path: "b"}, {Path: "c"}}
 			for i := range roots {
-				roots[i].pinned.Claims = map[string][]manifest.NamedResource{}
+				roots[i].pinned = map[string]struct{}{}
 				for _, claim := range tc.claims {
 					if roots[i].Path != claim[0] {
 						continue
 					}
-					prefix := claim[1] + "/"
-					roots[i].pinned.Claims[prefix] = append(
-						roots[i].pinned.Claims[prefix],
-						manifest.NamedResource{Kind: manifest.KindKustomization, Name: claim[0]},
-					)
+					roots[i].pinned[claim[1]+"/"] = struct{}{}
 				}
 			}
 			d := &Session{

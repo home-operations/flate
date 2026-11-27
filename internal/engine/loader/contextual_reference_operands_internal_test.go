@@ -38,6 +38,15 @@ metadata: {name: external, namespace: apps}
 spec:
   target: {name: "${SECRET:-credentials}"}
   data: [{secretKey: "${KEY:-token}", remoteRef: {key: remote}}]
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: workload, namespace: apps}
+spec:
+  interval: 1m
+  path: ./work
+  prune: true
+  sourceRef: {kind: GitRepository, name: repo, namespace: "${SOURCE_NS:-sources}"}
 `
 	resolution := substitutionResolution{loader: l}
 	for raw := range strings.SplitSeq(raw, "\n---\n") {
@@ -55,7 +64,8 @@ spec:
 			child.version,
 		)
 		assert.NoError(t, err)
-		if child.Obj.Named().Name == "release" {
+		switch child.Obj.Named().Name {
+		case "release":
 			uses := []string{}
 			for ref := range projected.references() {
 				uses = append(uses, ref.Use)
@@ -78,10 +88,19 @@ spec:
 					assert.Equal(t, ref.Key, "${KEY:-values.yaml}")
 				}
 			}
-		} else {
+		case "external":
 			assert.Equal(t, projected.facts.targets[0].Name, "credentials")
 			assert.Diff(t, projected.facts.targets[0].Keys, manifest.KeySet{Names: []string{"token"}, Complete: true})
 			assert.Equal(t, fact.facts.targets[0].Name, "${SECRET:-credentials}")
+			source, _, present := projected.SourcePath()
+			assert.Equal(t, present, false)
+			assert.Equal(t, source, manifest.NamedResource{})
+		case "workload":
+			source, _, present := projected.SourcePath()
+			assert.Equal(t, present, true)
+			assert.Equal(t, source.Namespace, "sources")
+			assert.Equal(t, projected.facts.structural.SourceRef.Namespace, "sources")
+			assert.Equal(t, fact.facts.structural.SourceRef.Namespace, "${SOURCE_NS:-sources}")
 		}
 	}
 }

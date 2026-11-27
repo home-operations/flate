@@ -28,8 +28,16 @@ func (s *syncSource) emitted() bool {
 	return s != nil && s.owner != (manifest.NamedResource{})
 }
 
-func runnableApplication(object manifest.BaseManifest) (manifest.EntryApplication, bool) {
-	if !manifest.KindOf(object).Runnable {
+// Reference resolution needs the resolved source even when the occurrence cannot run.
+func runnableApplication(
+	object manifest.BaseManifest, occurrence *selection.OccurrenceFacts,
+) (manifest.EntryApplication, bool) {
+	runnable := manifest.KindOf(object).Runnable
+	if occurrence != nil {
+		application, valid := occurrence.EntryApplication()
+		return application, valid && runnable
+	}
+	if !runnable {
 		return manifest.EntryApplication{}, false
 	}
 	return manifest.ApplicationFor(object)
@@ -85,7 +93,7 @@ func (w *qualificationWalk) visitGeneration(ctx context.Context, evidence *appli
 	}
 	for i := range output.Children {
 		child := &output.Children[i]
-		if _, applies := runnableApplication(child.Obj); applies {
+		if _, applies := runnableApplication(child.Obj, nil); applies {
 			return w.visitSyncRoot(ctx, evidence, &output, i)
 		}
 	}
@@ -96,7 +104,7 @@ func (w *qualificationWalk) visitSyncRoot(
 	ctx context.Context, evidence *applicationEvidence, output *store.ChildDocuments, root int,
 ) (bool, error) {
 	child := &output.Children[root]
-	application, _ := runnableApplication(child.Obj)
+	application, _ := runnableApplication(child.Obj, nil)
 	generated := &applicationEvidence{
 		object: child.Obj, document: child.Doc, owner: evidence.owner, declaration: evidence.object.Named(),
 		builtRoot: evidence.builtRoot, child: child, root: cmp.Or(evidence.root, w.q.root),
@@ -155,7 +163,7 @@ func (w *qualificationWalk) captureSyncGeneration(
 			Owner: evidence.owner, Declaration: evidence.object.Named(), Source: source,
 		}}
 	}
-	application, _ := runnableApplication(generation[root].Obj)
+	application, _ := runnableApplication(generation[root].Obj, nil)
 	generation[root].Entry = &application
 	committed, err := w.commit(ctx, &selection.PrepareRequest{
 		Generation: generation, Reads: w.reads, Invocation: true,
@@ -235,7 +243,7 @@ func (a *Admission) classifyEmittedSource(
 	// Both declarations MUST still belong to the complete inventory.
 	for i := range output.Children {
 		child := &output.Children[i]
-		application, applies := runnableApplication(child.Obj)
+		application, applies := runnableApplication(child.Obj, nil)
 		if !applies || !child.VisibleGeneration || application.Source != id {
 			continue
 		}
@@ -315,7 +323,7 @@ func (d *Session) addGenerationSources(
 	}
 	for i := range output.Children {
 		root := &output.Children[i]
-		application, valid := runnableApplication(root.Obj)
+		application, valid := runnableApplication(root.Obj, nil)
 		if !valid {
 			continue
 		}
@@ -346,7 +354,7 @@ func (p *entryPlanner) scopedSyncSource(
 		key := occurrenceIdentity(occurrence)
 		key.input = p.inputs[occurrence.Declaration.Source]
 		root := p.objects[key]
-		application, applies := runnableApplication(root.Obj)
+		application, applies := runnableApplication(root.Obj, nil)
 		if applies && root.VisibleGeneration && application.Source == source.Obj.Named() &&
 			admission.syncInScope(&application, selected, false) {
 			return &syncSource{source: source.Obj, application: root.Obj, occurrence: selected.Declaration}
@@ -385,14 +393,10 @@ func (p *entryPlanner) occurrenceRequiresPreparation(
 			return true
 		}
 	}
-	if !generated {
-		application, valid := occurrence.EntryApplication()
-		if !valid {
-			return false
-		}
-		path = application.Path
+	if !occurrence.Application {
+		return false
 	}
-	_, contains := configuredApplicationTarget(input, path, occurrence)
+	_, contains := configuredApplicationTarget(input, occurrence.Path, occurrence)
 	return contains
 }
 

@@ -458,19 +458,6 @@ func (r *clusterRoot) clusterAnchor(inputRoot, scan string) bootstrapAnchor {
 	return bootstrapAnchor{target: r.Path}
 }
 
-func (r *clusterRoot) addPinnedClaims(claims map[string][]manifest.NamedResource) {
-	for prefix, ids := range claims {
-		if r.pinned.Claims == nil {
-			r.pinned.Claims = map[string][]manifest.NamedResource{}
-		}
-		for _, id := range ids {
-			if !slices.Contains(r.pinned.Claims[prefix], id) {
-				r.pinned.Claims[prefix] = append(r.pinned.Claims[prefix], id)
-			}
-		}
-	}
-}
-
 func ownedRoots(roots []clusterRoot) []bool {
 	// Source references and predictions cannot establish package ownership.
 	owners := map[selection.OccurrenceID]int{}

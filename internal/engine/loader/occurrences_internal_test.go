@@ -700,3 +700,36 @@ func TestOccurrenceRoots_ProjectedSource(t *testing.T) {
 		})
 	}
 }
+
+func TestPathObjects_AuthoredAndBuiltApplications(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, builder, wantPath string
+	}{
+		{name: "contextual path", wantPath: "./resolved"},
+		{name: "built path", builder: "/prepared", wantPath: "./built"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := New(store.New())
+			root := t.TempDir()
+			l.SourceRoot = root
+			object := &manifest.Kustomization{Name: "child", Namespace: "apps", Path: "${PATH}"}
+			occurrence := new(occurrenceFacts).compactOccurrence(object, manifest.TemplateProjection{})
+			occurrence.path = "./resolved"
+			id := object.Named()
+			l.locations = map[manifest.NamedResource]authoredOccurrence{id: occurrence}
+			built := *object
+			built.Path = "./built"
+			l.Index.Records[id] = manifest.DiscoveryRecord{
+				Authored: id, Path: filepath.Join(root, "child.yaml"), File: "child.yaml",
+				Builder: tc.builder, Declaration: &built,
+			}
+			objects := l.PathObjects()
+			assert.FatalIf(t, len(objects) != 1, "got %d path objects, want 1", len(objects))
+			_, path, present := objects[0].SourcePath()
+			assert.Equal(t, present, true)
+			assert.Equal(t, path, tc.wantPath)
+		})
+	}
+}

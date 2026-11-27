@@ -9,6 +9,95 @@ import (
 
 func TestGeneratedObjects_FluxInstance(t *testing.T) {
 	t.Parallel()
+	t.Run("projected sync", func(t *testing.T) {
+		t.Parallel()
+		authored := &RawObject{
+			APIVersion: FluxOperatorDomain + "/v1", Kind: kindFluxInstance, Name: "installer",
+			Spec: map[string]any{
+				"sync": map[string]any{
+					"kind": KindGitRepository, "url": "https://fixture.invalid/repo",
+					"ref": "main", "path": "./clusters", "pullSecret": "credentials",
+					"extra": map[string]any{"key": "value"},
+				},
+				"kustomize": map[string]any{"patches": []any{map[string]any{"patch": "first"}}},
+				"extra":     []any{"value"},
+			},
+		}
+		before := DeepCopyMap(authored.Spec)
+		declaration := *authored
+		declaration.Namespace = "apps"
+		for _, tc := range []struct {
+			caseName, name, path string
+			borrowed             bool
+		}{
+			{caseName: "namespace default", name: "apps", path: "./clusters", borrowed: true},
+			{caseName: "name only", name: "custom", path: "./clusters"},
+			{caseName: "path only", name: "apps", path: "./workloads"},
+		} {
+			t.Run(tc.caseName, func(t *testing.T) {
+				t.Parallel()
+				projected := declaration.ProjectSync(tc.name, tc.path)
+				assert.Equal(t, projected == &declaration, tc.borrowed)
+				want := DeepCopyMap(before)
+				if !tc.borrowed {
+					wantSync, _ := want["sync"].(map[string]any)
+					wantSync["name"], wantSync["path"] = tc.name, tc.path
+				}
+				assert.Diff(t, projected.Spec, want)
+				recipe, err := projected.GeneratedObjects()
+				assert.NoError(t, err)
+				assert.FatalIf(t, len(recipe.Objects) != 2, "expected two sync children, got %d", len(recipe.Objects))
+				source := NamedResource{
+					Group: SourceDomain, Kind: KindGitRepository, Namespace: "apps", Name: tc.name,
+				}
+				assert.Equal(t, recipe.Objects[0].Named(), source)
+				assert.Equal(t, recipe.Objects[1].Named(), NamedResource{
+					Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "apps", Name: tc.name,
+				})
+				gotSource, gotPath, present := recipe.Objects[1].SourcePath()
+				assert.Equal(t, present, true)
+				assert.Equal(t, gotSource, source)
+				assert.Equal(t, gotPath, tc.path)
+				assert.FatalIf(t, len(recipe.Patches) != 1, "expected one patch, got %d", len(recipe.Patches))
+				assert.Equal(t, recipe.Patches[0].Patch, "first")
+				assert.Diff(t, authored.Spec, before)
+				assert.Equal(t, authored.Namespace, "")
+			})
+		}
+	})
+	for _, tc := range []struct {
+		name, kind string
+		sync       any
+		wantErr    error
+	}{
+		{name: "absent sync", kind: kindFluxInstance},
+		{name: "nil sync map", kind: kindFluxInstance, sync: map[string]any(nil)},
+		{name: "malformed sync", kind: kindFluxInstance, sync: "invalid", wantErr: ErrInput},
+		{name: "malformed name", kind: kindFluxInstance, sync: map[string]any{"name": 42}, wantErr: ErrInput},
+		{name: "malformed path", kind: kindFluxInstance, sync: map[string]any{"path": 42}, wantErr: ErrInput},
+		{
+			name: "other kind", kind: "ResourceSet",
+			sync: map[string]any{
+				"kind": KindGitRepository, "url": "https://fixture.invalid/repo", "ref": "main",
+				"name": "authored", "path": "./workloads",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			object := &RawObject{
+				APIVersion: FluxOperatorDomain + "/v1", Kind: tc.kind, Namespace: "apps",
+				Spec: map[string]any{"sync": tc.sync},
+			}
+			before := DeepCopyMap(object.Spec)
+			projected := object.ProjectSync("apps", "./clusters")
+			assert.Equal(t, projected == object, true)
+			assert.Diff(t, projected.Spec, before)
+			recipe, err := projected.GeneratedObjects()
+			assert.Equal(t, errors.Is(err, tc.wantErr), true)
+			assert.Equal(t, len(recipe.Objects), 0)
+		})
+	}
 	for _, tt := range []struct{ version, apiVersion, kind string }{
 		{"2", "v1", KindOCIRepository},
 		{"2.x", "v1", KindOCIRepository},

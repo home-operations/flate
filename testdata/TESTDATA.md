@@ -708,6 +708,7 @@ No end-to-end fixture launches a helper or a subprocess.
 | `entry-root/invalid-log-level` | A cached invocation rejects the log level before notice creation. | No render; reset on replay. |
 | `entry-applicator/entry-application-rendered-fluxinstance` | FluxInstance application: prime twice, workload diff twice, warm interval diff twice, isolated interval diff twice, then path invalidation. | Default cache within a sequence; named `interval-cold`; reset on replay. |
 | `entry-applicator/entry-application-rendered-kustomization` | Kustomization application: the same three edits and nine invocations. | Default cache within a sequence; named `interval-cold`; reset on replay. |
+| `self-ref-patched-duplicate/patched` and `self-ref-patched-duplicate/control` | Build and test a self-referencing Kustomization with and without a parent patch. The build emits the labeled source and one labeled Kustomization. Each diff reports only the annotation change. | No disk persistence. The harness resets the cache on replay. |
 
 Both scenarios are authored reductions of `buroa/home-ops` revision `380ca7bc59d0e58e8d85bfcaa54d8bb7057e5f70`.
 The observed paths are `kubernetes/apps/media/plex/ks.yaml` and `kubernetes/apps/flux-system/flux-instance/app/helmrelease.yaml`.

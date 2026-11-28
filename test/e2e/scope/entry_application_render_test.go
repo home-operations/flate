@@ -30,3 +30,8 @@ func TestE2E_LiteralEntry(t *testing.T) {
 		t.Fatalf("results differ:\nfirst %#v\nsecond %#v", first, second)
 	}
 }
+
+//nolint:paralleltest // cli.Run changes process-wide logging and environment.
+func TestE2E_SelfRefPatchedDuplicate(t *testing.T) {
+	testScopeCases(t, "self-ref-patched-duplicate", []string{"patched", "control"})
+}

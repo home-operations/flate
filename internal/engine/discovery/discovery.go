@@ -666,7 +666,7 @@ func (d *Session) entryCandidateReady(
 		return len(candidate.DependsOn) == 0
 	}
 	selected := d.resolvedSources.snapshot()[candidate.EffectiveSourceID()]
-	workingInput := artifact.WorkingTree() && artifact.Extent == store.ExtentInput && artifact.Reads.Valid() &&
+	workingInput := artifact.CompleteCheckout() && artifact.Reads.Valid() &&
 		artifact.SameMaterial(selected.artifact, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)
 	// An independent bootstrap entry stays eligible even when its preparation fails.
 	if workingInput && !hasEntryPrerequisites(candidate) {

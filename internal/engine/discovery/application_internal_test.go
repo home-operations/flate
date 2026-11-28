@@ -468,6 +468,84 @@ func (tc namedReceiptCase) assertPendingReceipt(
 	}
 }
 
+func TestRun_BuiltEntryReusesSameAuthoredOwner(t *testing.T) {
+	t.Parallel()
+	const root = "/virtual/authored-entry-owner"
+	const build = `resources: [owner.yaml]
+patches:
+- target: {kind: Kustomization, name: owner}
+  patch: |
+`
+	const annotationPatch = `    - op: add
+      path: /metadata/annotations
+      value: {patched: 'true'}
+`
+	const sourcePatch = `    - op: replace
+      path: /spec/sourceRef/name
+      value: second
+`
+	const listedOwner = `apiVersion: v1
+kind: List
+items:
+- apiVersion: kustomize.toolkit.fluxcd.io/v1
+  kind: Kustomization
+  metadata: {name: owner, namespace: apps}
+  spec:
+    path: ./app
+    sourceRef: {kind: GitRepository, name: first}
+`
+	owner := testutil.KustomizationID("apps", "owner")
+	literal := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "app", owner).Named()
+	authoredOwner := testutil.KustomizationYAML("owner", "apps", "  path: ./app\n")
+	for _, tc := range []struct {
+		name, patch, declaration string
+		extent                   store.SourceExtent
+		want                     manifest.NamedResource
+	}{
+		{name: "complete", extent: store.ExtentInput, patch: annotationPatch, declaration: authoredOwner, want: owner},
+		{name: "filtered", extent: store.ExtentFiltered, patch: annotationPatch, declaration: authoredOwner, want: literal},
+		{name: "different source", extent: store.ExtentInput, patch: sourcePatch, declaration: listedOwner, want: literal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := fstest.MapFS{
+				"app/kustomization.yaml": {Data: []byte(build + tc.patch)},
+				"app/owner.yaml":         {Data: []byte(tc.declaration)},
+			}
+			st := store.New()
+			if tc.patch == sourcePatch {
+				for _, name := range []string{"first", "second"} {
+					alias := &manifest.GitRepository{Name: name, Namespace: "apps"}
+					st.AddObject(alias)
+					st.SetArtifact(alias.Named(), &store.SourceArtifact{
+						Provider: store.ProviderAlias, LocalPath: "/virtual/" + name, LocalRoot: root, FS: input,
+					})
+				}
+			}
+			result, err := Run(t.Context(), testConfig(t, Config{
+				Input: &store.SourceArtifact{
+					Provider: store.ProviderInput, Extent: tc.extent, LocalPath: root, FS: input,
+				},
+				Path:  root + "/app",
+				Store: st,
+			}))
+			assert.NoError(t, err)
+			t.Cleanup(result.Close)
+			assert.Equal(t, result.Binding.Producer, tc.want)
+			if tc.patch == sourcePatch {
+				record, indexed := result.Index.Lookup(owner)
+				prepared, ok := record.Declaration.(*manifest.Kustomization)
+				assert.FatalIf(t, !indexed || !ok, "source patch did not produce a prepared declaration")
+				assert.Equal(t, record.Builder, "app/kustomization.yaml")
+				assert.Equal(t, prepared.Named(), owner)
+				assert.Equal(t, prepared.Path, "./app")
+				second := (&manifest.GitRepository{Name: "second", Namespace: "apps"}).Named()
+				assert.Equal(t, prepared.EffectiveSourceID(), second)
+			}
+		})
+	}
+}
+
 func TestRun_EntryQualificationLifetime(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"bound", "unresolved changed-only", "nil trees"} {

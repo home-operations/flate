@@ -50,7 +50,7 @@ func (a *Admission) captureApplication(
 	c.queue = []manifest.NamedResource{support}
 	if owner.owner == (manifest.NamedResource{}) {
 		source := owner.application.Source
-		if artifact := owner.source.artifact; artifact.WorkingTree() && artifact.Extent == store.ExtentInput {
+		if owner.source.artifact.CompleteCheckout() {
 			// An input alias already reads the captured repository content.
 			c.seen[source] = true
 		} else {
@@ -165,7 +165,7 @@ func (c *entryCapture) captureSource(id manifest.NamedResource, artifact *store.
 	if !source || artifact.FS == nil || !artifact.Reads.Valid() {
 		return false
 	}
-	if !artifact.WorkingTree() || artifact.Extent != store.ExtentInput {
+	if !artifact.CompleteCheckout() {
 		c.inputs = append(c.inputs, kustomize.EntryInput{Resource: id, Artifact: artifact})
 	}
 	return true
@@ -538,26 +538,24 @@ func (w *qualificationWalk) reuseEntry(
 	relative string,
 ) bool {
 	a, reads := w.admission, w.reads
-	_, policy := reads.Lookup(candidate.Named())
+	id := candidate.Named()
+	policy := reads.Policy(id)
 	if !policy.Root {
 		return false
 	}
 	if selected.owner == (manifest.NamedResource{}) ||
 		selected.owner == manifest.NewEntryKustomization(manifest.BootstrapSourceID, relative, manifest.NamedResource{}).
 			Named() {
-		record, indexed := a.qualification.loader.Index.Lookup(candidate.Named())
-		direct := record.Builder == "" && record.Authored != candidate.Named() ||
+		l := a.qualification.loader
+		record, indexed := l.Index.Lookup(id)
+		sameIdentity := record.Authored == id
+		direct := record.Builder == "" && !sameIdentity ||
 			record.Builder != "" && record.File == record.Builder
-		unpublished := selected.builtRoot != "" && record.Authored != candidate.Named()
-		if indexed && !reads.Policy(candidate.Named()).Supplied() &&
-			!selection.Root(
-				selection.CaptureRoot(
-					a.qualification.loader.RootEvidence(candidate.Named(), nil),
-					a.qualification.loader.Store,
-					a.qualification.loader.Index,
-				),
-			).InitialEntry &&
-			(direct || unpublished) {
+		unpublished := selected.builtRoot != "" && !sameIdentity
+		needsPublicationProof := indexed && (direct || unpublished) && !policy.Supplied()
+		if needsPublicationProof &&
+			!selection.Root(selection.CaptureRoot(l.RootEvidence(id, nil), l.Store, l.Index)).InitialEntry &&
+			(!sameIdentity || !selected.sameAuthoredEntry(l, id)) {
 			return false
 		}
 	}
@@ -571,6 +569,20 @@ func (w *qualificationWalk) reuseEntry(
 	}
 	eligibility := entryPrerequisites{loader: a.loader, reads: reads}
 	return eligibility.eligible(candidate, nil)
+}
+
+func (e *applicationEvidence) sameAuthoredEntry(l *loader.Loader, id manifest.NamedResource) bool {
+	// Only a complete checkout view can replace the literal inventory.
+	if !e.source.artifact.CompleteCheckout() {
+		return false
+	}
+	occurrence, _ := l.Occurrence(id)
+	authored, applies := occurrence.EntryApplication()
+	if occurrence.Declaration.File == "" || occurrence.Authored != id || !applies {
+		return false
+	}
+	return authored.Source == e.application.Source &&
+		manifest.NormalizeClaimBase(authored.Path) == manifest.NormalizeClaimBase(e.application.Path)
 }
 
 // AcceptEntry installs only a proposal whose original support remains current.

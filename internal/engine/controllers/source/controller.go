@@ -10,7 +10,6 @@
 package source
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"time"
@@ -383,19 +382,8 @@ func (c *execution) compose(
 	if err != nil {
 		return nil, err
 	}
-	if artifact.LocalPath != "" && facts.Named() != manifest.BootstrapSourceID {
-		root := cmp.Or(artifact.LocalRoot, artifact.LocalPath)
-		completed.LocalPath, _ = gittree.Label(
-			gittree.LabelOptions{
-				Root:    root,
-				Mode:    gittree.Source,
-				Source:  facts.Named(),
-				Content: struct{ Kind, URL, Root string }{artifact.Kind, artifact.URL, root},
-			},
-		)
-		completed.LocalRoot = completed.LocalPath
-	}
 	completed.ComposedFrom = artifact
+	gittree.LabelPublication(&completed, facts.Named())
 	completed.Extent, completed.ContentFingerprint = store.ExtentComposed, nil
 	return &completed, nil
 }

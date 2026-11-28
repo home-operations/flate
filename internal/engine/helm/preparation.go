@@ -299,7 +299,7 @@ func (p *Preparation) AcceptChartDependency(ctx context.Context, artifact *store
 	if err != nil {
 		return err
 	}
-	captured, _, err := (chartSelector{Auto: true}).capture(ctx, input, artifact.LocalPath)
+	captured, _, err := (chartSelector{Auto: true}).capture(ctx, input, artifact, artifact.LocalPath)
 	if err != nil {
 		return err
 	}

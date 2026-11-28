@@ -214,12 +214,36 @@ func (c *TreeCache) prepareRender(ctx context.Context, req *RenderRequest) (*ren
 	return request, nil
 }
 
+const defaultRenderLabel = string(filepath.Separator) + "flate-source"
+
 func renderRoot(req *RenderRequest) (string, error) {
-	root, err := filepath.Abs(cmp.Or(req.Label, req.Source.LocalPath, string(filepath.Separator)+"flate-source"))
+	root, err := filepath.Abs(cmp.Or(req.Label, req.Source.LocalPath, defaultRenderLabel))
 	if err != nil {
 		return "", fmt.Errorf("source label: %w", err)
 	}
 	return root, nil
+}
+
+type renderPaths struct {
+	source   *store.SourceArtifact
+	mount    string
+	explicit bool
+}
+
+func (r *RenderRequest) diagnosticPaths(mount string) renderPaths {
+	return renderPaths{source: r.Source, mount: mount, explicit: r.Label != ""}
+}
+
+func (p renderPaths) root() string {
+	if p.explicit {
+		return p.mount
+	}
+	checkout := p.source.OriginPath(p.mount)
+	return p.source.DiagnosticRoot(checkout, defaultRenderLabel)
+}
+
+func (p renderPaths) file(path string) string {
+	return projectBuildPath(path, p.mount, p.root())
 }
 
 func (p *Preparation) bindSource(req *RenderRequest) {
@@ -375,7 +399,7 @@ func prepareFilesAndPreflight(
 	if err != nil {
 		return buildFiles{}, err
 	}
-	generated, err := generateFiles(req.Spec, memFS, dir)
+	generated, err := generateFiles(req, memFS, dir)
 	if err != nil {
 		return buildFiles{}, err
 	}
@@ -422,17 +446,10 @@ func (r *renderRequest) buildDocuments(
 	}()
 	work.Finish(cleanedAbsErr)
 	if cleanedAbsErr != nil {
-		cause := fmt.Errorf("kustomize build %s: %w", subPath, cleanedAbsErr)
-		message := ""
-		source := r.request.Source
-		if origin := source.OriginPath(source.LocalPath); source.LocalPath != "" && origin != source.LocalPath {
-			message = strings.ReplaceAll(
-				cause.Error(),
-				source.LocalPath+string(filepath.Separator),
-				origin+string(filepath.Separator),
-			)
-		}
-		built := manifest.NewError(manifest.ErrFlux, cause, message)
+		prefix := "kustomize build " + subPath + ": "
+		cause := fmt.Errorf("%s%w", prefix, cleanedAbsErr)
+		paths := r.request.diagnosticPaths(memFS.root)
+		built := manifest.NewError(manifest.ErrFlux, cause, paths.buildMessage(prefix, cleanedAbsErr))
 		if !isDuplicateIDError(cleanedAbsErr) {
 			return nil, built
 		}
@@ -469,6 +486,14 @@ func (r *renderRequest) buildDocuments(
 		return nil, cleanedAbsErr
 	}
 	return docs, nil
+}
+
+func (p renderPaths) buildMessage(prefix string, err error) string {
+	return prefix + projectBuildPath(err.Error(), p.mount, p.root())
+}
+
+func projectBuildPath(message, mount, root string) string {
+	return strings.ReplaceAll(message, mount, root)
 }
 
 func isDuplicateIDError(err error) bool {

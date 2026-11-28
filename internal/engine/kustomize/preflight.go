@@ -85,7 +85,7 @@ func ObserveLocalInputs(ctx context.Context, req *RenderRequest) *LocalInputs {
 		return result
 	}
 	result.Roots = w.declaredRoots(req, dir)
-	generated, err := generateFiles(req.Spec, memFS, dir)
+	generated, err := generateFiles(req, memFS, dir)
 	if err != nil {
 		return result
 	}

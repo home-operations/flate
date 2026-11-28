@@ -1,10 +1,32 @@
 package gittree
 
 import (
+	"cmp"
 	"path/filepath"
 
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+// LabelPublication assigns the ownership coordinate for composed and generated artifacts.
+func LabelPublication(artifact *store.SourceArtifact, id manifest.NamedResource) {
+	if artifact.Provider.Generated() {
+		// The virtual root "/" has no host directory. Reads use the artifact filesystem.
+		artifact.LocalPath, _ = Label(LabelOptions{Root: string(filepath.Separator), Key: artifact.Digest, Source: id})
+		artifact.Key = id.NamespacedName()
+		return
+	}
+	base := artifact.ComposedFrom
+	if base.LocalPath == "" || id == manifest.BootstrapSourceID {
+		return
+	}
+	root := cmp.Or(base.LocalRoot, base.LocalPath)
+	artifact.LocalPath, _ = Label(LabelOptions{
+		Root: root, Mode: Source, Source: id,
+		Content: struct{ Kind, URL, Root string }{base.Kind, base.URL, root},
+	})
+	artifact.LocalRoot = artifact.LocalPath
+}
 
 // LabelOptions supplies ownership coordinates independently of acquisition identity.
 type LabelOptions struct {

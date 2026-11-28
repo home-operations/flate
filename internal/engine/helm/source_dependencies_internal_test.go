@@ -16,6 +16,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/internal/engine/helm/chartinput"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -48,16 +49,17 @@ func TestCaptureChart_SiblingIdentity(t *testing.T) {
 
 	client := NewClient(nil, nil)
 	selector := chartSelector{Path: "parent"}
-	first, err := client.describeInput(t.Context(), input, selector, "")
+	artifact := &store.SourceArtifact{}
+	first, err := client.describeInput(t.Context(), input, selector, artifact)
 	assert.NoError(t, err)
 	firstChart, err := first.captured.load()
 	assert.NoError(t, err)
-	unchanged, err := client.describeInput(t.Context(), input, selector, "")
+	unchanged, err := client.describeInput(t.Context(), input, selector, artifact)
 	assert.NoError(t, err)
 	assert.Equal(t, unchanged.key, first.key)
 	assert.Equal(t, unchanged.captured.parent == first.captured.parent, true)
 	input["child/templates/cm.yaml"].Data = []byte("latest")
-	changed, err := client.describeInput(t.Context(), input, selector, "")
+	changed, err := client.describeInput(t.Context(), input, selector, artifact)
 	assert.NoError(t, err)
 	assert.Equal(t, changed.key == first.key, false)
 	assert.Equal(t, changed.captured.parent == first.captured.parent, true)

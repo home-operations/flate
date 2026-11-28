@@ -146,9 +146,7 @@ func (p *generatorPublication) publish(
 				continue
 			}
 			id := child.Obj.Named()
-			// Reads use payload.FS, so the virtual coordinate has no host directory.
-			label, _ := gittree.Label(gittree.LabelOptions{Root: "/", Key: payload.Digest, Source: id})
-			payload.LocalPath, payload.Key = label, id.NamespacedName()
+			gittree.LabelPublication(payload, id)
 			payloads[id] = payload
 		}
 		p.attempt.Children, p.attempt.Manifests = parsed.Children, parsed.Visible

@@ -1,11 +1,15 @@
 package helm
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -38,7 +42,7 @@ dependencies:
 `)},
 	}
 	client := NewClient(nil, nil)
-	described, err := client.describeInput(t.Context(), input, chartSelector{Path: "parent"}, "")
+	described, err := client.describeInput(t.Context(), input, chartSelector{Path: "parent"}, &store.SourceArtifact{})
 	assert.NoError(t, err)
 	preparation := Preparation{loaded: described}
 	artifact := &store.SourceArtifact{FS: fstest.MapFS{
@@ -68,6 +72,39 @@ dependencies:
 	assert.NoError(t, err)
 	assert.Equal(t, loaded.Dependencies()[0].Name(), "alpha")
 	assert.Equal(t, loaded.Dependencies()[1].Name(), "zeta")
+}
+
+func TestPreparation_AcceptChartDependencyCaptureError(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{
+		"child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+	}
+	input := chartOpenFS{FS: files, open: func(name string) (fs.File, error) {
+		if name == "child/Chart.yaml" {
+			return nil, fs.ErrPermission
+		}
+		return files.Open(name)
+	}}
+	root := t.TempDir()
+	artifact := &store.SourceArtifact{
+		FS: input, Provider: store.ProviderInput,
+		LocalPath: filepath.Join(root, "mount"), LocalRoot: filepath.Join(root, "checkout"),
+	}
+	assert.Equal(t, artifact.OriginPath(artifact.LocalPath), artifact.LocalRoot)
+	var preparation Preparation
+	err := preparation.AcceptChartDependency(t.Context(), artifact)
+	assert.FatalIf(t, !errors.Is(err, manifest.ErrInput) || !errors.Is(err, fs.ErrPermission),
+		"capture lost its input category or cause: %v", err)
+	assert.FatalIf(t, !strings.HasPrefix(err.Error(), "load chart "+artifact.LocalPath+": "),
+		"capture lost its artifact path: %v", err)
+
+	artifact.FS = chartOpenFS{FS: files, open: func(name string) (fs.File, error) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}}
+	err = preparation.AcceptChartDependency(t.Context(), artifact)
+	assert.FatalIf(t, !errors.Is(err, manifest.ErrInput) || !errors.Is(err, manifest.ErrFlux) ||
+		!errors.Is(err, fs.ErrNotExist), "missing chart lost its category or cause: %v", err)
+	assert.Equal(t, err.Error(), "chart not found at .: open .: file does not exist")
 }
 
 func TestPrepareChart_RemoteDependency(t *testing.T) {

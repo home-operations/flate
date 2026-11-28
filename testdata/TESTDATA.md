@@ -2296,6 +2296,8 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/chart-library-only` | Edit only the generated release's library dependency. |
 | `external-artifact-reach/chart-root-values` | Edit a values file at the source root. |
 | `external-artifact-reach/chart-generated-source` | Edit values copied into the artifact that supplies the chart. |
+| `external-artifact-reach/chart-error` | Reject invalid chart metadata at the generated artifact root. |
+| `external-artifact-reach/kustomize-error` | Report the malformed YAML file within the generated artifact. |
 | `external-artifact-reach/chart-unrelated` | Leave Helm work empty after an unrelated local chart edit. |
 | `external-artifact-reach/chart-unrelated-in-generated-source` | Leave Helm work empty after another generated artifact changes. |
 

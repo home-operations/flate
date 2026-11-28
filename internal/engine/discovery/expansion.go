@@ -184,7 +184,7 @@ func (a *Admission) authoredOwnersReachEntry(
 		}
 		material := evidence.source.artifact
 		origin := material.ApplicationOrigin(evidence.application.Path)
-		unknown := material == nil || material.Provider == store.ProviderGenerator
+		unknown := material == nil || material.Provider.Generated()
 		if origin == "" && unknown || kustpath.RelateHost(origin, entry).Overlaps() {
 			return true, nil
 		}
@@ -307,7 +307,7 @@ func (a *Admission) qualifyLookupOwner(
 		d.awaitLookupSource(a, inventory, application.Source)
 		return origin, nil
 	}
-	if material.Provider == store.ProviderGenerator {
+	if material.Provider.Generated() {
 		_, err = d.prepareLookupPackage(ctx, ks, material, evidence.document)
 		return origin, err
 	}
@@ -351,7 +351,7 @@ func (d *Session) awaitLookupSource(admission *Admission, inventory []store.Chil
 		source,
 		&sourceRequest{},
 		d.loader.Index,
-	); provider == store.ProviderGenerator {
+	); provider.Generated() {
 		d.lookupSources = append(d.lookupSources, selection.LookupSource{Source: source})
 	}
 }

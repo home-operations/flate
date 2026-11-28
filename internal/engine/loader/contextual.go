@@ -282,8 +282,7 @@ func sameOccurrenceProjection(o, other *authoredOccurrence) bool {
 		o.source != other.source {
 		return false
 	}
-	return o.hasPath == other.hasPath && o.path == other.path &&
-		slices.Equal(o.facts.projection, other.facts.projection)
+	return slices.Equal(o.facts.projection, other.facts.projection)
 }
 
 func (l *Loader) retainUnknownOwnerReach() {

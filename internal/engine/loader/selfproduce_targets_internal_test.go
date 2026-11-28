@@ -2,6 +2,7 @@ package loader
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -9,9 +10,86 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/depwait"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestSelfProduceBuilder_GeneratedApplication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, namespace, path string
+		compact, recorded     bool
+	}{
+		{name: "full object", namespace: "apps", path: "./work", recorded: true},
+		{name: "projected sync", path: "./work", compact: true, recorded: true},
+		{name: "no sync path", compact: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			testutil.WriteFile(t, root, "work/kustomization.yaml", "resources: []\n")
+			st := store.New()
+			admitForTest(st, root)
+			l := New(st)
+			l.SourceRoot, l.entryPath = root, filepath.Join(root, "work")
+			l.ensureScopes()
+			object := &manifest.RawObject{
+				APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+				Name: "installer", Namespace: tc.namespace,
+				Spec: map[string]any{"sync": map[string]any{
+					"kind": manifest.KindGitRepository, "url": "https://fixture.invalid/repo",
+					"ref": "refs/heads/main", "path": tc.path,
+				}},
+			}
+			id := object.Named()
+			id.Namespace = "apps"
+			source := manifest.NamedResource{
+				Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "apps", Name: "apps",
+			}
+			admit, ok := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
+			assert.FatalIf(t, !ok, "missing bootstrap source")
+			st.SetArtifact(source, admit)
+			owner := testutil.KustomizationID("apps", "owner")
+			child := parsedObject{Obj: object}
+			if tc.compact {
+				fact := new(occurrenceFacts).compactOccurrence(object, manifest.TemplateProjection{})
+				child.fact, child.Obj = &fact, nil
+			}
+			builder := selfProduceBuilder{
+				idx:       l.Index,
+				store:     st,
+				reader:    l.documents,
+				locations: map[manifest.NamedResource]authoredOccurrence{},
+			}
+			recorder := productionRecorder{
+				visit: graphVisit{
+					file: filepath.Join(root, "installer.yaml"), owner: owner, source: manifest.BootstrapSourceID,
+					graphContext: graphContext{namespace: id.Namespace},
+				},
+				coordinate: "installer.yaml",
+			}
+			recorder.record(&builder, l, &child, object.APIVersion)
+			assert.NoError(t, recorder.projectionErr)
+			_, indexed := l.Index.Lookup(id)
+			assert.Equal(t, indexed, tc.recorded)
+			entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "work", manifest.NamedResource{})
+			record, _ := l.Index.Lookup(entry.Named())
+			if !tc.recorded {
+				assert.Equal(t, len(record.Productions), 0)
+				return
+			}
+			assert.FatalIf(
+				t,
+				len(record.Productions) != 1,
+				"got %d application productions, want 1",
+				len(record.Productions),
+			)
+			assert.Equal(t, record.Productions[0].Owner, owner)
+			assert.Equal(t, record.Productions[0].Declaration, id)
+		})
+	}
+}
 
 func TestUnownedProductionDeclaration_ProjectTargets(t *testing.T) {
 	t.Parallel()

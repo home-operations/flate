@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -48,4 +49,27 @@ func TestOccurrenceFacts_IndexedReferenceViews(t *testing.T) {
 		})
 	}
 	assert.Equal(t, occurrence.Refs[0].Namespace, "")
+
+	t.Run("known empty", func(t *testing.T) {
+		t.Parallel()
+		object := &manifest.Kustomization{Name: "child", Namespace: "apps", Path: "./work"}
+		assert.Equal(t, len(slices.Collect(manifest.References(object, manifest.ReferenceAll))), 1)
+		indexed := OccurrenceFacts{Identity: object.Named(), Object: object, CatalogKnown: true}
+		completed := indexed.VisitReferences(manifest.ReferenceAll, func(ref manifest.Reference) bool {
+			t.Errorf("empty index yielded %s", ref.NamedResource)
+			return true
+		})
+		assert.Equal(t, completed, true)
+	})
+
+	t.Run("gate stops iteration", func(t *testing.T) {
+		t.Parallel()
+		var refs []manifest.NamedResource
+		completed := occurrence.VisitReferences(manifest.ReferenceAll, func(ref manifest.Reference) bool {
+			refs = append(refs, ref.NamedResource)
+			return false
+		})
+		assert.Equal(t, completed, false)
+		assert.Diff(t, refs, []manifest.NamedResource{gate.NamedResource})
+	})
 }

@@ -267,8 +267,7 @@ func (r *entryResolution) selectDeclaration(
 func (r *entryResolution) bindCheckout(
 	bootstrap manifest.BaseManifest, previous *entryResolution, scoped bool,
 ) {
-	reusable := previous.input == r.input && previous.object != nil && !previous.projected
-	if reusable && !scoped {
+	if !scoped && previous.input == r.input && previous.object != nil && !previous.projected {
 		*r = *previous
 		return
 	}
@@ -368,13 +367,15 @@ type scopedEntryTarget struct {
 	path        string
 }
 
-func (a *Admission) scopedCheckoutTarget(occurrence *selection.OccurrenceFacts) scopedEntryTarget {
+func (a *Admission) scopedCheckoutTarget(
+	occurrence *selection.OccurrenceFacts,
+) (scopedEntryTarget, bool) {
 	object := occurrence.EffectiveObject()
-	application, valid := occurrence.EntryApplication()
-	if !valid || !manifest.KindOf(object).Runnable || !object.EmissionPolicy().MatchesNamespace(occurrence.Identity) {
-		return scopedEntryTarget{}
+	application, runnable := runnableApplication(object, occurrence)
+	if !runnable || !object.EmissionPolicy().MatchesNamespace(occurrence.Identity) {
+		return scopedEntryTarget{}, false
 	}
-	return scopedEntryTarget{application: application, path: a.checkoutTarget(&application, occurrence, object)}
+	return scopedEntryTarget{application: application, path: a.checkoutTarget(&application, occurrence, object)}, true
 }
 
 func (a *Admission) reachesEntry(
@@ -792,17 +793,14 @@ func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceG
 			continue
 		}
 		object := child.EffectiveObject()
-		application, valid := child.EntryApplication()
 		if !child.Identity.KindInfo().Runnable {
-			if valid {
-				if err := d.addGenerationSources(groups, object, child); err != nil {
-					return err
-				}
+			if err := d.addGenerationSources(groups, object, child); err != nil {
+				return err
 			}
 			continue
 		}
 
-		if valid {
+		if application, runnable := runnableApplication(object, child); runnable {
 			group := entrySourceGroupFor(groups, application.Source)
 			group.entry = group.entry || d.occurrenceReachesEntry(&application, child)
 		}

@@ -327,6 +327,56 @@ func TestEntryRoots_CurrentOwnership(t *testing.T) {
 	assert.Equal(t, contains(l.EntryRoots(nil, nil)), true)
 }
 
+func TestEntryRoots_EffectiveApplication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+		witness    bool
+		full       bool
+	}{
+		{name: "parsed occurrence", path: "./resolved", witness: true, full: true},
+		{name: "indexed occurrence", path: "./resolved", witness: true},
+		{name: "supplied declaration", path: "./supplied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, source, _, _, id := admissionMembershipFixture(t)
+			indexed, ok := l.CatalogObject(id).(*manifest.Kustomization)
+			assert.FatalIf(t, !ok, "no catalog application for %s", id)
+			supplied := *indexed
+			supplied.Path = "./supplied"
+			if tc.witness {
+				evidence := l.roots.get(id)
+				occurrence := evidence.currentOccurrence()
+				occurrence.path = "./resolved"
+				occurrence.object = nil
+				if tc.full {
+					original := *indexed
+					original.Path = occurrence.path
+					occurrence.object = &original
+				}
+				l.Store.AddObject(&supplied, testutil.ObjectDocument(&supplied))
+			} else {
+				l.Store.AddDeclaration(store.Declaration{Obj: &supplied, Role: store.SuppliedDeclaration})
+			}
+			roots := l.EntryRoots(nil, nil)
+			start := slices.IndexFunc(roots, func(root selection.OccurrenceFacts) bool { return root.Identity == id })
+			assert.FatalIf(t, start < 0, "no entry occurrence for %s", id)
+			occurrence := roots[start]
+			application, applies := occurrence.EntryApplication()
+			assert.Equal(t, applies, true)
+			assert.Equal(t, application, manifest.EntryApplication{Source: source.Named(), Path: tc.path})
+			assert.FatalIf(t, occurrence.Object == nil, "entry root has no object for %s", id)
+			_, objectPath, _ := occurrence.Object.SourcePath()
+			wantObjectPath := supplied.Path
+			if tc.full {
+				wantObjectPath = tc.path
+			}
+			assert.Equal(t, objectPath, wantObjectPath)
+		})
+	}
+}
+
 func TestEntryRoots_RejectsChangedQuery(t *testing.T) {
 	t.Parallel()
 	l, _, factory, owner, child := admissionMembershipFixture(t)

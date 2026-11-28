@@ -263,7 +263,7 @@ func (r *preparedEntryReach) possible(objects []manifest.BaseManifest) bool {
 		}
 		for i := range generation.Children {
 			child := &generation.Children[i]
-			application, applies := runnableApplication(child.Obj)
+			application, applies := runnableApplication(child.Obj, nil)
 			if applies && r.applicationPossible(&application, child.VisibleGeneration, generation.Children) {
 				return true
 			}
@@ -285,7 +285,7 @@ func (r *preparedEntryReach) applicationPossible(
 	if source := generationSource(app, children); source != nil {
 		projected := entryResolution{object: source.Obj, input: r.input}
 		if current.sync != nil && manifest.Equal(current.sync.source, source.Obj) {
-			pair, valid := runnableApplication(current.sync.application)
+			pair, valid := runnableApplication(current.sync.application, nil)
 			if valid && pair.Source == app.Source && pair.Path == app.Path {
 				projected.sync = current.sync
 			}
@@ -331,7 +331,7 @@ func (w *qualificationWalk) projectedApplication(object manifest.BaseManifest) b
 	if _, applies := manifest.ApplicationFor(object); !applies {
 		return object.Named().Name == "" && (w.namedProjection || len(w.admission.entryTargets) != 0)
 	}
-	if _, applies := runnableApplication(object); applies {
+	if _, applies := runnableApplication(object, nil); applies {
 		return w.projectedRootReaches(object, nil, false)
 	}
 
@@ -341,7 +341,7 @@ func (w *qualificationWalk) projectedApplication(object manifest.BaseManifest) b
 	}
 	for i := range output.Children {
 		child := &output.Children[i]
-		application, applies := runnableApplication(child.Obj)
+		application, applies := runnableApplication(child.Obj, nil)
 		if !applies {
 			continue
 		}
@@ -354,7 +354,7 @@ func (w *qualificationWalk) projectedApplication(object manifest.BaseManifest) b
 }
 
 func (w *qualificationWalk) projectedRootReaches(root manifest.BaseManifest, source *store.Child, generated bool) bool {
-	application, _ := runnableApplication(root)
+	application, _ := runnableApplication(root, nil)
 	targets := w.admission.entryTargets
 	if w.projectedTargets != nil {
 		targets = w.projectedTargets

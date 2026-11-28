@@ -7,6 +7,7 @@ import (
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -128,6 +129,44 @@ func TestProjectOccurrence_StructuralIdentity(t *testing.T) {
 		assert.Equal(t, child.Namespace, "")
 		assert.Equal(t, child.Path, "./work")
 		assert.Equal(t, original.facts.structural.Namespace, "")
+	})
+	t.Run("full declaration", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		input := &store.SourceArtifact{
+			Provider: store.ProviderInput, LocalPath: root,
+			FS: fstest.MapFS{"child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: child, namespace: authored}
+spec:
+  interval: 1m
+  path: ./work
+  prune: true
+  sourceRef: {kind: GitRepository, name: repo}
+`)}},
+		}
+		l := New(store.New())
+		l.SourceRoot = root
+		l.documents.setSources(map[string]*store.SourceArtifact{root: input})
+		file := filepath.Join(root, "child.yaml")
+		parsed, err := l.documents.fileObjects(t.Context(), file, manifest.ParseDocOptions{})
+		assert.NoError(t, err)
+		assert.FatalIf(t, len(parsed) != 1, "expected one declaration, got %d", len(parsed))
+		assert.Equal(t, parsed[0].fact == nil, true)
+		visit := graphVisit{file: file, namespace: "apps"}
+		count := 0
+		assert.NoError(t, l.visitOccurrences(&visit, func(projected authoredOccurrence) {
+			count++
+			assert.Equal(t, projected.Identity, testutil.KustomizationID("apps", "child"))
+			source, path, present := projected.SourcePath()
+			assert.Equal(t, present, true)
+			assert.Equal(t, source, manifest.NamedResource{
+				Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "apps", Name: "repo",
+			})
+			assert.Equal(t, path, "./work")
+			assert.Equal(t, projected.object.Named().Namespace, "authored")
+		}))
+		assert.Equal(t, count, 1)
 	})
 }
 
@@ -257,62 +296,147 @@ func TestPublishAuthoredLocation_CatalogIdentity(t *testing.T) {
 	assert.Equal(t, child.Path, "./work")
 }
 
+func TestProjectedSyncDeclaration_NonRawObjects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		object manifest.BaseManifest
+	}{
+		{name: "nil object"},
+		{name: "kustomization", object: &manifest.Kustomization{Name: "apps"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ProjectedSyncDeclaration(new(selection.OccurrenceFacts), tc.object)
+			assert.Equal(t, got, tc.object)
+		})
+	}
+}
+
 func TestSubstitutionResolution_ProjectedSyncPath(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	st := store.New()
-	l := New(st)
-	l.SourceRoot = root
-	l.ensureScopes()
-	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
-	owner.PostBuild = &kustomizev1.PostBuild{
-		Substitute: map[string]string{"SYNC_PATH": "./workloads"},
-	}
-	st.AddObject(owner)
-	l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
-	object := &manifest.RawObject{
-		APIVersion: manifest.FluxOperatorDomain + "/v1",
-		Kind:       "FluxInstance",
-		Name:       "installer",
-		Spec: map[string]any{"sync": map[string]any{
-			"kind": manifest.KindGitRepository, "url": "https://fixture.invalid/repo",
-			"ref": "refs/heads/main", "path": "${SYNC_PATH}",
-		}},
-	}
-	original := new(occurrenceFacts).compactOccurrence(object, manifest.TemplateProjection{})
-	original.Declaration = occurrenceID{Source: root, File: "installer.yaml"}
-	visit := graphVisit{owner: owner.Named(), namespace: owner.Namespace, file: filepath.Join(root, "installer.yaml")}
-	resolution := substitutionResolution{loader: l}
-	assert.NoError(
-		t,
-		resolution.resolveContextualObject(
-			t.Context(),
-			&parsedObject{fact: &original, version: object.APIVersion},
-			&visit,
-		),
-	)
+	for _, tc := range []struct {
+		name, authoredName, authoredPath, resolvedPath, sourceName, movedSourceName string
+		literal, uncertain                                                          bool
+		contextualRecords                                                           int
+	}{
+		{
+			name: "path only", authoredPath: "${SYNC_PATH}", resolvedPath: "./workloads",
+			sourceName: "apps", movedSourceName: "target", contextualRecords: 1,
+		},
+		{
+			name: "name only", authoredName: "${SYNC_NAME}", authoredPath: "./clusters", resolvedPath: "./clusters",
+			sourceName: "repo", movedSourceName: "repo", contextualRecords: 1,
+		},
+		{name: "empty path", authoredPath: "${SYNC_PATH}"},
+		{
+			name: "literal path", authoredPath: "./workloads", resolvedPath: "./workloads",
+			sourceName: "apps", movedSourceName: "target", literal: true,
+		},
+		{name: "unresolved identity", authoredName: "repo", authoredPath: "./workloads", uncertain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			st := store.New()
+			l := New(st)
+			l.SourceRoot = root
+			l.ensureScopes()
+			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+			owner.PostBuild = &kustomizev1.PostBuild{
+				Substitute: map[string]string{"SYNC_PATH": tc.resolvedPath, "SYNC_NAME": "repo"},
+			}
+			st.AddObject(owner)
+			l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
+			fields := map[string]any{
+				"kind": manifest.KindGitRepository, "url": "https://fixture.invalid/repo",
+				"ref": "refs/heads/main", "path": tc.authoredPath,
+			}
+			if tc.authoredName != "" {
+				fields["name"] = tc.authoredName
+			}
+			object := &manifest.RawObject{
+				APIVersion: manifest.FluxOperatorDomain + "/v1",
+				Kind:       "FluxInstance",
+				Name:       "installer",
+				Spec:       map[string]any{"sync": fields},
+			}
+			if tc.uncertain {
+				object.Name = "${INSTALLER:-installer}"
+				owner.PostBuild.SubstituteFrom = []kustomizev1.SubstituteReference{
+					{Kind: manifest.KindConfigMap, Name: "missing", Optional: true},
+				}
+			}
+			before := manifest.DeepCopyMap(object.Spec)
+			original := new(occurrenceFacts).compactOccurrence(object, manifest.TemplateProjection{})
+			original.Declaration = occurrenceID{Source: root, File: "installer.yaml"}
+			visit := graphVisit{
+				owner: owner.Named(), namespace: owner.Namespace, file: filepath.Join(root, "installer.yaml"),
+			}
+			resolution := substitutionResolution{loader: l}
+			assert.NoError(t, resolution.resolveContextualObject(
+				t.Context(), &parsedObject{fact: &original, version: object.APIVersion}, &visit,
+			))
+			assert.Equal(t, len(resolution.contextual) == 0, tc.literal)
 
-	l.scopes.contextual = resolution.contextual
-	projected, err := l.projectOccurrence(&original, &visit, object.APIVersion)
-	assert.NoError(t, err)
-	l.publishAuthoredLocation(&projected)
-	indexed, known := l.Occurrence(projected.Identity)
-	assert.Equal(t, known, true)
-	wantSource := manifest.NamedResource{
-		Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Name: "apps", Namespace: "apps",
+			l.scopes.contextual = resolution.contextual
+			assert.Equal(t, len(l.indexAuthoredRecords()), tc.contextualRecords)
+			projected, err := l.projectOccurrence(&original, &visit, object.APIVersion)
+			assert.NoError(t, err)
+			assert.Equal(t, projected.facts.uncertain, tc.uncertain)
+			if tc.uncertain {
+				assert.Equal(t, projected.hasPath, true)
+				return
+			}
+			l.publishAuthoredLocation(&projected)
+			indexed, known := l.Occurrence(projected.Identity)
+			assert.Equal(t, known, true)
+			wantSource := manifest.NamedResource{}
+			wantPath := tc.resolvedPath != ""
+			if wantPath {
+				wantSource = manifest.NamedResource{
+					Group:     manifest.SourceDomain,
+					Kind:      manifest.KindGitRepository,
+					Name:      tc.sourceName,
+					Namespace: "apps",
+				}
+			}
+			source, path, hasPath := indexed.SourcePath()
+			assert.Equal(t, hasPath, wantPath)
+			assert.Equal(t, source, wantSource)
+			assert.Equal(t, path, tc.resolvedPath)
+			application, applies := indexed.EntryApplication()
+			assert.Equal(t, applies, wantPath)
+			assert.Equal(t, application, manifest.EntryApplication{Source: wantSource, Path: tc.resolvedPath})
+			assert.Equal(t, indexed.Authored, object.Named())
+			assert.Equal(t, indexed.Declaration.File, "installer.yaml")
+			assert.Equal(t, indexed.Retained, wantPath || original.facts.retained)
+			assert.Equal(t, original.facts.catalog.Named().Namespace, "")
+			_, _, authoredPath := original.SourcePath()
+			assert.Equal(t, authoredPath, tc.authoredName != "")
+
+			target := indexed.Identity
+			target.Namespace = "target"
+			setViewIdentity(&indexed, target)
+			if wantPath {
+				wantSource.Name, wantSource.Namespace = tc.movedSourceName, target.Namespace
+			}
+			source, path, hasPath = indexed.SourcePath()
+			assert.Equal(t, hasPath, wantPath)
+			assert.Equal(t, source, wantSource)
+			assert.Equal(t, path, tc.resolvedPath)
+			if wantPath {
+				declaration := ProjectedSyncDeclaration(&indexed, indexed.EffectiveObject())
+				recipe, err := manifest.GeneratedObjects(declaration)
+				assert.NoError(t, err)
+				assert.FatalIf(t, len(recipe.Objects) != 2, "expected two sync children, got %d", len(recipe.Objects))
+				assert.Equal(t, recipe.Objects[0].Named(), wantSource)
+				_, generatedPath, _ := recipe.Objects[1].SourcePath()
+				assert.Equal(t, generatedPath, tc.resolvedPath)
+			}
+			assert.Diff(t, object.Spec, before)
+		})
 	}
-	source, path, hasPath := indexed.SourcePath()
-	assert.Equal(t, hasPath, true)
-	assert.Equal(t, source, wantSource)
-	assert.Equal(t, path, "./workloads")
-	application, applies := indexed.EntryApplication()
-	assert.Equal(t, applies, true)
-	assert.Equal(t, application, manifest.EntryApplication{Source: wantSource, Path: "./workloads"})
-	assert.Equal(t, indexed.Authored, object.Named())
-	assert.Equal(t, indexed.Declaration.File, "installer.yaml")
-	assert.Equal(t, original.facts.catalog.Named().Namespace, "")
-	_, _, authoredPath := original.SourcePath()
-	assert.Equal(t, authoredPath, false)
 }
 
 func TestSubstitutionResolution_EmptyApplicationPath(t *testing.T) {

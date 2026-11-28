@@ -137,6 +137,57 @@ func indirectAnchorReplay(t *testing.T, provider store.SourceProvider) (*entryPl
 	return p, result
 }
 
+func TestPlan_PathlessChartSource(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const sourceYAML = `apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: charts, namespace: apps}
+spec: {url: oci://registry.invalid/`
+	files := fstest.MapFS{
+		"app/release.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: app, namespace: apps}
+spec:
+  interval: 1m
+  chartRef: {kind: OCIRepository, name: charts}
+`)},
+		"first/charts.yaml":  {Data: []byte(sourceYAML + "first}\n")},
+		"second/charts.yaml": {Data: []byte(sourceYAML + "second}\n")},
+	}
+	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
+	st := store.New()
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	d := newDiscoverer(&Config{Path: root, Input: input, Store: st})
+	t.Cleanup(d.Close)
+	_, err := d.resolveTestSources(t.Context(), false)
+	assert.NoError(t, err)
+	d.loader.SourceRoot = root
+	_, err = d.loader.Load(t.Context(), root, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	app, err := d.loader.Occurrences(t.Context(), filepath.Join(root, "app"), "")
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(app) != 1, "wanted one HelmRelease occurrence, got %d", len(app))
+	assert.Equal(t, app[0].HasPath, false)
+	id := (&manifest.OCIRepository{Name: "charts", Namespace: "apps"}).Named()
+	planner := entryPlanner{
+		session: d, inputs: map[string]*store.SourceArtifact{root: input},
+		seen: map[occurrenceKey]rootVisitState{},
+	}
+	var cluster clusterRoot
+	for _, dir := range []string{"first", "second"} {
+		sources, err := d.loader.Occurrences(t.Context(), filepath.Join(root, dir), "")
+		assert.NoError(t, err)
+		scope := rootScope{occurrences: append(slices.Clone(app), sources...)}
+		planner.enqueue(&scope)
+		assert.NoError(t, planner.reach(t.Context(), &cluster))
+		selected, ok := d.resolvedSources.snapshot()[id].object.(*manifest.OCIRepository)
+		assert.FatalIf(t, !ok, "%s visit did not resolve the chart source", dir)
+		assert.ErrorIf(t, selected.URL != "oci://registry.invalid/first",
+			"%s visit selected %s instead of keeping the first chart source", dir, selected.URL)
+	}
+}
+
 func TestPlan_IndirectAnchorScopedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

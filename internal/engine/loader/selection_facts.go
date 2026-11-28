@@ -207,9 +207,6 @@ func setViewIdentity(view *selection.OccurrenceFacts, id manifest.NamedResource)
 		return
 	}
 	occurrence := physicalOccurrence(view)
-	if occurrence.object == nil && occurrence.facts == nil {
-		occurrence.object = view.Catalog
-	}
 	occurrence.setIdentity(id)
 	view.Identity = id
 	view.Source, view.Path, view.HasPath = occurrence.SourcePath()

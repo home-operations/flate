@@ -58,14 +58,14 @@ func (p *entryPlanner) visitApplications(
 	ctx context.Context, root *clusterRoot, visit *rootVisit, state *rootVisitState,
 ) (*rootScope, error) {
 	object := visit.occurrence.EffectiveObject()
-	application, valid := visit.occurrence.EntryApplication()
+	application, runnable := runnableApplication(object, visit.occurrence)
 	resolved := rootApplication{visit: visit, object: object, application: application, state: state}
 	if visit.first {
 		if err := p.followReferences(ctx, root, &resolved); err != nil {
 			return nil, err
 		}
 	}
-	if !valid || !manifest.KindOf(object).Runnable {
+	if !runnable {
 		return nil, nil
 	}
 	return p.follow(ctx, root, &resolved)
@@ -178,7 +178,14 @@ func (p *entryPlanner) prepareRoute(
 		p.session.cfg.Input.LocalPath,
 		[]selection.OccurrenceFacts{*occurrence},
 	)
-	root.addPinnedClaims(pinned.index.Claims)
+	if len(pinned.index.Claims) != 0 {
+		if root.pinned == nil {
+			root.pinned = make(map[string]struct{}, len(pinned.index.Claims))
+		}
+		for prefix := range pinned.index.Claims {
+			root.pinned[prefix] = struct{}{}
+		}
+	}
 	return scope, nil
 }
 

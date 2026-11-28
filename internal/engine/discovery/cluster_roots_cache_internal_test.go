@@ -710,6 +710,17 @@ spec:
 	assert.Equal(t, len(producers), 0)
 }
 
+type countedCheckoutPolicy struct {
+	manifest.BaseManifest
+
+	calls int
+}
+
+func (c *countedCheckoutPolicy) EmissionPolicy() manifest.EmissionPolicy {
+	c.calls++
+	return c.BaseManifest.EmissionPolicy()
+}
+
 func TestPlan_ResolvedEntryDeclarations(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -752,10 +763,7 @@ spec:
 	authored, _ := manifest.ApplicationFor(child.EffectiveObject())
 	assert.FatalIf(t, authored == want, "checkout fixture did not distinguish authored and resolved application")
 
-	scope := rootScope{occurrences: []selection.OccurrenceFacts{child}}
 	planner := entryPlanner{session: d, inputs: map[string]*store.SourceArtifact{root: input}}
-	assert.Equal(t, planner.scopedEntry(source.Named(), source, &scope), entryAccepted)
-
 	instance, known := d.loader.Occurrence(manifest.NamedResource{
 		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: "instance",
 	})
@@ -767,4 +775,32 @@ spec:
 	application, applies := generated[1].EntryApplication()
 	assert.Equal(t, applies, true)
 	assert.Equal(t, application, want)
+
+	policy := &countedCheckoutPolicy{BaseManifest: child.EffectiveObject()}
+	child.Object = policy
+	invalidNamespace := child
+	mismatch := *policy.BaseManifest.(*manifest.Kustomization)
+	mismatch.TargetNamespace = "elsewhere"
+	invalidNamespace.Object = &mismatch
+	outside := child
+	outside.Declaration.File = "outside/child.yaml"
+	scope := rootScope{occurrences: []selection.OccurrenceFacts{instance, child, invalidNamespace, outside}}
+	assert.Equal(t, planner.scopedEntry(source.Named(), source, &scope), entryAccepted)
+	calls := policy.calls
+	assert.ErrorIf(t, calls == 0, "checkout did not read the Kustomization emission policy")
+	admission := d.admission()
+	targets := slices.Collect(scope.checkoutTargets(admission))
+	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the same input")
+	assert.FatalIf(t, len(targets) != 2, "checkout yielded %d candidates, want two Kustomizations", len(targets))
+	assert.Equal(t, targets[0].application, want)
+	assert.Equal(t, targets[0].path, filepath.Join(root, "entry"))
+	assert.Equal(t, targets[1].application, want)
+	assert.Equal(t, targets[1].path, "")
+
+	replacement := *input
+	replacement.LocalRoot = t.TempDir()
+	admission.input = &replacement
+	targets = slices.Collect(scope.checkoutTargets(admission))
+	assert.FatalIf(t, len(targets) != 2, "replacement checkout yielded %d candidates, want two", len(targets))
+	assert.Equal(t, targets[0].path, filepath.Join(replacement.LocalRoot, "entry"))
 }

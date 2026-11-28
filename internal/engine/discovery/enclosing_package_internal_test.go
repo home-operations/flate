@@ -473,7 +473,7 @@ func testEnclosingPackageSourceIncludes(t *testing.T) {
 	assert.FatalIf(t, !found, "missing private generation")
 	for i := range prepared.Children {
 		child := &prepared.Children[i]
-		if _, applies := runnableApplication(child.Obj); !applies {
+		if _, applies := runnableApplication(child.Obj, nil); !applies {
 			continue
 		}
 		matched, err = a.readApplication(t.Context(), st, &reads, &applicationEvidence{object: child.Obj})

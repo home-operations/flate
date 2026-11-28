@@ -419,8 +419,7 @@ func (s *rootScope) prepareCheckoutTargets(admission *Admission) {
 	}
 	s.targets = s.targets[:0]
 	for i := range s.occurrences {
-		target := admission.scopedCheckoutTarget(&s.occurrences[i])
-		if target.application.Source != (manifest.NamedResource{}) {
+		if target, valid := admission.scopedCheckoutTarget(&s.occurrences[i]); valid {
 			s.targets = append(s.targets, target)
 		}
 	}

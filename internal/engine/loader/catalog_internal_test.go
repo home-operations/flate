@@ -451,6 +451,31 @@ func TestRootEvidence_StaticClassification(t *testing.T) {
 			testRootEvidenceStaticClassificationCase(t, &tc, native)
 		})
 	}
+
+	t.Run("cached application namespace", func(t *testing.T) {
+		t.Parallel()
+		l := New(store.New())
+		root := t.TempDir()
+		l.SourceRoot = root
+		object := &manifest.Kustomization{Name: "child", Path: "./work"}
+		object.SourceRef.Kind, object.SourceRef.Name = manifest.KindGitRepository, "repo"
+		occurrence := new(occurrenceFacts).compactOccurrence(object, manifest.TemplateProjection{})
+		occurrence.Declaration = occurrenceID{Source: root, File: "child.yaml"}
+		authored := object.Named()
+		id := testutil.KustomizationID("apps", "child")
+		l.Index.Records[authored] = manifest.DiscoveryRecord{
+			Path: filepath.Join(root, "child.yaml"), File: "child.yaml", Authored: authored,
+		}
+		l.locations = map[manifest.NamedResource]authoredOccurrence{authored: occurrence}
+		l.roots.set(authored, &rootEvidence{identity: authored, occurrence: occurrence})
+
+		facts := l.RootEvidence(id, nil)
+		assert.Equal(t, facts.Occurrence.Identity, id)
+		source, path, present := facts.Occurrence.SourcePath()
+		assert.Equal(t, present, true)
+		assert.Equal(t, source.Namespace, id.Namespace)
+		assert.Equal(t, path, "./work")
+	})
 }
 
 func testRootEvidenceStaticClassificationCase(

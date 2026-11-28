@@ -44,6 +44,10 @@ type entryQualification struct {
 	changed         bool
 }
 
+func (q *entryQualification) settled() bool {
+	return !q.pending && !q.receiptPending
+}
+
 type applicationEvidence struct {
 	root              manifest.NamedResource
 	object            manifest.BaseManifest
@@ -200,7 +204,7 @@ func (w *qualificationWalk) readApplication(
 	}
 	if resolved.artifact == nil && resolved.object != nil && resolved.object.Composition().Composed() {
 		evidence.source = resolved
-		if !evidence.private && a.reachesEntry(&application, nil) {
+		if !evidence.private && a.reachesEntry(&application) {
 			reads.RequireData(application.Source)
 			if q := a.qualification; q != nil {
 				q.pending, q.candidates = true, []manifest.NamedResource{application.Source}
@@ -219,7 +223,7 @@ func (w *qualificationWalk) readApplication(
 				reference: sourceReference(evidence.object, application.Source),
 				reads:     reads,
 				work:      reads.WorkScope(),
-				entry:     a.reachesEntry(&application, nil),
+				entry:     a.reachesEntry(&application),
 				projected: resolved.object != nil && resolved.object == evidence.generatedSource,
 			},
 		)

@@ -663,7 +663,8 @@ func TestEntryPlanner_BootstrapAuthority(t *testing.T) {
 			planner := entryPlanner{session: d, scope: rootScope{occurrences: occurrences}}
 			application, valid := owner.EntryApplication()
 			assert.Equal(t, valid, true)
-			entry := planner.scopedEntry(application.Source, fleet, &planner.scope)
+			entry, err := planner.scopedEntry(t.Context(), application.Source, fleet, &planner.scope)
+			assert.NoError(t, err)
 			resolved, err := admission.resolve(t.Context(), fleet.Named(), &sourceRequest{
 				object: fleet, entry: entry == entryAccepted,
 			})

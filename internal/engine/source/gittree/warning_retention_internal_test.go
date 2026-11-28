@@ -2,6 +2,7 @@ package gittree
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,6 +58,9 @@ func testNewWarningsSurviveFailureCase(t *testing.T, failure *string,
 	commit, err := repo.Storer.SetEncodedObject(encoded)
 	assert.NoError(t, err)
 	opts := ViewOptions{}
+	if (*failure) == "directory" {
+		opts.Directory = "missing"
+	}
 	if (*failure) == "refresh" {
 		opts = ViewOptions{Mode: Direct, Content: "captured", Current: fstest.MapFS{}}
 	}
@@ -99,6 +103,10 @@ func testNewWarningsSurviveFailureCase(t *testing.T, failure *string,
 		identity,
 		err,
 	)
+	if (*failure) == "directory" {
+		_, directoryError := errors.AsType[*SourceDirectoryError](err)
+		assert.FatalIf(t, !directoryError || !errors.Is(err, fs.ErrNotExist), "directory error = %v", err)
+	}
 	assert.FatalIf(t, (*failure) == "identity" &&
 		(!errors.Is(err, manifest.ErrInput) || !errors.Is(err, manifest.ErrFlux) || err.Error() != "git view content cannot be fingerprinted"), "identity diagnostic lost its cause or classification: %v", err)
 	assert.FatalIf(

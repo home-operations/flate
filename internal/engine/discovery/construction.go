@@ -30,34 +30,35 @@ func (d *Session) PendingMaterializers() []manifest.NamedResource {
 }
 
 func (d *Session) requireSource(id manifest.NamedResource) error {
-	if d.sourceMaterial(id, d.resolvedSources.snapshot()[id].artifact) != nil {
+	binding := d.resolvedSources.snapshot()[id]
+	if d.sourceMaterial(id, &binding) != nil {
 		return nil
 	}
 	d.pendingSources = append(d.pendingSources, id)
 	return errPendingSources
 }
 
-func (d *Session) sourceMaterial(id manifest.NamedResource, selected *store.SourceArtifact) *store.SourceArtifact {
+func (d *Session) sourceMaterial(id manifest.NamedResource, selected *entryResolution) *store.SourceArtifact {
 	artifact, _ := d.cfg.Store.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
 	if artifact == nil || artifact.FS == nil || !artifact.Reads.Valid() {
 		return nil
 	}
-	if selected == nil {
-		if candidate, known := d.resolvedSources.snapshot()[id]; known && artifact.Provider != candidate.provider {
+	if selected == nil || selected.artifact == nil {
+		if selected != nil && artifact.Provider != selected.provider {
 			return nil
 		}
 		return artifact
 	}
 	if object := d.cfg.Store.GetObject(id); object != nil && object.Composition().Composed() &&
 		artifact.ComposedFrom.SameMaterial(
-			selected,
+			selected.artifact,
 			store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin,
 		) {
 		return artifact
 	}
 	status, _ := d.cfg.Store.GetStatus(id)
 	if status.Status == store.StatusReady &&
-		artifact.SameMaterial(selected, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
+		artifact.SameMaterial(selected.artifact, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
 		return artifact
 	}
 	return nil

@@ -36,6 +36,8 @@ type SourceArtifact struct {
 	// LocalRoot is the selected input's ownership origin, which may be synthetic.
 	// Only an admitted bootstrap uses its original checkout root for Git metadata.
 	LocalRoot string
+	// SourceDirectory is nonempty only for a committed subtree. A full commit can also have a LocalRoot.
+	SourceDirectory string `json:"-"`
 
 	// Key identifies the source family across acquired content generations.
 	// Empty Content with FS denotes mutable content requiring cache validation.
@@ -482,7 +484,7 @@ func (a *SourceArtifact) MatchesOrigin(path, origin string) bool {
 	return path == origin || kustpath.RelateHost(path, origin) == kustpath.HostEqual
 }
 
-// OriginPath projects mutable inputs and aliases onto their physical input origin.
+// OriginPath projects checkout material onto its physical input origin.
 // file MUST be within the admitted artifact's LocalPath.
 func (a *SourceArtifact) OriginPath(file string) string {
 	if a != nil && a.LocalRoot != "" && a.Extent != ExtentComposed && a.projectsCheckout() {
@@ -507,7 +509,8 @@ func (a *SourceArtifact) DiagnosticRoot(root, logical string) string {
 }
 
 func (a *SourceArtifact) projectsCheckout() bool {
-	return a.Provider == ProviderAlias || a.Provider == ProviderInput && a.Revision == ""
+	committedSubtree := a.Provider == ProviderCommit && a.SourceDirectory != ""
+	return a.Provider == ProviderAlias || a.Provider == ProviderInput && a.Revision == "" || committedSubtree
 }
 
 // ApplicationOrigin resolves a checkout application through its accepted source origin.

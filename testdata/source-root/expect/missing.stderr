@@ -1,0 +1,5 @@
+flate error: OCIRepository.source.toolkit.fluxcd.io/flux-system/sync: local source path "missing": open source directory: stat missing: file does not exist
+<PERSISTENCE:|
+  ⚠ warnings (1)
+    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>

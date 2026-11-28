@@ -5,26 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/pkg/manifest"
 )
-
-func supplyEnv(input string) ([]string, error) {
-	if input == "" {
-		return nil, nil
-	}
-	paths := filepath.SplitList(input)
-	for i, path := range paths {
-		if path == "" {
-			return nil, manifest.NewError(manifest.ErrInput, nil,
-				fmt.Sprintf("%s path %d is empty", envKey("supply"), i+1))
-		}
-	}
-	return paths, nil
-}
 
 func (c *commonFlags) loadInputs(ctx context.Context, stdin io.Reader) error {
 	for _, kind := range c.allowMissingKinds {

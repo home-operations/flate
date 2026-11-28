@@ -117,8 +117,9 @@ func (p *entryPlanner) start(ctx context.Context, root *clusterRoot) error {
 		if !applies {
 			continue
 		}
-		target, contains := configuredApplicationTarget(input, application.Path, seed)
-		if contains && (boundary == "" || len(target) < len(boundary)) {
+		target := p.provisionalApplicationTarget(&application, seed, input, &p.scope)
+		if containsDeclaration(target, &seed.Declaration, seed.Mounted, input) &&
+			(boundary == "" || len(target) < len(boundary)) {
 			boundary = target
 		}
 	}
@@ -139,6 +140,23 @@ func (p *entryPlanner) start(ctx context.Context, root *clusterRoot) error {
 	}
 	p.enqueue(&p.scope)
 	return nil
+}
+
+func (p *entryPlanner) provisionalApplicationTarget(
+	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts,
+	input *store.SourceArtifact, scope *rootScope,
+) string {
+	admission := p.session.entryAdmission
+	if admission == nil || admission.sourceRoots.directory(application.Source) == "" {
+		return admission.applicationTarget(application, nil, input, nil)
+	}
+	var group entrySourceGroup
+	_, selected, hydrate := p.selectSource(scope, &p.catalog, application.Source, &group)
+	if hydrate {
+		group.object = selected.EffectiveObject()
+	}
+	source := scopedSource{object: group.object}
+	return admission.applicationTarget(application, occurrence.EffectiveObject(), input, &source)
 }
 
 func (d *Session) unpinnedRoots(pending []clusterRoot) []clusterRoot {
@@ -221,6 +239,7 @@ type preparedRootRoute struct {
 
 type scopedSource struct {
 	input       *store.SourceArtifact
+	object      manifest.BaseManifest
 	declaration selection.OccurrenceID
 	entry       entryScope
 }
@@ -229,8 +248,8 @@ type rootScope struct {
 	occurrences []selection.OccurrenceFacts
 	parent      *rootScope
 	seed        *selection.OccurrenceFacts
-	targetInput *store.SourceArtifact
 	targets     []scopedEntryTarget
+	targetInput *store.SourceArtifact
 }
 
 func (s *rootScope) objects() iter.Seq[*selection.OccurrenceFacts] {
@@ -307,22 +326,21 @@ func (p *entryPlanner) singleAnchoredRoot(root *clusterRoot) bool {
 func (p *entryPlanner) bootstrapRoot(
 	root *clusterRoot,
 	occurrence *selection.OccurrenceFacts,
-	input *store.SourceArtifact,
+	source *scopedSource,
 	application *manifest.EntryApplication,
 ) bool {
 	configured := p.session.cfg.Input
 	packagePath := configured.OriginPath(filepath.Join(configured.LocalPath, root.Path))
-	origin := configured.OriginPath(filepath.Join(configured.LocalPath, application.Path))
+	origin := p.session.entryAdmission.applicationTarget(application, occurrence.EffectiveObject(), configured, source)
 	entry := configured.MatchesOrigin(p.session.cfg.Path, packagePath)
 	if !entry && safepath.Contains(packagePath, origin) &&
 		!containsDeclaration(origin, &occurrence.Declaration, occurrence.Mounted, configured) {
 		return false
 	}
-	if input == nil {
-		binding := p.session.resolvedSources.snapshot()[application.Source]
-		return binding.object != nil && !binding.synthetic
+	if source.input == nil {
+		return source.object != nil
 	}
-	info, err := fs.Stat(input.FS, application.Path)
+	info, err := fs.Stat(source.input.FS, application.Path)
 	return entry || err == nil && info.IsDir()
 }
 
@@ -380,24 +398,75 @@ func (p *entryPlanner) source(
 ) (scopedSource, error) {
 	id := reference.NamedResource
 	visit := resolved.visit
-	scope := visit.scope
-	selected, producers := scope.source(id)
-	if selected == nil && len(producers) == 0 {
-		selected, producers = p.catalogSource(id)
-		scope = &p.catalogView
-	}
+	group := entrySourceGroup{scoped: true, required: true, reference: *reference}
+	scope, selected, err := p.loadSourceDeclaration(ctx, visit.scope, id, &group)
 	var resolution scopedSource
 	if selected != nil {
 		resolution.declaration = selected.Declaration
-		if selected.RequiresBuild {
-			return resolution, nil
-		}
 	}
-
+	if err != nil || selected != nil && selected.RequiresBuild {
+		return resolution, err
+	}
 	admission := p.session.admission()
 	before := p.session.resolvedSources.snapshot()[id]
-	group := entrySourceGroup{
-		scoped: true, required: true, reference: *reference, producers: producers,
+	producers := group.producers
+	if group.projected {
+		group.producers = append(group.producers, occurrenceIdentity(selected))
+		group.sync = p.scopedSyncSource(selected, group.object, scope, scope == visit.scope)
+	}
+	entry := entryUnscoped
+	if resolved.application.Source == id {
+		entry, err = p.scopedEntry(ctx, id, group.object, scope)
+		if err != nil {
+			return resolution, err
+		}
+	}
+	switch entry {
+	case entryAccepted:
+		group.entry = true
+	case entryRejected:
+		group.sync = nil
+	case entryUnscoped:
+		declaration := entryResolution{object: group.object, input: admission.input}
+		group.entry = before.entry && before.sameDeclaration(&declaration) &&
+			(before.sync == nil || before.sync.equal(group.sync))
+	}
+	if _, err := p.session.resolveEntrySource(ctx, admission, id, &group); err != nil {
+		return resolution, err
+	}
+	binding := p.session.resolvedSources.snapshot()[id]
+	binding.producers, binding.entryScoped = producers, entry != entryUnscoped
+	resolution.entry = entry
+	if !binding.synthetic {
+		resolution.object = binding.object
+	}
+	resolution.input = p.recordSource(root, id, &binding, before.artifact)
+	return resolution, nil
+}
+
+func (p *entryPlanner) loadSourceDeclaration(
+	ctx context.Context, scope *rootScope, id manifest.NamedResource, group *entrySourceGroup,
+) (*rootScope, *selection.OccurrenceFacts, error) {
+	scope, selected, hydrate := p.selectSource(scope, &p.catalogView, id, group)
+	if !hydrate {
+		return scope, selected, nil
+	}
+	child, err := p.object(ctx, selected)
+	group.object, group.document, group.projected = child.Obj, child.Doc, child.VisibleGeneration
+	return scope, selected, err
+}
+
+func (p *entryPlanner) selectSource(
+	scope, catalog *rootScope, id manifest.NamedResource, group *entrySourceGroup,
+) (*rootScope, *selection.OccurrenceFacts, bool) {
+	selected, producers := scope.source(id)
+	if selected == nil && len(producers) == 0 {
+		selected, producers = catalog.unambiguousSource(id)
+		scope = catalog
+	}
+	group.producers = producers
+	if selected != nil && selected.RequiresBuild {
+		return scope, selected, false
 	}
 	for i := range p.session.cfg.Declarations {
 		declaration := &p.session.cfg.Declarations[i]
@@ -405,40 +474,7 @@ func (p *entryPlanner) source(
 			group.object, group.document = declaration.Obj, declaration.Doc
 		}
 	}
-	switch {
-	case group.object != nil:
-	case selected != nil:
-		child, err := p.object(ctx, selected)
-		if err != nil {
-			return resolution, err
-		}
-		group.object, group.document = child.Obj, child.Doc
-		group.projected = child.VisibleGeneration
-		if group.projected {
-			group.producers = append(group.producers, occurrenceIdentity(selected))
-			group.sync = p.scopedSyncSource(selected, &child, scope, scope == visit.scope)
-		}
-	}
-	entry := entryUnscoped
-	if resolved.application.Source == id {
-		entry = p.scopedEntry(id, group.object, scope)
-	}
-	declaration := entryResolution{object: group.object, input: admission.input}
-	priorEntry := before.entry && before.sameDeclaration(&declaration) &&
-		(before.sync == nil || before.sync.equal(group.sync))
-	group.entry = entry == entryAccepted || entry == entryUnscoped && priorEntry
-	if entry == entryRejected {
-		group.sync = nil
-	}
-	if _, err := p.session.resolveEntrySource(ctx, admission, id, &group); err != nil {
-		return resolution, err
-	}
-	binding := p.session.resolvedSources.snapshot()[id]
-	binding.producers = producers
-	binding.entryScoped = entry != entryUnscoped
-	resolution.entry = entry
-	resolution.input = p.recordSource(root, id, &binding, before.artifact)
-	return resolution, nil
+	return scope, selected, group.object == nil && selected != nil
 }
 
 type occurrenceKey struct {
@@ -529,18 +565,17 @@ func pinnedRoot(
 	return selected
 }
 
-func (p *entryPlanner) catalogSource(
+func (s *rootScope) unambiguousSource(
 	id manifest.NamedResource,
 ) (*selection.OccurrenceFacts, []occurrenceKey) {
-	catalog := &p.catalogView
 	declarations := 0
-	for candidate := range catalog.objects() {
+	for candidate := range s.objects() {
 		if candidate.Identity == id {
 			declarations++
 		}
 	}
 	if declarations <= 1 {
-		return catalog.source(id)
+		return s.source(id)
 	}
 	return nil, nil
 }
@@ -587,7 +622,7 @@ func (p *entryPlanner) recordSource(
 		p.inputs[binding.artifact.LocalPath] = binding.artifact
 	}
 	if binding.viewKey.mount == "" && !binding.entryScoped && !binding.projected && len(binding.producers) == 0 {
-		return p.session.sourceMaterial(id, binding.artifact)
+		return p.session.sourceMaterial(id, binding)
 	}
 	if root.sources == nil {
 		root.sources = map[manifest.NamedResource]entryResolution{}
@@ -596,13 +631,13 @@ func (p *entryPlanner) recordSource(
 	previous.merge(binding)
 	root.sources[id] = previous
 	if binding.viewKey.mount == "" {
-		return p.session.sourceMaterial(id, binding.artifact)
+		return p.session.sourceMaterial(id, binding)
 	}
 	if root.views == nil {
 		root.views = sourceViews{}
 	}
 	root.views.remember(binding.viewKey, binding.artifact)
-	return p.session.sourceMaterial(id, binding.artifact)
+	return p.session.sourceMaterial(id, binding)
 }
 
 func (p *entryPlanner) prepareRoot(ctx context.Context, root *clusterRoot) error {

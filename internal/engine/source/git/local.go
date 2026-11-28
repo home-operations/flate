@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
@@ -31,10 +32,11 @@ func ResolveLocal(
 		return nil, nil
 	}
 	r := localResolver{
-		location:     location,
-		sideRevision: options.Revision,
-		work:         options.Work,
-		resolved:     make(map[sourcev1.GitRepositoryRef]localResolution),
+		location:      location,
+		sideRevision:  options.Revision,
+		work:          options.Work,
+		directoryPath: options.Directory,
+		resolved:      make(map[sourcev1.GitRepositoryRef]localResolution),
 	}
 	if location != nil {
 		r.root = location.ContentRoot
@@ -58,15 +60,16 @@ type localResolution struct {
 }
 
 type localResolver struct {
-	work         manifest.WorkScope
-	location     *gitrepo.Location
-	sideRevision string
-	root         string
-	repo         *git.Repository
-	head         plumbing.Hash
-	local        fs.FS
-	opened       bool
-	resolved     map[sourcev1.GitRepositoryRef]localResolution
+	work          manifest.WorkScope
+	location      *gitrepo.Location
+	sideRevision  string
+	root          string
+	directoryPath string
+	repo          *git.Repository
+	head          plumbing.Hash
+	local         fs.FS
+	opened        bool
+	resolved      map[sourcev1.GitRepositoryRef]localResolution
 }
 
 func (r *localResolver) resolve(
@@ -181,11 +184,12 @@ func (r *localResolver) committed(
 		r.repo.Storer.(*filesystem.Storage).Filesystem(), //nolint:errcheck // Local source admission opens filesystem-backed repositories; a mismatched storage intentionally panics.
 		hash,
 		gittree.ViewOptions{
-			Mode:     mode,
-			Location: r.location,
-			Content:  struct{ Root string }{r.root},
-			Sparse:   repository.SparseCheckout,
-			Ignore:   ignore,
+			Mode:      mode,
+			Location:  r.location,
+			Content:   struct{ Root string }{r.root},
+			Sparse:    repository.SparseCheckout,
+			Ignore:    ignore,
+			Directory: r.directoryPath,
 		},
 	)
 	work.Finish(err)
@@ -197,12 +201,18 @@ func (r *localResolver) committed(
 		return &store.SourceArtifact{Warnings: warnings}, localError(err)
 	}
 	label, _ := gittree.Label(gittree.LabelOptions{Root: r.root, Mode: gittree.Source, Key: key})
+	var origin string
+	if r.directoryPath != "" {
+		origin = filepath.Join(r.root, filepath.FromSlash(r.directoryPath))
+	}
 	return &store.SourceArtifact{
 		Kind:               manifest.KindGitRepository,
 		Provider:           store.ProviderCommit,
 		Extent:             store.ExtentFiltered,
 		URL:                repository.URL,
 		LocalPath:          label,
+		LocalRoot:          origin,
+		SourceDirectory:    r.directoryPath,
 		Revision:           hash.String(),
 		Key:                key,
 		Content:            key,
@@ -236,4 +246,6 @@ func localError(err error) error {
 type LocalOptions struct {
 	Revision string
 	Work     manifest.WorkScope
+	// Directory is empty for a full checkout.
+	Directory string
 }

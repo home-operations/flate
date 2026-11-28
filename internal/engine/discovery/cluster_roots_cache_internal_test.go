@@ -402,7 +402,7 @@ func TestAdmission_ReachesEntryAcrossMounts(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
 			application := manifest.EntryApplication{Source: source.Named(), Path: tc.path}
-			assert.Equal(t, admission.reachesEntry(&application, nil), tc.want)
+			assert.Equal(t, admission.reachesEntry(&application), tc.want)
 		})
 	}
 }
@@ -441,10 +441,10 @@ func TestPlan_CatalogSourceScope(t *testing.T) {
 		candidate := clusterRoot{Path: side, seeds: []selection.OccurrenceFacts{seed}}
 		assert.NoError(t, planner.start(t.Context(), &candidate))
 		id := planner.catalog.occurrences[0].Identity
-		selected, _ := planner.catalogSource(id)
+		selected, _ := planner.catalogView.unambiguousSource(id)
 		assert.FatalIf(t, selected == nil, "missing source for %s", side)
 		assert.Equal(t, selected.Declaration.File, side+"/source.yaml")
-		repeated, _ := planner.catalogSource(id)
+		repeated, _ := planner.catalogView.unambiguousSource(id)
 		assert.Equal(t, repeated == selected, true)
 	}
 }
@@ -491,9 +491,11 @@ func TestPlan_CatalogScopeWithoutMount(t *testing.T) {
 		occurrence.Declaration.Source = secondMount.LocalPath
 		occurrence.Mounted = secondMount
 	}
-	target, contains := configuredApplicationTarget(&mapped, "./apps", mountedSeed)
+	application, applies := mountedSeed.EntryApplication()
+	assert.Equal(t, applies, true)
+	target := d.planner.provisionalApplicationTarget(&application, mountedSeed, &mapped, &rootScope{})
 	assert.Equal(t, target, filepath.Join(mapped.LocalRoot, "apps"))
-	assert.Equal(t, contains, true)
+	assert.Equal(t, containsDeclaration(target, &mountedSeed.Declaration, mountedSeed.Mounted, &mapped), true)
 	assert.NoError(t, d.planner.start(t.Context(), &mountedRoot))
 	occurrences = d.planner.catalogView.occurrences
 	assert.FatalIf(t, len(occurrences) != 1, "mounted catalog = %+v", occurrences)
@@ -512,11 +514,12 @@ func TestPlan_CatalogScopeWithoutMount(t *testing.T) {
 
 	d.cfg.Path = filepath.Join(root, "apps")
 	seed := &d.planner.roots[0].seeds[0]
-	application := manifest.EntryApplication{Path: "apps"}
+	application = manifest.EntryApplication{Path: "apps"}
 	parent := clusterRoot{Path: "."}
-	assert.Equal(t, d.planner.bootstrapRoot(&parent, seed, &mapped, &application), true)
+	source := scopedSource{input: &mapped}
+	assert.Equal(t, d.planner.bootstrapRoot(&parent, seed, &source, &application), true)
 	sibling := d.planner.roots[1].seeds[0]
-	assert.Equal(t, d.planner.bootstrapRoot(&parent, &sibling, &mapped, &application), false)
+	assert.Equal(t, d.planner.bootstrapRoot(&parent, &sibling, &source, &application), false)
 }
 
 func TestPlan_CatalogNamespaceProjection(t *testing.T) {
@@ -785,22 +788,45 @@ spec:
 	outside := child
 	outside.Declaration.File = "outside/child.yaml"
 	scope := rootScope{occurrences: []selection.OccurrenceFacts{instance, child, invalidNamespace, outside}}
-	assert.Equal(t, planner.scopedEntry(source.Named(), source, &scope), entryAccepted)
+	entry, err := planner.scopedEntry(t.Context(), source.Named(), source, &scope)
+	assert.NoError(t, err)
+	assert.Equal(t, entry, entryAccepted)
 	calls := policy.calls
 	assert.ErrorIf(t, calls == 0, "checkout did not read the Kustomization emission policy")
 	admission := d.admission()
-	targets := slices.Collect(scope.checkoutTargets(admission))
-	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the same input")
+	targets := scope.targets
 	assert.FatalIf(t, len(targets) != 2, "checkout yielded %d candidates, want two Kustomizations", len(targets))
-	assert.Equal(t, targets[0].application, want)
-	assert.Equal(t, targets[0].path, filepath.Join(root, "entry"))
-	assert.Equal(t, targets[1].application, want)
-	assert.Equal(t, targets[1].path, "")
+
+	selected := scopedSource{object: source}
+	for i, path := range []string{filepath.Join(root, "entry"), ""} {
+		target := &targets[i]
+		assert.Equal(t, target.application, want)
+		assert.Equal(t, admission.checkoutTarget(
+			&target.application, target.occurrence, target.occurrence.EffectiveObject(), &selected,
+		), path)
+	}
+	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the same input")
 
 	replacement := *input
 	replacement.LocalRoot = t.TempDir()
 	admission.input = &replacement
-	targets = slices.Collect(scope.checkoutTargets(admission))
-	assert.FatalIf(t, len(targets) != 2, "replacement checkout yielded %d candidates, want two", len(targets))
-	assert.Equal(t, targets[0].path, filepath.Join(replacement.LocalRoot, "entry"))
+	entry, err = planner.scopedEntry(t.Context(), source.Named(), source, &scope)
+	assert.NoError(t, err)
+	assert.Equal(t, entry, entryAccepted)
+	assert.FatalIf(t, len(scope.targets) != 2, "replacement yielded %d candidates, want two", len(scope.targets))
+	assert.Equal(t, scope.targets[0].checkoutPath, filepath.Join(replacement.LocalRoot, "entry"))
+	target := &scope.targets[0]
+	assert.Equal(t, admission.checkoutTarget(
+		&target.application, target.occurrence, target.occurrence.EffectiveObject(), &selected,
+	), filepath.Join(replacement.LocalRoot, "entry"))
+	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the replacement input")
+
+	unrelated := replacement
+	unrelated.LocalPath = t.TempDir()
+	unrelated.LocalRoot = ""
+	admission.input = &unrelated
+	entry, err = planner.scopedEntry(t.Context(), source.Named(), source, &scope)
+	assert.NoError(t, err)
+	assert.Equal(t, entry, entryUnscoped)
+	assert.Equal(t, scope.targets[0].checkoutPath, "")
 }

@@ -173,6 +173,17 @@ func Begin(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(cfg.SourceRoots) != 0 && d.cfg.PreparedSourceRoots == nil {
+		var statements SourceRootStatements
+		statements, err = ParseSourceRoots(cfg.SourceRoots)
+		if err != nil {
+			return nil, err
+		}
+		d.cfg.PreparedSourceRoots, err = statements.Prepare(bootstrap.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+	}
 	admission := d.admission()
 	admission.input = bootstrap
 	group, err := d.bootstrapDeclaration(ctx, bootstrap)
@@ -215,7 +226,7 @@ func (d *Session) load(ctx context.Context) error {
 		return err
 	}
 	admission := d.admission()
-	if d.cfg.Selection.Changed && d.cfg.Trees != nil && !d.hasEntryBuilder() {
+	if d.cfg.Selection.Changed && d.cfg.Trees != nil && !d.hasEntryBuilder(d.cfg.Input) {
 		d.entryReceipt(ctx, admission, admission.Input())
 	}
 	return nil

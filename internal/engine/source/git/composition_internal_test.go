@@ -32,6 +32,7 @@ func TestResolveLocal_CompositionCheckout(t *testing.T) {
 	root := t.TempDir()
 	repo := testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, "hidden.yaml", "pinned")
+	testutil.WriteFile(t, root, "selected/hidden.yaml", "selected")
 	testutil.WriteFile(t, root, ".sourceignore", "hidden.yaml\n")
 	first := testutil.GitCommitAll(
 		t,
@@ -75,6 +76,18 @@ func TestResolveLocal_CompositionCheckout(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, string(data), "pinned")
 	assert.Diff(t, gitCompositionSnapshot(t, root), before)
+
+	artifacts, err = ResolveLocal(
+		t.Context(), localLocation(t, root), []*manifest.GitRepository{source}, LocalOptions{Directory: "selected"},
+	)
+	assert.NoError(t, err)
+	artifact = artifacts[source.Named()]
+	assert.FatalIf(t, artifact == nil, "selected checkout not acquired")
+	data, err = fs.ReadFile(artifact.FS, "hidden.yaml")
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), "selected")
+	assert.Diff(t, gitCompositionSnapshot(t, root), before)
+
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = ResolveLocal(canceled, localLocation(t, root), []*manifest.GitRepository{source}, LocalOptions{})

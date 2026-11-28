@@ -423,7 +423,7 @@ func TestEntryPlanner_SyncPairScope(t *testing.T) {
 				p.objects[key] = store.Child{Obj: app, Generated: !tc.hidden, VisibleGeneration: !tc.hidden}
 			}
 			child := store.Child{Obj: selected.Object, Generated: true, VisibleGeneration: true}
-			got := p.scopedSyncSource(&selected, &child, &scope, tc.reached)
+			got := p.scopedSyncSource(&selected, child.Obj, &scope, tc.reached)
 			assert.FatalIf(t, (got != nil) != tc.want, "sync pair present = %t, want %t", got != nil, tc.want)
 			if tc.want {
 				assert.Equal(t, *got, *pair)

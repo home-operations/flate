@@ -195,7 +195,7 @@ func (a *Admission) authoredOwnersReachEntry(
 func (d *Session) lookupApplicationInputs(
 	ctx context.Context, input *store.SourceArtifact, entry string,
 ) ([]string, error) {
-	if !d.hasEntryBuilder() {
+	if !d.hasEntryBuilder(d.cfg.Input) {
 		return nil, nil
 	}
 	_, recipes, err := loader.ApplicationPackages(ctx, inputprojection.Authored(input), entry, "")

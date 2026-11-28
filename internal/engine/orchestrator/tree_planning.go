@@ -64,18 +64,75 @@ func (r *Invocation) prepareTrees(
 	return trees, nil
 }
 
+func prepareTreeSourceRoots(trees []Tree, input []string) (map[manifest.TreeID]*discovery.PreparedSourceRoots, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+	statements, err := discovery.ParseSourceRoots(input)
+	if err != nil {
+		return nil, err
+	}
+	headRoots := make(map[manifest.ClusterID]string)
+	for _, tree := range trees {
+		if tree.ID.Side == manifest.TreeHead {
+			headRoots[tree.ID.Cluster] = tree.Input.LocalPath
+		}
+	}
+	byRoot := make(map[string]*discovery.PreparedSourceRoots)
+	byTree := make(map[manifest.TreeID]*discovery.PreparedSourceRoots, len(trees))
+	for i := range trees {
+		tree := &trees[i]
+		root := cmp.Or(headRoots[tree.ID.Cluster], tree.Input.LocalPath)
+		prepared, ok := byRoot[root]
+		if !ok {
+			prepared, err = statements.Prepare(root)
+			if err != nil {
+				return nil, &treeError{id: tree.ID, err: err}
+			}
+			byRoot[root] = prepared
+		}
+		byTree[tree.ID] = prepared
+	}
+	return byTree, nil
+}
+
+func (r *Invocation) validateSourceRoots() {
+	if r.sourceEvidence == nil {
+		return
+	}
+	failure := discovery.ValidateSourceRoots(r.sourceEvidence)
+	r.sourceEvidence = nil
+	if failure == nil {
+		return
+	}
+	result := &r.results[0]
+	for i := range r.results {
+		if candidate := &r.results[i]; candidate.ID.Side == manifest.TreeHead && !candidate.Absent {
+			result = candidate
+			break
+		}
+	}
+	result.Err = errors.Join(result.Err, &treeError{
+		id: result.ID, err: failure, attributed: len(r.results) > 1,
+	})
+}
+
 func (r *Invocation) prepareTreeEntries(
 	ctx context.Context,
 	trees []Tree,
 	inputs *source.HTTPInputs,
 ) ([]Tree, error) {
+	sourceRoots, err := prepareTreeSourceRoots(trees, r.Config.SourceRoots)
+	if err != nil {
+		return nil, err
+	}
 	entries := make([][]discovery.Entry, len(trees))
 	failures := make([]error, len(trees))
 	var wg sync.WaitGroup
 	for i, tree := range trees {
 		wg.Go(func() {
 			var err error
-			entries[i], err = r.planTree(ctx, &tree, inputs)
+			entries[i], err = r.planTree(ctx, &tree, inputs, sourceRoots[tree.ID])
 			if err != nil {
 				failures[i] = &treeError{id: tree.ID, err: err}
 			}
@@ -85,6 +142,12 @@ func (r *Invocation) prepareTreeEntries(
 	if err := errors.Join(failures...); err != nil {
 		return nil, err
 	}
+	return r.expandTreeEntries(trees, entries, sourceRoots), nil
+}
+
+func (r *Invocation) expandTreeEntries(
+	trees []Tree, entries [][]discovery.Entry, sourceRoots map[manifest.TreeID]*discovery.PreparedSourceRoots,
+) []Tree {
 	labels := map[manifest.ClusterID]map[manifest.ClusterID]manifest.ClusterID{}
 	for i, tree := range trees {
 		if labels[tree.ID.Cluster] == nil {
@@ -101,17 +164,23 @@ func (r *Invocation) prepareTreeEntries(
 		}
 	}
 	var expanded []Tree
+	if sourceRoots != nil {
+		r.sourceRoots = make(map[manifest.TreeID]*discovery.PreparedSourceRoots)
+	}
 	for i, tree := range trees {
 		for j := range entries[i] {
 			entry := &entries[i][j]
 			current := tree
 			current.ID.Cluster = labels[tree.ID.Cluster][entry.ID]
 			current.bindEntry(entry)
+			if roots := sourceRoots[tree.ID]; roots != nil {
+				r.sourceRoots[current.ID] = roots
+			}
 			expanded = append(expanded, current)
 		}
 	}
 	slices.SortFunc(expanded, func(a, b Tree) int { return a.ID.Compare(b.ID) })
-	return expanded, nil
+	return expanded
 }
 
 func (tr *Tree) bindEntry(entry *discovery.Entry) {
@@ -125,6 +194,7 @@ func (r *Invocation) planTree(
 	ctx context.Context,
 	tree *Tree,
 	inputs *source.HTTPInputs,
+	sourceRoots *discovery.PreparedSourceRoots,
 ) ([]discovery.Entry, error) {
 	cfg := r.Config
 	request := cfg.Selection
@@ -141,7 +211,8 @@ func (r *Invocation) planTree(
 		Work:             tree.work.Scope(), Projections: cfg.projections,
 		Declarations: cfg.Supply, Selection: request, Changes: tree.ExternalChanges,
 		Path: tree.Path, RepoRoot: tree.RepoRoot, SelfURLs: tree.SelfURLs, Input: tree.Input,
-		RemoteInputs: inputs, RemoteRetry: cfg.SourceRetry,
+		PreparedSourceRoots: sourceRoots,
+		RemoteInputs:        inputs, RemoteRetry: cfg.SourceRetry,
 		StrictSubstitutions: cfg.StrictSubstitutions, SkipKinds: cfg.HelmOptions.SkipKinds,
 	})
 	if err != nil {

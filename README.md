@@ -77,6 +77,12 @@ repos:
 - flate skips Git and OCI signature checks.
 - By default, flate omits Secrets and CustomResourceDefinitions from the output.
 
+### Source roots
+
+If Flux publishes a source from a checkout subdirectory, use `--source-root [namespace/]name=dir`.
+Repeat the flag to name more sources. On Linux and macOS, `FLATE_SOURCE_ROOT` separates entries with a colon (`:`).
+If an entry contains a colon, pass it with `--source-root`. Explicit flags replace the environment list.
+
 ## Go library
 
 Use [`pkg/orchestrator`](https://pkg.go.dev/github.com/home-operations/flate/pkg/orchestrator) to render and read results. Use [`pkg/manifest`](https://pkg.go.dev/github.com/home-operations/flate/pkg/manifest) for resource types and identities.

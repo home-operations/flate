@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -8,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 // TestEnv_SliceFlagParsesCSV covers comma-separated parsing for
@@ -71,11 +74,60 @@ func TestEnvKey(t *testing.T) {
 		"log-level":    "FLATE_LOG_LEVEL",
 		"skip-kinds":   "FLATE_SKIP_KINDS",
 		"api-versions": "FLATE_API_VERSIONS",
+		"source-root":  "FLATE_SOURCE_ROOT",
 	} {
 		{
 			got := envKey(in)
 			assert.ErrorIf(t, got != want, "envKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestEnv_SourceRoots(t *testing.T) {
+	const key = "FLATE_SOURCE_ROOT"
+	list := "sync=apps=a" + string(filepath.ListSeparator) + "team/sync=other"
+	for _, tc := range []struct {
+		name, env, wantErr string
+		args, want         []string
+	}{
+		{name: "list", env: list, want: []string{"sync=apps=a", "team/sync=other"}},
+		{name: "empty", want: []string{}},
+		{name: "empty element", env: string(filepath.ListSeparator) + "sync=apps", wantErr: key + " path 1 is empty"},
+		{
+			name: "repeated flags replace invalid environment list",
+			env:  string(filepath.ListSeparator),
+			args: []string{"--source-root", "sync=a:b", "--source-root", "team/sync=other"},
+			want: []string{"sync=a:b", "team/sync=other"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(key, tc.env)
+			cmd := &cobra.Command{}
+			var flags commonFlags
+			bindCommon(cmd.Flags(), &flags)
+			assert.NoError(t, cmd.Flags().Parse(tc.args))
+			err := applyEnvVars(cmd)
+			if tc.wantErr != "" {
+				assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected input error, got %v", err)
+				assert.Equal(t, err.Error(), tc.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Diff(t, buildOrchCfg(&flags).SourceRoots, tc.want)
+		})
+	}
+}
+
+func TestPathListEnv_EmptySupplyPath(t *testing.T) {
+	t.Parallel()
+	separator := string(filepath.ListSeparator)
+	for _, input := range []string{separator, "file" + separator, separator + "file"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			_, err := pathListEnv("FLATE_SUPPLY", input)
+			assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected input error, got %v", err)
+			assert.ErrorIf(t, !strings.HasPrefix(err.Error(), "FLATE_SUPPLY path "), "unexpected error: %v", err)
+		})
 	}
 }
 

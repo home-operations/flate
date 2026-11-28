@@ -25,6 +25,7 @@ Flags:
       --registry-config string                       Read OCI credentials from a native Docker or Helm store [env: FLATE_REGISTRY_CONFIG]
       --restrict-egress[=true|false]                 Block private-address fetches and local Git transports [env: FLATE_RESTRICT_EGRESS]
       --skip-kinds strings                           Exclude output kinds (comma-separated values) [env: FLATE_SKIP_KINDS] (default [Secret,CustomResourceDefinition])
+      --source-root stringArray                      Resolve a source's paths from this directory, as [namespace/]name=dir (repeatable flag) [env: FLATE_SOURCE_ROOT]
       --strict-substitutions[=true|false]            Reject undefined substitutions without defaults [env: FLATE_STRICT_SUBSTITUTIONS]
       --supply stringArray                           Read reference-only YAML objects (repeatable flag) [env: FLATE_SUPPLY]
 

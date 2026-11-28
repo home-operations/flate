@@ -1,0 +1,72 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "21664c89cf894970dda586cedab32b47680fb4a8",
+    "paths": ["testdata/source-root/repo"],
+    "reductions": "An OCI tag can read the checkout when an operator supplies the source directory."
+  },
+  "repositories": [{"name": "repo", "directory": "repo"}],
+  "commits": [{
+    "name": "base",
+    "repository": "repo",
+    "author": "fixture",
+    "email": "fixture@example.test",
+    "time": "2000-01-01T00:00:00Z"
+  }],
+  "cases": [{
+    "name": "oci-tag",
+    "description": "Build with a local OCI source root and diagnose invalid input.",
+    "setup": [{"commit": "base"}],
+    "cache": {"repeat": "reset"},
+    "steps": [
+      {
+        "id": "default",
+        "invoke": {
+          "argv": ["build", "all", "--path", "@@repo@@/scan", "--cache-dir", "@@cache@@", "--concurrency", "2", "--no-progress"],
+          "expect": {"stdout": "expect/empty.stdout", "stderr": "expect/default.stderr", "code": 1}
+        }
+      },
+      {
+        "id": "root",
+        "invoke": {
+          "argv": ["build", "all", "--path", "@@repo@@/scan", "--cache-dir", "@@cache@@", "--concurrency", "2", "--no-progress", "--source-root", "sync=nested"],
+          "expect": {"stdout": "expect/render.stdout", "stderr": "expect/render.stderr", "code": 0}
+        }
+      },
+      {
+        "id": "unknown",
+        "invoke": {
+          "argv": ["build", "all", "--path", "@@repo@@/scan", "--cache-dir", "@@cache@@", "--concurrency", "2", "--no-progress", "--source-root", "sync=nested", "--source-root", "unknown=nested"],
+          "expect": {"stdout": "expect/render.stdout", "stderr": "expect/unknown.stderr", "code": 1}
+        }
+      },
+      {
+        "id": "test-unknown",
+        "invoke": {
+          "argv": ["test", "--path", "@@repo@@/scan", "--cache-dir", "@@cache@@", "--concurrency", "2", "--no-progress", "--source-root", "sync=nested", "--source-root", "unknown=nested"],
+          "expect": {"stdout": "expect/test-unknown.stdout", "stderr": "expect/unknown.stderr", "code": 1}
+        }
+      },
+      {
+        "id": "missing",
+        "invoke": {
+          "argv": ["build", "all", "--path", "@@repo@@/scan", "--cache-dir", "@@cache@@", "--concurrency", "2", "--no-progress", "--source-root", "sync=missing"],
+          "expect": {"stdout": "expect/empty.stdout", "stderr": "expect/missing.stderr", "code": 1}
+        }
+      }
+    ]
+  }],
+  "files": [
+    {"path": "expect/default.stderr", "cases": ["oci-tag"], "purpose": "Complete diagnostic without a source directory."},
+    {"path": "expect/empty.stdout", "cases": ["oci-tag"], "purpose": "Empty manifest output when a source fails."},
+    {"path": "expect/missing.stderr", "cases": ["oci-tag"], "purpose": "Complete diagnostic for a missing local directory."},
+    {"path": "expect/render.stderr", "cases": ["oci-tag"], "purpose": "Empty error stream for a complete render."},
+    {"path": "expect/render.stdout", "cases": ["oci-tag"], "purpose": "Complete ConfigMap from the selected source."},
+    {"path": "expect/test-unknown.stdout", "cases": ["oci-tag"], "purpose": "Complete test report beside a fatal input error."},
+    {"path": "expect/unknown.stderr", "cases": ["oci-tag"], "purpose": "Complete diagnostic for an unmatched selector."},
+    {"path": "repo/nested/payload/cm.yaml", "cases": ["oci-tag"], "purpose": "ConfigMap in the selected directory."},
+    {"path": "repo/nested/payload/kustomization.yaml", "cases": ["oci-tag"], "purpose": "Package at the consumer path in the selected directory."},
+    {"path": "repo/scan/consumer.yaml", "cases": ["oci-tag"], "purpose": "Consumer that refers to the OCIRepository."},
+    {"path": "repo/scan/source.yaml", "cases": ["oci-tag"], "purpose": "OCIRepository with a tag reference."}
+  ]
+}

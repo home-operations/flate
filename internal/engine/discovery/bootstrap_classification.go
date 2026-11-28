@@ -16,6 +16,7 @@ type sourceRequest struct {
 	sync      *syncSource
 	object    manifest.BaseManifest
 	reference manifest.Reference
+	required  bool
 	reads     *store.ReadSet
 	work      manifest.WorkScope
 	scoped    bool
@@ -140,7 +141,7 @@ func (r *entryResolution) classifyCheckout(id manifest.NamedResource, remotes []
 	r.checkout = checkoutAlias
 	if id == manifest.BootstrapSourceID {
 		r.checkout = checkoutBootstrap
-		if r.synthetic {
+		if r.synthetic && r.checkoutSubdirectory() == "" {
 			r.provider, r.artifact = store.ProviderInput, r.input
 			return true
 		}
@@ -149,7 +150,7 @@ func (r *entryResolution) classifyCheckout(id manifest.NamedResource, remotes []
 	// A predicted sync MUST preserve checkout descriptors' own eligibility rules.
 	syncEntry := r.sync != nil && (!r.sync.predicted || !hasDescriptor)
 	entry := syncEntry || r.entry && (!pending || hasDescriptor)
-	if !r.synthetic && !manifest.BootstrapSourceEligible(r.object, entry, remotes) {
+	if !r.synthetic && !manifest.BootstrapSourceEligible(r.object, entry || r.directory != "", remotes) {
 		return false
 	}
 	r.entry = r.entry || syncEntry
@@ -213,6 +214,10 @@ func (r *entryResolution) sameDeclaration(candidate *entryResolution) bool {
 	return r.input == candidate.input && r.object == candidate.object
 }
 
+func (r *entryResolution) sameCheckout(candidate *entryResolution) bool {
+	return r.input == candidate.input && r.directory == candidate.directory
+}
+
 func (r *entryResolution) reusesProjection(candidate *entryResolution) bool {
 	return r.input == candidate.input && r.artifact != nil &&
 		len(r.producers) != 0 && r.sameClassification(candidate)
@@ -226,16 +231,15 @@ func (r *entryResolution) selectDeclaration(
 		bootstrap = a.resolvedSources.bootstrap
 	}
 	object := r.authoredSource(a, id, request, previous)
-	if r.object == bootstrap || previous.ownsDeclaration(r.object) {
+	if !a.authoredDeclaration(r.object, previous) {
 		r.object = nil
-	}
-	if object == bootstrap {
-		object = nil
 	}
 	// An unscoped declaration MUST establish authority before replacing a synthetic binding.
 	unscoped := !request.scoped && !request.projected && !r.entry
+	r.directory = previous.directory
+	r.selectSourceRoot(a, id, request, object)
 	challengesSynthetic := previous.synthetic && object == nil && r.object != nil && unscoped
-	if challengesSynthetic && !manifest.BootstrapSourceEligible(r.object, false, a.remotes) {
+	if challengesSynthetic && !manifest.BootstrapSourceEligible(r.object, r.directory != "", a.remotes) {
 		r.object = nil
 	}
 	// Producer predictions MUST NOT displace the checkout that supplies their construction input.
@@ -246,7 +250,7 @@ func (r *entryResolution) selectDeclaration(
 	}
 	if request.reads != nil {
 		observed := request.reads.GetObject(id)
-		if observed == bootstrap || previous.ownsDeclaration(observed) {
+		if !a.authoredDeclaration(observed, previous) {
 			observed = nil
 		}
 		r.object = cmp.Or(r.object, observed, previous.object)
@@ -267,7 +271,7 @@ func (r *entryResolution) selectDeclaration(
 func (r *entryResolution) bindCheckout(
 	bootstrap manifest.BaseManifest, previous *entryResolution, scoped bool,
 ) {
-	if !scoped && previous.input == r.input && previous.object != nil && !previous.projected {
+	if !scoped && previous.sameCheckout(r) && previous.object != nil && !previous.projected {
 		*r = *previous
 		return
 	}
@@ -279,20 +283,36 @@ func (r *entryResolution) bindCheckout(
 func (r *entryResolution) authoredSource(
 	a *Admission, id manifest.NamedResource, request *sourceRequest, previous *entryResolution,
 ) manifest.BaseManifest {
-	var object manifest.BaseManifest
-	if request.reads == nil {
-		object = a.store.GetDeclaration(id)
-	} else {
-		object = request.reads.GetDeclaration(id)
-	}
-	if !previous.ownsDeclaration(object) {
+	object := a.sourceDeclaration(id, request.reads)
+	if a.authoredDeclaration(object, previous) {
 		return object
 	}
-	r.placeholder = previous.placeholder
-	if r.placeholder == nil && r.object != nil && !previous.ownsDeclaration(r.object) {
-		r.placeholder = new(object)
+	if previous.ownsDeclaration(object) {
+		r.placeholder = previous.placeholder
+		if r.placeholder == nil && r.object != nil && !previous.ownsDeclaration(r.object) {
+			r.placeholder = new(object)
+		}
 	}
 	return nil
+}
+
+func (a *Admission) sourceDeclaration(id manifest.NamedResource, reads *store.ReadSet) manifest.BaseManifest {
+	if reads != nil {
+		return reads.GetDeclaration(id)
+	}
+	return a.store.GetDeclaration(id)
+}
+
+func (a *Admission) authoredDeclaration(object manifest.BaseManifest, previous *entryResolution) bool {
+	if object == nil || previous.ownsDeclaration(object) {
+		return false
+	}
+	return a.resolvedSources == nil || object != a.resolvedSources.bootstrap
+}
+
+func (a *Admission) hasSourceDeclaration(id manifest.NamedResource, reads *store.ReadSet) bool {
+	previous := a.resolvedSources.snapshot()[id]
+	return a.authoredDeclaration(a.sourceDeclaration(id, reads), &previous)
 }
 
 func (r *entryResolution) isProjected(
@@ -304,103 +324,28 @@ func (r *entryResolution) isProjected(
 }
 
 func (r *entryResolution) sameClassification(candidate *entryResolution) bool {
-	if !r.sync.equal(candidate.sync) {
-		return false
-	}
-	return r.object == candidate.object && r.entry == candidate.entry &&
-		r.entryScoped == candidate.entryScoped && r.projected == candidate.projected
+	sameRole := r.entry == candidate.entry && r.entryScoped == candidate.entryScoped &&
+		r.projected == candidate.projected
+	return sameRole && r.sync.equal(candidate.sync) && r.object == candidate.object &&
+		r.directory == candidate.directory
 }
 
-type entryScope uint8
-
-const (
-	entryUnscoped entryScope = iota
-	entryRejected
-	entryAccepted
-)
-
-func (p *entryPlanner) scopedEntry(
-	id manifest.NamedResource, source manifest.BaseManifest, scope *rootScope,
-) entryScope {
-	if !manifest.BootstrapSourceEligible(source, true, nil) {
-		return entryUnscoped
-	}
-	admission := p.session.admission()
-	var target string
-	for candidate := range scope.checkoutTargets(admission) {
-		if candidate.application.Source == id && len(candidate.path) > len(target) {
-			target = candidate.path
-		}
-	}
-	if target == "" {
-		return entryUnscoped
-	}
-	// A broader target MUST NOT displace a narrower self-applying entry.
-	for candidate := range scope.checkoutTargets(admission) {
-		other := &candidate.application
-		if other.Source == id {
-			continue
-		}
-		observed := admission.entryOrigin(other, nil)
-		current := cmp.Or(observed, candidate.path)
-		if current == "" || !safepath.Contains(target, current) {
-			continue
-		}
-		narrower := current != target
-		if !narrower && manifest.BootstrapSourceEligible(source, false, admission.remotes) {
-			continue
-		}
-		if observed != "" {
-			return entryRejected
-		}
-		selected, _ := scope.source(other.Source)
-		if selected != nil && !selected.RequiresBuild &&
-			manifest.BootstrapSourceEligible(selected.EffectiveObject(), narrower, admission.remotes) {
-			return entryRejected
-		}
-	}
-	return entryAccepted
+func (a *Admission) reachesEntry(application *manifest.EntryApplication) bool {
+	return a.input != nil && a.path != "" && a.input.MatchesOrigin(a.path, a.entryOrigin(application, nil))
 }
 
-type scopedEntryTarget struct {
-	application manifest.EntryApplication
-	path        string
-}
-
-func (a *Admission) scopedCheckoutTarget(
-	occurrence *selection.OccurrenceFacts,
-) (scopedEntryTarget, bool) {
-	object := occurrence.EffectiveObject()
-	application, runnable := runnableApplication(object, occurrence)
-	if !runnable || !object.EmissionPolicy().MatchesNamespace(occurrence.Identity) {
-		return scopedEntryTarget{}, false
-	}
-	return scopedEntryTarget{application: application, path: a.checkoutTarget(&application, occurrence, object)}, true
-}
-
-func (a *Admission) reachesEntry(
-	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts,
-) bool {
-	if a.input == nil || a.path == "" {
-		return false
-	}
-	if a.input.MatchesOrigin(a.path, a.entryOrigin(application, nil)) {
-		return true
-	}
-	return occurrence != nil &&
-		a.input.MatchesOrigin(a.path, a.checkoutTarget(application, occurrence, occurrence.EffectiveObject()))
+func checkoutNamespaceMatches(occurrence *selection.OccurrenceFacts, object manifest.BaseManifest) bool {
+	return object != nil && object.EmissionPolicy().MatchesNamespace(occurrence.Identity)
 }
 
 func (a *Admission) checkoutTarget(
-	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts, object manifest.BaseManifest,
+	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts,
+	owner manifest.BaseManifest, source *scopedSource,
 ) string {
-	if a.input == nil || occurrence.RequiresBuild || occurrence.Declaration.File == "" {
+	if !a.input.WorkingTree() || a.input.FS == nil || occurrence.RequiresBuild || occurrence.Declaration.File == "" {
 		return ""
 	}
-	if object == nil || !object.EmissionPolicy().MatchesNamespace(occurrence.Identity) {
-		return ""
-	}
-	target := a.input.ApplicationOrigin(application.Path)
+	target := a.applicationTarget(application, owner, a.input, source)
 	if target == "" || application.Path == "" && !a.input.MatchesOrigin(a.path, target) {
 		return ""
 	}
@@ -417,11 +362,43 @@ func (a *Admission) checkoutTarget(
 	return target
 }
 
-func configuredApplicationTarget(
-	input *store.SourceArtifact, path string, occurrence *selection.OccurrenceFacts,
-) (string, bool) {
-	target := input.OriginPath(filepath.Join(input.LocalPath, manifest.NormalizeClaimBase(path)))
-	return target, containsDeclaration(target, &occurrence.Declaration, occurrence.Mounted, input)
+func (a *Admission) applicationTarget(
+	application *manifest.EntryApplication, owner manifest.BaseManifest,
+	configured *store.SourceArtifact, source *scopedSource,
+) string {
+	path := filepath.Clean(manifest.NormalizeClaimBase(application.Path))
+	if !filepath.IsLocal(path) {
+		return ""
+	}
+	origin := configured.OriginPath(filepath.Join(configured.LocalPath, path))
+	id := application.Source
+	if a == nil || a.sourceRoots.directory(id) == "" {
+		return origin
+	}
+	var input *store.SourceArtifact
+	var object manifest.BaseManifest
+	if source != nil {
+		input, object = source.input, source.object
+	}
+	resolved := a.resolvedSources.snapshot()[id]
+	published := input.Available() && (input != configured || resolved.artifact == input && resolved.directory != "")
+	if published {
+		if input.WorkingTree() {
+			return input.ApplicationOrigin(path)
+		}
+		if mounted := input.OriginPath(input.LocalPath); mounted != input.LocalPath {
+			return filepath.Join(mounted, path)
+		}
+		return origin
+	}
+	planned := a.classifySource(id, &sourceRequest{
+		object: object, reference: sourceReference(owner, id), entry: true, scoped: true,
+	})
+	local := planned.provider.WorkingTree() || planned.provider == store.ProviderCommit
+	if directory := planned.checkoutSubdirectory(); directory != "" && local {
+		return configured.OriginPath(filepath.Join(configured.LocalPath, directory, path))
+	}
+	return origin
 }
 
 func containsDeclaration(
@@ -437,19 +414,37 @@ func containsDeclaration(
 }
 
 func (a *Admission) entryOrigin(application *manifest.EntryApplication, observed *store.SourceArtifact) string {
-	if application.Source == (manifest.NamedResource{}) {
-		return ""
+	return a.entryArtifact(application.Source, observed, nil).ApplicationOrigin(application.Path)
+}
+
+func (a *Admission) entryArtifact(
+	id manifest.NamedResource, observed *store.SourceArtifact, scope *scopedSource,
+) *store.SourceArtifact {
+	if id == (manifest.NamedResource{}) {
+		return nil
+	}
+	if scope != nil {
+		binding, known := a.resolvedSources.snapshot()[id]
+		if !known && scope.object == nil {
+			return a.session.sourceMaterial(id, nil)
+		}
+		material := a.session.sourceMaterial(id, &binding)
+		if material == nil ||
+			!manifest.Equal(binding.object, scope.object) && (scope.object != nil || !binding.synthetic) {
+			return nil
+		}
+		return material
 	}
 	if observed == nil && a.store != nil {
-		observed, _ = a.store.GetArtifact(application.Source, store.ArtifactContent).(*store.SourceArtifact)
+		observed, _ = a.store.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
 	}
 	if observed == nil || !observed.Reads.Valid() {
-		selected := a.resolvedSources.snapshot()[application.Source]
+		selected := a.resolvedSources.snapshot()[id]
 		if selected.input == a.input {
 			observed = selected.artifact
 		}
 	}
-	return observed.ApplicationOrigin(application.Path)
+	return observed
 }
 
 // A source MUST NOT replace its construction input with its own rendered declaration.
@@ -470,7 +465,7 @@ func (r *entryResolution) reuseClassification(
 	if request.scoped || r.synthetic || r.artifact == nil {
 		return false
 	}
-	if r.input != candidate.input || r.object == candidate.object {
+	if !r.sameCheckout(candidate) || r.object == candidate.object {
 		return false
 	}
 	id := r.object.Named()
@@ -501,7 +496,9 @@ func (a *Admission) classifyMissingSource(
 	candidate *entryResolution,
 	previous *entryResolution,
 ) entryResolution {
-	*candidate = entryResolution{input: a.input, producers: candidate.producers, provider: store.ProviderAbsent}
+	*candidate = entryResolution{
+		input: a.input, producers: candidate.producers, provider: store.ProviderAbsent, directory: candidate.directory,
+	}
 	if !request.scoped && previous.input == a.input && len(candidate.producers) == 0 {
 		candidate.producers = previous.producers
 	}
@@ -533,7 +530,7 @@ func (a *Admission) classifyMissingSource(
 	case id == manifest.BootstrapSourceID:
 		candidate.bindCheckout(a.resolvedSources.bootstrap, previous, request.scoped)
 		return *candidate
-	case previous.synthetic:
+	case previous.synthetic && previous.directory == candidate.directory:
 		if previous.input != a.input {
 			previous.input, previous.artifact = a.input, nil
 		}
@@ -694,7 +691,7 @@ func (d *Session) entrySourceGroups(
 	if d.loader != nil {
 		for id := range d.loader.Index.Files() {
 			application, valid := manifest.ApplicationFor(d.loader.CatalogObject(id))
-			if valid && d.admission().reachesEntry(&application, nil) {
+			if valid && d.admission().reachesEntry(&application) {
 				entrySourceGroupFor(groups, application.Source).entry = true
 			}
 		}
@@ -802,7 +799,7 @@ func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceG
 
 		if application, runnable := runnableApplication(object, child); runnable {
 			group := entrySourceGroupFor(groups, application.Source)
-			group.entry = group.entry || d.occurrenceReachesEntry(&application, child)
+			group.entry = group.entry || d.occurrenceReachesEntry(&application, child, object, group.object)
 		}
 		ref, _, _ := child.SourcePath()
 		group := groups[ref]
@@ -817,11 +814,15 @@ func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceG
 
 func (d *Session) occurrenceReachesEntry(
 	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts,
+	owner, declaration manifest.BaseManifest,
 ) bool {
 	admission := d.admission()
+	if admission.reachesEntry(application) {
+		return true
+	}
 	// An occurrence outside a planned scope MUST belong to an entry package.
-	if !d.hasEntryBuilder() {
-		return admission.reachesEntry(application, nil)
+	if !d.hasEntryBuilder(d.cfg.Input) || admission.input == nil || admission.path == "" {
+		return false
 	}
 	if occurrence.Declaration == (selection.OccurrenceID{}) {
 		evidence := d.loader.RootEvidence(occurrence.Identity, nil)
@@ -832,5 +833,21 @@ func (d *Session) occurrenceReachesEntry(
 			occurrence = &prepared
 		}
 	}
-	return admission.reachesEntry(application, occurrence)
+	if !checkoutNamespaceMatches(occurrence, occurrence.EffectiveObject()) {
+		return false
+	}
+	var source scopedSource
+	if id := application.Source; admission.sourceRoots.directory(id) != "" {
+		resolved := d.resolvedSources.snapshot()[id]
+		authored := admission.sourceDeclaration(id, nil)
+		if admission.authoredDeclaration(authored, &resolved) {
+			declaration = authored
+		} else if !admission.authoredDeclaration(declaration, &resolved) {
+			declaration = d.loader.CatalogObject(id)
+		}
+		source.object = declaration
+		source.input = admission.entryArtifact(id, nil, &source)
+	}
+	target := admission.checkoutTarget(application, occurrence, owner, &source)
+	return admission.input.MatchesOrigin(admission.path, target)
 }

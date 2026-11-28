@@ -31,6 +31,17 @@ import (
 )
 
 //nolint:paralleltest // RenderTrees sets the process-wide egress policy.
+func TestRenderTrees_SourceRootGrammar(t *testing.T) {
+	trees := []Tree{{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, RepoRoot: t.TempDir()}}
+	run, err := RenderTrees(t.Context(), trees, Config{SourceRoots: []string{"ns/=apps"}, Concurrency: 2})
+	if run != nil {
+		t.Cleanup(func() { assert.NoError(t, run.Close()) })
+	}
+	assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected input error, got %v", err)
+	assert.ErrorIf(t, !strings.Contains(err.Error(), `invalid source root "ns/=apps"`), "unexpected error: %v", err)
+}
+
+//nolint:paralleltest // RenderTrees sets the process-wide egress policy.
 func TestRun_RestrictEgress(t *testing.T) {
 	t.Cleanup(func() { ssrfguard.Restrict(false) })
 	const value = "remote-sdk-value"
@@ -617,4 +628,19 @@ func TestRun_StatusDependencySnapshots(t *testing.T) {
 	assert.Equal(t, selected[0].Statuses[blocked].Outcome, OutcomeBlocked)
 	assert.Equal(t, selected[0].Failed[blocked].Outcome, OutcomeBlocked)
 	assert.Equal(t, selected[0].BlockedCount, 1)
+}
+
+//nolint:paralleltest // RenderTrees sets the process-wide egress policy.
+func TestRun_SourceRoots(t *testing.T) {
+	root := t.TempDir()
+	writeRunCluster(t, filepath.Join(root, "nested"), "", "selected")
+	testutil.WriteFile(t, root, "scan/flux.yaml", testutil.KustomizationYAML(
+		"owner", "flux-system", "  path: ./app\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
+	))
+	run, err := RenderTrees(t.Context(), []Tree{{
+		ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, RepoRoot: root, Path: filepath.Join(root, "scan"),
+	}}, Config{Concurrency: 2, CacheDir: t.TempDir(), SourceRoots: []string{"flux-system=nested"}})
+	t.Cleanup(func() { assert.NoError(t, run.Close()) })
+	assert.NoError(t, err)
+	assert.Equal(t, runValue(t, run.Results[0].Result.Manifests), "selected")
 }

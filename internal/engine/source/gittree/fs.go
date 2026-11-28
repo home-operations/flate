@@ -59,7 +59,9 @@ type ViewOptions struct {
 	Mode     ViewMode
 	Sparse   []string
 	Ignore   string
-	Worktree billy.Filesystem
+	// Directory is empty for a full checkout.
+	Directory string
+	Worktree  billy.Filesystem
 	// PrepareBlobs fills the sealed view’s inventory before shaping reads policy.
 	PrepareBlobs func(context.Context, []plumbing.Hash) error
 	// Current supplies admitted bytes; Git views also expose read-only local objects.
@@ -174,6 +176,15 @@ func New(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, op
 		current, _ := opts.Current.(*FS)
 		return warningOnly(current), "", err
 	}
+	if opts.Directory != "" && (opts.Current != nil || opts.Worktree != nil || commit.IsZero()) {
+		return subtreeView(ctx, backing, commit, &opts)
+	}
+	return newView(ctx, backing, commit, &opts)
+}
+
+func newView(
+	ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, opts *ViewOptions,
+) (*FS, string, error) {
 	liveWorktree := opts.Current == nil && opts.Worktree != nil && (commit == plumbing.ZeroHash || opts.Content == nil)
 	if liveWorktree && opts.Location == nil {
 		var err error
@@ -222,7 +233,7 @@ func New(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, op
 		input.snapshot = &input.policyState
 		return &input.FS, "", nil
 	}
-	input, err := newTree(ctx, backing, commit, new(opts))
+	input, err := newTree(ctx, backing, commit, opts)
 	switch {
 	case err != nil && source && errors.Is(err, fs.ErrPermission):
 		return warningOnly(input), "", fmt.Errorf("sourceignore load: %w", err)
@@ -231,7 +242,7 @@ func New(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, op
 	}
 	input.policy = matcher
 	input.sameFiles = sourceOrigin(previous, opts.Mode, commit)
-	return input.finishGitView(ctx, commit, &opts, identity)
+	return input.finishGitView(ctx, commit, opts, identity)
 }
 
 func warningOnly(input *FS) *FS {
@@ -757,53 +768,6 @@ func (o *ViewOptions) refreshCurrent(
 	}
 	o.Current = current
 	return current, matcher, reuse, nil
-}
-
-func (g *FS) finishGitView(
-	ctx context.Context,
-	commit plumbing.Hash,
-	opts *ViewOptions,
-	identity string,
-) (*FS, string, error) {
-	if prepare := opts.PrepareBlobs; prepare != nil {
-		opts.PrepareBlobs = nil
-		if err := g.prepareBlobs(ctx, opts, prepare); err != nil {
-			return warningOnly(g), "", err
-		}
-	}
-	v := g.view.(*gitView) //nolint:errcheck // New constructs *gitView before finishGitView selects its nodes; corruption MUST panic.
-	if commit != plumbing.ZeroHash {
-		identity = ""
-	}
-	if committed := commit != plumbing.ZeroHash &&
-		(opts.Worktree == nil || opts.Content != nil); committed ||
-		identity != "" {
-		v.identity = manifest.Fingerprint(struct {
-			Content         any
-			Commit, Current string
-			Mode            ViewMode
-			Sparse          []string `json:",omitempty"`
-			Ignore          string
-			Excluded        string   `json:",omitempty"`
-			ExcludedPaths   []string `json:",omitempty"`
-		}{
-			opts.Content, commit.String(), identity, opts.Mode, opts.Sparse, opts.Ignore,
-			opts.membership.excluded.primary(), opts.membership.excluded.tail(),
-		})
-		if v.identity == "" {
-			return warningOnly(
-					g,
-				), "", manifest.NewError(
-					manifest.ErrInput,
-					nil,
-					"git view content cannot be fingerprinted",
-				)
-		}
-	}
-	if err := v.shape(ctx, new(*opts), g); err != nil {
-		return warningOnly(g), "", err
-	}
-	return g, v.identity, nil
 }
 
 func (g *gitView) populateCurrent(ctx context.Context, current *gitView, native bool) error {

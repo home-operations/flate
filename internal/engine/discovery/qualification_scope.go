@@ -238,18 +238,19 @@ func (w *qualificationWalk) captureEntryReach(id manifest.NamedResource) *select
 	}
 	reachable := preparedEntryReach{
 		input: input, entry: entry, targets: targets, edges: edges,
-		remotes: a.remotes, sources: a.resolvedSources.snapshot(),
+		remotes: a.remotes, sources: a.resolvedSources.snapshot(), sourceRoots: a.sourceRoots,
 	}
 	return &selection.EntryReach{Producer: id, Possible: reachable.possible}
 }
 
 type preparedEntryReach struct {
-	input   *store.SourceArtifact
-	entry   string
-	targets []entryTarget
-	edges   map[[2]string]bool
-	remotes []string
-	sources map[manifest.NamedResource]entryResolution
+	input       *store.SourceArtifact
+	entry       string
+	targets     []entryTarget
+	edges       map[[2]string]bool
+	remotes     []string
+	sources     map[manifest.NamedResource]entryResolution
+	sourceRoots *PreparedSourceRoots
 }
 
 func (r *preparedEntryReach) possible(objects []manifest.BaseManifest) bool {
@@ -283,7 +284,7 @@ func (r *preparedEntryReach) applicationPossible(
 		return true
 	}
 	if source := generationSource(app, children); source != nil {
-		projected := entryResolution{object: source.Obj, input: r.input}
+		projected := entryResolution{object: source.Obj, input: r.input, directory: r.sourceRoots.directory(app.Source)}
 		if current.sync != nil && manifest.Equal(current.sync.source, source.Obj) {
 			pair, valid := runnableApplication(current.sync.application, nil)
 			if valid && pair.Source == app.Source && pair.Path == app.Path {
@@ -291,6 +292,7 @@ func (r *preparedEntryReach) applicationPossible(
 			}
 		}
 		return !projected.classifyCheckout(app.Source, r.remotes, true) || projected.requiresGitResolution() ||
+			projected.checkoutSubdirectory() != "" ||
 			r.sourceReaches(app, r.input, visible)
 	}
 
@@ -364,7 +366,7 @@ func (w *qualificationWalk) projectedRootReaches(root manifest.BaseManifest, sou
 	case source != nil:
 		request := sourceRequest{
 			object: source.Obj, reads: w.reads, scoped: true, projected: true,
-			entry: w.admission.reachesEntry(&application, nil),
+			entry: w.admission.reachesEntry(&application),
 		}
 		// A template pair can select a producer for a located application.
 		// Until selection locates the application, the source needs checkout authority.

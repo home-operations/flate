@@ -60,6 +60,8 @@ type Config struct {
 	// Supply contains authoritative reference-only documents, snapshotted before tree preparation.
 	// Identity and payload come from Doc; later duplicates replace whole declarations.
 	Supply []store.Declaration
+	// SourceRoots names checkout directories as [namespace/]name=dir.
+	SourceRoots []string
 	// StrictSubstitutions fails undefined postBuild variables without defaults.
 	StrictSubstitutions bool
 
@@ -193,6 +195,8 @@ type Result struct {
 type treeConfig struct {
 	Config
 	Tree
+
+	sourceRoots *discovery.PreparedSourceRoots
 }
 
 func newOrchestrator(ctx context.Context, cfg *Config, treeInput *Tree, ts *task.Service) (*Orchestrator, error) {
@@ -270,6 +274,7 @@ func (o *Orchestrator) discover(ctx context.Context) error {
 		Declarations: o.cfg.Supply,
 		Selection:    o.cfg.Selection, Loader: o.loader,
 		Path: o.cfg.Path, RepoRoot: o.cfg.RepoRoot, SelfURLs: o.cfg.SelfURLs, Input: o.cfg.Input, Entry: o.cfg.entry,
+		SourceRoots: o.cfg.SourceRoots, PreparedSourceRoots: o.cfg.sourceRoots,
 
 		Store: o.store, PrepareDocuments: base.PrepareDocuments,
 		Trees: o.ksc.Trees, RemoteInputs: &o.inputs, RemoteRetry: o.cfg.SourceRetry,

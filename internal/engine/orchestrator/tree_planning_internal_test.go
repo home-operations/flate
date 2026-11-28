@@ -8,11 +8,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 type planningCancellationFS struct {
@@ -49,9 +51,30 @@ func TestPlanTree_CancellationDuringRound(t *testing.T) {
 	entries, err := r.planTree(ctx, &Tree{
 		Path: filepath.Join(root, "flux"), RepoRoot: root,
 		Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-	}, &inputs)
+	}, &inputs, nil)
 	assert.Equal(t, files.cancel == nil, true)
 	assert.Equal(t, entries == nil, true)
 	assert.Equal(t, errors.Is(err, context.Canceled), true)
 	assert.Equal(t, err, ctx.Err())
+}
+
+func TestPrepareTreeSourceRoots_ComparisonCoordinates(t *testing.T) {
+	t.Parallel()
+	base, head := t.TempDir(), t.TempDir()
+	statement := "sync=" + filepath.Join(head, "apps")
+	trees := []Tree{
+		{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeBase}, Input: &store.SourceArtifact{LocalPath: base}},
+		{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, Input: &store.SourceArtifact{LocalPath: head}},
+	}
+	prepared, err := prepareTreeSourceRoots(trees, []string{statement})
+	assert.NoError(t, err)
+	assert.FatalIf(t, prepared[trees[0].ID] == nil, "base lost the prepared coordinates")
+	assert.Equal(t, prepared[trees[0].ID], prepared[trees[1].ID])
+	entries := [][]discovery.Entry{
+		{{ID: "scan", Input: trees[0].Input, Path: filepath.Join(base, "scan")}},
+		{{ID: "scan", Input: trees[1].Input, Path: filepath.Join(head, "scan")}},
+	}
+	r := Invocation{}
+	expanded := r.expandTreeEntries(trees, entries, prepared)
+	assert.Equal(t, r.sourceRoots[expanded[0].ID], prepared[trees[1].ID])
 }

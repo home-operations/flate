@@ -1,0 +1,5 @@
+
+  ✓  Kustomization  flux-system/consumer
+  ✓  OCIRepository  flux-system/sync
+
+  ✓ 2 passed   <DUR>

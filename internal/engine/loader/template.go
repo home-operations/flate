@@ -5,29 +5,69 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func (l *Loader) projectTemplates() {
-	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
-	for owner, occurrence := range l.locations {
-		if occurrence.facts == nil || occurrence.requiresBuild {
-			continue
-		}
-		parent, ok := l.Index.Lookup(owner)
-		if !ok || parent.Builder != "" {
-			continue
-		}
-		productions := l.templateProductions(owner, &occurrence, &parent)
-		if len(productions) == 0 {
-			continue
-		}
-		l.retainTemplateProjection(owner, &manifest.TemplateProjection{Objects: occurrence.facts.templateObjects})
-		for _, object := range l.templateProjections[owner].Objects {
-			l.projectTemplate(owner, parent.File, object, productions)
+	for owner := range l.locations {
+		l.projectTemplateOwner(owner)
+	}
+	for owner := range l.builtRoots {
+		if _, indexed := l.locations[owner]; !indexed {
+			l.projectTemplateOwner(owner)
 		}
 	}
+}
+
+func (l *Loader) projectTemplateOwner(owner manifest.NamedResource) {
+	parent, indexed := l.Index.Lookup(owner)
+	if !indexed {
+		return
+	}
+	objects, productions := l.templateProjectionInputs(owner, &parent)
+	if len(productions) == 0 {
+		return
+	}
+	if parent.Builder == "" {
+		l.retainTemplateProjection(owner, &manifest.TemplateProjection{Objects: objects})
+		objects = l.templateProjections[owner].Objects
+	}
+	for _, object := range objects {
+		if parent.Builder != "" {
+			if _, _, sourcePath := object.SourcePath(); !sourcePath {
+				continue
+			}
+		}
+		l.projectTemplate(owner, parent.File, object, productions)
+	}
+}
+
+func (l *Loader) templateProjectionInputs(
+	owner manifest.NamedResource, parent *manifest.DiscoveryRecord,
+) ([]manifest.BaseManifest, []manifest.Production) {
+	if parent.Builder != "" {
+		if parent.Declaration == nil || !manifest.KindOf(parent.Declaration).Parent ||
+			l.registeredRoot(owner, parent) == "" {
+			return nil, nil
+		}
+		objects := l.ProducerFacts(parent.Declaration).Occurrence.TemplateObjects
+		if len(objects) == 0 {
+			return nil, nil
+		}
+		source := l.builtRoots[owner].batch.input.Source
+		return objects, []manifest.Production{templateProduction(owner, source)}
+	}
+	occurrence := l.locations[owner]
+	if occurrence.facts == nil || occurrence.requiresBuild {
+		return nil, nil
+	}
+	objects := occurrence.facts.templateObjects
+	if len(objects) == 0 && len(l.templateProjections[owner].Objects) == 0 {
+		return nil, nil
+	}
+	return objects, l.templateProductions(owner, &occurrence, parent)
 }
 
 func (l *Loader) retainTemplateProjection(consumer manifest.NamedResource, refs *manifest.TemplateProjection) {
@@ -96,17 +136,21 @@ func (l *Loader) templateProductions(
 			) {
 				productions = append(
 					productions,
-					manifest.Production{Owner: owner, Declaration: owner, Source: source},
+					templateProduction(owner, source),
 				)
 			}
 		}
 	}
 	if len(productions) == 0 && occurrence.Declaration.Source == l.SourceRoot {
 		productions = []manifest.Production{
-			{Owner: owner, Declaration: owner, Source: manifest.BootstrapSourceID},
+			templateProduction(owner, manifest.BootstrapSourceID),
 		}
 	}
 	return productions
+}
+
+func templateProduction(owner, source manifest.NamedResource) manifest.Production {
+	return manifest.Production{Owner: owner, Declaration: owner, Source: source}
 }
 
 func (l *Loader) projectTemplate(
@@ -125,7 +169,7 @@ func (l *Loader) projectTemplate(
 		return
 	}
 	previous, known := l.Index.Lookup(id)
-	if known && previous.Path != "" {
+	if known && selection.HasPhysicalDeclaration(previous.Path, previous.Builder) {
 		return
 	}
 	contributors := productions

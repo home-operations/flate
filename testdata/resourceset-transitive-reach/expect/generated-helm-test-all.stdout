@@ -1,0 +1,6 @@
+
+  ✓  Kustomization  default/demo-app
+  ✓  Kustomization  flux-system/sync
+  ✓  HelmRelease    default/demo
+
+  ✓ 3 passed   <DUR>

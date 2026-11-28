@@ -1,12 +1,15 @@
 package selection
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
+	"testing/fstest"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/home-operations/flate/internal/engine/resourceset"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
@@ -164,6 +167,368 @@ func TestAdmission_CompactSelectorInputs(t *testing.T) {
 		})
 		assert.Equal(t, len(st.Objects()), 0)
 	})
+}
+
+func TestAdmission_SelectorProjectedOwners(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		side manifest.TreeSide
+	}{
+		{name: "base", side: manifest.TreeBase},
+		{name: "head", side: manifest.TreeHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testSelectorProjectedOwners(t, tc.side)
+			testSelectorProductionReaders(t, tc.side)
+		})
+	}
+}
+
+func testSelectorProductionReaders(t *testing.T, side manifest.TreeSide) {
+	t.Helper()
+	for _, tc := range []struct {
+		name                   string
+		wantOwner, wantPending bool
+		wantReaders            uint64
+		wantQualifications     int
+	}{
+		{name: "rejected-then-qualified", wantOwner: true, wantPending: true, wantReaders: 1},
+		{name: "two-qualified", wantOwner: true, wantPending: true, wantReaders: 1},
+		{name: "index-only", wantOwner: true, wantPending: true},
+		{name: "visible-and-indexed", wantOwner: true, wantPending: true, wantReaders: 1, wantQualifications: 1},
+		{name: "accepted-history", wantOwner: true, wantReaders: 1},
+		{name: "disallowed-namespace"},
+		{name: "self-owned", wantReaders: 1},
+		{name: "published-declaration", wantOwner: true, wantReaders: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := selectorReaderFixture(t, side, tc.name)
+			if tc.wantQualifications != 0 {
+				fixture.closure.selectProductions(
+					fixture.id, &fixture.record, fixture.closure.role(fixture.id),
+					&declarationEvidence{selectorPending: true},
+				)
+				assert.Equal(t, fixture.reads.qualifications, tc.wantQualifications)
+			} else {
+				assert.NoError(t, fixture.closure.walkObject(
+					t.Context(), fixture.id, func(materializerDemand, manifest.NamedResource) bool { return false },
+				))
+			}
+			if fixture.owner != fixture.id {
+				assert.Equal(t, fixture.closure.role(fixture.owner).needed, tc.wantOwner)
+				assert.Equal(t, fixture.closure.states[fixture.owner].selectorInput, tc.wantPending)
+			}
+			assert.Equal(t, fixture.closure.role(fixture.reader).needed, tc.wantReaders != 0)
+			assert.Equal(t, fixture.closure.role(fixture.declaration).needed, false)
+			assert.Equal(t, fixture.reads.WorkScope().Admission().Counts.ReaderEdges, tc.wantReaders)
+		})
+	}
+}
+
+type selectorReaderCase struct {
+	closure                        admissionClosure
+	record                         manifest.DiscoveryRecord
+	reads                          *selectorQualificationReads
+	id, owner, reader, declaration manifest.NamedResource
+}
+
+type selectorQualificationReads struct {
+	*store.ReadSet
+
+	owner          manifest.NamedResource
+	qualifications int
+}
+
+func (r *selectorQualificationReads) GetArtifact(id manifest.NamedResource, read store.ArtifactRead) store.Artifact {
+	if id == r.owner && read == store.ArtifactContent {
+		r.qualifications++
+	}
+	return r.ReadSet.GetArtifact(id, read)
+}
+
+func selectorReaderFixture(t *testing.T, side manifest.TreeSide, name string) *selectorReaderCase {
+	t.Helper()
+	st := store.New()
+	source := manifest.BootstrapSourceID
+	mount := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: fstest.MapFS{}}
+	st.SetArtifact(source, mount)
+	provider := &manifest.ResourceSetInputProvider{Name: "provider", Namespace: "apps"}
+	id := provider.Named()
+	ownerObject := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+	owner := ownerObject.Named()
+	reader := (&manifest.Kustomization{Name: "file-reader", Namespace: "apps"}).Named()
+	declaration := (&manifest.Kustomization{Name: "declaration", Namespace: "apps"}).Named()
+	authored := id
+	authored.Name = "${NAME}"
+	valid := manifest.Production{
+		Owner: owner, Source: source, Authored: authored, Path: filepath.Join(mount.LocalPath, "provider.yaml"),
+		File: "provider.yaml",
+	}
+	rejected := valid
+	rejected.Authored.Name = "${AAA}"
+	indexed := []manifest.Production{valid}
+	switch name {
+	case "rejected-then-qualified":
+		indexed = []manifest.Production{rejected, valid}
+	case "two-qualified":
+		second := valid
+		second.Declaration = id
+		indexed = []manifest.Production{valid, second}
+	case "index-only":
+		valid.Declaration = declaration
+		indexed = []manifest.Production{valid}
+	case "accepted-history":
+		indexed[0].Path = filepath.Join(mount.LocalPath, "other.yaml")
+	case "disallowed-namespace":
+		ownerObject.TargetNamespace = "other"
+		st.AddObject(ownerObject)
+	case "self-owned":
+		owner, valid.Owner = id, id
+		indexed = []manifest.Production{valid}
+	case "published-declaration":
+		st.AddObject(provider)
+	}
+	record := manifest.DiscoveryRecord{Authored: authored, Path: valid.Path, File: valid.File, Productions: indexed}
+	facts := &solverFacts{
+		store:   st,
+		context: SourceContext{Root: mount.LocalPath, Side: side, SideKnown: true},
+		index: manifest.DiscoveryIndex{
+			Records: map[manifest.NamedResource]manifest.DiscoveryRecord{id: record},
+			Readers: map[string][]manifest.FileReader{valid.File: {{Reader: reader, Source: source}}},
+		},
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{
+			id: {Identity: id, Authored: authored, Catalog: provider, CatalogKnown: true, Mounted: mount},
+		},
+		roots: map[manifest.NamedResource]RootEvidence{
+			owner: {Identity: owner, Scope: RootScopeFacts{NativeEntry: true}},
+		},
+	}
+	closure := solverClosure(t, st, facts)
+	closure.context = facts.context
+	reads := &selectorQualificationReads{ReadSet: new(store.ReadSet), owner: owner}
+	reads.Init(st, id, nil)
+	t.Cleanup(reads.Close)
+	reads.SetWork(new(manifest.WorkRecorder))
+	closure.objects = reads
+	closure.requireSelectorInput(id, false)
+	state := closure.states[id]
+	switch name {
+	case "index-only":
+		state.productionsKnown = true
+		closure.states[id] = state
+	case "published-declaration":
+		state.productions, state.productionsKnown = []manifest.Production{rejected}, true
+		closure.states[id] = state
+	case "accepted-history":
+		closure.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
+			owner: {id: {Productions: []manifest.Production{rejected}}},
+		}
+	}
+	return &selectorReaderCase{
+		closure: closure, record: record, reads: reads,
+		id: id, owner: owner, reader: reader, declaration: declaration,
+	}
+}
+
+func testSelectorProjectedOwners(t *testing.T, side manifest.TreeSide) {
+	t.Helper()
+	st := store.New()
+	source := manifest.BootstrapSourceID
+	mount := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: fstest.MapFS{}}
+	st.SetArtifact(source, mount)
+	labels := map[string]string{"role": "selected"}
+	selector := &metav1.LabelSelector{MatchLabels: labels}
+	reader := &manifest.ResourceSet{
+		Name: "reader", Namespace: "apps",
+		InputsFrom: []fluxopv1.InputProviderReference{{Selector: selector}},
+	}
+	consumer := reader.Named()
+	current := &manifest.ResourceSetInputProvider{Name: "current", Namespace: "apps", Labels: labels}
+	st.AddObject(current)
+	facts := &solverFacts{
+		index:       manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{}},
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{},
+		roots:       map[manifest.NamedResource]RootEvidence{},
+	}
+	root := &manifest.Kustomization{Name: "root", Namespace: "apps"}
+	rootPath := filepath.Join(mount.LocalPath, "root.yaml")
+	facts.index.Records[root.Named()] = manifest.DiscoveryRecord{Path: rootPath, Authored: root.Named()}
+	facts.roots[root.Named()] = RootEvidence{
+		Identity: root.Named(), Record: RootRecord{Path: rootPath, Authored: root.Named()},
+		Scope: RootScopeFacts{NativeEntry: true, NamespaceEligible: true},
+	}
+	want := []manifest.NamedResource{current.Named()}
+	names := []string{
+		"pending", "projected", "other-source", "wrong-path",
+		"wrong-authored", "outside-scope", "unindexed", "withdrawn", "replaced",
+	}
+	providers := make([]*manifest.ResourceSetInputProvider, 0, len(names))
+	for _, name := range names {
+		provider := &manifest.ResourceSetInputProvider{Name: name, Namespace: "apps", Labels: labels}
+		providers = append(providers, provider)
+		id := provider.Named()
+		authored := id
+		authored.Name = "${NAME}"
+		owner := (&manifest.Kustomization{Name: name, Namespace: "apps"}).Named()
+		ownerPath := filepath.Join(mount.LocalPath, name+".yaml")
+		ownerRecord := manifest.DiscoveryRecord{
+			Path: ownerPath, Authored: owner, Productions: []manifest.Production{{
+				Owner: root.Named(), Source: source, Authored: owner, Path: ownerPath,
+			}},
+		}
+		facts.index.Records[owner] = ownerRecord
+		ownerOccurrence := OccurrenceFacts{Identity: owner, Mounted: mount, CatalogKnown: true}
+		facts.occurrences[owner] = ownerOccurrence
+		ownerFacts := RootEvidence{
+			Identity: owner, Record: RootRecordFrom(&ownerRecord), Occurrence: ownerOccurrence,
+			Scope: RootScopeFacts{
+				NamespaceEligible: true,
+				Owners:            []RootOwnerFacts{{Identity: root.Named(), Indexed: true, Initial: true}},
+			},
+		}
+		if name == "outside-scope" {
+			ownerFacts.EntryScope = &EntryScope{}
+		}
+		facts.roots[owner] = ownerFacts
+
+		path := filepath.Join(mount.LocalPath, "provider.yaml")
+		coordinate := manifest.Production{
+			Owner: owner, Source: source, Authored: authored, Path: path, File: "provider.yaml",
+		}
+		var parent manifest.NamedResource
+		switch name {
+		case "projected", "outside-scope", "unindexed":
+			parent = owner
+			coordinate.Declaration = owner
+			path, coordinate.Path = "", ""
+		case "wrong-authored":
+			coordinate.Authored.Name = "${OTHER}"
+		case "other-source":
+			coordinate.Source.Name = "other"
+			st.SetArtifact(coordinate.Source, &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: mount.LocalPath, FS: fstest.MapFS{},
+			})
+		case "wrong-path":
+			coordinate.Path = filepath.Join(mount.LocalPath, "other.yaml")
+		}
+		facts.index.Records[id] = manifest.DiscoveryRecord{
+			Authored:    authored,
+			Path:        path,
+			File:        coordinate.File,
+			Parent:      parent,
+			Productions: []manifest.Production{coordinate},
+		}
+		facts.occurrences[id] = OccurrenceFacts{
+			Identity: id, Authored: authored, Catalog: provider, CatalogKnown: true, Labels: labels, Mounted: mount,
+		}
+		want = append(want, id)
+		if name == "pending" || name == "projected" {
+			want = append(want, owner)
+		}
+	}
+	st.SetDiscoveryIndex(&facts.index)
+	st.AddObject(root)
+	want = append(want, root.Named())
+	pending, projected, outside := current.Named(), current.Named(), current.Named()
+	pending.Name, projected.Name, outside.Name = "pending", "projected", "outside-scope"
+	assert.Equal(t, len(st.Productions(pending, nil)), 0)
+	assert.Diff(t, st.Productions(projected, nil), facts.index.Records[projected].Productions)
+	assert.Diff(t, st.Productions(outside, nil), facts.index.Records[outside].Productions)
+	withdrawn := &manifest.Kustomization{Name: "withdrawn", Namespace: "apps"}
+	st.AddObject(withdrawn)
+	var withdrawalReads store.ReadSet
+	withdrawalReads.Init(st, withdrawn.Named(), nil)
+	withdrawal := &store.Emission{Complete: true}
+	withdrawalReads.Bind(withdrawal)
+	st.RecordEmitted(withdrawn.Named(), withdrawal, nil)
+	st.UpdateStatus(withdrawn.Named(), store.StatusInfo{Status: store.StatusReady})
+
+	var reads store.ReadSet
+	reads.Init(st, consumer, nil)
+	defer reads.Close()
+	assertSelectorProviders(t, reader, &reads, []manifest.NamedResource{current.Named()})
+
+	ordinary := solverClosure(t, st, facts)
+	ordinary.add(pending, admissionRole{needed: true, ordinary: true})
+	assert.NoError(
+		t,
+		ordinary.walk(t.Context(), func(materializerDemand, manifest.NamedResource) bool { return false }),
+	)
+	pendingOwner := (&manifest.Kustomization{Name: pending.Name, Namespace: pending.Namespace}).Named()
+	assert.Equal(t, ordinary.role(pendingOwner).needed, false)
+
+	closure := solverClosure(t, st, facts)
+	closure.context.Side, closure.context.SideKnown = side, true
+	replaced := (&manifest.Kustomization{Name: "replaced", Namespace: "apps"}).Named()
+	closure.replace = map[manifest.NamedResource]bool{replaced: true}
+	unindexed := current.Named()
+	unindexed.Name = "unindexed"
+	production := facts.index.Records[unindexed].Productions[0]
+	production.File = "unindexed.yaml"
+	closure.generation = []store.Child{{
+		Obj: &manifest.ResourceSetInputProvider{Name: unindexed.Name, Namespace: unindexed.Namespace, Labels: labels},
+	}}
+	closure.states[unindexed] = admissionState{incoming: 1, incomingProductions: []manifest.Production{production}}
+	ref := manifest.Reference{
+		Group: consumer.Group, Kind: manifest.KindResourceSetInputProvider, Namespace: consumer.Namespace,
+		Selector: selector,
+	}
+	assert.NoError(t, closure.selectReferenceInputs(consumer, &ref, nil))
+	//nolint:intrange // Owner demand extends the worklist during traversal.
+	for cursor := 0; cursor < len(closure.queue); cursor++ {
+		id := closure.queue[cursor]
+		assert.NoError(t, closure.walkObject(t.Context(), id, func(materializerDemand, manifest.NamedResource) bool {
+			return false
+		}))
+	}
+	visits := make(map[manifest.NamedResource]int)
+	for _, id := range closure.queue {
+		visits[id]++
+	}
+	for _, provider := range []manifest.NamedResource{pending, projected} {
+		owner := (&manifest.Kustomization{Name: provider.Name, Namespace: provider.Namespace}).Named()
+		assert.Equal(t, visits[owner], 1)
+	}
+	var got []manifest.NamedResource
+	for id := range closure.states {
+		if closure.states[id].role.needed {
+			got = append(got, id)
+		}
+	}
+	slices.SortFunc(want, manifest.NamedResource.Compare)
+	slices.SortFunc(got, manifest.NamedResource.Compare)
+	assert.Diff(t, got, want)
+
+	for _, provider := range providers {
+		owner := &manifest.Kustomization{Name: provider.Name, Namespace: provider.Namespace}
+		if !closure.role(owner.Named()).needed {
+			continue
+		}
+		st.AddObject(owner)
+		st.RecordEmitted(owner.Named(), &store.Emission{Complete: true, Children: []store.Child{{Obj: provider}}}, nil)
+	}
+	assert.Equal(t, reads.Valid(), false)
+
+	var complete store.ReadSet
+	complete.Init(st, consumer, nil)
+	defer complete.Close()
+	assertSelectorProviders(t, reader, &complete, []manifest.NamedResource{current.Named(), pending, projected})
+}
+
+func assertSelectorProviders(
+	t *testing.T, reader *manifest.ResourceSet, reads *store.ReadSet, want []manifest.NamedResource,
+) {
+	t.Helper()
+	inputs, err := resourceset.CollectProviders(reader, resourceset.StoreResolver(reads))
+	assert.NoError(t, err)
+	got := make([]manifest.NamedResource, 0, len(inputs))
+	for i := range inputs {
+		got = append(got, inputs[i].ID)
+	}
+	assert.Diff(t, got, want)
 }
 
 func TestAdmission_SelectorMembership(t *testing.T) {

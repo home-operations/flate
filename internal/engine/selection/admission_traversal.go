@@ -88,13 +88,26 @@ func (c *admissionClosure) hydrationSource(
 	if mounted != input.ConfiguredInput && mounted != input.Input {
 		source = c.source(id)
 	}
-	candidate, _ := c.objects.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
-	// The canonical identity can publish authored material while the checkout still supplies declarations.
-	checkout := mounted == input.ConfiguredInput && candidate != nil && candidate.Provider != store.ProviderInput
-	if mounted != candidate && !checkout || !mounted.Reads.Valid() || !c.objects.SourceAdmission(id, source) {
+	mount := declarationMount{mounted: mounted, configuredInput: input.ConfiguredInput}
+	if !mount.allows(c.objects, id, source) {
 		return nil, manifest.NamedResource{}
 	}
 	return mounted, source
+}
+
+type declarationMount struct {
+	mounted, configuredInput *store.SourceArtifact
+}
+
+func (m declarationMount) allows(objects rootReader, id, source manifest.NamedResource) bool {
+	if m.mounted == nil {
+		return false
+	}
+	candidate, _ := objects.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
+	// The canonical identity can publish authored material while the checkout still supplies declarations.
+	checkout := source == manifest.BootstrapSourceID && m.mounted == m.configuredInput &&
+		candidate != nil && candidate.Provider != store.ProviderInput
+	return (m.mounted == candidate || checkout) && m.mounted.Reads.Valid() && objects.SourceAdmission(id, source)
 }
 
 func (c *admissionClosure) readerEmissionAllowed(id, readerID manifest.NamedResource) bool {
@@ -110,7 +123,7 @@ func (c *admissionClosure) selectIncomingProducers(
 	role admissionRole,
 	evidence *declarationEvidence,
 ) {
-	if incoming := c.incoming(id); incoming.Obj == nil || incoming.VisibleGeneration {
+	if incoming := c.incoming(id); evidence.selectorPending || incoming.Obj == nil || incoming.VisibleGeneration {
 		return
 	}
 	lookupRecord, _ := c.facts.SelectionIndex().Lookup(id)
@@ -167,12 +180,29 @@ func (c *admissionClosure) selectReferenceInputs(
 		return nil
 	}
 	for _, input := range inputs {
-		c.add(input, admissionRole{needed: true, ordinary: true, dirty: c.states[input].changed})
+		c.requireSelectorInput(input, false)
 	}
 	if len(inputs) == 0 {
 		materializers(materializerDemand{target: ref.NamedResource, source: c.declarationSource(id)}, id)
 	}
 	return nil
+}
+
+func (c *admissionClosure) requireSelectorInput(id manifest.NamedResource, dirty bool) {
+	state := c.states[id]
+	dirty = dirty || state.changed
+	if state.selectorInput && (!dirty || state.role.dirty) {
+		return
+	}
+	if !state.selectorInput {
+		state.selectorInput, state.walkedOnce = true, false
+		c.states[id] = state
+		if state.role.needed && state.role.ordinary && (!dirty || state.role.dirty) {
+			c.queue = append(c.queue, id)
+			return
+		}
+	}
+	c.add(id, admissionRole{needed: true, ordinary: true, dirty: dirty})
 }
 
 func (c *admissionClosure) materializeReferenceInput(
@@ -274,7 +304,6 @@ func (c *admissionClosure) walkObject(
 	}
 	obj := c.object(id)
 	record := c.record(id)
-
 	root := c.rootEvidence(id)
 	evidence := c.declarationEvidence(id)
 	evidence.independent = root.Independent || c.bootstrapPrerequisite(id)
@@ -284,7 +313,9 @@ func (c *admissionClosure) walkObject(
 	if !evidence.known() {
 		parent = cmp.Or(root.Owner, parent)
 	}
-	if !bootstrap && evidence.allowsOwner(parent) {
+	evidence.selectorPending = state.selectorInput && len(record.Productions) != 0 &&
+		c.objects.GetDeclaration(id) == nil
+	if !evidence.selectorPending && !bootstrap && evidence.allowsOwner(parent) {
 		c.add(parent, admissionRole{needed: true, ordinary: true, dirty: c.states[parent].changed})
 	}
 	applicationSource, pathBearing := c.catalogApplicationSource(id)
@@ -546,32 +577,49 @@ func (c *admissionClosure) needsOrderingMaterializer(reader, target manifest.Nam
 
 func (c *admissionClosure) selectProductionReaders(
 	id manifest.NamedResource,
-	pValue *manifest.Production,
+	p *manifest.Production,
 	owner manifest.NamedResource,
-) {
-	p := *pValue
-	if !c.session.comparisonOnly && owner != (manifest.NamedResource{}) && filepath.IsAbs(p.Path) {
-		file := c.coordinates(new(p)).indexed
-		for reader := range c.facts.SelectionIndex().ReadersOfFile(file) {
-			if c.proposal.Request.Invocation && !c.context.Frozen && c.role(id).selected && id.KindInfo().Runnable &&
-				p.Authored == id && c.objects.GetDeclaration(id) == nil &&
-				reader.Reader == owner && reader.Source == p.Source && reader.Declaration == (manifest.NamedResource{}) {
-				continue
-			}
-			c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{ReaderEdges: 1})
-			if reader.Declaration != (manifest.NamedResource{}) {
-				continue
-			}
-			if !c.readerEmissionAllowed(id, reader.Reader) {
-				continue
-			}
-			location := c.boundSource(p.Source)
-			if reader.Source != p.Source && (location.Pinned || location.External) {
-				continue
-			}
-			c.add(reader.Reader, admissionRole{needed: true, ordinary: true})
-		}
+	previous []*manifest.Production,
+) bool {
+	if c.session.comparisonOnly || !filepath.IsAbs(p.Path) {
+		return false
 	}
+	materializer := p.Materializer(id)
+	if slices.ContainsFunc(previous, func(candidate *manifest.Production) bool {
+		return candidate.Materializer(id) == materializer &&
+			candidate.Source == p.Source && candidate.Path == p.Path
+	}) {
+		return false
+	}
+	file := c.coordinates(p).indexed
+	for reader := range c.facts.SelectionIndex().ReadersOfFile(file) {
+		if c.proposal.Request.Invocation && !c.context.Frozen && c.role(id).selected && id.KindInfo().Runnable &&
+			p.Authored == id && c.objects.GetDeclaration(id) == nil &&
+			reader.Reader == owner && reader.Source == p.Source && reader.Declaration == (manifest.NamedResource{}) {
+			continue
+		}
+		c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{ReaderEdges: 1})
+		if reader.Declaration != (manifest.NamedResource{}) {
+			continue
+		}
+		if !c.readerEmissionAllowed(id, reader.Reader) {
+			continue
+		}
+		location := c.boundSource(p.Source)
+		if reader.Source != p.Source && (location.Pinned || location.External) {
+			continue
+		}
+		c.add(reader.Reader, admissionRole{needed: true, ordinary: true})
+	}
+	return true
+}
+
+type productionWalk struct {
+	link                    declarationLink
+	record                  *manifest.DiscoveryRecord
+	evidence                *declarationEvidence
+	dirty                   bool
+	bootstrap, materialized bool
 }
 
 func (c *admissionClosure) selectProductions(
@@ -585,29 +633,75 @@ func (c *admissionClosure) selectProductions(
 	if !role.selected && c.unavailableGeneratedData(id) {
 		return true
 	}
-	bootstrap := evidence.independent && Root(*c.capturedRoot(id)).InitialIndependent
-	productions := c.productions(id)
-	for i := range productions {
-		production := &productions[i]
-		if bootstrap && production.Owner != (manifest.NamedResource{}) && production.Owner != id {
-			continue
-		}
-		owner := c.productionOwner(id, production, record, evidence)
-		if !evidence.allowsOwner(owner) {
-			continue
-		}
-		materialized = materialized || c.productionMaterialized(id, production, record, evidence)
-		c.selectProductionRoles(production, owner, role)
-		if !slices.ContainsFunc(productions[:i], func(previous manifest.Production) bool {
-			return previous.Materializer(id) == production.Materializer(id) &&
-				previous.Source == production.Source &&
-				previous.Path == production.Path &&
-				filepath.IsAbs(production.Path)
-		}) {
-			c.selectProductionReaders(id, production, owner)
+	walk := productionWalk{
+		link: declarationLink{id: id}, record: record, evidence: evidence, dirty: role.dirty,
+		bootstrap:    evidence.independent && Root(*c.capturedRoot(id)).InitialIndependent,
+		materialized: materialized,
+	}
+	visible := c.productions(id)
+	var indexed []manifest.Production
+	if evidence.selectorPending && HasPhysicalDeclaration(record.Path, record.Builder) {
+		// Hidden package edges can supply a physical selector input only at its mounted declaration.
+		indexed = record.Productions
+		occurrence, _ := c.catalogOccurrence(id)
+		walk.link.input = &declarationMount{mounted: occurrence.Mounted, configuredInput: c.configuredInput}
+	}
+	var readerProductions [4]*manifest.Production
+	visited := readerProductions[:0]
+	for list, productions := range [2][]manifest.Production{visible, indexed} {
+		for i := range productions {
+			p := &productions[i]
+			if list == 0 || !slices.Contains(visible, *p) {
+				owner := c.selectProduction(&walk, p, list == 0)
+				if owner != (manifest.NamedResource{}) && c.selectProductionReaders(id, p, owner, visited) {
+					visited = append(visited, p)
+				}
+			}
 		}
 	}
-	return materialized
+	return walk.materialized
+}
+
+func (c *admissionClosure) selectProduction(
+	walk *productionWalk, p *manifest.Production, visible bool,
+) manifest.NamedResource {
+	id := walk.link.id
+	ordinary := visible && (!walk.bootstrap || p.Owner == (manifest.NamedResource{}) || p.Owner == id)
+	if !ordinary && !walk.evidence.selectorPending {
+		return manifest.NamedResource{}
+	}
+	owner := c.productionOwner(id, p, walk.record, walk.evidence)
+	ordinary = ordinary && walk.evidence.allowsOwner(owner)
+	pending := walk.evidence.selectorPending && owner != (manifest.NamedResource{}) && owner != id &&
+		!slices.Contains(c.accepted[p.Owner][id].Productions, *p)
+	if pending {
+		location := c.declarationLocation()
+		if !location.followsProduction(&walk.link, walk.record, p, owner) ||
+			!c.readerEmissionAllowed(id, owner) || !c.materializerOutputMatches(owner, id).include {
+			return manifest.NamedResource{}
+		}
+	}
+	if ordinary {
+		walk.materialized = walk.materialized || c.productionMaterialized(id, p, walk.record, walk.evidence)
+	}
+	if pending {
+		c.requireSelectorInput(owner, ordinary && walk.dirty && c.role(owner).selected)
+	} else if ordinary {
+		c.requireProduction(owner, walk.dirty)
+	}
+	if !ordinary {
+		return manifest.NamedResource{}
+	}
+	if p.Declaration != owner {
+		c.requireProduction(p.Declaration, walk.dirty)
+	}
+	return owner
+}
+
+func (c *admissionClosure) requireProduction(id manifest.NamedResource, dirty bool) {
+	c.add(id, admissionRole{
+		needed: true, ordinary: true, dirty: c.states[id].changed || dirty && c.role(id).selected,
+	})
 }
 
 func (c *admissionClosure) unavailableGeneratedData(id manifest.NamedResource) bool {
@@ -619,24 +713,6 @@ func (c *admissionClosure) unavailableGeneratedData(id manifest.NamedResource) b
 		!slices.ContainsFunc(input.Productions, func(p manifest.Production) bool {
 			return p.Declaration.KindInfo().Parent
 		})
-}
-
-func (c *admissionClosure) selectProductionRoles(
-	production *manifest.Production,
-	owner manifest.NamedResource,
-	role admissionRole,
-) {
-	c.add(owner, admissionRole{
-		needed:   true,
-		ordinary: true,
-		dirty:    c.states[owner].changed || role.dirty && c.role(owner).selected,
-	})
-	declaration := production.Declaration
-	c.add(declaration, admissionRole{
-		needed:   true,
-		ordinary: true,
-		dirty:    c.states[declaration].changed || role.dirty && c.role(declaration).selected,
-	})
 }
 
 func (c *admissionClosure) hydratedDeclaration(id manifest.NamedResource) manifest.BaseManifest {

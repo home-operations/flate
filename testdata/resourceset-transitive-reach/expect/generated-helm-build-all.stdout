@@ -1,0 +1,65 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: demo-app
+    kustomize.toolkit.fluxcd.io/namespace: default
+  name: demo
+  namespace: default
+spec:
+  chart:
+    spec:
+      chart: ./charts/demo
+      sourceRef:
+        kind: GitRepository
+        name: flux-system
+        namespace: flux-system
+  interval: 1h
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    resourceset.fluxcd.controlplane.io/name: apps
+    resourceset.fluxcd.controlplane.io/namespace: default
+  name: demo-app
+  namespace: default
+spec:
+  interval: 1h
+  path: ./apps
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: sync
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: apps
+  namespace: default
+spec:
+  resourcesTemplate: |
+    apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    metadata: {name: demo-app, namespace: default}
+    spec:
+      interval: 1h
+      path: ./apps
+      prune: true
+      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
+---
+apiVersion: v1
+data:
+  v: local
+kind: ConfigMap
+metadata:
+  labels:
+    helm.toolkit.fluxcd.io/name: demo
+    helm.toolkit.fluxcd.io/namespace: default
+  name: demo-output
+  namespace: default

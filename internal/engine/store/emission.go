@@ -233,6 +233,16 @@ type contributor struct {
 	records         []footprint
 	bindings        map[manifest.NamedResource]*sourceBinding
 	declaredOutputs bool
+	directOutputs   bool
+}
+
+func (s *Store) projectionNeedsProducer(id manifest.NamedResource, p *manifest.Production) bool {
+	target := s.coverage[id]
+	return directOutput(p) || target != nil && target.directOutputs
+}
+
+func directOutput(p *manifest.Production) bool {
+	return p.Declaration == p.Owner
 }
 
 func (c *contributor) binding(source manifest.NamedResource) *sourceBinding {
@@ -377,6 +387,8 @@ type sourceBinding struct {
 	// Padding MUST keep AddObject's warm path within its timing budget.
 	_ [8]byte
 }
+
+func (b *sourceBinding) bound() bool { return b != nil && b.artifact != nil }
 
 func (b *sourceBinding) equal(other *sourceBinding) bool {
 	if b == other {

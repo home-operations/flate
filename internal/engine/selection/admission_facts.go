@@ -178,10 +178,19 @@ func (c *admissionClosure) fileCoordinate(declaration OccurrenceID) string {
 	return filepath.ToSlash(file)
 }
 
-func (c *admissionClosure) declarationLocated(id manifest.NamedResource, objects admissionReader) bool {
-	record, _ := c.facts.SelectionIndex().Lookup(id)
-	return record.Path != "" || record.Builder != "" || objects.GetDeclaration(id) != nil ||
-		Root(*c.capturedRoot(record.Parent)).InitialIndependent
+func (c *admissionClosure) declarationLocated(id manifest.NamedResource) bool {
+	location := c.declarationLocation()
+	return location.Located(id)
+}
+
+func (c *admissionClosure) declarationLocation() DeclarationLocation {
+	return DeclarationLocation{
+		Index: c.facts.SelectionIndex(), Objects: c.objects, ConfiguredInput: c.configuredInput, Initial: true,
+		Productions: c.currentProductions,
+		Root: func(id manifest.NamedResource) RootEvidence {
+			return *c.capturedRoot(id)
+		},
+	}
 }
 
 func opaqueOccurrence(facts *OccurrenceFacts, targets []manifest.ProducerTarget) bool {

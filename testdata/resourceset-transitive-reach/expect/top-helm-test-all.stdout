@@ -1,0 +1,5 @@
+
+  ✓  Kustomization  default/demo-app
+  ✓  HelmRelease    default/demo
+
+  ✓ 2 passed   <DUR>

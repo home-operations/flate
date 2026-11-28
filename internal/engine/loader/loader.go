@@ -160,7 +160,7 @@ func (l *Loader) AdmitDeclarations(children []store.Declaration) {
 		l.Store.AddDeclaration(*child)
 		id := child.Obj.Named()
 		r := l.Index.Records[id]
-		if r.Path == "" && r.Builder == "" {
+		if !selection.HasPhysicalDeclaration(r.Path, r.Builder) {
 			r.Origin, r.Declaration = child.Role.Origin(), child.Obj
 			r.Refs = discoveryReferences(nil, child.Obj)
 			l.Index.Records[id] = r
@@ -255,7 +255,7 @@ func (l *Loader) eachIndexedKustomization(yield func(store.Child)) {
 		if obj, policy := l.Store.Lookup(id); obj != nil && policy.Root {
 			continue
 		}
-		if !l.declarationLocated(id, l.Store) {
+		if !l.declarationLocated(id) {
 			continue
 		}
 		child := l.IndexedObject(id, r)
@@ -437,7 +437,7 @@ func (l *Loader) acceptObject(id manifest.NamedResource) bool {
 		return true
 	}
 	record := l.Index.Records[id]
-	if record.Path != "" || record.Builder != "" {
+	if selection.HasPhysicalDeclaration(record.Path, record.Builder) {
 		return false
 	}
 	if obj, policy := l.Store.Lookup(id); obj == nil || !policy.Root {
@@ -876,8 +876,15 @@ func (l *Loader) setEntry(abs, builder string) {
 	}
 }
 
-func (l *Loader) declarationLocated(id manifest.NamedResource, objects admissionReader) bool {
-	record, _ := l.Index.Lookup(id)
-	return record.Path != "" || record.Builder != "" || objects.GetDeclaration(id) != nil ||
-		selection.Root(l.roots.get(record.Parent).view()).Independent
+func (l *Loader) declarationLocated(id manifest.NamedResource) bool {
+	location := selection.DeclarationLocation{
+		Index: l.Index, Objects: l.Store, ConfiguredInput: l.Options.ConfiguredInput,
+		Productions: func(id manifest.NamedResource) []manifest.Production {
+			return l.Store.Productions(id, l.Index)
+		},
+		Root: func(id manifest.NamedResource) selection.RootEvidence {
+			return l.RootEvidence(id, nil)
+		},
+	}
+	return location.Located(id)
 }

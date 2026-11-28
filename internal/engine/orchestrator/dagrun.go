@@ -421,12 +421,12 @@ func (o *Orchestrator) acceptEntry(ctx context.Context, binding *discovery.Bindi
 			owner = accepted.Entry.Owner
 		}
 		for id := owner; id != (manifest.NamedResource{}); {
+			if id == previous.Producer {
+				return true, nil
+			}
 			parent, found := o.store.Parent(id, o.index)
 			if !found || slices.Contains(seen, parent) {
 				break
-			}
-			if id == previous.Producer || parent == previous.Producer {
-				return true, nil
 			}
 			seen = append(seen, parent)
 			id = parent

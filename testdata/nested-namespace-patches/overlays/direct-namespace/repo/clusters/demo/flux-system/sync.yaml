@@ -1,0 +1,23 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  namespace: flux-system
+  name: repo
+spec:
+  interval: 1m
+  ref:
+    branch: main
+  url: https://example.com/demo.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  namespace: flux-system
+  name: demo
+spec:
+  interval: 1m
+  path: clusters/demo
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: repo

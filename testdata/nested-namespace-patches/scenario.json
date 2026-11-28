@@ -1,0 +1,544 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "bfe4194629f74c5fd94b75cb68e123cfb0a27491",
+    "paths": [
+      "clusters/demo/kustomization.yaml",
+      "clusters/demo/flux-system/kustomization.yaml",
+      "clusters/demo/flux-system/sync.yaml"
+    ],
+    "reductions": "Use the three-file reproduction from issue #1721. The matching-patch control adds an observable annotation."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.com/demo.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "witness",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "direct-namespace",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "witness"
+      ],
+      "overlay": "direct-namespace"
+    },
+    {
+      "repository": "repo",
+      "name": "no-parent-patch",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "witness"
+      ],
+      "overlay": "no-parent-patch"
+    },
+    {
+      "repository": "repo",
+      "name": "matching-patch",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "witness"
+      ],
+      "overlay": "matching-patch"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "direct-namespace",
+      "directory": "overlays/direct-namespace"
+    },
+    {
+      "name": "no-parent-patch",
+      "directory": "overlays/no-parent-patch"
+    },
+    {
+      "name": "matching-patch",
+      "directory": "overlays/matching-patch"
+    }
+  ],
+  "cases": [
+    {
+      "name": "witness",
+      "description": "Keep the nested namespace transformer and the nonmatching parent patch.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "witness"
+          }
+        },
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/fixture-base",
+            "commit": "matching-patch"
+          }
+        },
+        {
+          "commit": "witness"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/build-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-ks",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test-ks.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff-reverse",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--base",
+              "refs/heads/fixture-base",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "",
+              "-o",
+              "json"
+            ],
+            "expect": {
+              "stdout": "expect/diff-reverse.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "direct-namespace",
+      "description": "Set the namespace directly on both Flux declarations.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "direct-namespace"
+          }
+        },
+        {
+          "commit": "direct-namespace"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/build-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-parent-patch",
+      "description": "Remove the parent patch and keep the nested transformer.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "no-parent-patch"
+          }
+        },
+        {
+          "commit": "no-parent-patch"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/build-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "matching-patch",
+      "description": "Add an annotation to the bootstrap Kustomization with a targeted parent patch.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "matching-patch"
+          }
+        },
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/fixture-base",
+            "commit": "witness"
+          }
+        },
+        {
+          "commit": "matching-patch"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test-all.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/matching-build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff-forward",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--base",
+              "refs/heads/fixture-base",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "",
+              "-o",
+              "json"
+            ],
+            "expect": {
+              "stdout": "expect/diff-forward.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/clusters/demo/kustomization.yaml",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch",
+        "matching-patch"
+      ],
+      "purpose": "Authored input to the reported bootstrap layout."
+    },
+    {
+      "path": "repo/clusters/demo/flux-system/kustomization.yaml",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch",
+        "matching-patch"
+      ],
+      "purpose": "Authored input to the reported bootstrap layout."
+    },
+    {
+      "path": "repo/clusters/demo/flux-system/sync.yaml",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch",
+        "matching-patch"
+      ],
+      "purpose": "Authored input to the reported bootstrap layout."
+    },
+    {
+      "path": "overlays/direct-namespace/repo/clusters/demo/flux-system/kustomization.yaml",
+      "cases": [
+        "direct-namespace"
+      ],
+      "purpose": "Set the namespace directly on both Flux declarations."
+    },
+    {
+      "path": "overlays/direct-namespace/repo/clusters/demo/flux-system/sync.yaml",
+      "cases": [
+        "direct-namespace"
+      ],
+      "purpose": "Set the namespace directly on both Flux declarations."
+    },
+    {
+      "path": "overlays/no-parent-patch/repo/clusters/demo/kustomization.yaml",
+      "cases": [
+        "no-parent-patch"
+      ],
+      "purpose": "Remove the parent patch and keep the nested transformer."
+    },
+    {
+      "path": "overlays/matching-patch/repo/clusters/demo/kustomization.yaml",
+      "cases": [
+        "matching-patch"
+      ],
+      "purpose": "Add an annotation to the bootstrap Kustomization with a targeted parent patch."
+    },
+    {
+      "path": "expect/test-all.stdout",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch",
+        "matching-patch"
+      ],
+      "purpose": "Both declarations reconcile at the transformed identities."
+    },
+    {
+      "path": "expect/build-all.stdout",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch"
+      ],
+      "purpose": "Build emits both declarations with the bootstrap owner labels."
+    },
+    {
+      "path": "expect/matching-build.stdout",
+      "cases": [
+        "matching-patch"
+      ],
+      "purpose": "Build retains the annotation on the bootstrap Kustomization."
+    },
+    {
+      "path": "expect/test-ks.stdout",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "The restricted invocation reports only the Kustomization."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "witness",
+        "direct-namespace",
+        "no-parent-patch",
+        "matching-patch"
+      ],
+      "purpose": "All successful commands have quiet stderr."
+    },
+    {
+      "path": "expect/diff-reverse.stdout",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "Expect one annotation change in the reverse diff."
+    },
+    {
+      "path": "expect/diff-forward.stdout",
+      "cases": [
+        "matching-patch"
+      ],
+      "purpose": "Expect one annotation change in the forward diff."
+    }
+  ]
+}

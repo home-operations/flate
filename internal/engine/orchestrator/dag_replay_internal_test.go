@@ -35,7 +35,7 @@ spec:
       sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
   valuesFrom:
     - kind: ConfigMap
-      name: shared-values
+      name: shared-values-aaaaaaaaaa
 `
 	testutil.WriteFile(t, dir, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
@@ -43,15 +43,16 @@ metadata: {name: flux-system, namespace: flux-system}
 spec:
   url: https://example.test/cluster.git
 `)
-	testutil.WriteFile(t, dir, "flux/ks.yaml", ksYAML("apps", "apps", ""))
+	testutil.WriteFile(t, dir, "flux/ks.yaml",
+		ksYAML("apps", "apps", "")+"  postBuild: {substitute: {GREETING: hello}}\n")
 	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- hr.yaml\n- values.yaml\n")
 	testutil.WriteFile(t, dir, "apps/hr.yaml", hr)
 	testutil.WriteFile(t, dir, "apps/values.yaml", `apiVersion: v1
 kind: ConfigMap
-metadata: {name: shared-values, namespace: flux-system}
+metadata: {name: shared-values-aaaaaaaaaa, namespace: flux-system}
 data:
   values.yaml: |
-    greeting: hello
+    greeting: ${GREETING}
 `)
 	testutil.WriteFile(t, dir, "charts/app/Chart.yaml", "apiVersion: v2\nname: app\nversion: 0.1.0\n")
 	// A chart may emit Flux resources; replaying its own unchanged HR
@@ -95,12 +96,17 @@ data:
 	)
 	assert.FatalIf(t, !ok || cm.Data["greeting"] != "hello", "shared values were not rendered: %+v", cm)
 	ksArt := o.store.GetArtifact(testutil.KustomizationID("flux-system", "apps"), store.ArtifactContent).(*store.Emission)
+	var originalValues map[string]any
 	var childDoc map[string]any
-	for _, doc := range ksArt.Manifests {
+	for i, doc := range ksArt.Manifests {
 		if manifest.DocKind(doc.Document) == manifest.KindHelmRelease {
 			childDoc = doc.Document
 		}
+		if manifest.DocMetadata(doc.Document).Name == "shared-values-aaaaaaaaaa" {
+			originalValues = ksArt.Originals[i]
+		}
 	}
+	assert.Diff(t, originalValues["data"], map[string]any{"values.yaml": "greeting: ${GREETING}\n"})
 	assert.FatalIf(t, childDoc == nil, "%v", "bare release document missing")
 	metadata := manifest.DocMetadata(childDoc)
 	ns := metadata.Namespace

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -131,8 +132,8 @@ func repeatedComparisonGroups(t *testing.T, generated bool) repeatedComparisonFi
 			snapshots[side].Manifests = []manifest.DocumentBatch{testutil.DocumentBatch(parent, []map[string]any{doc})}
 			if !generated {
 				id := testutil.KustomizationID("apps", value)
-				snapshots[side].Producers = map[int]map[int]manifest.DiagnosticIdentity{
-					0: {0: manifest.DiagnosticFor(id, nil)},
+				snapshots[side].DocumentMetadata = map[int]map[int]selection.DocumentMetadata{
+					0: {0: {Producer: new(manifest.DiagnosticFor(id, nil))}},
 				}
 				snapshots[side].Subjects = map[manifest.NamedResource]manifest.DiagnosticIdentity{
 					id: {ID: id, Resource: parent.Named(), Path: cluster + "/" + value},

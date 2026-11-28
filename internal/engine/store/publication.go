@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -212,16 +213,11 @@ func (e *Emission) sameContent(other *Emission) bool {
 }
 
 func (e *Emission) sameOutput(other *Emission) bool {
-	sameDocuments := len(e.Manifests) == len(other.Manifests) &&
-		(len(e.Manifests) == 0 || &e.Manifests[0] == &other.Manifests[0])
 	exactInput := other.inputHead.owner == e.inputHead.owner && other.inputHead.generation == e.inputHead.generation &&
 		other.inputHead.revision == e.inputHead.revision && manifest.Equal(other.input, e.input)
 	sameInput := other.inputHead.binding.equal(&e.inputHead.binding) && (exactInput || e.input != nil &&
 		semanticEqual(Child{Obj: other.input, Doc: other.inputDoc}, Child{Obj: e.input, Doc: e.inputDoc}))
-	return sameInput && other.family == e.family &&
-		(sameDocuments || slices.EqualFunc(other.Manifests, e.Manifests, func(a, b manifest.DocOccurrence) bool {
-			return a.Ordinal == b.Ordinal && manifest.ValueEqual(a.Document, b.Document)
-		})) &&
+	return sameInput && other.family == e.family && e.sameDocuments(other) &&
 		other.Fingerprint == e.Fingerprint &&
 		slices.Equal(other.documentOwners, e.documentOwners) &&
 		other.binding.equal(&e.binding) &&
@@ -229,6 +225,20 @@ func (e *Emission) sameOutput(other *Emission) bool {
 		slices.EqualFunc(other.shadowed, e.shadowed, func(a, b sourceBinding) bool { return a.equal(&b) }) &&
 		slices.EqualFunc(other.coverage, e.coverage, func(a, b footprint) bool {
 			return a.id == b.id && slices.Equal(a.record.Productions, b.record.Productions)
+		})
+}
+
+func (e *Emission) sameDocuments(other *Emission) bool {
+	sameStream := len(e.Manifests) == len(other.Manifests) &&
+		(len(e.Manifests) == 0 || &e.Manifests[0] == &other.Manifests[0])
+	if !sameStream && !slices.EqualFunc(other.Manifests, e.Manifests, func(a, b manifest.DocOccurrence) bool {
+		return a.Ordinal == b.Ordinal && manifest.ValueEqual(a.Document, b.Document)
+	}) {
+		return false
+	}
+	return len(other.Originals) == 0 && len(e.Originals) == 0 ||
+		maps.EqualFunc(other.Originals, e.Originals, func(a, b map[string]any) bool {
+			return manifest.ValueEqual(a, b)
 		})
 }
 

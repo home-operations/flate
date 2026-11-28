@@ -163,6 +163,13 @@ The Flux expectation retains the real HelmRelease reference edits.
 | `diff-generator-pairing/bare-secret` | Pair a synthetic Secret edit. |
 | `diff-generator-pairing/flux` | Retain generated values, local Helm output, and real reference edits. |
 
+`diff-substituted-generator/renames` covers issue #1715.
+One Flux Kustomization generates ConfigMaps from a plain file and a file with a declared variable and a variable default.
+Both files change a replica count. A synthetic Secret changes too.
+Two unrelated ConfigMaps have hash-like name suffixes.
+The full and changed-only diffs pair the three genuine renames and report the unrelated removal and addition separately.
+Two runs per comparison reuse each private cache and compare complete stdout, stderr, and exit status.
+
 `producer-moves/` covers diff output when a Flux object moves between producers.
 A producer is the Flux object that emits a document.
 The harness compares complete stdout, stderr, and exit codes through `cli.Run`.

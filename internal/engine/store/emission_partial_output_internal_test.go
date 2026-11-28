@@ -48,6 +48,9 @@ func testRecordEmittedPartialSubsetPreservesCompletedOutputCase(
 		complete.Children = append(complete.Children, removed, retained)
 	}
 	complete.Manifests = testutil.DocumentOccurrences([]map[string]any{first.Doc, last.Doc})
+	firstOriginal := map[string]any{"value": "${FIRST}"}
+	lastOriginal := map[string]any{"value": "${LAST}"}
+	complete.Originals = map[int]map[string]any{0: firstOriginal, 1: lastOriginal}
 	complete.Fingerprint = manifest.Fingerprint(complete.Manifests)
 	complete.Complete = true
 	output.Bind(&complete)
@@ -138,4 +141,53 @@ func testRecordEmittedPartialSubsetPreservesCompletedOutputCase(
 		)
 	}
 	assert.Diff(t, after.Manifests, before.Manifests)
+	assert.Diff(t, after.Originals, map[int]map[string]any{0: firstOriginal, 1: lastOriginal})
+}
+
+func TestRecordEmitted_OriginalsForEqualDocuments(t *testing.T) {
+	t.Parallel()
+	for _, complete := range []bool{false, true} {
+		t.Run(map[bool]string{false: "partial", true: "complete"}[complete], func(t *testing.T) {
+			t.Parallel()
+			s := New()
+			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+			s.AddObject(owner)
+			first := emissionChild("first", "first")
+			last := emissionChild("last", "last")
+			documents := testutil.DocumentOccurrences([]map[string]any{first.Doc, last.Doc})
+			firstOriginal := map[string]any{"value": "${FIRST}"}
+			lastOriginal := map[string]any{"value": "${LAST}"}
+			updatedOriginal := map[string]any{"value": "${NEW_LAST}"}
+			fingerprint := manifest.Fingerprint(documents)
+			_, _, prior := s.GetEmission(owner.Named())
+			defer prior.Finish()
+			prior.Manifests, prior.Complete, prior.Fingerprint = documents, true, fingerprint
+			prior.Originals = map[int]map[string]any{0: firstOriginal, 1: lastOriginal}
+			s.RecordEmitted(owner.Named(), &prior, nil)
+			_, _, next := s.GetEmission(owner.Named())
+			defer next.Finish()
+			if complete {
+				next.Manifests, next.Complete, next.Fingerprint = documents, true, fingerprint
+				next.Originals = map[int]map[string]any{0: firstOriginal, 1: updatedOriginal}
+			} else {
+				next.Manifests = []manifest.DocOccurrence{{Document: last.Doc, Ordinal: documents[0].Ordinal}}
+				next.Originals = map[int]map[string]any{0: updatedOriginal}
+			}
+			incomingOriginals := next.Originals
+			s.RecordEmitted(owner.Named(), &next, nil)
+			_, _, got := s.GetEmission(owner.Named())
+			defer got.Finish()
+			want := map[int]map[string]any{0: firstOriginal, 1: updatedOriginal}
+			if !complete {
+				want = map[int]map[string]any{0: updatedOriginal, 1: firstOriginal}
+				assert.Diff(t, incomingOriginals, map[int]map[string]any{0: updatedOriginal})
+				assert.Diff(t, got.Manifests, []manifest.DocOccurrence{
+					{Document: last.Doc, Ordinal: documents[0].Ordinal},
+					documents[0],
+				})
+			}
+			assert.Diff(t, got.Originals, want)
+			assert.Diff(t, prior.Originals, map[int]map[string]any{0: firstOriginal, 1: lastOriginal})
+		})
+	}
 }

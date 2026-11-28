@@ -42,9 +42,11 @@ type Emission struct {
 	payloadReads *ReadSet
 	borrowed     map[*ReadSet]struct{}
 
-	family       *manifest.DiscoveryIndex
-	Children     []Child
-	Manifests    []manifest.DocOccurrence
+	family    *manifest.DiscoveryIndex
+	Children  []Child
+	Manifests []manifest.DocOccurrence
+	// Originals holds pre-substitution maps keyed by position in Manifests.
+	Originals    map[int]map[string]any
 	Failures     []manifest.DocOccurrence
 	Fingerprint  string
 	Unreadable   []manifest.NamedResource
@@ -81,6 +83,7 @@ type RenderedOutput struct {
 	Render      *manifest.RenderReceipt
 	Children    []Child
 	Manifests   []manifest.DocOccurrence
+	Originals   map[int]map[string]any
 	Fingerprint string
 	Unreadable  []manifest.NamedResource
 	warnings    []manifest.Warning
@@ -122,7 +125,7 @@ func (e *Emission) renderedOutput() RenderedOutput {
 		warnings = e.OutputReads.warnings
 	}
 	return RenderedOutput{
-		Children: e.Children, Manifests: e.Manifests, Fingerprint: e.Fingerprint,
+		Children: e.Children, Manifests: e.Manifests, Originals: e.Originals, Fingerprint: e.Fingerprint,
 		Unreadable: e.Unreadable, Render: e.Render, warnings: warnings,
 	}
 }

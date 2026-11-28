@@ -80,6 +80,11 @@ func TestCollectEmissions_IdentityAlignment(t *testing.T) {
 		{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "a"},
 		{Kind: manifest.KindConfigMap, Namespace: "other", Name: "z"},
 	}
+	originals := []map[string]any{
+		{"data": map[string]any{"value": "${FIRST}"}},
+		nil,
+		{"data": map[string]any{"value": "${THIRD}"}},
+	}
 	st := store.New()
 	st.AddObject(parent)
 	st.AddObject(first)
@@ -121,14 +126,14 @@ func TestCollectEmissions_IdentityAlignment(t *testing.T) {
 				{
 					Emitter: first, Parent: parent, ParentAttributed: true, ParentRecorded: true,
 					Documents: []DocumentFact{
-						{Document: documents[0], Identity: identities[0], Child: identities[0]},
+						{Document: documents[0], Original: originals[0], Identity: identities[0], Child: identities[0]},
 						{Document: documents[1], Identity: identities[1], Child: identities[1]},
 					},
 				},
 				{
 					Emitter: second, Parent: parent, ParentAttributed: true, ParentRecorded: true,
 					Documents: []DocumentFact{
-						{Document: documents[2], Identity: identities[2], Child: identities[2]},
+						{Document: documents[2], Original: originals[2], Identity: identities[2], Child: identities[2]},
 					},
 				},
 			}}
@@ -149,6 +154,7 @@ func TestCollectEmissions_IdentityAlignment(t *testing.T) {
 				emitter := map[string]manifest.BaseManifest{"apps": first, "other": second}[identities[position].Namespace]
 				subject := manifest.DiagnosticFor(emitter.Named(), emitter)
 				assert.Diff(t, snapshot.owners[parent.Named()][i].producer, &subject)
+				assert.Diff(t, snapshot.owners[parent.Named()][i].original, originals[position])
 			}
 			assert.Equal(t, len(snapshot.Emissions[0].Documents), 2)
 			assert.Equal(t, len(snapshot.Emissions[1].Documents), 1)

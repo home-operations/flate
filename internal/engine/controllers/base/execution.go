@@ -495,7 +495,7 @@ func (e *Execution) replayConstruction(ctx context.Context, id manifest.NamedRes
 	}
 	_, _, attempt := e.Reads.GetEmission(id)
 	defer attempt.Finish()
-	attempt.Children, attempt.Manifests = output.Children, output.Manifests
+	attempt.Children, attempt.Manifests, attempt.Originals = output.Children, output.Manifests, output.Originals
 	attempt.Fingerprint, attempt.Render, attempt.Complete = output.Fingerprint, output.Render, true
 	e.Disposition = store.AssessmentReused
 	e.finish(ctx, e.Emit(ctx, id, &attempt, nil))
@@ -656,6 +656,7 @@ func (e *Execution) FingerprintDedup(
 	}
 	attempt.Children = output.Children
 	attempt.Manifests = output.Manifests
+	attempt.Originals = output.Originals
 	attempt.Fingerprint = output.Fingerprint
 	attempt.Unreadable = e.Unreadable
 	attempt.Complete = true

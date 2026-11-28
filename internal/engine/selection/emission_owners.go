@@ -11,14 +11,22 @@ type documentOwner struct {
 	child       manifest.NamedResource
 	declaration *manifest.NamedResource
 	producer    *manifest.DiagnosticIdentity
+	original    map[string]any
 	peerOnly    bool
+}
+
+func (o *documentOwner) empty() bool {
+	return o.child == (manifest.NamedResource{}) && o.declaration == nil && !o.hasMetadata() && !o.peerOnly
+}
+
+func (o *documentOwner) hasMetadata() bool {
+	return o.producer != nil || o.original != nil
 }
 
 type documentOwners map[int]documentOwner
 
 func (o *documentOwners) record(position int, owner *documentOwner) {
-	if owner.child == (manifest.NamedResource{}) && owner.declaration == nil &&
-		owner.producer == nil && !owner.peerOnly {
+	if owner.empty() {
 		return
 	}
 	if *o == nil {
@@ -40,8 +48,7 @@ func (o *batchOwners) set(parent manifest.NamedResource, owners documentOwners) 
 }
 
 func (o *batchOwners) record(parent manifest.NamedResource, position int, owner *documentOwner) {
-	if owner.child == (manifest.NamedResource{}) && owner.declaration == nil &&
-		owner.producer == nil && !owner.peerOnly {
+	if owner.empty() {
 		return
 	}
 	owners := (*o)[parent]
@@ -49,26 +56,26 @@ func (o *batchOwners) record(parent manifest.NamedResource, position int, owner 
 	o.set(parent, owners)
 }
 
-func (o *batchOwners) producers(batches []manifest.DocumentBatch) map[int]map[int]manifest.DiagnosticIdentity {
+func (o *batchOwners) documentMetadata(batches []manifest.DocumentBatch) map[int]map[int]DocumentMetadata {
 	if len(*o) == 0 {
 		return nil
 	}
-	var producers map[int]map[int]manifest.DiagnosticIdentity
+	var metadata map[int]map[int]DocumentMetadata
 	for i, batch := range batches {
 		for position, owner := range (*o)[batch.Parent.Named()] {
-			if owner.producer == nil {
+			if !owner.hasMetadata() {
 				continue
 			}
-			if producers == nil {
-				producers = make(map[int]map[int]manifest.DiagnosticIdentity)
+			if metadata == nil {
+				metadata = make(map[int]map[int]DocumentMetadata)
 			}
-			if producers[i] == nil {
-				producers[i] = make(map[int]manifest.DiagnosticIdentity)
+			if metadata[i] == nil {
+				metadata[i] = make(map[int]DocumentMetadata)
 			}
-			producers[i][position] = *owner.producer
+			metadata[i][position] = DocumentMetadata{Producer: owner.producer, Original: owner.original}
 		}
 	}
-	return producers
+	return metadata
 }
 
 type selectedOccurrence struct {

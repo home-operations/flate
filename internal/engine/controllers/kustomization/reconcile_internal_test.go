@@ -183,6 +183,35 @@ func TestReconcile_HappyPath(t *testing.T) {
 	}
 }
 
+func TestReconcile_FreshRenderDropsBorrowedOriginal(t *testing.T) {
+	t.Parallel()
+	c, s, _ := newControllerWithFixture(t)
+	owner := &manifest.Kustomization{Name: "apps", Namespace: "flux-system", Path: "./apps"}
+	id := owner.Named()
+	s.AddObject(owner)
+	old := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "previous"}}
+	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
+	_, _, initial := s.GetEmission(id)
+	defer initial.Finish()
+	initial.Manifests = []manifest.DocOccurrence{{Document: old}}
+	initial.Originals = map[int]map[string]any{0: original}
+	initial.Fingerprint, initial.Complete = manifest.Fingerprint(old), true
+	s.RecordEmitted(id, &initial, nil)
+	_, _, before := s.GetEmission(id)
+	defer before.Finish()
+	assert.Diff(t, before.Originals, map[int]map[string]any{0: original})
+
+	info := controllertest.DispatchToFixpoint(
+		t.Context(), t, controllertest.Dispatch{Tasks: c.Tasks, Store: s, ID: id, ReconcileNode: c.ReconcileNode},
+	)
+	assert.Equal(t, info.Status, store.StatusReady)
+	_, _, after := s.GetEmission(id)
+	defer after.Finish()
+	assert.FatalIf(t, len(after.Manifests) != 1, "rendered %d documents, want 1", len(after.Manifests))
+	assert.Equal(t, manifest.DocMetadata(after.Manifests[0].Document).Name, "hello")
+	assert.Equal(t, len(after.Originals), 0)
+}
+
 func TestReconcile_ArtifactGeneratorPersistedDocument(t *testing.T) {
 	t.Parallel()
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""

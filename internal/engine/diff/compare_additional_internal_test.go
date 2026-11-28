@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -277,7 +278,9 @@ func TestCompare_ProducerAfterSuppression(t *testing.T) {
 	doc := ncm("moved", "key", "same")
 	left := selectedSnapshot(&missing, []Doc{ncm("withheld", "key", "value")}, store.StatusInfo{})
 	left.Manifests = append(left.Manifests, selectedSnapshot(&reporting, []Doc{doc}, store.StatusInfo{}).Manifests...)
-	left.Producers = map[int]map[int]manifest.DiagnosticIdentity{1: {0: manifest.DiagnosticFor(emitter, nil)}}
+	left.DocumentMetadata = map[int]map[int]selection.DocumentMetadata{
+		1: {0: {Producer: new(manifest.DiagnosticFor(emitter, nil))}},
+	}
 	right := selectedSnapshot(&missing, nil, store.StatusInfo{Status: store.StatusFailed, Message: "unavailable"})
 	right.Manifests = append(right.Manifests, testutil.DocumentBatch(nil, []map[string]any{doc.Manifest}))
 

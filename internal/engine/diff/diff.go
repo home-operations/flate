@@ -16,6 +16,7 @@ type Parent struct {
 // Doc pairs a rendered manifest with its optional parent.
 type Doc struct {
 	Manifest map[string]any
+	Original map[string]any
 	Parent   Parent
 	Producer manifest.DiagnosticIdentity
 }

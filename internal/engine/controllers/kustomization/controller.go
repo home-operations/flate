@@ -194,11 +194,13 @@ func (c *execution) render(
 		return c.recordRender(ctx, &attempt, &acceptance)
 	}
 
+	var originals map[int]map[string]any
 	if err := shaping.Apply(
 		ctx,
 		kustomize.ShapeOptions{
-			Strict: request.StrictSubstitutions,
-			Work:   request.Work.Substitution(),
+			Strict:    request.StrictSubstitutions,
+			Work:      request.Work.Substitution(),
+			Originals: &originals,
 		},
 	); err != nil {
 		return c.run.RenderFailure(ctx, err, docs, nil)
@@ -210,6 +212,15 @@ func (c *execution) render(
 		manifest.ParseDocOptions{},
 	)
 	attempt.Children, attempt.Manifests, attempt.Failures = parseChildrenResult3.Children, parseChildrenResult3.Visible, parseChildrenResult3.Failures
+	attempt.Originals = nil
+	if len(originals) != 0 {
+		attempt.Originals = make(map[int]map[string]any, len(originals))
+		for i := range attempt.Manifests {
+			if original := originals[attempt.Manifests[i].Ordinal]; original != nil {
+				attempt.Originals[i] = original
+			}
+		}
+	}
 	if err := c.run.RenderFailure(ctx, nil, attempt.Failures, nil); errors.Is(err, manifest.ErrSourceSkipped) {
 		return err
 	}

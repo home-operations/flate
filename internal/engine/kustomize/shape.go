@@ -201,6 +201,15 @@ func (p *substitutionDocument) apply(
 		work.Finish(err)
 		return nil, fmt.Errorf("substitute: unmarshal doc: %w", err)
 	}
+	if options.Originals != nil {
+		id := manifest.DocIdentity(doc.Document)
+		if GeneratorHashSeparator(id.Name) >= 0 && id.KindInfo().Data {
+			if *options.Originals == nil {
+				*options.Originals = make(map[int]map[string]any)
+			}
+			(*options.Originals)[doc.Ordinal] = doc.Document
+		}
+	}
 	work.Finish(nil)
 	return next, nil
 }
@@ -213,4 +222,6 @@ type renderContent struct {
 type ShapeOptions struct {
 	Strict bool
 	Work   *manifest.WorkRecord
+	// Originals receives the immutable hash inputs keyed by render stream ordinal.
+	Originals *map[int]map[string]any
 }

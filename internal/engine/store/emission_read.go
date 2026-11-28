@@ -119,6 +119,7 @@ func (s *Store) getEmission(
 		if prev.OutputReads.Valid() {
 			e.Children = prev.Children
 			e.Manifests = prev.Manifests
+			e.Originals = prev.Originals
 			e.documentOwners = prev.documentOwners
 			e.Unreadable = prev.Unreadable
 			if reads == nil || prev.Reads == reads {

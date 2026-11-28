@@ -64,7 +64,15 @@ func TestCollectEmissions_EmitterMembership(t *testing.T) {
 					"metadata": map[string]any{"name": identity.Name, "namespace": identity.Namespace},
 					"data":     map[string]any{"value": producer.Name},
 				}
-				return DocumentFact{Document: doc, Identity: identity, Child: identity, GeneratedOverlap: tc.overlap}
+				original := manifest.DeepCopyMap(doc)
+				original["data"].(map[string]any)["value"] = "${" + producer.Name + "}"
+				return DocumentFact{
+					Document:         doc,
+					Original:         original,
+					Identity:         identity,
+					Child:            identity,
+					GeneratedOverlap: tc.overlap,
+				}
 			}
 			authoredFact, generatedFact := fact(authored), fact(generated)
 			tail := map[string]any{
@@ -123,15 +131,24 @@ func TestCollectEmissions_EmitterMembership(t *testing.T) {
 				assert.Diff(t, batch.Documents, want[i].Documents)
 				assert.Diff(t, batch.Identities, want[i].Identities)
 			}
-			wantProducers := map[int]map[int]manifest.DiagnosticIdentity{
-				0: {driverPosition: manifest.DiagnosticFor(driver.Named(), driver)},
+			wantMetadata := map[int]map[int]DocumentMetadata{
+				0: {1: {Original: authoredFact.Original}},
 			}
 			if tc.wantWinner == generated.Name {
-				wantProducers[1] = map[int]manifest.DiagnosticIdentity{
-					0: manifest.DiagnosticFor(sync.Named(), sync),
+				wantMetadata = map[int]map[int]DocumentMetadata{
+					0: {},
+					1: {
+						0: {
+							Producer: new(manifest.DiagnosticFor(sync.Named(), sync)),
+							Original: generatedFact.Original,
+						},
+					},
 				}
 			}
-			assert.Diff(t, got[0].Producers, wantProducers)
+			wantMetadata[0][driverPosition] = DocumentMetadata{
+				Producer: new(manifest.DiagnosticFor(driver.Named(), driver)),
+			}
+			assert.Diff(t, got[0].DocumentMetadata, wantMetadata)
 			assert.Equal(t, st.GetObject(identity), nil)
 			assert.Equal(t, len(snapshot.Emissions[0].Documents), 2)
 		})

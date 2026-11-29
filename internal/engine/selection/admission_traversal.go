@@ -445,7 +445,8 @@ func (c *admissionClosure) walkReferences(
 ) error {
 	generatedTargets := c.referenceTargets(id, obj)
 	role := c.role(id)
-	orderingDemand := role.ordinary || role.readiness
+	// Qualification-only work still owes its ordering prerequisites.
+	orderingDemand := role.needed || role.ordinary || role.readiness
 	evaluationOnly := role.evaluationOnly(c.decision.changedOnly)
 	if orderingDemand && !c.decision.unrestricted {
 		if effective := cmp.Or(ordering, c.proposal.orderingDeclarations[id].object); effective != nil {
@@ -586,7 +587,9 @@ func (c *admissionClosure) prepareReferenceInput(
 		if ref.Optional {
 			return false
 		}
-		if c.session.request.Changed && ref.ReadyExpr != nil && *ref.ReadyExpr != "" {
+		role := c.role(id)
+		if c.session.request.Changed &&
+			(role.needed && !role.ordinary || ref.ReadyExpr != nil && *ref.ReadyExpr != "") {
 			c.requireOrderingOperand(id)
 			c.requireOrderingOperand(ref.NamedResource)
 		}

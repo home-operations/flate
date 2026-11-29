@@ -1,0 +1,17 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: app, namespace: media}
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: charts/app
+      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: app, namespace: media}
+spec:
+  interval: 10m
+  url: oci://example.invalid/app
+  suspend: true

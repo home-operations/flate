@@ -118,10 +118,6 @@ func (o *Orchestrator) advanceEntry(ctx context.Context) (bool, error) {
 }
 
 func (o *Orchestrator) seedNodes() ([]manifest.NamedResource, error) {
-	inputs := o.admission.PrivateEntryOperands()
-	if len(inputs) != 0 {
-		return o.seedPrivateOperands(inputs), nil
-	}
 	var ids []manifest.NamedResource
 	for info := range manifest.Kinds() {
 		if !info.Runnable {
@@ -144,31 +140,6 @@ func (o *Orchestrator) seedNodes() ([]manifest.NamedResource, error) {
 		}
 	}
 	return ids, nil
-}
-
-func (o *Orchestrator) seedPrivateOperands(inputs []manifest.NamedResource) []manifest.NamedResource {
-	var ids []manifest.NamedResource
-	seen := map[manifest.NamedResource]bool{}
-	queue := slices.Clone(inputs)
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		obj := o.store.GetDeclaration(id)
-		if obj == nil {
-			continue
-		}
-		if o.schedulable(obj) && o.includeNode(id) {
-			ids = append(ids, id)
-		}
-		for ref := range manifest.References(obj, manifest.ReferenceRelations) {
-			queue = append(queue, ref.NamedResource)
-		}
-	}
-	return ids
 }
 
 func (o *Orchestrator) runDAG(ctx context.Context) error {

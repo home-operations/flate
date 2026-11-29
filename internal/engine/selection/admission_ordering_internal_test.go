@@ -13,8 +13,17 @@ import (
 
 func TestAdmission_OrderingOperandAuthority(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"incoming", "stored", "indexed"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, operand, readyExpr string
+		qualification, needOwner bool
+	}{
+		{name: "incoming", operand: "incoming", readyExpr: "dep.spec.path == './target'"},
+		{name: "stored", operand: "stored", readyExpr: "dep.spec.path == './target'"},
+		{name: "indexed expression", operand: "indexed", readyExpr: "dep.spec.path == './target'", needOwner: true},
+		{name: "indexed qualification", operand: "indexed", qualification: true, needOwner: true},
+		{name: "indexed ordinary", operand: "indexed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
 			owner := testutil.KustomizationID("apps", "owner")
@@ -23,7 +32,7 @@ func TestAdmission_OrderingOperandAuthority(t *testing.T) {
 				Name:      "reader",
 				Namespace: "apps",
 				DependsOn: []kustomizev1.DependencyReference{
-					{Name: target.Name, ReadyExpr: "dep.spec.path == './target'"},
+					{Name: target.Name, ReadyExpr: tc.readyExpr},
 				},
 			}
 			st.AddObject(reader)
@@ -34,11 +43,11 @@ func TestAdmission_OrderingOperandAuthority(t *testing.T) {
 				Identity: id, Authored: id, CatalogKnown: true, Declaration: OccurrenceID{File: "target.yaml"},
 			}}}
 			c := solverClosure(t, st, facts)
-			if mode != "indexed" {
+			if tc.operand != "indexed" {
 				st.AddObject(target)
 			}
 			expected := manifest.BaseManifest(target)
-			switch mode {
+			switch tc.operand {
 			case "incoming":
 				earlier, incoming := target.Clone(), target.Clone()
 				earlier.Path, incoming.Path = "prepared", "./target"
@@ -49,14 +58,12 @@ func TestAdmission_OrderingOperandAuthority(t *testing.T) {
 			case "indexed":
 				expected = nil
 			}
-			for ref := range manifest.References(reader, manifest.ReferenceRelations) {
-				if ref.Ordering {
-					assert.Equal(t, c.prepareReferenceInput(reader.Named(), &ref, c.materializers), true)
-				}
-			}
+			c.add(reader.Named(), admissionRole{needed: true, ordinary: !tc.qualification})
+			assert.NoError(t, c.walkReferences(reader.Named(), reader, reader, c.materializers))
 			object, _ := c.orderingDeclaration(id)
 			assert.Equal(t, object, expected)
-			assert.Equal(t, c.role(owner).ordinary, mode == "indexed")
+			assert.Equal(t, c.role(id).readiness, true)
+			assert.Equal(t, c.role(owner).ordinary, tc.needOwner)
 		})
 	}
 }

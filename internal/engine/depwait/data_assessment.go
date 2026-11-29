@@ -6,18 +6,29 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// DataAssessment retains failures while unresolved values inputs can still settle.
+// DataAssessment retains authored inputs and the settled positions of one wait.
 type DataAssessment struct {
 	Inputs  []DataDependency
 	Blocked []manifest.NamedResource
 	Failed  *manifest.DependencyFailedError
 	Results []values.Result
 	causes  []error
+
+	settled  []availability
+	reads    *store.ReadSet
+	decision *selection.Decision
+	level    manifest.DrainLevel
+}
+
+type dataFailure struct {
+	position int
+	result   availability
 }
 
 // Settle applies the same availability and failure rules in live and detached assessments.
@@ -32,18 +43,13 @@ func (a *DataAssessment) Settle(
 	a.Blocked = a.Blocked[:0]
 	a.causes = a.causes[:0]
 	a.Results = a.Results[:0]
+	defer a.compactResults()
 	if pending, ok := errors.AsType[*BlockedError](gateErr); ok {
 		a.Blocked = append(a.Blocked, pending.Deps...)
 	}
-	for i := range a.Inputs {
-		input := &a.Inputs[i]
-		result := w.Available(ctx, *input, level)
-		if result.Err != nil {
-			return result.Err
-		}
-		if err := a.settleInput(w, reads, input, &result); err != nil {
-			return err
-		}
+
+	if err := a.settleInputs(ctx, w, reads, level); err != nil {
+		return err
 	}
 	if len(a.Blocked) != 0 {
 		slices.SortFunc(a.Blocked, manifest.NamedResource.Compare)
@@ -65,20 +71,69 @@ func (a *DataAssessment) Settle(
 	return gateErr
 }
 
-func (a *DataAssessment) settleInput(
-	w *Waiter,
-	reads *store.ReadSet,
-	input *DataDependency,
-	result *availability,
-) error {
-	if result.Result.RequiresData() {
-		if !result.Result.Materialized() {
-			for _, producer := range input.Input.Materializers {
-				reads.RequireData(producer)
-			}
-		}
-		reads.RequireData(input.NamedResource)
+func (a *DataAssessment) compactResults() {
+	if len(a.Blocked) != 0 || len(a.causes) != 0 {
+		a.Results = slices.DeleteFunc(a.Results, func(result values.Result) bool { return result.Effect() == 0 })
 	}
+}
+
+func (a *DataAssessment) settleInputs(
+	ctx context.Context, w *Waiter, reads *store.ReadSet, level manifest.DrainLevel,
+) error {
+	if len(a.Inputs) == 0 {
+		return nil
+	}
+	reader, captured := w.Store.(interface{ Valid() bool })
+	reuse := a.retainsSettlement(reads) && captured && reader.Valid() && reads.Valid()
+	sameSettlement := a.decision == w.Decision && a.level == level
+	var failureStorage [2]dataFailure
+	failures := failureStorage[:0]
+	for i := range a.Inputs {
+		input := &a.Inputs[i]
+		var result availability
+		if reuse {
+			result = a.reuseInput(i, sameSettlement)
+		}
+		if result.Result.Effect() == 0 {
+			result = w.available(ctx, input, level)
+			if result.Err != nil {
+				return result.Err
+			}
+			requireData(reads, input, &result.Result)
+		}
+		if err := a.settleInput(w, &result); err != nil {
+			return err
+		}
+		if captured && result.Kind == schedule.DependencyFailed {
+			failures = append(failures, dataFailure{position: i, result: result})
+		}
+	}
+	if len(a.Blocked) != 0 && captured && reader.Valid() && reads.Valid() {
+		a.retainInputs(failures)
+		a.reads, a.decision, a.level = reads, w.Decision, level
+	} else {
+		a.settled, a.reads, a.decision = nil, nil, nil
+	}
+	return nil
+}
+
+func (a *DataAssessment) retainsSettlement(reads *store.ReadSet) bool {
+	return len(a.settled) != 0 && a.reads == reads
+}
+
+func (a *DataAssessment) reuseInput(position int, sameSettlement bool) availability {
+	input := &a.Inputs[position].Input
+	saved := &a.settled[position]
+	capturedValue := saved.Result.Materialized() &&
+		(input.Accepted || input.Original != nil || len(input.Materializers) == 0)
+	if sameSettlement || saved.Kind == schedule.Terminal && capturedValue {
+		return *saved
+	}
+	return availability{}
+}
+
+func (a *DataAssessment) settleInput(w *Waiter, result *availability) error {
+	var value values.Result
 	switch result.Kind {
 	case schedule.Blocked:
 		a.Blocked = append(a.Blocked, result.Blocked...)
@@ -89,10 +144,34 @@ func (a *DataAssessment) settleInput(
 		a.Failed = w.mergeDataFailure(a.Failed, result)
 		a.causes = append(a.causes, result.Result.Err())
 	case schedule.Terminal:
-		input.Result = result.Result
-		a.Results = append(a.Results, result.Result)
+		value = result.Result
 	}
+	a.Results = append(a.Results, value)
 	return nil
+}
+
+func (a *DataAssessment) retainInputs(failures []dataFailure) {
+	if len(a.settled) != len(a.Inputs) {
+		a.settled = make([]availability, len(a.Inputs))
+	}
+	for i := range a.Results {
+		a.settled[i] = availability{Kind: schedule.Terminal, Result: a.Results[i]}
+	}
+	for i := range failures {
+		a.settled[failures[i].position] = failures[i].result
+	}
+}
+
+func requireData(reads *store.ReadSet, input *DataDependency, result *values.Result) {
+	if !result.RequiresData() {
+		return
+	}
+	if !result.Materialized() {
+		for _, producer := range input.Input.Materializers {
+			reads.RequireData(producer)
+		}
+	}
+	reads.RequireData(input.NamedResource)
 }
 
 func (w *Waiter) mergeDataFailure(

@@ -396,9 +396,7 @@ func (l *Loader) Load(
 	}
 
 	l.scopes.scanned[abs] = reader.intent
-	if l.documents.compact {
-		l.construction++
-	}
+	l.construction++
 	return w.count, w.err
 }
 

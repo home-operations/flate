@@ -195,7 +195,7 @@ func (c *admissionClosure) collectOwners() {
 	}
 	for source := range c.proposal.Request.Changes.Sources() {
 		delta, _, _ := c.proposal.Request.Changes.ForSource(source)
-		for id, input := range c.comparisonInputs(delta, manifest.NamedResource{}) {
+		for id, input := range comparisonInputs(delta, c.comparisonSlot(manifest.NamedResource{})) {
 			include(id, input.Productions)
 		}
 	}

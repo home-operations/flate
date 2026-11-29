@@ -99,7 +99,7 @@ func (c *admissionClosure) producerPending(id manifest.NamedResource) bool {
 		artifact, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
 		return artifact == nil || artifact.FS == nil
 	}
-	if c.objects.GetDeclaration(id) != nil {
+	if c.objects.HasDeclaration(id) {
 		return false
 	}
 	facts := c.capturedRoot(id)

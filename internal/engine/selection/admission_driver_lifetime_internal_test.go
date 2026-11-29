@@ -28,12 +28,84 @@ func TestAdmit_LocalPreparationLifetime(t *testing.T) {
 		}
 	}
 	t.Run("accepted data survives caller reuse", testAdmitAcceptedDataSurvivesCallerReuse)
+	t.Run("authority expires after emission refresh", testAdmitRefreshLosesAuthority)
 	for _, outcome := range []string{"renew proof", "renew then expire authority"} {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
 			testAdmitProofRenewal(t, outcome)
 		})
 	}
+}
+
+type admissionRefreshContext struct {
+	context.Context //nolint:containedctx // The test observes cancellation between proof capture and acceptance.
+
+	refresh, revoked chan struct{}
+	calls            int
+}
+
+func (c *admissionRefreshContext) Err() error {
+	c.calls++
+	if c.calls == 2 {
+		close(c.refresh)
+		<-c.revoked
+	}
+	return c.Context.Err()
+}
+
+func testAdmitRefreshLosesAuthority(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	parent := &manifest.Kustomization{Name: "producer", Namespace: "apps"}
+	child := &manifest.ConfigMap{Name: "child", Namespace: "apps"}
+	guard := &manifest.ConfigMap{Name: "guard", Namespace: "apps"}
+	session, facts := newLifetimeAdmissionSession(
+		t,
+		Request{Changed: true, Roots: []manifest.NamedResource{parent.Named()}},
+	)
+	st := facts.store
+	st.AddObject(parent)
+	st.AddObject(guard)
+	_, retry := publishDecision(t, session, &Admission{
+		Needed: []manifest.NamedResource{parent.Named()}, Selected: []manifest.NamedResource{parent.Named()},
+		Dirty: []manifest.NamedResource{parent.Named()}, Ordinary: []manifest.NamedResource{parent.Named()},
+	}, 0)
+	assert.Equal(t, retry, false)
+	var preparation *Preparation
+	defer func() { preparation.Retire() }()
+	var reads store.ReadSet
+	reads.Init(st, parent.Named(), nil)
+	defer reads.Retire()
+	reads.GetObject(guard.Named())
+	options := AdmissionOptions{Stage: Execution, Authority: &reads, Request: PrepareRequest{
+		Owner: parent.Named(), Preparation: &preparation, AwaitEmission: true,
+		Generation: []store.Child{{Obj: child}},
+	}}
+	_, accepted, err := session.admitTest(t.Context(), options)
+	assert.NoError(t, err)
+	assert.Equal(t, accepted, true)
+	st.RecordEmitted(parent.Named(), &store.Emission{Children: options.Request.Generation}, nil)
+	_, accepted, err = session.admitTest(t.Context(), options)
+	assert.NoError(t, err)
+	assert.Equal(t, accepted, true)
+
+	previous := preparation.evidence
+	st.SetPreflight(child.Named(), store.PreflightFailure{Message: "changed"})
+	st.SetPreflight(child.Named(), store.PreflightFailure{})
+	assert.Equal(t, previous.Valid(), false)
+	before := session.Snapshot()
+	ctx := &admissionRefreshContext{Context: t.Context(), refresh: make(chan struct{}), revoked: make(chan struct{})}
+	go func() {
+		<-ctx.refresh
+		st.SetPreflight(guard.Named(), store.PreflightFailure{Message: "authority changed"})
+		close(ctx.revoked)
+	}()
+	_, accepted, err = session.admitTest(ctx, options)
+	assert.NoError(t, err)
+	assert.Equal(t, accepted, false)
+	assert.Equal(t, session.Snapshot() == before, true)
+	assert.Equal(t, preparation.evidence == previous, true)
+	assert.Equal(t, previous.GetObject(child.Named()), manifest.BaseManifest(child))
 }
 
 func testAdmitPreparationOutcome(t *testing.T, ownership, outcome string) {

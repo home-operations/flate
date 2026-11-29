@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"cmp"
 	"context"
 	"iter"
 	"maps"
@@ -62,20 +63,28 @@ type admissionDriver struct {
 //nolint:gocritic // One owner MUST retain acquisitions and first-attempt presence through publication retries.
 func (s *Session) Admit(ctx context.Context, options AdmissionOptions) (AdmissionResult, bool, error) {
 	driver := admissionDriver{session: s, options: options, request: options.Request}
-	comparison := len(driver.request.OrderingCandidates) != 0
-	driver.request.construction = options.Stage == Construction && s.request.Changed && !comparison
-	if options.Stage != Construction {
-		driver.request.LookupSources = nil
+	if result, reused := driver.reuseEmission(ctx); reused {
+		return result, true, nil
 	}
-	local := driver.request.Preparation == nil
+	return driver.run(ctx)
+}
+
+func (d *admissionDriver) run(ctx context.Context) (AdmissionResult, bool, error) {
+	s, options := d.session, &d.options
+	comparison := len(d.request.OrderingCandidates) != 0
+	d.request.construction = options.Stage == Construction && s.request.Changed && !comparison
+	if options.Stage != Construction {
+		d.request.LookupSources = nil
+	}
+	local := d.request.Preparation == nil
 	var preparation *Preparation
 	if local {
-		driver.request.Preparation = &preparation
+		d.request.Preparation = &preparation
 		defer func() { preparation.Retire() }()
 	}
-	defer driver.retire()
+	defer d.retire()
 	if entry := options.EntryHistory; entry.Owner != (manifest.NamedResource{}) {
-		driver.insertHistory(entry.Owner, entry.Records, true)
+		d.insertHistory(entry.Owner, entry.Records, true)
 	}
 	for {
 		switch err := ctx.Err(); {
@@ -84,38 +93,67 @@ func (s *Session) Admit(ctx context.Context, options AdmissionOptions) (Admissio
 		case !options.Authority.Valid():
 			return AdmissionResult{}, false, nil
 		}
-		if err := driver.prepare(ctx); err != nil {
+		if err := d.prepare(ctx); err != nil {
 			return AdmissionResult{}, false, err
 		}
-		switch current := s.guardCurrent(driver.proposal); {
-		case !current && options.Authority == nil && !driver.request.Reads.Valid():
+		switch current := s.guardCurrent(d.proposal); {
+		case !current && options.Authority == nil && !d.request.Reads.Valid():
 			return AdmissionResult{}, false, nil
 		case !current:
 			continue
 		}
-		if err := driver.acquire(ctx); err != nil {
+		if err := d.acquire(ctx); err != nil {
 			return AdmissionResult{}, false, err
 		}
 		switch {
-		case len(driver.request.Acquired) != 0:
+		case len(d.request.Acquired) != 0:
 			continue
 		case !options.Authority.Valid():
 			return AdmissionResult{}, false, nil
-		case comparison && (ctx.Err() != nil || !driver.proposal.reads.Valid() || !s.guardCurrent(driver.proposal)):
+		case comparison && (ctx.Err() != nil || !d.proposal.reads.Valid() || !s.guardCurrent(d.proposal)):
 			continue
 		case comparison:
-			return driver.proposal.result(), true, nil
+			return d.proposal.result(), true, nil
 		}
-		driver.capturePresence()
-		decision, accepted := s.publishAdmission(ctx, driver.proposal, options.Stage)
+		d.capturePresence()
+		decision, accepted := s.publishAdmission(ctx, d.proposal, options.Stage)
 		switch {
 		case !accepted:
 			continue
 		case !options.Authority.Valid():
 			return AdmissionResult{}, false, nil
 		}
-		return driver.accept(decision, local), true, nil
+		return d.accept(decision, local), true, nil
 	}
+}
+
+func (d *admissionDriver) reuseEmission(ctx context.Context) (AdmissionResult, bool) {
+	s, options := d.session, &d.options
+	request := d.request
+	if !d.emissionReuseAllowed() || options.Previous != nil ||
+		options.EntryHistory.Owner != (manifest.NamedResource{}) {
+		return AdmissionResult{}, false
+	}
+	preparation := *request.Preparation
+	if preparation == nil || preparation.completed == nil || preparation.closure.session != s || ctx.Err() != nil {
+		return AdmissionResult{}, false
+	}
+	request.Reads = cmp.Or(options.Authority, request.Reads)
+	source := s.facts.SourceFacts(manifest.BootstrapSourceID, nil)
+	request.Changes = cmp.Or(request.Changes, source.Comparison)
+	decision := preparation.reusable(ctx, &request, &source, true)
+	if decision == nil || ctx.Err() != nil {
+		return AdmissionResult{}, false
+	}
+	result := preparation.completed.AdmissionResult
+	result.Request = request
+	d.finishResult(&result, decision, false)
+	return result, true
+}
+
+func (d *admissionDriver) emissionReuseAllowed() bool {
+	return d.options.Stage == Execution && d.session.request.Changed &&
+		d.request.AwaitEmission && d.request.Preparation != nil
 }
 
 func (d *admissionDriver) retire() {
@@ -277,6 +315,12 @@ func (d *admissionDriver) capturePresence() {
 
 func (d *admissionDriver) accept(decision *Decision, local bool) AdmissionResult {
 	result := d.proposal.result()
+	d.finishResult(&result, decision, local)
+	d.proposal.accept(d.options.Stage, decision)
+	return result
+}
+
+func (d *admissionDriver) finishResult(result *AdmissionResult, decision *Decision, local bool) {
 	result.Revision = decision.version()
 	for i := range result.Objects {
 		id := result.Objects[i].Obj.Named()
@@ -291,8 +335,6 @@ func (d *admissionDriver) accept(decision *Decision, local bool) AdmissionResult
 	if d.options.Authority != nil {
 		result.Request.Reads = d.options.Authority
 	}
-	d.proposal.accept(d.options.Stage, decision)
-	return result
 }
 
 func (s *Session) publishAdmission(ctx context.Context, proposal *Admission, stage CommitStage) (*Decision, bool) {
@@ -351,9 +393,15 @@ func (a *Admission) result() AdmissionResult {
 		}
 		return AdmissionResult{OrderingChanged: changed}
 	}
+	result := a.observations()
+	result.Request, result.Objects, result.Demands = a.Request, a.Objects, a.demands
+	return result
+}
+
+func (a *Admission) observations() AdmissionResult {
 	return AdmissionResult{
-		Request: a.Request, EntryReceipt: a.EntryReceipt, Objects: a.Objects, Demands: a.demands,
-		Needed: a.Needed, Selected: a.Selected, Dirty: a.Dirty, Ordinary: a.Ordinary,
+		EntryReceipt: a.EntryReceipt,
+		Needed:       a.Needed, Selected: a.Selected, Dirty: a.Dirty, Ordinary: a.Ordinary,
 		Blocked: a.Blocked, Revision: a.Revision, Namespaces: a.Namespaces,
 		entry: a.entry, entryReads: a.entryReads, scopes: a.scopes,
 		producers: a.producers, producerOwner: a.producerOwner,

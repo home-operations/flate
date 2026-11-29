@@ -27,6 +27,7 @@ func (l *Loader) selectionContext() selection.SourceContext {
 		kind = entryPlain
 	}
 	return selection.SourceContext{
+		ConstructionRevision:  l.construction,
 		Root:                  l.SourceRoot,
 		EntryPath:             entry,
 		NativeEntry:           kind == entryKustomize,

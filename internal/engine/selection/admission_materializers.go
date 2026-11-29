@@ -30,7 +30,7 @@ func (c *admissionClosure) materializerCandidates(ordering bool) [2][]*Occurrenc
 	var objects []manifest.BaseManifest
 	for kind := range manifest.Kinds() {
 		if kind.Parent {
-			objects = append(objects, c.session.store.ListObjects(kind.Group, kind.Kind)...)
+			objects = append(objects, c.objects.MaterializerObjects(kind.Group, kind.Kind)...)
 		}
 	}
 	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) })
@@ -543,7 +543,7 @@ func (c *admissionClosure) matchComparedInputs(
 		if !evidence.Paired {
 			continue
 		}
-		for id := range c.comparisonInputs(evidence.Delta, ref.NamedResource) {
+		for id := range comparisonInputs(evidence.Delta, c.comparisonSlot(ref.NamedResource)) {
 			matches(evidence.Source, id)
 		}
 	}

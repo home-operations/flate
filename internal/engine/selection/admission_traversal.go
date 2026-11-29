@@ -24,7 +24,7 @@ func (c *admissionClosure) walk(
 			return err
 		}
 		id := c.queue[cursor]
-		if c.decision.unrestricted && (c.incoming(id).Obj != nil || c.objects.GetDeclaration(id) != nil) {
+		if c.decision.unrestricted && (c.incoming(id).Obj != nil || c.objects.HasDeclaration(id)) {
 			continue
 		}
 		if state := c.states[id]; state.readinessAffected && !state.walkedOnce {
@@ -136,12 +136,12 @@ func (c *admissionClosure) selectIncomingProducers(
 }
 
 func (c *admissionClosure) selectInventoryChildren(id manifest.NamedResource, role admissionRole) {
-	if !role.selected || !role.dirty || !c.session.store.HasInventory(id) {
+	if !role.selected || !role.dirty {
 		return
 	}
-	_, _, output := c.objects.GetEmission(id)
-	for i := range output.Children {
-		child := &output.Children[i]
+	children := c.objects.EmissionChildren(id)
+	for i := range children {
+		child := &children[i]
 		if !c.selectsChild(id, child.Obj.Named()) {
 			continue
 		}
@@ -156,7 +156,6 @@ func (c *admissionClosure) selectInventoryChildren(id manifest.NamedResource, ro
 		}
 		c.add(child.Obj.Named(), admissionRole{needed: true, selected: true, dirty: true})
 	}
-	output.Finish()
 }
 
 func (c *admissionClosure) selectReferenceInputs(
@@ -249,7 +248,7 @@ func (c *admissionClosure) productionOwner(
 	unmaterialized := owner == (manifest.NamedResource{}) && !evidence.independent &&
 		p.Declaration == (manifest.NamedResource{}) && p.Authored != (manifest.NamedResource{})
 	if unmaterialized && (c.incoming(id).Obj == nil) &&
-		c.objects.GetDeclaration(id) == nil {
+		!c.objects.HasDeclaration(id) {
 		owner = p.Owner
 	}
 	return owner
@@ -307,7 +306,7 @@ func (c *admissionClosure) walkObject(
 		parent = cmp.Or(root.Owner, parent)
 	}
 	evidence.selectorPending = state.selectorInput && len(record.Productions) != 0 &&
-		c.objects.GetDeclaration(id) == nil
+		!c.objects.HasDeclaration(id)
 	if !evidence.selectorPending && !bootstrap && evidence.allowsOwner(parent) {
 		c.add(parent, admissionRole{needed: true, ordinary: true, dirty: c.states[parent].changed})
 	}
@@ -426,7 +425,7 @@ func (c *admissionClosure) declarationNeedsOwner(
 	if c.selectedDeclarationFileChanged(id, object, record, selected) {
 		return true
 	}
-	return (selected || pathBearing) && !evidence.independent && c.objects.GetDeclaration(id) == nil
+	return (selected || pathBearing) && !evidence.independent && !c.objects.HasDeclaration(id)
 }
 
 func (c *admissionClosure) catalogApplicationSource(id manifest.NamedResource) (manifest.NamedResource, bool) {
@@ -475,10 +474,9 @@ func (c *admissionClosure) withdrawOrdering(owner manifest.NamedResource) {
 	if !c.decision.HasOrdering() && len(c.decision.orderingDeclarations) == 0 {
 		return
 	}
-	_, _, previous := c.objects.GetEmission(owner)
-	defer previous.Finish()
-	for i := range previous.Children {
-		id := previous.Children[i].Obj.Named()
+	children := c.objects.EmissionChildren(owner)
+	for i := range children {
+		id := children[i].Obj.Named()
 		if c.incoming(id).Obj != nil {
 			continue
 		}
@@ -609,7 +607,7 @@ func (c *admissionClosure) needsOrderingMaterializer(reader, target manifest.Nam
 	if !c.session.request.Changed {
 		return !c.isFileIndexed(target) && c.object(target) == nil
 	}
-	if target.Name == "" || !c.role(reader).selected || c.objects.GetDeclaration(target) != nil {
+	if target.Name == "" || !c.role(reader).selected || c.objects.HasDeclaration(target) {
 		return false
 	}
 	if c.incoming(target).Obj != nil || c.children[target].Obj != nil {
@@ -638,7 +636,7 @@ func (c *admissionClosure) selectProductionReaders(
 	file := c.coordinates(p).indexed
 	for reader := range c.facts.SelectionIndex().ReadersOfFile(file) {
 		if c.proposal.Request.Invocation && !c.context.Frozen && c.role(id).selected && id.KindInfo().Runnable &&
-			p.Authored == id && c.objects.GetDeclaration(id) == nil &&
+			p.Authored == id && !c.objects.HasDeclaration(id) &&
 			reader.Reader == owner && reader.Source == p.Source && reader.Declaration == (manifest.NamedResource{}) {
 			continue
 		}

@@ -121,7 +121,7 @@ func (c *admissionClosure) lookupEligible(id manifest.NamedResource) bool {
 		}
 	}
 	return c.scopes.scopes.lookupAllowsCandidate(id, owner, func() bool {
-		return independent || owner == (manifest.NamedResource{}) && c.objects.GetDeclaration(id) != nil
+		return independent || owner == (manifest.NamedResource{}) && c.objects.HasDeclaration(id)
 	}, func() []manifest.Production {
 		return c.productions(id)
 	})

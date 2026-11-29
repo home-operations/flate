@@ -159,7 +159,7 @@ func (c *admissionClosure) pendingEntrySources() bool {
 	// An unavailable acquisition MUST settle before its accepted route can be replaced.
 	pending := false
 	for id := range route.Reads.Inputs() {
-		if !id.KindInfo().SourceArtifact || c.objects.GetDeclaration(id) == nil ||
+		if !id.KindInfo().SourceArtifact || !c.objects.HasDeclaration(id) ||
 			c.objects.GetArtifact(id, store.ArtifactContent) != nil {
 			continue
 		}

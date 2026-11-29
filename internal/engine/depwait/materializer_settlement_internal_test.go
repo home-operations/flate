@@ -74,6 +74,71 @@ func TestAvailable_MaterializerTargetSettlement(t *testing.T) {
 	}
 }
 
+type settlementReader struct {
+	*store.ReadSet
+
+	snapshots map[manifest.NamedResource]int
+}
+
+func (r *settlementReader) Snapshot(
+	id manifest.NamedResource, conditions bool,
+) (manifest.BaseManifest, store.Observation) {
+	r.snapshots[id]++
+	return r.ReadSet.Snapshot(id, conditions)
+}
+
+func TestDataAssessment_ReusesSettledPositions(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	parent := testutil.KustomizationID("apps", "consumer")
+	producer := &manifest.Kustomization{Name: "producer", Namespace: "apps"}
+	missing := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "missing"}
+	pending := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "pending"}
+	st.AddObject(producer)
+	st.UpdateStatus(producer.Named(), store.StatusInfo{Status: store.StatusPending})
+	reader := &settlementReader{ReadSet: new(store.ReadSet), snapshots: map[manifest.NamedResource]int{}}
+	reader.Init(st, parent, nil)
+	defer reader.Close()
+	waiter := Waiter{Store: reader, Parent: parent, Missing: NewMissingPolicy(nil)}
+	assessment := DataAssessment{Inputs: []DataDependency{
+		{NamedResource: missing, Use: "substituteFrom", Position: 0},
+		{
+			NamedResource: pending, Use: "substituteFrom", Optional: true, Position: 1,
+			Input: store.ReferenceFacts{Materializers: []manifest.NamedResource{producer.Named()}},
+		},
+		{NamedResource: missing, Use: "substituteFrom", Position: 2},
+	}}
+
+	assert.NoError(t, assessment.Settle(t.Context(), &waiter, reader.ReadSet, manifest.DrainCascade))
+	assert.Diff(t, assessment.Blocked, []manifest.NamedResource{producer.Named()})
+	assert.Equal(t, reader.snapshots[missing], 2)
+	first := assessment.Failed
+	assert.NoError(t, assessment.Settle(t.Context(), &waiter, reader.ReadSet, manifest.DrainCascade))
+	assert.Diff(t, assessment.Blocked, []manifest.NamedResource{producer.Named()})
+	assert.Equal(t, reader.snapshots[missing], 2)
+	assert.Equal(t, reader.snapshots[producer.Named()], 2)
+	assert.Equal(t, assessment.Failed == first, false)
+	assert.Diff(t, first.Failed, []manifest.NamedResource{missing, missing})
+	assert.Equal(t, assessment.Inputs[0].Result.Position(), 0)
+	assert.Equal(t, assessment.Inputs[2].Result.Position(), 2)
+
+	st.RecordEmitted(producer.Named(), &store.Emission{Complete: true}, nil)
+	st.UpdateStatus(producer.Named(), store.StatusInfo{Status: store.StatusReady})
+	assert.Equal(t, reader.Valid(), false)
+	reader = &settlementReader{ReadSet: new(store.ReadSet), snapshots: map[manifest.NamedResource]int{}}
+	reader.Init(st, parent, nil)
+	defer reader.Close()
+	waiter.Store = reader
+	err := assessment.Settle(t.Context(), &waiter, reader.ReadSet, manifest.DrainForce)
+	failed, ok := errors.AsType[*manifest.DependencyFailedError](err)
+	assert.FatalIf(t, !ok, "expected missing input failure, got %v", err)
+	assert.Diff(t, failed.Failed, []manifest.NamedResource{missing})
+	assert.Equal(t, reader.snapshots[missing], 2)
+	assert.Equal(t, len(assessment.Results), 1)
+	assert.Equal(t, assessment.Results[0].Effect(), values.Omitted)
+	assert.Equal(t, assessment.Results[0].Position(), 1)
+}
+
 func TestAvailable_CapturedProducerCauses(t *testing.T) {
 	t.Parallel()
 	st := store.New()

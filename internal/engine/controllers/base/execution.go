@@ -33,6 +33,7 @@ type Execution struct {
 	preparation           preparation
 	data                  *values.StoreProvider
 	AdmissionPreparation  *selection.Preparation
+	emissionPreparation   *selection.Preparation
 	ProbeLeft, ProbeRight *Execution
 	ProbeConsumed         bool
 	EntryReplay           bool
@@ -155,6 +156,7 @@ func (e *Execution) Take(previous schedule.Result) {
 	}
 	e.readinessRetry = prior.Disposition == store.AssessmentReadiness
 	e.AdmissionPreparation, prior.AdmissionPreparation = prior.AdmissionPreparation, nil
+	e.emissionPreparation, prior.emissionPreparation = prior.emissionPreparation, nil
 	e.dispatchGeneration, prior.dispatchGeneration = prior.dispatchGeneration, nil
 	e.dispatchPolicy = prior.dispatchPolicy
 	e.feedback, prior.feedback = prior.feedback, nil
@@ -202,6 +204,8 @@ func (e *Execution) Retire() {
 	e.data = nil
 	e.AdmissionPreparation.Retire()
 	e.AdmissionPreparation = nil
+	e.emissionPreparation.Retire()
+	e.emissionPreparation = nil
 	e.dispatchGeneration = nil
 	e.generated, e.childGeneration = store.ChildDocuments{}, nil
 	e.generationErr, e.declaration = nil, nil

@@ -121,6 +121,7 @@ func TestOptionalInput_CrossSourcePreparedStores(t *testing.T) {
 		[2]map[manifest.NamedResource]inputprojection.Projection{}, manifest.WorkScope{},
 	)
 	assert.NoError(t, err)
+	assert.Diff(t, slices.Collect(changes.InputSources(input)), []manifest.NamedResource{supplier})
 	for side, st := range stores {
 		filter := admissiontest.Decision(
 			t,

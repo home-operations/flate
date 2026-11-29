@@ -692,23 +692,8 @@ func (s *Store) DeleteObject(id manifest.NamedResource) bool {
 // to capture a consistent snapshot across shards.
 func (s *Store) ListObjects(group, kind string) []manifest.BaseManifest {
 	if group != "" || kind != "" {
-		sh := s.shardForKind(kind)
-		sh.mu.RLock()
-		key := kindID{group, kind}
-		bucket := sh.byName[key]
-		out := make([]manifest.BaseManifest, 0, len(bucket.names))
-		bucket.visitIdentities(key, func(id manifest.NamedResource) {
-			if obj := sh.objectLocked(id); obj != nil {
-				out = append(out, obj)
-			}
-		})
-		sh.mu.RUnlock()
-		// Group and kind are identical within this bucket.
-		slices.SortFunc(out, func(a, b manifest.BaseManifest) int {
-			an, bn := a.Named(), b.Named()
-			return cmp.Or(cmp.Compare(an.Namespace, bn.Namespace), cmp.Compare(an.Name, bn.Name))
-		})
-		return out
+		objects, _ := s.listKindObjects(group, kind)
+		return objects
 	}
 
 	out := s.Objects()
@@ -716,6 +701,32 @@ func (s *Store) ListObjects(group, kind string) []manifest.BaseManifest {
 		return a.Named().Compare(b.Named())
 	})
 	return out
+}
+
+//nolint:gocritic // The list and generation describe the same locked view.
+func (s *Store) listKindObjects(group, kind string) ([]manifest.BaseManifest, uint64) {
+	sh := s.shardForKind(kind)
+	sh.mu.RLock()
+	key := kindID{group, kind}
+	bucket := sh.byName[key]
+	objects := make([]manifest.BaseManifest, 0, len(bucket.names))
+	generation := bucket.visitIdentities(key, func(id manifest.NamedResource) {
+		if object := sh.objectLocked(id); object != nil {
+			objects = append(objects, object)
+		}
+	})
+	sh.mu.RUnlock()
+	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int {
+		an, bn := a.Named(), b.Named()
+		return cmp.Or(cmp.Compare(an.Namespace, bn.Namespace), cmp.Compare(an.Name, bn.Name))
+	})
+	return objects, generation
+}
+
+// MaterializerObjects lists candidates before selection captures individual inputs.
+func (s *Store) MaterializerObjects(group, kind string) []manifest.BaseManifest {
+	objects, _ := s.listKindObjects(group, kind)
+	return objects
 }
 
 // Objects snapshots visible objects in unspecified order without holding locks during use.

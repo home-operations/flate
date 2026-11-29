@@ -1,0 +1,11 @@
+
+  ⚠ warnings (<PERSISTENCE:4|5>)
+<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>    [ConflictingProducers] orig snapshot: GitRepository flux-system/flux-system: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance, Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+    [ConflictingProducers] orig snapshot: HelmRelease flux-system/flux-instance: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      Kustomization.kustomize.toolkit.fluxcd.io/flux-system/bootstrap, Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+    [ConflictingProducers] current snapshot: GitRepository flux-system/flux-system: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance, Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+    [ConflictingProducers] current snapshot: HelmRelease flux-system/flux-instance: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      Kustomization.kustomize.toolkit.fluxcd.io/flux-system/bootstrap, Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system

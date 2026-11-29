@@ -98,6 +98,12 @@ The expected streams follow the authored resources and the output format.
 | `custom-bootstrap-source/canonical` | Build from the cluster directory with the canonical source name. |
 | `custom-bootstrap-source/diff` | Report the version edit without an external-source warning on either snapshot. |
 
+`diff-root-runaway/diff-root-runaway` adapts the removed Kustomization fixture from `d70672ada`.
+The checkout declares its own GitRepository. A local chart renders the bootstrap FluxInstance.
+The parent patches `spec.wait` on both Kustomizations in the nested `media` package.
+The root-wide diff uses two workers and compares all four removals with two full builds.
+The first run starts with an empty cache. The second run reuses the cache.
+
 `bootstrap-namespace-patch/` covers the nested ConfigMap change from issue #1626.
 It compares the full ConfigMap builds in the parent and bootstrap layouts.
 Only the ionfury case checks out the repository with a missing integration input.

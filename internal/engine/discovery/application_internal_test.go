@@ -454,8 +454,10 @@ func (tc namedReceiptCase) assertPendingReceipt(
 	waiting := a.qualification.waiting
 	assert.FatalIf(t, waiting == nil, "qualification did not retain its pending capture")
 	st.AddObject(&manifest.ConfigMap{Name: "unrelated", Namespace: "apps"})
+	a.qualification.changed = true
 	assertPending()
 	assert.Equal(t, a.qualification.waiting, waiting)
+	assert.Equal(t, a.qualification.changed, false)
 	publish(false, true, false)
 	assertPending()
 	if tc.stale {

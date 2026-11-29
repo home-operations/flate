@@ -3,6 +3,7 @@ package gittree
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"path"
@@ -19,6 +20,9 @@ import (
 // DefaultSourcePolicyKey lets discovery reuse a view without reapplying the default exclusions.
 const DefaultSourcePolicyKey = "default"
 
+// ErrPrepareBlobs identifies an incomplete object store or a failed private blob fetch.
+var ErrPrepareBlobs = errors.New("prepare git blobs")
+
 func (g *FS) finishGitView(
 	ctx context.Context,
 	commit plumbing.Hash,
@@ -31,8 +35,9 @@ func (g *FS) finishGitView(
 			return warningOnly(g), "", err
 		}
 	}
-	if prepare := opts.PrepareBlobs; prepare != nil {
-		opts.PrepareBlobs = nil
+	if opts.Worktree == nil && (opts.CheckObjects || opts.PrepareBlobs != nil) {
+		prepare := opts.PrepareBlobs
+		opts.CheckObjects, opts.PrepareBlobs = false, nil
 		if err := g.prepareBlobs(ctx, opts, prepare); err != nil {
 			return warningOnly(g), "", err
 		}
@@ -103,12 +108,44 @@ func (g *FS) prepareBlobs(
 	}
 	wants := slices.Collect(maps.Keys(blobs))
 	plumbing.HashesSort(wants)
-	if err := prepare(ctx, wants); err != nil {
+	missing, err := v.missingBlobs(ctx, wants)
+	if err != nil {
 		return err
 	}
-	// The reader's pack index predates the blob fetch.
-	v.storer.Store(nil)
-	return nil
+	if len(missing) > 0 && prepare != nil {
+		if prepareErr := prepare(ctx, missing); prepareErr != nil {
+			return fmt.Errorf("%w: %w", ErrPrepareBlobs, prepareErr)
+		}
+		// The reader's pack index predates the blob fetch.
+		v.storer.Store(nil)
+		missing, err = v.missingBlobs(ctx, missing)
+		if err != nil {
+			return err
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: read requested blob %s: %w", ErrPrepareBlobs, missing[0], plumbing.ErrObjectNotFound)
+	}
+	return ctx.Err()
+}
+
+func (g *gitView) missingBlobs(ctx context.Context, wants []plumbing.Hash) ([]plumbing.Hash, error) {
+	borrowed := g.borrowStorer()
+	defer g.releaseStorer(borrowed)
+	var missing []plumbing.Hash
+	for _, hash := range wants {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		err := borrowed.storage.HasEncodedObject(hash)
+		switch {
+		case errors.Is(err, plumbing.ErrObjectNotFound):
+			missing = append(missing, hash)
+		case err != nil:
+			return nil, fmt.Errorf("%w: read requested blob %s: %w", ErrPrepareBlobs, hash, err)
+		}
+	}
+	return missing, nil
 }
 
 func (g *gitView) readFileNode(name string) (*gitNode, error) {

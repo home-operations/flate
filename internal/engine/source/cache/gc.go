@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/content"
@@ -98,6 +97,7 @@ type sweepSelection struct {
 	result      SweepResult
 	tags        []string
 	generations []string
+	gitDirs     []string
 }
 
 func (s *sweepSelection) apply(ctx context.Context) (SweepResult, error) {
@@ -126,6 +126,13 @@ func (s *sweepSelection) apply(ctx context.Context) (SweepResult, error) {
 	for _, path := range s.generations {
 		if err := r.RemoveAll(path); err != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("remove git generation: %w", err))
+		}
+	}
+	if len(res.Errors) == 0 {
+		for _, path := range s.gitDirs {
+			if err := r.Remove(path); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("remove empty git lookup directory: %w", err))
+			}
 		}
 	}
 	return res, nil
@@ -167,9 +174,12 @@ func selectSweep(ctx context.Context, r *os.Root, maxAge time.Duration) (sweepSe
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return sweepSelection{}, &Error{fmt.Errorf("read git generations: %w", err)}
 	}
-	for _, entry := range entries {
-		if selectErr := selection.selectGeneration(ctx, entry); selectErr != nil {
-			return sweepSelection{}, selectErr
+	for _, acquisition := range entries {
+		if !acquisition.IsDir() || !validGitAcquisition(acquisition.Name()) {
+			continue
+		}
+		if err := selection.selectGitAcquisition(ctx, acquisition.Name()); err != nil {
+			return sweepSelection{}, &Error{err}
 		}
 	}
 
@@ -190,8 +200,7 @@ func (s *sweepSelection) visit(ctx context.Context, descValue *ocispec.Descripto
 		return err
 	}
 	if id := desc.Annotations[prefix+"git-generation"]; id != "" {
-		parsed, err := uuid.Parse(id)
-		if err != nil || parsed.String() != id {
+		if _, valid := gitMarkerCopy(id, &desc); !valid {
 			return fmt.Errorf("invalid git generation %q", id)
 		}
 		if keep {
@@ -243,16 +252,58 @@ func (s *sweepSelection) selectTag(ctx context.Context, tag string, cutoff time.
 	return nil
 }
 
-func (s *sweepSelection) selectGeneration(ctx context.Context, entry fs.DirEntry) error {
-	id := entry.Name()
-	parsed, err := uuid.Parse(id)
-	if err != nil || parsed.String() != id || !entry.IsDir() {
-		return nil //nolint:nilerr // Malformed generation names are excluded from garbage collection.
+func (s *sweepSelection) selectGitAcquisition(ctx context.Context, acquisition string) error {
+	path := generationPath(acquisition)
+	dirs, err := fs.ReadDir(s.root.FS(), path)
+	if err != nil {
+		return fmt.Errorf("read git acquisition: %w", err)
 	}
-	if _, ok := s.retained[id]; ok {
-		return nil
+	removed := 0
+	for _, dir := range dirs {
+		if !isGitRevisionDir(dir) {
+			continue
+		}
+		empty, err := s.selectGitCopies(ctx, acquisition+"/"+dir.Name())
+		if err != nil {
+			return err
+		}
+		if empty {
+			removed++
+		}
 	}
-	path := generationPath(id)
+	if removed == len(dirs) {
+		s.gitDirs = append(s.gitDirs, path)
+	}
+	return nil
+}
+
+func (s *sweepSelection) selectGitCopies(ctx context.Context, dir string) (bool, error) {
+	path := generationPath(dir)
+	copies, err := fs.ReadDir(s.root.FS(), path)
+	if err != nil {
+		return false, fmt.Errorf("read git copies: %w", err)
+	}
+	before := len(s.generations)
+	for _, candidate := range copies {
+		if !isGitCopyDir(candidate) {
+			continue
+		}
+		id := dir + "/" + candidate.Name()
+		if _, keep := s.retained[id]; keep {
+			continue
+		}
+		if err := s.selectGeneration(ctx, generationPath(id)); err != nil {
+			return false, err
+		}
+	}
+	if len(s.generations)-before != len(copies) {
+		return false, nil
+	}
+	s.gitDirs = append(s.gitDirs, path)
+	return true, nil
+}
+
+func (s *sweepSelection) selectGeneration(ctx context.Context, path string) error {
 	if err := fs.WalkDir(s.root.FS(), path, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

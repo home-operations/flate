@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -133,16 +132,12 @@ func (s *selection) reader(
 }
 
 func (s *selection) baseEntries(ctx context.Context) (map[string]object.TreeEntry, *gitindex.Index, error) {
-	var baseTree *object.Tree
 	var entries map[string]object.TreeEntry
 	var comparison *gitindex.Index
 	for {
 		before, err := s.base.Repo.CommitObject(s.base.Hash)
 		if err == nil {
-			baseTree, err = before.Tree()
-		}
-		if err == nil {
-			entries, comparison, err = treeEntries(ctx, baseTree)
+			entries, comparison, err = treeEntries(ctx, s.base.Repo.Storer, before.TreeHash)
 		}
 		if err == nil {
 			break
@@ -219,27 +214,23 @@ func (s *selection) acquireBodies(
 	candidates map[string]bool,
 ) error {
 	routed := make(map[plumbing.Hash]bool)
-	missing := false
 	for name, entry := range entries {
-		if _, ok := candidates[name]; !ok {
-			continue
-		}
-		routed[entry.Hash] = true
-		if err := s.base.Repo.Storer.HasEncodedObject(entry.Hash); errors.Is(err, plumbing.ErrObjectNotFound) {
-			missing = true
-		} else if err != nil {
-			return fmt.Errorf("hasencodedobject: %w", err)
+		if _, ok := candidates[name]; ok {
+			routed[entry.Hash] = true
 		}
 	}
-	if missing && s.base.remote == nil {
+	hashes := slices.SortedFunc(maps.Keys(routed), func(a, b plumbing.Hash) int { return a.Compare(b.Bytes()) })
+	if s.base.remote == nil {
+		if err := verifyBaseBodies(ctx, s.base.Repo.Storer, hashes); !errors.Is(err, plumbing.ErrObjectNotFound) {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := s.acquireBase(ctx); err != nil {
 			return err
 		}
 	}
-	if s.base.remote == nil {
-		return nil
-	}
-	hashes := slices.SortedFunc(maps.Keys(routed), func(a, b plumbing.Hash) int { return a.Compare(b.Bytes()) })
 	// Object IDs have no exported fields, so cache payloads MUST carry their bytes.
 	var wants [][formatcfg.SHA1Size]byte
 	if hashes != nil {
@@ -257,14 +248,22 @@ func (s *selection) acquireBodies(
 		ctx,
 		sourcecache.GitKey{Content: content, Ref: s.base.Hash.String()},
 		&sourcecache.Policy{MaxAge: sourcecache.Forever},
-		func(ctx context.Context, upper storage.Storer, _ billy.Filesystem) (plumbing.Hash, error) {
-			if err := copyMetadata(ctx, s.base.Repo.Storer, upper, s.base.Hash); err != nil {
-				return plumbing.ZeroHash, err
-			}
-			if err := s.transferBodies(ctx, upper, hashes); err != nil {
-				return plumbing.ZeroHash, err
-			}
-			return s.base.Hash, nil
+		sourcecache.GitOperations{
+			Fetch: func(ctx context.Context, upper storage.Storer, _ billy.Filesystem) (plumbing.Hash, error) {
+				if err := copyMetadata(ctx, s.base.Repo.Storer, upper, s.base.Hash); err != nil {
+					return plumbing.ZeroHash, err
+				}
+				if err := s.transferBodies(ctx, upper, hashes); err != nil {
+					return plumbing.ZeroHash, err
+				}
+				return s.base.Hash, nil
+			},
+			Validate: func(ctx context.Context, g *sourcecache.GitGeneration, checkObjects bool) error {
+				if !checkObjects {
+					return nil
+				}
+				return validateBaseGeneration(ctx, g, hashes)
+			},
 		},
 	)
 	if err != nil {
@@ -294,30 +293,18 @@ func (s *selection) transferBodies(ctx context.Context, upper storage.Storer, ha
 			return err
 		}
 	}
-	if err := s.ensureBodies(ctx, upper, wants); err != nil {
+	err := verifyBaseBodies(ctx, upper, hashes)
+	if !errors.Is(err, plumbing.ErrObjectNotFound) || s.base.remote.full {
 		return err
 	}
-	for _, hash := range hashes {
-		if err := upper.HasEncodedObject(hash); err != nil {
-			return fmt.Errorf("hasencodedobject: %w", err)
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return nil
-}
-
-func (s *selection) ensureBodies(ctx context.Context, upper storage.Storer, wants []plumbing.Hash) error {
-	for _, hash := range wants {
-		err := upper.HasEncodedObject(hash)
-		if errors.Is(err, plumbing.ErrObjectNotFound) && !s.base.remote.full {
-			s.base.remote.full = true
-			if localErr := s.base.remote.fetch(ctx, upper, nil); localErr != nil {
-				return localErr
-			}
-		} else if err != nil {
-			return fmt.Errorf("hasencodedobject: %w", err)
-		}
+	s.base.remote.full = true
+	if err := s.base.remote.fetch(ctx, upper, nil); err != nil {
+		return err
 	}
-	return nil
+	return verifyBaseBodies(ctx, upper, hashes)
 }
 
 func (s *selection) acquireBase(ctx context.Context) error {
@@ -346,32 +333,27 @@ func (s *selection) acquireBase(ctx context.Context) error {
 	return nil
 }
 
-func treeEntries(ctx context.Context, root *object.Tree) (map[string]object.TreeEntry, *gitindex.Index, error) {
+func treeEntries(
+	ctx context.Context,
+	storer storage.Storer,
+	root plumbing.Hash,
+) (map[string]object.TreeEntry, *gitindex.Index, error) {
 	comparison := &gitindex.Index{}
 	out := make(map[string]object.TreeEntry)
-	walker := object.NewTreeWalker(root, true, nil)
-	defer walker.Close()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, fmt.Errorf("context: %w", err)
+	collect := func(name string, entry object.TreeEntry, _ plumbing.EncodedObject) error {
+		if !entry.Mode.IsFile() {
+			return nil
 		}
-		name, entry, err := walker.Next()
-		if errors.Is(err, io.EOF) {
-			return out, comparison, nil
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("next: %w", err)
-		}
-		if entry.Mode.IsFile() {
-			comparison.Entries = append(
-				comparison.Entries,
-				&gitindex.Entry{Name: name, Hash: entry.Hash, Mode: entry.Mode},
-			)
-		}
-		if entry.Mode.IsFile() && entry.Mode != filemode.Symlink {
+		comparison.Entries = append(comparison.Entries, &gitindex.Entry{Name: name, Hash: entry.Hash, Mode: entry.Mode})
+		if entry.Mode != filemode.Symlink {
 			out[name] = entry
 		}
+		return nil
 	}
+	if err := walkBaseTree(ctx, storer, baseTreePath{hash: root}, collect); err != nil {
+		return nil, nil, err
+	}
+	return out, comparison, nil
 }
 
 func walkCurrent(ctx context.Context, input fs.ReadDirFS, dir string, visit func(string)) error {

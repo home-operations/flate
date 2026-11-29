@@ -211,8 +211,7 @@ func testFetcherTLSOperationsCaseCaseCompletion(
 			Load(),
 	)
 	if captures.testCaseInput.tc.ref == nil || captures.testCaseInput.tc.ref.Commit == "" {
-		wantAdvertisements *= 2
-		want *= 2
+		wantAdvertisements++
 	}
 	if captures.advertisements.Load() != wantAdvertisements || captures.requests.Load() != want {
 		t.Errorf(

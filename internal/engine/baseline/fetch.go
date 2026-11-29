@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/go-git/go-billy/v6"
@@ -13,6 +12,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	objectcache "github.com/go-git/go-git/v6/plumbing/cache"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
+	gitindex "github.com/go-git/go-git/v6/plumbing/format/index"
 	"github.com/go-git/go-git/v6/plumbing/format/packfile"
 	"github.com/go-git/go-git/v6/plumbing/format/pktline"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -49,7 +49,7 @@ func fetchBase(ctx context.Context, url, rev string, cfg Config) (*resolution, e
 	if err != nil {
 		return nil, err
 	}
-	refs, err := transportClient.List(ctx, url)
+	refs, err := transportClient.List(ctx, url, git.IgnorePeeled)
 	if err != nil {
 		return nil, fmt.Errorf("handshake: %w", err)
 	}
@@ -70,18 +70,26 @@ func fetchBase(ctx context.Context, url, rev string, cfg Config) (*resolution, e
 		ctx,
 		key,
 		&sourcecache.Policy{MaxAge: sourcecache.Forever},
-		func(ctx context.Context, upper storage.Storer, _ billy.Filesystem) (plumbing.Hash, error) {
-			if localErr := remote.fetch(ctx, upper, nil); localErr != nil {
-				return plumbing.ZeroHash, localErr
-			}
-			if tag, localErr := object.GetTag(upper, pin); localErr == nil {
-				commit, innerLocalErr := tag.Commit()
-				if innerLocalErr != nil {
-					return plumbing.ZeroHash, fmt.Errorf("commit: %w", innerLocalErr)
+		sourcecache.GitOperations{
+			Fetch: func(ctx context.Context, upper storage.Storer, _ billy.Filesystem) (plumbing.Hash, error) {
+				if localErr := remote.fetch(ctx, upper, nil); localErr != nil {
+					return plumbing.ZeroHash, localErr
 				}
-				remote.pin = commit.Hash
-			}
-			return remote.pin, nil
+				if tag, localErr := object.GetTag(upper, pin); localErr == nil {
+					commit, innerLocalErr := tag.Commit()
+					if innerLocalErr != nil {
+						return plumbing.ZeroHash, fmt.Errorf("commit: %w", innerLocalErr)
+					}
+					remote.pin = commit.Hash
+				}
+				return remote.pin, nil
+			},
+			Validate: func(ctx context.Context, g *sourcecache.GitGeneration, checkObjects bool) error {
+				if !checkObjects {
+					return nil
+				}
+				return validateBaseGeneration(ctx, g, nil)
+			},
 		},
 	)
 	if err != nil {
@@ -93,6 +101,107 @@ func fetchBase(ctx context.Context, url, rev string, cfg Config) (*resolution, e
 		return nil, err
 	}
 	return r, nil
+}
+
+func validateBaseGeneration(ctx context.Context, g *sourcecache.GitGeneration, wants []plumbing.Hash) error {
+	upper := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+	err := verifyBaseObjects(ctx, upper, g.Commit, wants)
+	return errors.Join(err, upper.Close())
+}
+
+func verifyBaseObjects(ctx context.Context, upper storage.Storer, hash plumbing.Hash, wants []plumbing.Hash) error {
+	commit, err := object.GetCommit(upper, hash)
+	if err != nil {
+		return fmt.Errorf("read baseline commit: %w", err)
+	}
+	if err := walkBaseTree(ctx, upper, baseTreePath{hash: commit.TreeHash}, nil); err != nil {
+		return err
+	}
+	return verifyBaseBodies(ctx, upper, wants)
+}
+
+func verifyBaseBodies(ctx context.Context, upper storage.Storer, wants []plumbing.Hash) error {
+	var missing error
+	for _, hash := range wants {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := upper.HasEncodedObject(hash)
+		switch {
+		case errors.Is(err, plumbing.ErrObjectNotFound):
+			if missing == nil {
+				missing = err
+			}
+		case err != nil:
+			return fmt.Errorf("hasencodedobject: %w", err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if missing != nil {
+		return fmt.Errorf("hasencodedobject: %w", missing)
+	}
+	return nil
+}
+
+type baseTreePath struct {
+	hash   plumbing.Hash
+	prefix string
+	depth  int
+}
+
+func walkBaseTree(
+	ctx context.Context,
+	source storage.Storer,
+	current baseTreePath,
+	visit func(string, object.TreeEntry, plumbing.EncodedObject) error,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Match go-git's TreeWalker depth limit.
+	const maxTreeDepth = 1024
+	if current.depth > maxTreeDepth {
+		return object.ErrMaxTreeDepth
+	}
+	encoded, err := source.EncodedObject(plumbing.TreeObject, current.hash)
+	if err != nil {
+		return fmt.Errorf("read baseline tree %s: %w", current.hash, err)
+	}
+	tree, err := object.DecodeTree(source, encoded)
+	if err != nil {
+		return fmt.Errorf("decode baseline tree %s: %w", current.hash, err)
+	}
+	if visit != nil {
+		if err := visit(current.prefix, object.TreeEntry{Mode: filemode.Dir, Hash: current.hash}, encoded); err != nil {
+			return err
+		}
+	}
+	var pathCheck gitindex.Index
+	for _, entry := range tree.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Index.Add uses TreeWalker's path validator without looking up the name again.
+		pathCheck.Entries = pathCheck.Entries[:0]
+		if _, err := pathCheck.Add(entry.Name); err != nil {
+			return fmt.Errorf("validate baseline tree entry: %w", err)
+		}
+		name := current.prefix + entry.Name
+		var err error
+		switch {
+		case entry.Mode == filemode.Dir:
+			child := baseTreePath{hash: entry.Hash, prefix: name + "/", depth: current.depth + 1}
+			err = walkBaseTree(ctx, source, child, visit)
+		case visit != nil:
+			err = visit(name, entry, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (r *resolution) adopt(lower storage.Storer) error {
@@ -270,46 +379,20 @@ func copyMetadata(ctx context.Context, source, upper storage.Storer, hash plumbi
 	if _, err = upper.SetEncodedObject(commit); err != nil {
 		return fmt.Errorf("setencodedobject: %w", err)
 	}
-	c, err := object.GetCommit(source, hash)
+	c, err := object.DecodeCommit(source, commit)
 	if err != nil {
-		return fmt.Errorf("getcommit: %w", err)
+		return fmt.Errorf("decode baseline commit: %w", err)
 	}
-	tree, err := c.Tree()
-	if err != nil {
-		return fmt.Errorf("tree: %w", err)
-	}
-	walker := object.NewTreeWalker(tree, true, nil)
-	defer walker.Close()
-	root, err := source.EncodedObject(plumbing.TreeObject, tree.Hash)
-	if err != nil {
-		return fmt.Errorf("encodedobject: %w", err)
-	}
-	if _, err = upper.SetEncodedObject(root); err != nil {
-		return fmt.Errorf("setencodedobject: %w", err)
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("context: %w", err)
-		}
-		_, entry, err := walker.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("next: %w", err)
-		}
+	copyTree := func(_ string, entry object.TreeEntry, tree plumbing.EncodedObject) error {
 		if entry.Mode != filemode.Dir {
-			continue
+			return nil
 		}
-		obj, err := source.EncodedObject(plumbing.TreeObject, entry.Hash)
-		if err != nil {
-			return fmt.Errorf("encodedobject: %w", err)
+		if _, err := upper.SetEncodedObject(tree); err != nil {
+			return fmt.Errorf("copy baseline tree %s: %w", entry.Hash, err)
 		}
-		if _, err = upper.SetEncodedObject(obj); err != nil {
-			return fmt.Errorf("setencodedobject: %w", err)
-		}
+		return nil
 	}
-	return nil
+	return walkBaseTree(ctx, source, baseTreePath{hash: c.TreeHash}, copyTree)
 }
 
 // originURL is the checkout's origin remote URL, when it has one.

@@ -214,7 +214,17 @@ type gitAcquisition struct {
 	timeout   time.Duration
 	spec      *manifest.GitRepository
 	options   git.CloneOptions
+	route     gitRoute
 	material  any
+}
+
+func (r *gitAcquisition) content(depth int) *gitContent {
+	spec := *r.spec
+	spec.SparseCheckout = slices.Clone(gittree.NormalizeSparsePaths(spec.SparseCheckout))
+	slices.Sort(spec.SparseCheckout)
+	spec.SparseCheckout = slices.Compact(spec.SparseCheckout)
+	ref := (*manifest.GitRepositoryRef)(spec.Reference)
+	return &gitContent{Source: spec.Content(ref.Normalized()), Transport: r.material, Depth: depth}
 }
 
 func (r *gitAcquisition) restartFull() error {
@@ -254,8 +264,9 @@ func (f *Fetcher) fetch(
 	request, policy := *requestValue, *policyValue
 	repo := request.spec
 	ref := (*manifest.GitRepositoryRef)(repo.Reference)
+	request.route = gitAcquisitionRoute(ref, repo.RecurseSubmodules)
 	refLabel := cmp.Or(ref.Label(), "HEAD")
-	content := &gitContent{Source: repo.Content(ref.Normalized()), Transport: request.material, Depth: f.Depth}
+	content := request.content(f.Depth)
 	content.work.Scope, request.work, policy.Work = request.work.Attribution(), &content.work, &content.work
 	key := sourcecache.GitKey{Content: content, Ref: refLabel, RecurseSubmodules: repo.RecurseSubmodules}
 	if ref.Pinned() {
@@ -272,37 +283,25 @@ func (f *Fetcher) fetch(
 	if len(repo.SparseCheckout) > 0 && !repo.RecurseSubmodules {
 		request.options.Filter = packp.FilterBlobNone()
 	}
-	var input *gittree.FS
-	var identity string
-	generation, id, err := f.Cache.Git(
-		ctx,
-		key,
-		&policy,
-		func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
-			input = nil
+	view := gitCacheView{options: viewOptions}
+	generation, id, err := f.Cache.Git(ctx, key, &policy, sourcecache.GitOperations{
+		List: func(ctx context.Context) plumbing.Hash { return f.listRevision(ctx, &request) },
+		Fetch: func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+			view.input = nil
 			cloned, hash, err := f.acquireRevision(ctx, storer, worktree, &request)
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
-
-			opts := viewOptions
-			opts.Worktree = worktree
-			if request.options.Filter != "" {
-				opts.PrepareBlobs = func(ctx context.Context, wants []plumbing.Hash) error {
-					if request.fetchBlobs(ctx, cloned, wants) != nil {
-						return request.restartFull()
-					}
-					return nil
-				}
+			if request.options.Filter == "" {
+				return hash, nil
 			}
-			input, identity, err = gittree.New(
-				ctx,
-				storer.(*filesystem.Storage).Filesystem(), //nolint:errcheck // cache.gitProducer.produce passes filesystem.Storage to this callback; a mismatched storage intentionally panics.
-				hash,
-				opts,
-			)
-			if errors.Is(err, sourcecache.ErrRestartGit) {
-				return plumbing.ZeroHash, err
+			backing := storer.(*filesystem.Storage).Filesystem() //nolint:errcheck // Cache.Git supplies a filesystem storer.
+			generation := &sourcecache.GitGeneration{Backing: backing, Worktree: worktree, Commit: hash}
+			err = view.open(ctx, generation, true, func(ctx context.Context, wants []plumbing.Hash) error {
+				return request.fetchBlobs(ctx, cloned, wants)
+			})
+			if errors.Is(err, gittree.ErrPrepareBlobs) {
+				return plumbing.ZeroHash, request.restartFull()
 			}
 			if err != nil {
 				return plumbing.ZeroHash, manifest.NewError(
@@ -313,36 +312,25 @@ func (f *Fetcher) fetch(
 			}
 			return hash, nil
 		},
-	)
+		Validate: view.validate,
+	})
 	if err != nil {
-		return gitWarningArtifact(input, repo.Named(), repo.URL, refLabel), err
+		return gitWarningArtifact(view.input, repo.Named(), repo.URL, refLabel), err
 	}
-
-	viewOptions.Worktree = generation.Worktree
-	if input == nil {
-		input, identity, err = gittree.New(ctx, generation.Backing, generation.Commit, viewOptions)
-	}
-	if err != nil {
-		return gitWarningArtifact(
-				input,
-				repo.Named(),
-				repo.URL,
-				refLabel,
-			), manifest.NewError(
-				manifest.ErrInput,
-				err,
-				"",
-			)
+	if err := view.resolve(ctx, generation); err != nil {
+		return gitWarningArtifact(view.input, repo.Named(), repo.URL, refLabel), manifest.NewError(
+			manifest.ErrInput, err, "",
+		)
 	}
 
 	return &store.SourceArtifact{
 		Kind:     manifest.KindGitRepository,
 		URL:      repo.URL,
 		Revision: generation.Commit.String(),
-		FS:       input,
+		FS:       view.input,
 		Key:      id,
-		Content:  identity,
-		Warnings: gitWarnings(input, repo.Named(), repo.URL, refLabel),
+		Content:  view.identity,
+		Warnings: gitWarnings(view.input, repo.Named(), repo.URL, refLabel),
 	}, nil
 }
 
@@ -379,6 +367,40 @@ func (f *Fetcher) acquireRevision(
 	return cloned, hash, nil
 }
 
+type gitCacheView struct {
+	options   gittree.ViewOptions
+	input     *gittree.FS
+	identity  string
+	validated *sourcecache.GitGeneration
+}
+
+func (v *gitCacheView) validate(ctx context.Context, generation *sourcecache.GitGeneration, checkObjects bool) error {
+	if err := v.open(ctx, generation, checkObjects, nil); err != nil {
+		return manifest.NewError(manifest.ErrInput, fmt.Errorf("validate git view: %w", err), "")
+	}
+	v.validated = generation
+	return nil
+}
+
+func (v *gitCacheView) resolve(ctx context.Context, generation *sourcecache.GitGeneration) error {
+	if v.validated == generation {
+		return nil
+	}
+	return v.open(ctx, generation, false, nil)
+}
+
+func (v *gitCacheView) open(
+	ctx context.Context, generation *sourcecache.GitGeneration, checkObjects bool,
+	prepare func(context.Context, []plumbing.Hash) error,
+) error {
+	v.validated = nil
+	options := v.options
+	options.Worktree, options.CheckObjects, options.PrepareBlobs = generation.Worktree, checkObjects, prepare
+	var err error
+	v.input, v.identity, err = gittree.New(ctx, generation.Backing, generation.Commit, options)
+	return err
+}
+
 func gitWarningArtifact(input *gittree.FS, id manifest.NamedResource, repository, ref string) *store.SourceArtifact {
 	warnings := gitWarnings(input, id, repository, ref)
 	if len(warnings) == 0 {
@@ -408,20 +430,22 @@ func gitWarnings(input *gittree.FS, id manifest.NamedResource, repository, ref s
 	return warnings
 }
 
+func (f *Fetcher) client(request *gitAcquisition) (*Client, error) {
+	return newClient(
+		&ClientConfig{Transports: f.GitTransports, Network: f.Network, Material: request.transport},
+		request.auth,
+	)
+}
+
 func (f *Fetcher) acquire(
 	ctx context.Context,
 	storer storage.Storer,
 	worktree billy.Filesystem, requestValue *gitAcquisition,
 ) (*git.Repository, error) {
 	request := *requestValue
-	ref := (*manifest.GitRepositoryRef)(request.spec.Reference)
-	reference2 := ref.Effective()
-	kind, value := reference2.Kind, reference2.Value
+	route := request.route
 	options := request.options
-	client, err := newClient(
-		&ClientConfig{Transports: f.GitTransports, Network: f.Network, Material: request.transport},
-		request.auth,
-	)
+	client, err := f.client(&request)
 	if err != nil {
 		return nil, err
 	}
@@ -431,12 +455,12 @@ func (f *Fetcher) acquire(
 		ClientOptions: client.options, Depth: options.Depth, Tags: git.NoTags, Filter: options.Filter,
 	}
 
-	if kind == commitReference && ref.Branch == "" {
+	if route.pin {
 		repo, initErr := initRemote(storer, worktree, options.URL)
 		if initErr != nil {
 			return nil, initErr
 		}
-		fetch.Depth, fetch.RefSpecs = 1, []config.RefSpec{config.RefSpec("+" + value + ":refs/flate/pin")}
+		fetch.Depth, fetch.RefSpecs = 1, []config.RefSpec{config.RefSpec("+" + route.ref.Value + ":refs/flate/pin")}
 		if fetchErr := request.fetchPin(ctx, f, repo, fetch); fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -446,17 +470,16 @@ func (f *Fetcher) acquire(
 		options.Depth, fetch.Depth = 0, 0
 	}
 	var specs []config.RefSpec
-	if spec := ref.RefSpec(); spec != "" {
-		specs = []config.RefSpec{spec}
+	if route.spec != "" {
+		specs = []config.RefSpec{route.spec}
 	}
-	if len(specs) == 0 || worktree != nil {
+	if route.clone {
 		repo, cloneErr := request.clone(ctx, storer, worktree, &options)
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
-		switch kind {
-		case "name":
-			specs = []config.RefSpec{ref.RefSpec()}
+		switch route.ref.Kind {
+		case namedReference:
 		case commitReference:
 			specs = []config.RefSpec{fetchAllRefs}
 		default:

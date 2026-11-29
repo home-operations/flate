@@ -22,9 +22,10 @@ import (
 )
 
 type acquisitionCallbacks struct {
-	produce  func(context.Context, *Cache, *payload) (*entry, error)
-	validate func(context.Context, *entry) (bool, error)
-	observe  func(context.Context, *entry) (bool, error)
+	produce    func(context.Context, *Cache, *payload) (*entry, error)
+	revalidate func(context.Context, *Cache, *payload) (*entry, error)
+	validate   func(context.Context, *entry) (bool, error)
+	observe    func(context.Context, *entry) (bool, error)
 }
 
 type acquisitionProducer interface {
@@ -62,6 +63,16 @@ type ProducerInput struct {
 // Previous returns independent upstream metadata, or nil when no usable payload exists.
 // It retains no open reader and MUST only be called during production.
 func (p ProducerInput) Previous(ctx context.Context) (*ocispec.Descriptor, error) {
+	e, err := p.previousEntry(ctx)
+	if err != nil || e == nil {
+		return nil, err
+	}
+	desc := e.descriptor
+	desc.Annotations = maps.Clone(desc.Annotations)
+	return &desc, nil
+}
+
+func (p ProducerInput) previousEntry(ctx context.Context) (*entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{err}
 	}
@@ -78,22 +89,20 @@ func (p ProducerInput) Previous(ctx context.Context) (*ocispec.Descriptor, error
 		if err != nil {
 			return nil, err
 		}
-		if prior == nil || prior.fs == nil {
+		if !prior.hasPayload() {
 			s.previous = nil
 			return nil, nil //nolint:nilnil // Missing prior content requires a fresh producer result.
 		}
 		s.previous, s.verified = prior, true
 		e = prior
 	}
-	desc := e.descriptor
-	desc.Annotations = maps.Clone(desc.Annotations)
-	return &desc, nil
+	return e, nil
 }
 
 func (p ProducerInput) restorePrevious(ctx context.Context) (*entry, error) {
 	s := p.payload
 	e := s.previous
-	prior := &entry{fs: e.fs, descriptor: e.descriptor, stored: e.stored, resolved: e.resolved}
+	prior := &entry{fs: e.fs, git: e.git, descriptor: e.descriptor, stored: e.stored, resolved: e.resolved}
 	if p.cache.store == nil || s.key.memoryOnly {
 		return prior, nil
 	}
@@ -111,7 +120,7 @@ func (p ProducerInput) restorePrevious(ctx context.Context) (*entry, error) {
 		return nil, &Error{err}
 	}
 	prior.descriptor, prior.resolved = upstream, at
-	if prior.fs == nil {
+	if !prior.hasPayload() {
 		if err := s.key.producer.restore(ctx, p.cache, e.stored, prior); err != nil {
 			return nil, &Error{err}
 		}
@@ -188,7 +197,7 @@ func (s *payload) complete(ctx context.Context, c *Cache, resultValue *ProducerR
 		return nil, err
 	}
 	if !s.verified {
-		if _, err := (ProducerInput{cache: c, payload: s}).Previous(ctx); err != nil {
+		if _, err := (ProducerInput{cache: c, payload: s}).previousEntry(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -199,7 +208,7 @@ func (s *payload) complete(ctx context.Context, c *Cache, resultValue *ProducerR
 			"unchanged production requires a previous payload and no new bytes",
 		)
 	}
-	e.fs, e.stored = s.previous.fs, s.previous.stored
+	e.fs, e.git, e.stored = s.previous.fs, s.previous.git, s.previous.stored
 	s.unchanged = true
 	return e, nil
 }

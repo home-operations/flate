@@ -3,7 +3,6 @@ package git
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/go-git/go-git/v6"
@@ -15,18 +14,6 @@ import (
 
 //nolint:wrapcheck // Exact-phase errors only select a clean restart.
 func (r *gitAcquisition) fetchBlobs(ctx context.Context, repo *git.Repository, wants []plumbing.Hash) error {
-	missing := wants[:0]
-	for _, hash := range wants {
-		if _, err := repo.Storer.EncodedObject(plumbing.BlobObject, hash); err != nil {
-			if !errors.Is(err, plumbing.ErrObjectNotFound) {
-				return err
-			}
-			missing = append(missing, hash)
-		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
 	before, err := repo.Storer.Shallow()
 	if err != nil {
 		return err
@@ -45,7 +32,7 @@ func (r *gitAcquisition) fetchBlobs(ctx context.Context, repo *git.Repository, w
 	if err != nil {
 		return err
 	}
-	err = session.Fetch(ctx, repo.Storer, &transport.FetchRequest{Wants: missing})
+	err = session.Fetch(ctx, repo.Storer, &transport.FetchRequest{Wants: wants})
 	recordTransfer(r.work, r.protocol, err)
 	if fetchErr := errors.Join(err, session.Close()); fetchErr != nil {
 		return fetchErr
@@ -56,11 +43,6 @@ func (r *gitAcquisition) fetchBlobs(ctx context.Context, repo *git.Repository, w
 	}
 	if !slices.Equal(before, after) {
 		return errors.New("exact blob fetch changed the shallow boundary")
-	}
-	for _, hash := range missing {
-		if _, err := repo.Storer.EncodedObject(plumbing.BlobObject, hash); err != nil {
-			return fmt.Errorf("read requested blob %s: %w", hash, err)
-		}
 	}
 	return nil
 }

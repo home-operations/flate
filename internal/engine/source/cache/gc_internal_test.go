@@ -32,15 +32,12 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func sweepGit(t *testing.T, c *Cache, key string) (*GitGeneration, ocispec.Descriptor, string) {
+func sweepGit(t *testing.T, c *Cache, key, revision string) (*GitGeneration, ocispec.Descriptor, string) {
 	t.Helper()
 	g, id, err := c.Git(t.Context(), GitKey{Content: key, RecurseSubmodules: true}, &Policy{MaxAge: 0},
-		func(context.Context,
-
-			storage.Storer, billy.Filesystem,
-		) (plumbing.Hash, error) {
-			return plumbing.ZeroHash, nil
-		})
+		GitOperations{Fetch: func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error) {
+			return plumbing.NewHash(strings.Repeat(revision, 40)), nil
+		}})
 	assert.NoError(t, err)
 
 	for _, input := range []billy.Filesystem{g.Backing, g.Worktree} {
@@ -89,7 +86,10 @@ func sweepSnapshot(t *testing.T, root string) map[string]string {
 
 func TestSweep_GitGenerations(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"unheld", "held", "dry-run", "bad-index", "missing-payload", "bad-anchor", "bad-graph", "escaping-index", "escaping-index-dry-run", "escaping-payload", "escaping-payload-dry-run"} {
+	for _, scenario := range []string{
+		"unheld", "held", "dry-run", "bad-index", "missing-payload", "bad-anchor", "bad-anchor-size", "bad-graph",
+		"escaping-index", "escaping-index-dry-run", "escaping-payload", "escaping-payload-dry-run",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			testSweepGitGenerationsCase(t, &scenario)
@@ -168,7 +168,7 @@ func TestSweep_SharedGraphRetainsAllGitAnchors(t *testing.T) {
 	anchors := make([]ocispec.Descriptor, 0, 2)
 	generations := make([]*GitGeneration, 0, 2)
 	for _, id := range []string{"source-git-shared", "git-base-shared"} {
-		g, desc, key := sweepGit(t, c, id)
+		g, desc, key := sweepGit(t, c, id, "1")
 		generations = append(generations, g)
 		o := newOutcome(outcomeFailure(connReset()), time.Now().UTC(), 1, &desc)
 		desc, err := c.publishOutcome(t.Context(), key, o, connReset())
@@ -262,7 +262,7 @@ func TestSweep_SharedIntermediateRetainsGitAnchor(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	c := cachetest.New(t, root, New)
-	generation, anchor, key := sweepGit(t, c, "source-git-shared")
+	generation, anchor, key := sweepGit(t, c, "source-git-shared", "1")
 	{
 		err := c.store.Untag(t.Context(), key)
 		assert.NoError(t, err)
@@ -380,18 +380,20 @@ func testSweepGitGenerationsCase(t *testing.T, scenario *string,
 
 	root := t.TempDir()
 	c := cachetest.New(t, root, New)
-	first, _, _ := sweepGit(t, c, "source-git-sweep")
-	second, desc, key := sweepGit(t, c, "source-git-sweep")
-	if (*scenario) == "bad-anchor" || (*scenario) == "bad-graph" {
-		if (*scenario) == "bad-anchor" {
-			desc.Annotations[prefix+"git-generation"] = "../outside"
-		} else {
-			desc.MediaType = ocispec.MediaTypeImageIndex
-		}
-		{
-			err := c.store.Tag(t.Context(), desc, key)
-			assert.NoError(t, err)
-		}
+	first, _, _ := sweepGit(t, c, "source-git-sweep", "1")
+	second, desc, key := sweepGit(t, c, "source-git-sweep", "2")
+	switch *scenario {
+	case "bad-anchor":
+		desc.Annotations[prefix+"git-generation"] = "../outside"
+		assert.NoError(t, c.store.Tag(t.Context(), desc, key))
+	case "bad-anchor-size":
+		desc.Size++
+		_, retained := outcomeLayer(&desc)
+		assert.Equal(t, retained, false)
+		assert.NoError(t, c.store.Tag(t.Context(), desc, key))
+	case "bad-graph":
+		desc.MediaType = ocispec.MediaTypeImageIndex
+		assert.NoError(t, c.store.Tag(t.Context(), desc, key))
 	}
 	if (*scenario) == "bad-graph" {
 		_, _, _, err := c.Blob(
@@ -519,8 +521,8 @@ func testSweepGitGenerationsCase2(t *testing.T, component *string,
 	t.Helper()
 
 	c := cachetest.New(t, t.TempDir(), New)
-	orphan, _, _ := sweepGit(t, c, "source-git-replacement")
-	retained, _, _ := sweepGit(t, c, "source-git-replacement")
+	orphan, _, _ := sweepGit(t, c, "source-git-replacement", "1")
+	retained, _, _ := sweepGit(t, c, "source-git-replacement", "2")
 	{
 		err := c.Close()
 		assert.NoError(t, err)
@@ -597,7 +599,7 @@ func testSweepAgeUsesPayloadLastUseCase(t *testing.T, maxAge *time.Duration,
 	stale := time.Now().Add(-24 * time.Hour)
 	var retired, generations []string
 	for _, id := range []string{"source-git-stale", "git-base-stale", "source-git-touched", "git-base-touched"} {
-		g, desc, key := sweepGit(t, c, id)
+		g, desc, key := sweepGit(t, c, id, "1")
 		{
 			err := os.Chtimes(filepath.Join(c.root.Name(), blobPath(desc.Digest)), stale, stale)
 			assert.NoError(t, err)
@@ -614,7 +616,7 @@ func testSweepAgeUsesPayloadLastUseCase(t *testing.T, maxAge *time.Duration,
 					t.Context(),
 					GitKey{Content: id, RecurseSubmodules: true},
 					&Policy{MaxAge: Forever},
-					nil,
+					GitOperations{},
 				)
 				assert.NoError(t, err)
 			}

@@ -688,9 +688,9 @@ func testAcquireSharedContentAfterCancellation(
 		crossCtx,
 		GitKey{Content: (*scope.content)},
 		&Policy{MaxAge: time.Hour},
-		func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error) {
+		GitOperations{Fetch: func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error) {
 			return plumbing.ZeroHash, nil
-		},
+		}},
 	)
 	if err != nil || g == nil || blobID == "" || gitID == "" || blobID == gitID {
 		close((*scope.release))

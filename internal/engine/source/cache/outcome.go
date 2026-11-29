@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/errdef"
@@ -130,8 +129,7 @@ func outcomeLayer(descValue *ocispec.Descriptor) (ocispec.Descriptor, bool) {
 	}
 	layer := ocispec.Descriptor{MediaType: desc.MediaType, Digest: desc.Digest, Size: desc.Size}
 	if id := desc.Annotations[prefix+"git-generation"]; id != "" {
-		parsed, err := uuid.Parse(id)
-		if err != nil || parsed.String() != id {
+		if _, valid := gitMarkerCopy(id, &desc); !valid {
 			return ocispec.Descriptor{}, false
 		}
 		layer.Annotations = map[string]string{prefix + "git-generation": id}

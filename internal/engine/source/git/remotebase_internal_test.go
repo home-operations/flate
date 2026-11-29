@@ -210,8 +210,8 @@ func TestFetchRemoteBase_GenerationAdmission(t *testing.T) {
 				t.Parallel()
 				testGenerationWaiter(
 					t,
-					disk,
-					func(ctx context.Context, f *Fetcher, url string) (*store.SourceArtifact, error) {
+					generationWaiterCache{disk: disk},
+					func(ctx context.Context, f *Fetcher, url string, _ time.Duration) (*store.SourceArtifact, error) {
 						return f.FetchRemoteBase(
 							ctx,
 							&RemoteBaseRequest{URL: url, Timeout: 27 * time.Second, Submodules: false},

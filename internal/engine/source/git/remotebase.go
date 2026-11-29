@@ -13,7 +13,6 @@ import (
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/storage"
-	"github.com/go-git/go-git/v6/storage/filesystem"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
@@ -75,38 +74,23 @@ func (f *Fetcher) FetchRemoteBase(
 	}{request.URL, request.Ref, request.Submodules}
 	key := sourcecache.GitKey{Content: content, Ref: cmp.Or(request.Ref, "HEAD"), RecurseSubmodules: request.Submodules}
 	policy.Timeout = nil
-	var input *gittree.FS
-	var identity string
-	generation, id, err := f.Cache.Git(
-		ctx,
-		key,
-		&policy,
-		func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+	view := gitCacheView{options: gittree.ViewOptions{Content: content, Mode: gittree.RemoteBase}}
+	generation, id, err := f.Cache.Git(ctx, key, &policy, sourcecache.GitOperations{
+		Fetch: func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+			view.input = nil
 			return f.produceRemoteGitBase(ctx, storer, worktree, &remoteBaseProducerState{
 				request: request, repo: repo, pinned: pinned, work: policy.Work, protocol: endpoint.Scheme,
-				input: &input, identity: &identity, content: content,
 			})
 		},
-	)
+		Validate: view.validate,
+	})
 	if err != nil {
-		return gitWarningArtifact(input, manifest.NamedResource{}, request.URL, request.Ref), err
+		return gitWarningArtifact(view.input, manifest.NamedResource{}, request.URL, request.Ref), err
 	}
-	if input == nil {
-		input, identity, err = gittree.New(ctx, generation.Backing, generation.Commit, gittree.ViewOptions{
-			Content: content, Mode: gittree.RemoteBase, Worktree: generation.Worktree,
-		})
-	}
-	if err != nil {
-		return gitWarningArtifact(
-				input,
-				manifest.NamedResource{},
-				request.URL,
-				request.Ref,
-			), manifest.NewError(
-				manifest.ErrInput,
-				fmt.Errorf("remote git base: %w", err),
-				"",
-			)
+	if err := view.resolve(ctx, generation); err != nil {
+		return gitWarningArtifact(view.input, manifest.NamedResource{}, request.URL, request.Ref), manifest.NewError(
+			manifest.ErrInput, fmt.Errorf("remote git base: %w", err), "",
+		)
 	}
 
 	return &store.SourceArtifact{
@@ -114,9 +98,9 @@ func (f *Fetcher) FetchRemoteBase(
 		URL:      request.URL,
 		Revision: generation.Commit.String(),
 		Key:      id,
-		Content:  identity,
-		FS:       input,
-		Warnings: gitWarnings(input, manifest.NamedResource{}, request.URL, request.Ref),
+		Content:  view.identity,
+		FS:       view.input,
+		Warnings: gitWarnings(view.input, manifest.NamedResource{}, request.URL, request.Ref),
 	}, nil
 }
 
@@ -126,12 +110,6 @@ type remoteBaseProducerState struct {
 	request  RemoteBaseRequest
 	repo     *manifest.GitRepository
 	pinned   bool
-	input    **gittree.FS
-	identity *string
-	content  struct {
-		URL, Ref   string
-		Submodules bool
-	}
 }
 
 func (f *Fetcher) produceRemoteGitBase(
@@ -140,7 +118,6 @@ func (f *Fetcher) produceRemoteGitBase(
 	worktree billy.Filesystem,
 	scope *remoteBaseProducerState,
 ) (plumbing.Hash, error) {
-	*scope.input = nil
 	// Opaque base refs require upstream rev-parse over all advertised heads and tags.
 	acquisition := *scope.repo
 	acquisition.RecurseSubmodules = false
@@ -153,6 +130,7 @@ func (f *Fetcher) produceRemoteGitBase(
 		worktree, &gitAcquisition{
 			work: scope.work, protocol: scope.protocol,
 			spec:    &acquisition,
+			route:   gitAcquisitionRoute((*manifest.GitRepositoryRef)(acquisition.Reference), worktree != nil),
 			options: git.CloneOptions{URL: scope.request.URL, NoCheckout: true},
 			timeout: scope.request.Timeout,
 		},
@@ -202,19 +180,6 @@ func (f *Fetcher) produceRemoteGitBase(
 		if updateSubmodulesErr != nil {
 			return plumbing.ZeroHash, updateSubmodulesErr
 		}
-	}
-	*scope.input, *scope.identity, err = gittree.New(
-		ctx,
-		storer.(*filesystem.Storage).Filesystem(), //nolint:errcheck // cache.gitProducer.produce passes filesystem.Storage to this callback; a mismatched storage intentionally panics.
-		hash,
-		gittree.ViewOptions{Content: scope.content, Mode: gittree.RemoteBase, Worktree: worktree},
-	)
-	if err != nil {
-		return plumbing.ZeroHash, manifest.NewError(
-			manifest.ErrInput,
-			fmt.Errorf("validate git view: %w", err),
-			"",
-		)
 	}
 	return hash, nil
 }

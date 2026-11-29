@@ -3,11 +3,14 @@ package cache
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/storage"
+	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/home-operations/flate/internal/engine/source/gittree"
@@ -26,7 +30,7 @@ import (
 
 func TestGit_RestartAndInvalidation(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"hit", "ref-mismatch", "missing-objects", "touch-failure", "outcome"} {
+	for _, scenario := range []string{"hit", "ref-mismatch", "wrong-size", "missing-objects", "touch-failure", "outcome"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			testGitRestartAndInvalidationCase(t, &scenario)
@@ -41,6 +45,175 @@ func TestGit_RestartAndInvalidation(t *testing.T) {
 		},
 		)
 	}
+	t.Run("reuse across expiry restart and branch moves", func(t *testing.T) {
+		t.Parallel()
+		testGitGenerationReuse(t)
+	})
+}
+
+func TestGit_RepairKeepsBothReaders(t *testing.T) {
+	t.Parallel()
+	for _, failInstall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("install-failure-%t", failInstall), func(t *testing.T) {
+			t.Parallel()
+			testGitRepairKeepsBothReaders(t, failInstall)
+		})
+	}
+}
+
+func testGitRepairKeepsBothReaders(t *testing.T, failInstall bool) {
+	t.Helper()
+	src, root := t.TempDir(), t.TempDir()
+	repo := testutil.GitInit(t, src)
+	for _, name := range []string{"left", "right", "repair"} {
+		testutil.WriteFile(t, src, name, name+"\n")
+	}
+	hash := testutil.GitCommitAll(t, repo, "seed", &git.CommitOptions{
+		Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"},
+	})
+	c := cachetest.New(t, root, New)
+	key := GitKey{Content: "held readers", Ref: "HEAD"}
+	view := func(g *GitGeneration, check bool) (*gittree.FS, error) {
+		files, _, err := gittree.New(t.Context(), g.Backing, g.Commit, gittree.ViewOptions{CheckObjects: check})
+		return files, err
+	}
+	fetches := 0
+	ops := GitOperations{
+		List: func(context.Context) plumbing.Hash { return hash },
+		Fetch: func(ctx context.Context, storer storage.Storer, files billy.Filesystem) (plumbing.Hash, error) {
+			fetches++
+			_, err := git.CloneContext(ctx, storer, files, &git.CloneOptions{URL: "file://" + src, NoCheckout: true})
+			return hash, err
+		},
+		Validate: func(_ context.Context, g *GitGeneration, check bool) error {
+			_, err := view(g, check)
+			return err
+		},
+	}
+	first, acquisition, err := c.Git(t.Context(), key, &Policy{}, ops)
+	assert.NoError(t, err)
+	oldTag, err := c.store.Resolve(t.Context(), acquisition)
+	assert.NoError(t, err)
+	objects := gitObjectDataPath(generationPath(first.id))
+	assert.NoError(t, c.root.RemoveAll(objects))
+	assert.NoError(t, os.CopyFS(filepath.Join(root, objects), os.DirFS(filepath.Join(src, ".git", "objects"))))
+	left, err := view(first, false)
+	assert.NoError(t, err)
+	right, err := view(first, false)
+	assert.NoError(t, err)
+	commit, err := repo.CommitObject(hash)
+	assert.NoError(t, err)
+	blob, err := commit.File("repair")
+	assert.NoError(t, err)
+	hex := blob.Hash.String()
+	assert.NoError(t, first.Backing.Remove(filepath.Join("objects", hex[:2], hex[2:])))
+	_, err = fs.ReadFile(left, "repair")
+	assert.ErrorIf(t, err == nil, "repair object remained readable")
+
+	checkReaders := func() {
+		t.Helper()
+		type read struct {
+			name string
+			data []byte
+			err  error
+		}
+		results := make(chan read, 2)
+		for name, files := range map[string]*gittree.FS{"left": left, "right": right} {
+			go func() {
+				data, readErr := fs.ReadFile(files, name)
+				results <- read{name: name, data: data, err: readErr}
+			}()
+		}
+		for range 2 {
+			result := <-results
+			assert.NoError(t, result.err)
+			assert.Equal(t, string(result.data), result.name+"\n")
+		}
+		info, statErr := os.Stat(first.Backing.Root())
+		assert.NoError(t, statErr)
+		assert.Equal(t, info.IsDir(), true)
+	}
+
+	producer := gitProducer{key: key}
+	commitDir := filepath.Join(root, generationPath(acquisition+"/"+hash.String()))
+	var beforeInstall, beforeTag bool
+	var obstruction string
+	validate := ops.Validate
+	ops.Validate = func(ctx context.Context, g *GitGeneration, check bool) error {
+		validateErr := validate(ctx, g, check)
+		if validateErr == nil && strings.Contains(g.id, "/"+gitStaging+"/") {
+			beforeInstall = true
+			checkReaders()
+			if failInstall {
+				obstruction = filepath.Join(commitDir, filepath.Base(g.id))
+				testutil.WriteFile(t, obstruction, "obstruction", "blocks rename")
+			}
+		}
+		return validateErr
+	}
+	repaired, _, err := c.acquire(t.Context(), &acquireKey{producer: producer}, &Policy{}, acquisitionCallbacks{
+		revalidate: func(ctx context.Context, c *Cache, staged *payload) (*entry, error) {
+			return producer.revalidate(ctx, c, staged, &ops)
+		},
+		produce: func(ctx context.Context, c *Cache, staged *payload) (*entry, error) {
+			return producer.produce(ctx, c, staged, &ops)
+		},
+		validate: func(ctx context.Context, e *entry) (bool, error) {
+			beforeTag = true
+			checkReaders()
+			assert.ErrorIf(t, e.git.Backing.Root() == first.Backing.Root(), "replacement uses the published path")
+			tag, resolveErr := c.store.Resolve(ctx, acquisition)
+			assert.NoError(t, resolveErr)
+			assert.Equal(t, tag.Digest, oldTag.Digest)
+			return true, nil
+		},
+	})
+	if failInstall {
+		assert.FatalIf(
+			t, err == nil || !strings.Contains(err.Error(), "install git generation"), "failed install: %v", err,
+		)
+		assert.Equal(t, beforeInstall && !beforeTag, true)
+		checkReaders()
+		marker, resolveErr := c.store.Resolve(t.Context(), acquisition)
+		assert.NoError(t, resolveErr)
+		assert.Diff(t, marker, oldTag)
+		assert.NoError(t, os.RemoveAll(obstruction))
+		assert.NoError(t, c.Close())
+		c = cachetest.New(t, root, New)
+		ops.Validate = validate
+		generation, _, recoverErr := c.Git(t.Context(), key, &Policy{}, ops)
+		assert.NoError(t, recoverErr)
+		repaired = &entry{git: generation}
+	} else {
+		assert.NoError(t, err)
+		assert.Equal(t, beforeInstall && beforeTag, true)
+		checkReaders()
+	}
+	assert.Equal(t, fetches, 2)
+	files, err := view(repaired.git, true)
+	assert.NoError(t, err)
+	data, err := fs.ReadFile(files, "repair")
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), "repair\n")
+
+	copies, err := os.ReadDir(commitDir)
+	assert.NoError(t, err)
+	assert.Equal(t, len(copies), 2)
+	renewed, _, err := c.Git(t.Context(), key, &Policy{}, ops)
+	assert.NoError(t, err)
+	assert.Equal(t, renewed.id, repaired.git.id)
+	assert.Equal(t, fetches, 2)
+	after, err := os.ReadDir(commitDir)
+	assert.NoError(t, err)
+	assert.Equal(t, len(after), len(copies))
+
+	assert.NoError(t, c.Close())
+	result, err := Sweep(t.Context(), root, SweepOpts{})
+	assert.NoError(t, err)
+	assert.Equal(t, len(result.Errors), 0)
+	assert.Diff(t, result.Removed, []string{filepath.Dir(first.Backing.Root())})
+	_, err = os.Stat(repaired.git.Backing.Root())
+	assert.NoError(t, err)
 }
 
 func testGitRestartAndInvalidationCase(t *testing.T, scenario *string,
@@ -76,7 +249,7 @@ func testGitRestartAndInvalidationCase(t *testing.T, scenario *string,
 	}
 	c := cachetest.New(t, root, New)
 	key := GitKey{Content: "source-git-restart", Ref: "HEAD"}
-	first, id, err := c.Git(t.Context(), key, &Policy{MaxAge: Forever}, produce)
+	first, id, err := c.Git(t.Context(), key, &Policy{MaxAge: Forever}, GitOperations{Fetch: produce})
 	assert.NoError(t, err)
 
 	archiveKey := ArchiveKey{Content: key.Content}
@@ -131,10 +304,15 @@ func testGitRestartAndInvalidationCase(t *testing.T, scenario *string,
 	if (*scenario) == "missing-objects" {
 		{
 			removeAllErr := os.RemoveAll(
-				filepath.Join(filepath.Join(c.root.Name(), gitObjectsPath(first.id)), "objects"),
+				filepath.Join(c.root.Name(), gitObjectDataPath(generationPath(first.id))),
 			)
 			assert.NoError(t, removeAllErr)
 		}
+	}
+	if *scenario == "wrong-size" {
+		desc := e.stored
+		desc.Size++
+		assert.NoError(t, c.store.Tag(t.Context(), desc, id))
 	}
 	{
 		closeErr5 := c.Close()
@@ -239,8 +417,14 @@ func testGitRestartAndInvalidationCaseCompletion(
 		}
 		return true
 	}
-	second, _, err := (*captures.c).Git(t.Context(), (*captures.key), &Policy{MaxAge: Forever}, (*captures.produce))
-	if (*(*captures.scenario)) == "ref-mismatch" || (*(*captures.scenario)) == "missing-objects" {
+	second, _, err := (*captures.c).Git(
+		t.Context(),
+		(*captures.key),
+		&Policy{MaxAge: Forever},
+		GitOperations{Fetch: (*captures.produce)},
+	)
+	switch *(*captures.scenario) {
+	case "ref-mismatch", "wrong-size", "missing-objects":
 		assert.FatalIf(t, err == nil || (*captures.calls) != 2, "invalid restore: calls=%d, %v", (*captures.calls), err)
 		return true
 	}
@@ -276,7 +460,7 @@ func testGitRestartAndInvalidationCaseCompletion(
 		(*captures.v).(*entry).touched.Store(captures.stale.UnixNano())
 		{
 			_, _, err := (*captures.c).Git(
-				t.Context(), (*captures.key), &Policy{MaxAge: Forever}, (*captures.produce),
+				t.Context(), (*captures.key), &Policy{MaxAge: Forever}, GitOperations{Fetch: (*captures.produce)},
 			)
 			assert.FatalIf(t, !errors.Is(
 				err,
@@ -289,7 +473,12 @@ func testGitRestartAndInvalidationCaseCompletion(
 		}
 
 		{
-			_, _, err := (*captures.c).Git(t.Context(), (*captures.key), &Policy{MaxAge: Forever}, (*captures.produce))
+			_, _, err := (*captures.c).Git(
+				t.Context(),
+				(*captures.key),
+				&Policy{MaxAge: Forever},
+				GitOperations{Fetch: (*captures.produce)},
+			)
 			assert.FatalIf(
 				t,
 				err == nil || (*captures.calls) != 2,
@@ -344,7 +533,7 @@ func testGitRestartAndInvalidationCase2(t *testing.T, disk *bool,
 
 		return input, pin
 	}
-	first, _, err := c.Git(t.Context(), key, &Policy{MaxAge: 0}, produce)
+	first, _, err := c.Git(t.Context(), key, &Policy{MaxAge: 0}, GitOperations{Fetch: produce})
 	assert.NoError(t, err)
 
 	held, pin := admit(first)
@@ -359,7 +548,7 @@ func testGitRestartAndInvalidationCase2(t *testing.T, disk *bool,
 				&git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e"}},
 			)
 		}
-		next, _, err := c.Git(t.Context(), key, &Policy{MaxAge: 0}, produce)
+		next, _, err := c.Git(t.Context(), key, &Policy{MaxAge: 0}, GitOperations{Fetch: produce})
 		assert.NoError(t, err)
 
 		_, nextPin := admit(next)
@@ -397,7 +586,7 @@ func testGitRestartAndInvalidationCase2(t *testing.T, disk *bool,
 		}
 
 		c = cachetest.New(t, root, New)
-		restored, _, err := c.Git(t.Context(), key, &Policy{MaxAge: Forever}, nil)
+		restored, _, err := c.Git(t.Context(), key, &Policy{MaxAge: Forever}, GitOperations{})
 		assert.NoError(t, err)
 
 		input, pin := admit(restored)
@@ -434,4 +623,171 @@ type testGitRestartAndInvalidationCaseCompletionInputs struct {
 	v          *any
 	blob       *string
 	stale      *time.Time
+}
+
+func testGitGenerationReuse(t *testing.T) {
+	t.Helper()
+	src, root := t.TempDir(), t.TempDir()
+	repo := testutil.GitInit(t, src)
+	author := &object.Signature{Name: "t", Email: "t@example.invalid"}
+	testutil.WriteFile(t, src, "file", "first")
+	first := testutil.GitCommitAll(t, repo, "first", &git.CommitOptions{Author: author})
+	branch, headErr := repo.Head()
+	assert.NoError(t, headErr)
+	c := cachetest.New(t, root, New)
+	key := GitKey{Content: "branch generations", Ref: branch.Name().String()}
+	calls, lists := 0, 0
+	advertised := first
+	ops := GitOperations{
+		List: func(context.Context) plumbing.Hash {
+			lists++
+			return advertised
+		},
+		Fetch: func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+			calls++
+			cloned, err := git.CloneContext(ctx, storer, worktree, &git.CloneOptions{URL: "file://" + src})
+			if err != nil {
+				return plumbing.ZeroHash, err
+			}
+			head, err := cloned.Head()
+			if err != nil {
+				return plumbing.ZeroHash, err
+			}
+			return head.Hash(), nil
+		},
+	}
+	acquire := func(want plumbing.Hash) (*GitGeneration, ocispec.Descriptor) {
+		t.Helper()
+		g, id, err := c.Git(t.Context(), key, &Policy{}, ops)
+		assert.NoError(t, err)
+		assert.Equal(t, g.Commit, want)
+		desc, err := c.store.Resolve(t.Context(), id)
+		assert.NoError(t, err)
+		return g, desc
+	}
+	assertStored := func(want int) {
+		t.Helper()
+		count := 0
+		family := filepath.Join(root, generationPath((gitProducer{key: key}).identity()))
+		assert.NoError(t, filepath.WalkDir(family, func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && d.Name() == gitStaging {
+				return filepath.SkipDir
+			}
+			if err == nil && d.IsDir() && validGitCopyName(d.Name()) {
+				count++
+				return filepath.SkipDir
+			}
+			return err
+		}))
+		assert.Equal(t, count, want)
+	}
+	hold := func(g *GitGeneration) *gittree.FS {
+		t.Helper()
+		input, _, err := gittree.New(t.Context(), g.Backing, g.Commit, gittree.ViewOptions{})
+		assert.NoError(t, err)
+		return input
+	}
+
+	_, marker := acquire(first)
+	for range 2 {
+		_, refreshed := acquire(first)
+		assert.Equal(t, refreshed.Digest, marker.Digest)
+		assert.FatalIf(t, refreshed.Annotations[prefix+"resolved-at"] == marker.Annotations[prefix+"resolved-at"],
+			"%s", "unchanged generation did not refresh its resolution")
+		marker = refreshed
+		assertStored(1)
+	}
+	assert.Equal(t, calls, 1)
+	assert.Equal(t, lists, 2)
+
+	assert.NoError(t, c.Close())
+	c = cachetest.New(t, root, New)
+	firstGeneration, restored := acquire(first)
+	heldA := hold(firstGeneration)
+	assert.Equal(t, restored.Digest, marker.Digest)
+	assert.Equal(t, calls, 1)
+	assert.Equal(t, lists, 3)
+	advertised = plumbing.ZeroHash
+	_, fallback := acquire(first)
+	assert.Equal(t, fallback.Digest, marker.Digest)
+	assertStored(1)
+	assert.Equal(t, calls, 2)
+
+	active := (gitProducer{key: key}).identity()
+	private := generationPath(active + "/" + gitStaging + "/" + uuid.NewString())
+	assert.NoError(t, os.CopyFS(filepath.Join(root, private), os.DirFS(filepath.Dir(firstGeneration.Backing.Root()))))
+
+	testutil.WriteFile(t, src, "file", "second")
+	second := testutil.GitCommitAll(t, repo, "second", &git.CommitOptions{Author: author})
+	advertised = second
+	nextGeneration, moved := acquire(second)
+	heldB := hold(nextGeneration)
+	data, err := fs.ReadFile(heldB, "file")
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), "second")
+	assert.FatalIf(t, moved.Digest == marker.Digest, "%s", "changed commit reused the old marker")
+	assertStored(2)
+	assert.NoError(t, repo.Storer.SetReference(plumbing.NewHashReference(branch.Name(), first)))
+	advertised = plumbing.ZeroHash
+	index := filepath.Join(root, indexPath())
+	ops.Validate = func(_ context.Context, g *GitGeneration, _ bool) error {
+		assert.Equal(t, g.id, firstGeneration.id)
+		assert.NoError(t, os.Rename(index, index+"-saved"))
+		return os.Mkdir(index, 0o750)
+	}
+	_, _, err = c.Git(t.Context(), key, &Policy{}, ops)
+	assert.FatalIf(t, err == nil || !strings.Contains(err.Error(), "tag cache generation"), "failed tag: %v", err)
+	assertStored(2)
+	assert.NoError(t, os.Remove(index))
+	assert.NoError(t, os.Rename(index+"-saved", index))
+	saved, err := os.ReadFile(index)
+	assert.NoError(t, err)
+	var diskIndex ocispec.Index
+	assert.NoError(t, json.Unmarshal(saved, &diskIndex))
+	tag := slices.IndexFunc(diskIndex.Manifests, func(desc ocispec.Descriptor) bool {
+		return desc.Annotations[ocispec.AnnotationRefName] == active
+	})
+	assert.FatalIf(t, tag < 0, "%s", "failed publication removed the active tag")
+	assert.Equal(t, diskIndex.Manifests[tag].Digest, moved.Digest)
+	assert.Equal(t, diskIndex.Manifests[tag].Annotations[prefix+"resolved-at"], moved.Annotations[prefix+"resolved-at"])
+
+	ops.Validate = nil
+	again, returned := acquire(first)
+	assert.Equal(t, returned.Digest, marker.Digest)
+	assert.Equal(t, again.id, firstGeneration.id)
+	assertStored(2)
+	assert.Equal(t, calls, 5)
+
+	rejected := errors.New("private replacement rejected")
+	ops.Validate = func(_ context.Context, g *GitGeneration, _ bool) error {
+		if g == again {
+			return plumbing.ErrObjectNotFound
+		}
+		return rejected
+	}
+	_, _, err = c.Git(t.Context(), key, &Policy{}, ops)
+	assert.ErrorIf(t, !errors.Is(err, rejected), "replacement validation: %v", err)
+	preserved, err := c.store.Resolve(t.Context(), active)
+	assert.NoError(t, err)
+	assert.Equal(t, preserved.Digest, returned.Digest)
+	assert.Equal(t, preserved.Annotations[prefix+"resolved-at"], returned.Annotations[prefix+"resolved-at"])
+	assertStored(2)
+
+	for _, tc := range []struct {
+		input *gittree.FS
+		want  string
+	}{{heldA, "first"}, {heldB, "second"}, {hold(again), "first"}} {
+		data, readErr := fs.ReadFile(tc.input, "file")
+		assert.NoError(t, readErr)
+		assert.Equal(t, string(data), tc.want)
+	}
+	assert.NoError(t, c.Close())
+	swept, err := Sweep(t.Context(), root, SweepOpts{})
+	assert.NoError(t, err)
+	assert.Equal(t, len(swept.Errors), 0)
+	assert.Diff(t, swept.Removed, []string{filepath.Dir(nextGeneration.Backing.Root()), filepath.Join(root, private)})
+	_, err = os.Stat(filepath.Dir(filepath.Dir(nextGeneration.Backing.Root())))
+	assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
+	_, err = os.Stat(filepath.Dir(filepath.Join(root, private)))
+	assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
 }

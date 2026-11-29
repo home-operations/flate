@@ -234,9 +234,9 @@ func testAcquireCleanupFailureStopsRetryCaseCallback(
 		_, _, err = (*testCaseInput.c).Git((*testCaseInput.t).
 			Context(), GitKey{Content: "cleanup"},
 			&Policy{Retry: fastRetry(3)},
-			func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error) {
+			GitOperations{Fetch: func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error) {
 				return plumbing.ZeroHash, fail()
-			},
+			}},
 		)
 	case "archive":
 		_, _, _, err = (*testCaseInput.c).Acquire((*testCaseInput.t).

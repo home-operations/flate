@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -8,8 +9,11 @@ import (
 	"github.com/Masterminds/semver/v3"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/plumbing/storer"
+	"github.com/go-git/go-git/v6/storage/memory"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -31,8 +35,8 @@ func resolveRefHash(repo *git.Repository, ref *sourcev1.GitRepositoryRef, origin
 			return plumbing.ZeroHash, err
 		}
 		return hash, nil
-	case "name":
-		if strings.HasPrefix(value, "refs/") || value == "HEAD" {
+	case namedReference:
+		if exactReferenceName(value) {
 			return lookupNamedRef(repo, value)
 		}
 		resolved, err := repo.ResolveRevision(plumbing.Revision(value))
@@ -40,11 +44,11 @@ func resolveRefHash(repo *git.Repository, ref *sourcev1.GitRepositoryRef, origin
 			return plumbing.ZeroHash, fmt.Errorf("resolve revision %q: %w", value, err)
 		}
 		return *resolved, nil
-	case "semver":
+	case semverReference:
 		return resolveSemver(repo, value)
-	case "tag":
+	case tagReference:
 		return lookupReference(repo, plumbing.NewTagReferenceName(value))
-	case "branch":
+	case branchReference:
 		return lookupBranch(repo, value, originFirst)
 	}
 	head, err := repo.Head()
@@ -156,32 +160,130 @@ func readCommit(repo *git.Repository, hash plumbing.Hash) (*object.Commit, error
 }
 
 func resolveSemver(repo *git.Repository, expr string) (plumbing.Hash, error) {
+	ref, err := selectSemver(expr, repo.Tags)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return peelCommit(repo, ref.Hash())
+}
+
+func selectSemver(expr string, tags func() (storer.ReferenceIter, error)) (*plumbing.Reference, error) {
 	constraint, err := semver.NewConstraint(expr)
 	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("parse semver %q: %w", expr, err)
+		return nil, fmt.Errorf("parse semver %q: %w", expr, err)
 	}
-	tags, err := repo.Tags()
+	iter, err := tags()
 	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("list tags: %w", err)
+		return nil, fmt.Errorf("list tags: %w", err)
 	}
 	var best *semver.Version
-	var bestHash plumbing.Hash
-	var bestName string
-	if err := tags.ForEach(func(ref *plumbing.Reference) error {
+	var selected *plumbing.Reference
+	if err := iter.ForEach(func(ref *plumbing.Reference) error {
+		if !ref.Name().IsTag() || ref.Name().IsPeeled() {
+			return nil
+		}
 		name := ref.Name().Short()
 		v, verr := semver.NewVersion(name)
 		eligible := verr == nil && constraint.Check(v)
-		if eligible {
-			if best == nil || v.GreaterThan(best) || (v.Equal(best) && name < bestName) {
-				best, bestHash, bestName = v, ref.Hash(), name
-			}
+		if !eligible {
+			return nil
+		}
+		if best == nil || v.GreaterThan(best) || v.Equal(best) && ref.Name() < selected.Name() {
+			best, selected = v, ref
 		}
 		return nil
 	}); err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("enumerate git references: %w", err)
+		return nil, fmt.Errorf("enumerate git references: %w", err)
 	}
 	if best == nil {
-		return plumbing.ZeroHash, fmt.Errorf("%w: no tag satisfies semver %q", errRefUnavailable, expr)
+		return nil, fmt.Errorf("%w: no tag satisfies semver %q", errRefUnavailable, expr)
 	}
-	return peelCommit(repo, bestHash)
+	return selected, nil
+}
+
+func exactReferenceName(value string) bool {
+	return strings.HasPrefix(value, "refs/") || value == plumbing.HEAD.String()
+}
+
+type gitRoute struct {
+	ref   manifest.GitReference
+	spec  config.RefSpec
+	pin   bool
+	clone bool
+}
+
+func gitAcquisitionRoute(ref *manifest.GitRepositoryRef, checkout bool) gitRoute {
+	selected := ref.Effective()
+	spec := ref.RefSpec()
+	pin := selected.Kind == commitReference && ref.Branch == ""
+	return gitRoute{ref: selected, spec: spec, pin: pin, clone: !pin && (spec == "" || checkout)}
+}
+
+func (f *Fetcher) listRevision(ctx context.Context, request *gitAcquisition) plumbing.Hash {
+	route := request.route
+	if route.ref.Kind == commitReference || route.ref.Kind == namedReference && !exactReferenceName(route.ref.Value) {
+		return plumbing.ZeroHash
+	}
+	client, err := f.client(request)
+	if err != nil {
+		return plumbing.ZeroHash
+	}
+	advertised, err := client.List(ctx, request.options.URL, git.AppendPeeled)
+	if err != nil {
+		return plumbing.ZeroHash
+	}
+	refs := make(memory.ReferenceStorage, len(advertised))
+	for _, remote := range advertised {
+		name := remote.Name()
+		if prior := refs[name]; prior != nil && *prior != *remote {
+			return plumbing.ZeroHash
+		}
+		refs[name] = remote
+	}
+	return route.advertisedRevision(refs)
+}
+
+func (r gitRoute) advertisedRevision(refs memory.ReferenceStorage) plumbing.Hash {
+	head := plumbing.ZeroHash
+	if r.clone {
+		head = advertisedCommit(refs, plumbing.HEAD)
+		if head.IsZero() {
+			return head
+		}
+	}
+	switch r.ref.Kind {
+	case "":
+		return head
+	case semverReference:
+		tag, err := selectSemver(r.ref.Value, refs.IterReferences)
+		if err != nil {
+			return plumbing.ZeroHash
+		}
+		return advertisedCommit(refs, tag.Name())
+	default:
+		name := plumbing.ReferenceName(r.spec.Src())
+		if name == plumbing.HEAD {
+			// An explicit HEAD fetch writes refs/heads/HEAD. Only a prior clone supplies HEAD itself.
+			return head
+		}
+		if name.Validate() != nil || r.spec.Validate() != nil {
+			return plumbing.ZeroHash
+		}
+		return advertisedCommit(refs, name)
+	}
+}
+
+func advertisedCommit(refs memory.ReferenceStorage, name plumbing.ReferenceName) plumbing.Hash {
+	ref := refs[name]
+	if ref == nil || name != plumbing.HEAD && ref.Type() == plumbing.SymbolicReference {
+		return plumbing.ZeroHash
+	}
+	resolved, err := storer.ResolveReference(refs, name)
+	if err != nil {
+		return plumbing.ZeroHash
+	}
+	if peeled := refs[plumbing.ReferenceName(resolved.Name().String()+"^{}")]; peeled != nil {
+		return peeled.Hash()
+	}
+	return resolved.Hash()
 }

@@ -2,16 +2,23 @@ package gittree
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/go-git/go-billy/v6/memfs"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	objectcache "github.com/go-git/go-git/v6/plumbing/cache"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/plumbing/storer"
+	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/go-git/go-git/v6/storage/memory"
 	"github.com/go-git/go-git/v6/utils/merkletrie"
 	merklefs "github.com/go-git/go-git/v6/utils/merkletrie/filesystem"
@@ -369,4 +376,248 @@ func TestDirectory_WorktreeError(t *testing.T) {
 	_, err = directory.Worktree(directory.Artifact().FS.(*FS))
 	assert.Equal(t, errors.Is(err, git.ErrRepositoryNotExists), true)
 	assert.Equal(t, strings.HasPrefix(err.Error(), "open admitted repository:"), true)
+}
+
+func TestNew_SparseSourceDirectory(t *testing.T) {
+	t.Parallel()
+	t.Run("prepares selected blobs and policy", func(t *testing.T) {
+		t.Parallel()
+		testNewSparseSourceDirectory(t)
+	})
+	t.Run("probe errors", func(t *testing.T) {
+		t.Parallel()
+		testSparseSourceDirectoryProbeErrors(t)
+	})
+	for _, tc := range []struct {
+		name, requested, component string
+		err                        error
+	}{
+		{"missing directory", "nested/missing/child", "nested/missing", fs.ErrNotExist},
+		{"intermediate file", "nested/app/keep.yaml/child", "nested/app/keep.yaml", syscall.ENOTDIR},
+		{"intermediate symlink", "nested/link/child", "nested/link", syscall.ENOTDIR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, storage, hash := sparseDirectoryObjects(t)
+			calls := 0
+			_, _, err := New(t.Context(), storage.Filesystem(), hash, ViewOptions{
+				Mode: Source, Directory: tc.requested, Sparse: []string{"./app"}, CheckObjects: true,
+				PrepareBlobs: func(context.Context, []plumbing.Hash) error {
+					calls++
+					return nil
+				},
+			})
+			_, directoryError := errors.AsType[*SourceDirectoryError](err)
+			assert.Equal(t, directoryError, true)
+			pathError, ok := errors.AsType[*fs.PathError](err)
+			assert.FatalIf(t, !ok, "directory error for %q: %v", tc.requested, err)
+			assert.Equal(t, pathError.Path, tc.component)
+			assert.Equal(t, errors.Is(err, tc.err), true)
+			assert.Equal(t, calls, 0)
+		})
+	}
+}
+
+func testNewSparseSourceDirectory(t *testing.T) {
+	t.Helper()
+	repo, storage, hash := sparseDirectoryObjects(t)
+	commit, err := repo.CommitObject(hash)
+	assert.NoError(t, err)
+	tree, err := commit.Tree()
+	assert.NoError(t, err)
+	want := make([]plumbing.Hash, 0, 3)
+	for _, name := range []string{"nested/app/keep.yaml", "nested/.sourceignore", "nested/other/.sourceignore"} {
+		node, findErr := tree.FindEntry(name)
+		assert.NoError(t, findErr)
+		want = append(want, node.Hash)
+	}
+	plumbing.HashesSort(want)
+	opts := ViewOptions{
+		Mode: Source, Directory: "nested", Sparse: []string{"./app"}, CheckObjects: true,
+	}
+	_, _, err = New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.Equal(t, errors.Is(err, ErrPrepareBlobs), true)
+	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
+
+	calls := 0
+	opts.PrepareBlobs = func(_ context.Context, hashes []plumbing.Hash) error {
+		calls++
+		assert.Diff(t, hashes, want)
+		return nil
+	}
+	_, _, err = New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.Equal(t, calls, 1)
+	assert.Equal(t, errors.Is(err, ErrPrepareBlobs), true)
+	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
+
+	calls = 0
+	opts.PrepareBlobs = func(_ context.Context, hashes []plumbing.Hash) error {
+		calls++
+		assert.Diff(t, hashes, want)
+		for _, wanted := range hashes {
+			blob, readErr := repo.Storer.EncodedObject(plumbing.BlobObject, wanted)
+			assert.NoError(t, readErr)
+			_, writeErr := storage.SetEncodedObject(blob)
+			assert.NoError(t, writeErr)
+		}
+		return nil
+	}
+	view, key, err := New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.NoError(t, err)
+	assert.Equal(t, calls, 1)
+	assert.Diff(t, view.PolicyEvidence(), any([]struct {
+		Path string
+		Data []byte
+	}{{".sourceignore", []byte("omit.yaml\n")}, {"other/.sourceignore", []byte("# nested policy\n")}}))
+	data, err := fs.ReadFile(view, "app/keep.yaml")
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), "selected payload")
+	_, err = fs.Stat(view, "other/skip.yaml")
+	assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
+
+	opts.PrepareBlobs = func(context.Context, []plumbing.Hash) error {
+		t.Fatal("selected blobs are present")
+		return nil
+	}
+	_, _, err = New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.NoError(t, err)
+
+	opts.PrepareBlobs = nil
+	unprepared, unpreparedKey, err := New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.NoError(t, err)
+	assert.Equal(t, unpreparedKey, key)
+	assert.Diff(t, unprepared.PolicyEvidence(), view.PolicyEvidence())
+	data, err = fs.ReadFile(unprepared, "app/keep.yaml")
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), "selected payload")
+
+	opts.Directory = "nested/other"
+	_, otherKey, err := New(t.Context(), storage.Filesystem(), hash, opts)
+	assert.NoError(t, err)
+	assert.FatalIf(t, unpreparedKey == "" || otherKey == "" || unpreparedKey == otherKey,
+		"source directory keys = %q, %q", unpreparedKey, otherKey)
+}
+
+type directoryProbeStorer struct {
+	storer.EncodedObjectStorer
+
+	has func(plumbing.Hash) error
+}
+
+func (s *directoryProbeStorer) HasEncodedObject(hash plumbing.Hash) error { return s.has(hash) }
+
+func testSparseSourceDirectoryProbeErrors(t *testing.T) {
+	t.Helper()
+	fetchErr := errors.New("blob fetch failed")
+	lookupErr := errors.New("blob lookup failed")
+	for _, tc := range []struct {
+		name       string
+		lookupErr  error
+		cancel     bool
+		wantErr    error
+		wantProbes int
+		wantFetch  int
+	}{
+		{name: "fetch error", wantErr: fetchErr, wantProbes: 3, wantFetch: 1},
+		{name: "cancellation during probe", cancel: true, wantErr: context.Canceled, wantProbes: 1},
+		{name: "hard lookup error", lookupErr: lookupErr, wantErr: lookupErr, wantProbes: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, storage, commit := sparseDirectoryObjects(t)
+			probes, fetches := 0, 0
+			opts := ViewOptions{
+				Mode: Source, Directory: "nested", Sparse: []string{"./app"}, CheckObjects: true,
+				PrepareBlobs: func(context.Context, []plumbing.Hash) error {
+					fetches++
+					return fetchErr
+				},
+			}
+			input, err := newTree(ctx, storage.Filesystem(), commit, &opts)
+			assert.NoError(t, err)
+			view := currentTree(input)
+			view.storer.Store(nil)
+			view.newStorer = func() storer.EncodedObjectStorer {
+				return &directoryProbeStorer{EncodedObjectStorer: storage, has: func(hash plumbing.Hash) error {
+					probes++
+					if probes == 1 && tc.cancel {
+						cancel()
+					}
+					if probes == 2 && tc.lookupErr != nil {
+						return tc.lookupErr
+					}
+					return storage.HasEncodedObject(hash)
+				}}
+			}
+			_, _, err = input.finishGitView(ctx, commit, &opts, "")
+			assert.Equal(t, probes, tc.wantProbes)
+			assert.Equal(t, fetches, tc.wantFetch)
+			assert.FatalIf(t, !errors.Is(err, tc.wantErr), "directory probe returned %v, want %v", err, tc.wantErr)
+		})
+	}
+}
+
+func TestDirectory_MaterializedCheckoutSkipsBlobProbe(t *testing.T) {
+	t.Parallel()
+	repo, storage, hash := sparseDirectoryObjects(t)
+	worktree, err := repo.Worktree()
+	assert.NoError(t, err)
+	files := worktree.Filesystem()
+	testutil.WriteFile(t, files.Root(), "nested/app/keep.yaml", "worktree payload")
+
+	for _, tc := range []struct {
+		name, directory, file string
+	}{
+		{name: "full checkout", file: "nested/app/keep.yaml"},
+		{name: "selected directory", directory: "nested", file: "app/keep.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			view, _, err := New(t.Context(), storage.Filesystem(), hash, ViewOptions{
+				Mode: Checkout, Content: "materialized", Directory: tc.directory,
+				Worktree: files, CheckObjects: true,
+				PrepareBlobs: func(context.Context, []plumbing.Hash) error {
+					t.Fatal("materialized checkout requested Git blobs")
+					return nil
+				},
+			})
+			assert.NoError(t, err)
+			got, err := fs.ReadFile(view, tc.file)
+			assert.NoError(t, err)
+			assert.Equal(t, string(got), "worktree payload")
+		})
+	}
+}
+
+func sparseDirectoryObjects(t *testing.T) (*git.Repository, *filesystem.Storage, plumbing.Hash) {
+	t.Helper()
+	root := t.TempDir()
+	repo := testutil.GitInit(t, root)
+	t.Cleanup(func() { assert.NoError(t, repo.Close()) })
+	testutil.WriteFile(t, root, "nested/app/keep.yaml", "selected payload")
+	testutil.WriteFile(t, root, "nested/.sourceignore", "omit.yaml\n")
+	testutil.WriteFile(t, root, "nested/other/.sourceignore", "# nested policy\n")
+	testutil.WriteFile(t, root, "nested/other/skip.yaml", "excluded payload")
+	testutil.WriteFile(t, root, "app/keep.yaml", "repository root payload")
+	testutil.WriteFile(t, root, ".sourceignore", "app/\n")
+	assert.NoError(t, os.Symlink("app", filepath.Join(root, "nested", "link")))
+	hash := testutil.GitCommitAll(t, repo, "sparse source directory", &git.CommitOptions{
+		Author: &object.Signature{Name: "t", Email: "t@example.invalid"},
+	})
+	storage := filesystem.NewStorage(memfs.New(), objectcache.NewObjectLRU(0))
+	t.Cleanup(func() { assert.NoError(t, storage.Close()) })
+	commit, err := repo.Storer.EncodedObject(plumbing.CommitObject, hash)
+	assert.NoError(t, err)
+	_, err = storage.SetEncodedObject(commit)
+	assert.NoError(t, err)
+	trees, err := repo.Storer.IterEncodedObjects(plumbing.TreeObject)
+	assert.NoError(t, err)
+	defer trees.Close()
+	assert.NoError(t, trees.ForEach(func(tree plumbing.EncodedObject) error {
+		_, err := storage.SetEncodedObject(tree)
+		return err
+	}))
+	return repo, storage, hash
 }

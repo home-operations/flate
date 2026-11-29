@@ -52,22 +52,24 @@ func timeoutAcquisition(
 				ctx,
 				GitKey{Content: "timed"},
 				&policy,
-				func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
-					repo, err := git.CloneContext(
-						ctx,
-						storer,
-						worktree,
-						&git.CloneOptions{URL: "file://" + src, NoCheckout: true},
-					)
-					if err != nil {
-						return plumbing.ZeroHash, err
-					}
-					ref, err := repo.Head()
-					if err != nil {
-						return plumbing.ZeroHash, err
-					}
-					_, err = produce(ctx, ProducerInput{Writer: io.Discard})
-					return ref.Hash(), err
+				GitOperations{
+					Fetch: func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+						repo, err := git.CloneContext(
+							ctx,
+							storer,
+							worktree,
+							&git.CloneOptions{URL: "file://" + src, NoCheckout: true},
+						)
+						if err != nil {
+							return plumbing.ZeroHash, err
+						}
+						ref, err := repo.Head()
+						if err != nil {
+							return plumbing.ZeroHash, err
+						}
+						_, err = produce(ctx, ProducerInput{Writer: io.Discard})
+						return ref.Hash(), err
+					},
 				},
 			)
 			return id, err
@@ -577,4 +579,38 @@ func testAcquireOperationTimeoutCaseCallback(
 		id,
 		err,
 	)
+}
+
+func TestGit_ListTimeoutLeavesFetchBudget(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := cachetest.New(t, "", New)
+		key := GitKey{Content: "git list deadline"}
+		head := plumbing.NewHash("1111111111111111111111111111111111111111")
+		budget := time.Second
+		var fetched, listed int
+		ops := GitOperations{
+			List: func(ctx context.Context) plumbing.Hash {
+				listed++
+				<-ctx.Done()
+				assert.Equal(t, ctx.Err(), context.DeadlineExceeded)
+				return plumbing.ZeroHash
+			},
+			Fetch: func(ctx context.Context, _ storage.Storer, _ billy.Filesystem) (plumbing.Hash, error) {
+				fetched++
+				assert.NoError(t, ctx.Err())
+				deadline, ok := ctx.Deadline()
+				assert.Equal(t, ok, true)
+				assert.Equal(t, time.Until(deadline), budget)
+				return head, nil
+			},
+		}
+		for range 2 {
+			g, _, err := c.Git(t.Context(), key, &Policy{Timeout: &budget}, ops)
+			assert.NoError(t, err)
+			assert.Equal(t, g.Commit, head)
+		}
+		assert.Equal(t, fetched, 2)
+		assert.Equal(t, listed, 1)
+	})
 }

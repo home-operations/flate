@@ -39,22 +39,25 @@ func testGitFailedAttemptRemovesDirectoriesCase(
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	failure := errors.New("incomplete clone")
+	key := GitKey{Content: "source-git-failed", RecurseSubmodules: true}
 	g, _, err := c.Git(
 		ctx,
-		GitKey{Content: "source-git-failed", RecurseSubmodules: true},
+		key,
 		&Policy{MaxAge: 0},
-		func(callbackArg1 context.Context, callbackArg2 storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
-			return testGitFailedAttemptRemovesDirectoriesCaseCallback(
-				callbackArg1,
-				callbackArg2,
-				worktree,
-				testGitFailedAttemptRemovesDirectoriesCaseCallbackInputs{
-					scenario: &scenario,
-					c:        &c,
-					cancel:   &cancel,
-					failure:  &failure,
-				},
-			)
+		GitOperations{
+			Fetch: func(callbackArg1 context.Context, callbackArg2 storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+				return testGitFailedAttemptRemovesDirectoriesCaseCallback(
+					callbackArg1,
+					callbackArg2,
+					worktree,
+					testGitFailedAttemptRemovesDirectoriesCaseCallbackInputs{
+						scenario: &scenario,
+						c:        &c,
+						cancel:   &cancel,
+						failure:  &failure,
+					},
+				)
+			},
 		},
 	)
 	assert.FatalIf(
@@ -76,8 +79,16 @@ func testGitFailedAttemptRemovesDirectoriesCase(
 	} else {
 		assert.FatalIf(t, !errors.Is(err, want), "Git error = %v, want %v", err, want)
 	}
-	entries, err := os.ReadDir(filepath.Dir(filepath.Join(c.root.Name(), gitObjectsPath(""))))
-	assert.FatalIf(t, err != nil || len(entries) != 0, "failed generation directories = %v, %v", entries, err)
+	family := (gitProducer{key: key}).identity()
+	entries, err := os.ReadDir(filepath.Join(c.root.Name(), generationPath(family+"/"+gitStaging)))
+	assert.FatalIf(t, err != nil || len(entries) != 0, "private generation directories = %v, %v", entries, err)
+	installed, err := os.ReadDir(filepath.Join(c.root.Name(), generationPath(family+"/"+plumbing.ZeroHash.String())))
+	if *scenario == "publication" {
+		assert.NoError(t, err)
+		assert.Equal(t, len(installed), 1)
+	} else {
+		assert.ErrorIf(t, !errors.Is(err, os.ErrNotExist), "incomplete generation installed: %v", err)
+	}
 	c.entries.Range(func(_, v any) bool {
 		if !v.(*entry).resolved.IsZero() {
 			t.Error("failed Git acquisition installed a successful entry")

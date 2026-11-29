@@ -38,11 +38,13 @@ func (f *Fetcher) openGeneration(
 	request, err := (&operation{Fetcher: f, secrets: inputs.lookup(spec)}).resolveTransport(spec, &sourcecache.Policy{})
 	assert.NoError(t, err)
 
-	key := sourcecache.GitKey{Content: struct {
-		Source, Transport any
-		Depth             int
-	}{spec.Content((*manifest.GitRepositoryRef)(spec.Reference).Normalized()), request.material, f.Depth}, Ref: ref, RecurseSubmodules: spec.RecurseSubmodules}
-	generation, id, err := f.Cache.Git(t.Context(), key, &sourcecache.Policy{MaxAge: sourcecache.Forever}, nil)
+	key := sourcecache.GitKey{Content: request.content(f.Depth), Ref: ref, RecurseSubmodules: spec.RecurseSubmodules}
+	generation, id, err := f.Cache.Git(
+		t.Context(),
+		key,
+		&sourcecache.Policy{MaxAge: sourcecache.Forever},
+		sourcecache.GitOperations{},
+	)
 	assert.NoError(t, err)
 
 	if id != artifact.Key {

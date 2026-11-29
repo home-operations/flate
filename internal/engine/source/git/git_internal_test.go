@@ -253,6 +253,7 @@ func TestFetcher_Freshness(t *testing.T) {
 		commit, mixed         bool
 	}{
 		{name: "mutable default"},
+		{name: "mutable branch"},
 		{name: "fresh interval", interval: time.Hour},
 		{name: "commit-only pin", pinned: true},
 		{name: "acquisition identity", recurse: true},
@@ -736,13 +737,13 @@ func TestFetcher_GenerationAdmission(t *testing.T) {
 				t.Parallel()
 				testGenerationWaiter(
 					t,
-					disk,
-					func(ctx context.Context, f *Fetcher, url string) (*store.SourceArtifact, error) {
+					generationWaiterCache{disk: disk, revalidate: true},
+					func(ctx context.Context, f *Fetcher, url string, age time.Duration) (*store.SourceArtifact, error) {
 						return fetchtest.Fetch(ctx, f.Fetch, &manifest.GitRepository{
 							URL: url, SparseCheckout: []string{"apps"}, Ignore: new("*.tmp\n"),
 						}, (testInputs{}).readSet(&manifest.GitRepository{
 							URL: url, SparseCheckout: []string{"apps"}, Ignore: new("*.tmp\n"),
-						}), &sourcecache.Policy{MaxAge: time.Hour}, nil)
+						}), &sourcecache.Policy{MaxAge: age}, nil)
 					},
 					[]string{"apps/keep.yaml"},
 				)

@@ -129,6 +129,8 @@ type entry struct {
 	waveErr    error
 }
 
+func (e *entry) hasPayload() bool { return e != nil && (e.fs != nil || e.git != nil) }
+
 // Error MUST retain manifest.ErrFlux and the underlying cause.
 type Error struct{ Err error }
 
@@ -560,11 +562,6 @@ func (c *Cache) fill(
 		}
 		defer release()
 	}
-	if key.policy.Timeout != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *key.policy.Timeout)
-		defer cancel()
-	}
 	staged := payload{key: key, previous: previous}
 	work := key.policy.Work.Physical()
 	defer func() {
@@ -586,11 +583,6 @@ func (c *Cache) fill(
 	}()
 	if c.store != nil && !key.memoryOnly {
 		staged.disk, staged.writer = c, nil
-		if !key.render {
-			if err := staged.stage(); err != nil {
-				return nil, err
-			}
-		}
 	}
 	e, repair, err := c.producePayload(ctx, &staged, callbacks)
 	repairName = repair
@@ -601,13 +593,35 @@ func (c *Cache) producePayload(
 	ctx context.Context, staged *payload, callbacks acquisitionCallbacks,
 ) (*entry, string, error) {
 	key := &staged.key
-	var repairName string
 	if err := ctx.Err(); err != nil {
-		return nil, repairName, err
+		return nil, "", err
 	}
 	staged.attempted = true
 	key.policy.Work.Physical().Add(&manifest.WorkCounts{Attempts: 1})
-	e, err := callbacks.produce(ctx, c, staged)
+	var e *entry
+	var err error
+	if callbacks.revalidate != nil {
+		e, err = callbacks.revalidate(ctx, c, staged)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if key.policy.Timeout != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *key.policy.Timeout)
+		defer cancel()
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, "", ctxErr
+	}
+	if e == nil && staged.disk != nil && !key.render {
+		if stageErr := staged.stage(); stageErr != nil {
+			return nil, "", stageErr
+		}
+	}
+	if e == nil {
+		e, err = callbacks.produce(ctx, c, staged)
+	}
 	if err != nil {
 		if producer, ok := errors.AsType[*producerError](
 			err,
@@ -615,25 +629,34 @@ func (c *Cache) producePayload(
 			CredentialsUnavailable(producer.error) {
 			err = newProducerError(MachineCredentialErr(producer.error))
 		}
-		return nil, repairName, err
+		return nil, "", err
 	}
 	if key.policy.Timeout != nil && ctx.Err() != nil {
-		return nil, repairName, ctx.Err()
+		return nil, "", ctx.Err()
 	}
 	// Missing optional frames MUST preserve local output and the previous generation.
 	if key.render && staged.written == 0 && !staged.unchanged {
-		return nil, repairName, ctx.Err()
+		return nil, "", ctx.Err()
 	}
+	return c.publishPayload(ctx, staged, e, callbacks.validate)
+}
+
+func (c *Cache) publishPayload(
+	ctx context.Context, staged *payload, e *entry, validate func(context.Context, *entry) (bool, error),
+) (*entry, string, error) {
+	key := &staged.key
 	e.resolved = time.Now().UTC()
 	var stored ocispec.Descriptor
+	var repairName string
 	if c.store != nil && !key.memoryOnly {
+		var err error
 		stored, repairName, err = c.persistPayload(ctx, key, staged, e)
 		if err != nil {
 			return nil, repairName, err
 		}
 	}
 
-	valid, err := c.validCandidate(ctx, key.policy.Work, callbacks.validate, e)
+	valid, err := c.validCandidate(ctx, key.policy.Work, validate, e)
 	if key.policy.Timeout != nil && ctx.Err() != nil {
 		return nil, repairName, ctx.Err()
 	}

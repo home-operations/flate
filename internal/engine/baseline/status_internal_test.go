@@ -43,9 +43,7 @@ func TestStatus_MetadataObservation(t *testing.T) {
 	assert.NoError(t, err)
 	commit, err := repo.CommitObject(head.Hash())
 	assert.NoError(t, err)
-	tree, err := commit.Tree()
-	assert.NoError(t, err)
-	_, base, err := treeEntries(t.Context(), tree)
+	_, base, err := treeEntries(t.Context(), repo.Storer, commit.TreeHash)
 	assert.NoError(t, err)
 	compare := func() map[string]git.StatusCode {
 		t.Helper()

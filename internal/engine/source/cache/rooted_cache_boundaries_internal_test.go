@@ -101,13 +101,18 @@ func testCacheRootedWritesRejectEscapeCase(t *testing.T, sink *string,
 	var err error
 	if (*sink) == "git-generation" {
 		var g *GitGeneration
-		g, _, err = c.Git(t.Context(), GitKey{Content: key.Content}, &Policy{MaxAge: 0}, func(context.Context,
+		g, _, err = c.Git(
+			t.Context(),
+			GitKey{Content: key.Content},
+			&Policy{MaxAge: 0},
+			GitOperations{Fetch: func(context.Context,
 
-			storage.Storer, billy.Filesystem,
-		) (plumbing.Hash, error) {
-			called = true
-			return plumbing.ZeroHash, nil
-		})
+				storage.Storer, billy.Filesystem,
+			) (plumbing.Hash, error) {
+				called = true
+				return plumbing.ZeroHash, nil
+			}},
+		)
 		assert.FatalIf(t, g != nil, "%s", "escape returned a Git generation")
 	} else {
 		var r fs.FS
@@ -249,7 +254,7 @@ func testGitFailedCleanupRejectsEscapingParentCase(
 	c := cachetest.New(t, t.TempDir(), New)
 	outside := t.TempDir()
 	key := GitKey{Content: "source-git-escaping-cleanup", RecurseSubmodules: true}
-	parent := filepath.Dir(filepath.Join(c.root.Name(), gitObjectsPath("")))
+	parent := filepath.Join(c.root.Name(), generationPath((gitProducer{key: key}).identity()+"/"+gitStaging))
 	index := filepath.Join(c.root.Name(), indexPath())
 	failure := errors.New("producer failed after parent replacement")
 	var before map[string]string
@@ -257,21 +262,23 @@ func testGitFailedCleanupRejectsEscapingParentCase(
 		t.Context(),
 		key,
 		&Policy{MaxAge: 0},
-		func(callbackArg1 context.Context, callbackArg2 storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
-			return testGitFailedCleanupRejectsEscapingParentCaseCallback(
-				callbackArg1,
-				callbackArg2,
-				worktree,
-				testGitFailedCleanupRejectsEscapingParentCaseCallbackInputs{
-					t:       &t,
-					phase:   &phase,
-					outside: &outside,
-					parent:  &parent,
-					index:   &index,
-					failure: &failure,
-					before:  &before,
-				},
-			)
+		GitOperations{
+			Fetch: func(callbackArg1 context.Context, callbackArg2 storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+				return testGitFailedCleanupRejectsEscapingParentCaseCallback(
+					callbackArg1,
+					callbackArg2,
+					worktree,
+					testGitFailedCleanupRejectsEscapingParentCaseCallbackInputs{
+						t:       &t,
+						phase:   &phase,
+						outside: &outside,
+						parent:  &parent,
+						index:   &index,
+						failure: &failure,
+						before:  &before,
+					},
+				)
+			},
 		},
 	)
 	assert.FatalIf(

@@ -77,14 +77,14 @@ func newClient(cfg *ClientConfig, auth any) (*Client, error) {
 }
 
 // List keeps upstream failures available to structural baseline classification.
-func (c *Client) List(ctx context.Context, remoteURL string) ([]*plumbing.Reference, error) {
+func (c *Client) List(ctx context.Context, remoteURL string, peeling git.PeelingOption) ([]*plumbing.Reference, error) {
 	remote := git.NewRemote(
 		memory.NewStorage(),
 		&config.RemoteConfig{Name: git.DefaultRemoteName, URLs: []string{remoteURL}},
 	)
 	refs, err := remote.ListContext(
 		ctx,
-		&git.ListOptions{ClientOptions: c.options},
+		&git.ListOptions{ClientOptions: c.options, PeelingOption: peeling},
 	)
 	if err != nil {
 		return refs, fmt.Errorf("list remote references: %w", err)

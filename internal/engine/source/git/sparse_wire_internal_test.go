@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,6 +27,9 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/protocol"
 	"github.com/go-git/go-git/v6/plumbing/transport"
+	"github.com/go-git/go-git/v6/storage/filesystem"
+	"github.com/google/go-cmp/cmp"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -218,6 +222,10 @@ func TestFetcher_SparseWireRestart(t *testing.T) {
 			testSparseWireRestart(t, name)
 		})
 	}
+	t.Run("published-reader", func(t *testing.T) {
+		t.Parallel()
+		testSparseWireRestartWithReader(t)
+	})
 }
 
 func testSparseWireRestart(t *testing.T, name string) {
@@ -529,6 +537,7 @@ func testSparseWirePolicy(t *testing.T, checkoutFirst bool) {
 	spec := gitRepoWithSecret("wire", endpoint, "")
 	spec.SparseCheckout = []string{"./app", "app/input"}
 	checkout := *spec
+	checkout.SparseCheckout = []string{"app/input", "app", "app"}
 	checkout.Include = []sourcev1.GitRepositoryInclude{{GitRepositoryRef: manifest.LocalObjectReference{Name: "input"}}}
 	modes := []*manifest.GitRepository{spec, &checkout}
 	if checkoutFirst {
@@ -621,6 +630,119 @@ func testSparseWirePolicy(t *testing.T, checkoutFirst bool) {
 	}
 	plumbing.HashesSort(wants)
 	assert.Diff(t, packs[1].Wants, wants)
+}
+
+func TestFetcher_SparseWireRenewal(t *testing.T) {
+	t.Parallel()
+	fixture := testutil.NewSparseGit(t, 8, 1<<20)
+	commit := fixture.AddSparsePolicy(t)
+	var transfer sparsePacks
+	peer := &testutil.SparsePeer{
+		Store: fixture.Repo.Storer, Version: protocol.V2, Filter: true, Observe: transfer.record,
+	}
+	spec, inputs := sparseHTTPS(t, peer, false)
+	spec.SparseCheckout = []string{"./app"}
+	root := t.TempDir()
+	f := &Fetcher{Cache: cachetest.New(t, root, sourcecache.New), Network: networktest.New(t), Depth: 1}
+	fetch := func() *store.SourceArtifact {
+		t.Helper()
+		art, err := fetchtest.Fetch(t.Context(), f.Fetch, spec, inputs.readSet(spec), &sourcecache.Policy{}, nil)
+		assert.NoError(t, err)
+		assert.Equal(t, art.Revision, commit.String())
+		assertWorktree(t, art.FS, "apple/prefix.txt", "visible\n")
+		return art
+	}
+	first := fetch()
+	generation := f.openGeneration(t, spec, first, inputs)
+	_, err := generation.BlobObject(fixture.Large)
+	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
+	start := sparseWireMarker(t, root, first.Key)
+	copies := sparseWireCopyCount(t, root)
+	assert.Equal(t, copies, 1)
+	packs := len(transfer.snapshot())
+	assert.Equal(t, packs, 2)
+
+	renewed := fetch()
+	assert.Equal(t, renewed.Key, first.Key)
+	assert.Equal(t, len(transfer.snapshot()), packs)
+	stored := sparseWireMarker(t, root, renewed.Key)
+	assert.Equal(t, stored.Digest, start.Digest)
+	assert.Equal(t, sparseWireCopyCount(t, root), copies)
+	previous, err := time.Parse(time.RFC3339Nano, start.Annotations["flate.resolved-at"])
+	assert.NoError(t, err)
+	at, err := time.Parse(time.RFC3339Nano, stored.Annotations["flate.resolved-at"])
+	assert.NoError(t, err)
+	assert.Equal(t, at.After(previous), true)
+
+	selected, err := fixture.Repo.CommitObject(commit)
+	assert.NoError(t, err)
+	file, err := selected.File("apple/prefix.txt")
+	assert.NoError(t, err)
+	removeSparseWireExactPack(t, generation, file.Hash)
+	repaired := fetch()
+	assert.Equal(t, repaired.Key, first.Key)
+	assert.Equal(t, len(transfer.snapshot())-packs, 2)
+}
+
+func sparseWireMarker(t *testing.T, root, key string) ocispec.Descriptor {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, "oci", ocispec.ImageIndexFile))
+	assert.NoError(t, err)
+	var diskIndex ocispec.Index
+	assert.NoError(t, json.Unmarshal(data, &diskIndex))
+	i := slices.IndexFunc(diskIndex.Manifests, func(desc ocispec.Descriptor) bool {
+		return desc.Annotations[ocispec.AnnotationRefName] == key
+	})
+	assert.FatalIf(t, i < 0, "missing marker for %s", key)
+	return diskIndex.Manifests[i]
+}
+
+func sparseWireCopyCount(t *testing.T, root string) int {
+	t.Helper()
+	count := 0
+	assert.NoError(
+		t,
+		filepath.WalkDir(filepath.Join(root, "oci", "git"), func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() && entry.Name() == "objects" &&
+				filepath.Base(filepath.Dir(path)) == "objects" {
+				count++
+			}
+			return err
+		}),
+	)
+	return count
+}
+
+func removeSparseWireExactPack(t *testing.T, repo *gogit.Repository, selected plumbing.Hash) {
+	t.Helper()
+	storer, ok := repo.Storer.(*filesystem.Storage)
+	assert.FatalIf(t, !ok, "unexpected Git storer %T", repo.Storer)
+	packed, err := storer.ObjectPacks()
+	assert.NoError(t, err)
+	promisor, err := storer.PromisorObjectPacks()
+	assert.NoError(t, err)
+	exact := slices.DeleteFunc(packed, func(hash plumbing.Hash) bool { return slices.Contains(promisor, hash) })
+	assert.FatalIf(t, len(exact) != 1, "expected one exact pack, got %v", exact)
+	assert.NoError(t, storer.DeleteOldObjectPackAndIndex(exact[0], time.Now().Add(time.Hour)))
+	assert.Equal(t, errors.Is(storer.HasEncodedObject(selected), plumbing.ErrObjectNotFound), true)
+}
+
+func TestGitAcquisition_SparseKey(t *testing.T) {
+	t.Parallel()
+	spec := gitRepoWithSecret("wire", "https://git.example.test/repo", "")
+	spec.SparseCheckout = []string{"./app", "base", "app", "./app"}
+	want := *spec
+	want.SparseCheckout = []string{"base", "app"}
+	original := slices.Clone(spec.SparseCheckout)
+	assert.Diff(t, (&gitAcquisition{spec: spec}).content(1).Source, (&gitAcquisition{spec: &want}).content(1).Source)
+	assert.Diff(t, spec.SparseCheckout, original)
+
+	for _, paths := range [][]string{{"base", "././app"}, {"app"}} {
+		spec.SparseCheckout = paths
+		assert.ErrorIf(t, cmp.Equal(
+			(&gitAcquisition{spec: spec}).content(1).Source, (&gitAcquisition{spec: &want}).content(1).Source,
+		), "different sparse set shares the same key input: %v", paths)
+	}
 }
 
 func TestFetcher_SparseWirePackBytes(t *testing.T) {

@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path/filepath"
@@ -11,8 +12,10 @@ import (
 	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-billy/v6/memfs"
 	"github.com/go-git/go-billy/v6/osfs"
+	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	objectcache "github.com/go-git/go-git/v6/plumbing/cache"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/storage"
 	"github.com/go-git/go-git/v6/storage/filesystem"
@@ -42,6 +45,13 @@ type GitGeneration struct {
 // ErrRestartGit discards one unpublished generation before retry classification.
 var ErrRestartGit = errors.New("restart Git acquisition")
 
+// GitOperations supplies the remote operations and validates the retained backing before publication.
+type GitOperations struct {
+	Fetch    func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error)
+	List     func(context.Context) plumbing.Hash
+	Validate func(ctx context.Context, generation *GitGeneration, checkObjects bool) error
+}
+
 type gitProducer struct {
 	key GitKey
 }
@@ -50,49 +60,186 @@ func (p gitProducer) identity() string {
 	return manifest.Fingerprint(acquisitionContent{Git: p.key})
 }
 
-// Git acquires a private generation through the common freshness and publication path.
+// Git acquires an immutable generation through the common freshness and publication path.
 // Its acquisition identity is empty on failure.
 func (c *Cache) Git(
 	ctx context.Context,
 	key GitKey,
 	policyValue *Policy,
-	produce func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error),
+	ops GitOperations,
 ) (*GitGeneration, string, error) {
 	policy := *policyValue
-
 	producer := gitProducer{key: key}
-	e, id, err := c.acquire(
-		ctx, new(acquireKey{producer: producer}), &policy,
-		acquisitionCallbacks{produce: func(ctx context.Context, c *Cache, staged *payload) (*entry, error) {
-			return producer.produce(ctx, c, staged, produce)
-		}},
-	)
+	callbacks := acquisitionCallbacks{produce: func(ctx context.Context, c *Cache, staged *payload) (*entry, error) {
+		return producer.produce(ctx, c, staged, &ops)
+	}}
+	if ops.List != nil {
+		callbacks.revalidate = func(ctx context.Context, c *Cache, staged *payload) (*entry, error) {
+			return producer.revalidate(ctx, c, staged, &ops)
+		}
+	}
+	e, id, err := c.acquire(ctx, new(acquireKey{producer: producer}), &policy, callbacks)
 	if err != nil {
 		return nil, "", err
 	}
 	return e.git, id, nil
 }
 
-func (p gitProducer) produce(
-	ctx context.Context,
-	c *Cache,
-	staged *payload,
-	fetch func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error),
-) (*entry, error) {
-	e, err := p.fetchGeneration(ctx, c, staged, fetch)
-	if errors.Is(err, ErrRestartGit) {
-		if staged.discard != nil {
-			if discardErr := staged.discard(); discardErr != nil {
-				return nil, discardErr
-			}
-			staged.discard = nil
+func (p gitProducer) revalidate(ctx context.Context, c *Cache, staged *payload, ops *GitOperations) (*entry, error) {
+	previous, err := (ProducerInput{cache: c, payload: staged}).previousEntry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if previous == nil {
+		if staged.disk == nil {
+			return nil, nil //nolint:nilnil // Memory acquisition has no other copies to recover.
 		}
-		e, err = p.fetchGeneration(ctx, c, staged, fetch)
+		available, err := c.hasGitCopies(staged.key.id)
+		if err != nil || !available {
+			return nil, err
+		}
+	}
+	listCtx := ctx
+	if timeout := staged.key.policy.Timeout; timeout != nil {
+		var cancel context.CancelFunc
+		listCtx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+	}
+	if listCtx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	hash := ops.List(listCtx)
+	if listCtx.Err() != nil || hash.IsZero() {
+		return nil, ctx.Err()
+	}
+	recovery := gitRecovery{producer: p, cache: c, ops: ops, commit: hash}
+	return recovery.recover(ctx, staged, "")
+}
+
+func (c *Cache) hasGitCopies(acquisition string) (bool, error) {
+	dirs, err := fs.ReadDir(c.root.FS(), generationPath(acquisition))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read git acquisition: %w", err)
+	}
+	for _, dir := range dirs {
+		if !isGitRevisionDir(dir) {
+			continue
+		}
+		f, err := c.root.Open(generationPath(acquisition + "/" + dir.Name()))
+		if err != nil {
+			return false, fmt.Errorf("open git copy directory: %w", err)
+		}
+		var found bool
+		for err == nil && !found {
+			copies, readErr := f.ReadDir(1)
+			err = readErr
+			found = len(copies) != 0 && isGitCopyDir(copies[0])
+		}
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		if readErr := errors.Join(err, f.Close()); readErr != nil {
+			return false, readErr
+		}
+		if found {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type gitRecovery struct {
+	producer gitProducer
+	cache    *Cache
+	ops      *GitOperations
+	commit   plumbing.Hash
+}
+
+func (r *gitRecovery) recover(ctx context.Context, staged *payload, private string) (*entry, error) {
+	previous := staged.previous
+	if previous != nil && retainGitGeneration(ctx, r.ops, previous.git, r.commit) {
+		return staged.complete(ctx, r.cache, &ProducerResult{Descriptor: previous.descriptor, Unchanged: true})
+	}
+	if staged.disk == nil {
+		return nil, ctx.Err()
+	}
+	commitDir := gitCommitDir(staged.key.id, r.commit)
+	excluded := ""
+	if previous != nil && previous.git != nil {
+		excluded = previous.git.id
+	}
+	g, err := r.findCopy(ctx, commitDir, excluded)
+	if err != nil {
+		return nil, err
+	}
+	if g != nil {
+		return r.producer.markGeneration(ctx, staged, g)
+	}
+	g, err = r.findCopy(ctx, gitStagingDir(staged.key.id), private)
+	if g == nil || err != nil {
+		return nil, err
+	}
+	g, err = r.producer.install(ctx, staged, g.id, r.commit)
+	if err != nil {
+		return nil, err
+	}
+	return r.producer.markGeneration(ctx, staged, g)
+}
+
+func (p gitProducer) produce(ctx context.Context, c *Cache, staged *payload, ops *GitOperations) (*entry, error) {
+	if _, err := (ProducerInput{cache: c, payload: staged}).previousEntry(ctx); err != nil {
+		return nil, err
+	}
+	e, err := p.fetchGeneration(ctx, c, staged, ops.Fetch)
+	if errors.Is(err, ErrRestartGit) {
+		if discardErr := discardGitStaging(staged); discardErr != nil {
+			return nil, discardErr
+		}
+		e, err = p.fetchGeneration(ctx, c, staged, ops.Fetch)
 		if errors.Is(err, ErrRestartGit) {
 			return nil, newProducerError(err)
 		}
 	}
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	g := e.git
+	// A failed or unavailable listing leaves the fetched revision as the recovery key.
+	if !g.Commit.IsZero() {
+		recovery := gitRecovery{producer: p, cache: c, ops: ops, commit: g.Commit}
+		recovered, recoverErr := recovery.recover(ctx, staged, g.id)
+		if recoverErr != nil || recovered != nil {
+			return recovered, recoverErr
+		}
+	}
+	if validateErr := validateGitGeneration(ctx, ops, g, staged.disk != nil); validateErr != nil {
+		return nil, validateErr
+	}
+	if staged.disk != nil {
+		// Recovery owns the validated copy even if installation or tagging fails.
+		staged.discard = nil
+		g, err = p.install(ctx, staged, g.id, g.Commit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return p.markGeneration(ctx, staged, g)
+}
+
+func (p gitProducer) markGeneration(ctx context.Context, staged *payload, g *GitGeneration) (*entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e := &entry{git: g, descriptor: ocispec.Descriptor{Annotations: map[string]string{
+		prefix + "revision": g.Commit.String(), prefix + "git-ref": p.key.Ref, prefix + "git-generation": g.id,
+	}}}
+	if _, err := io.WriteString(staged, g.id); err != nil {
+		return nil, err //nolint:wrapcheck // The publisher classifies marker write errors.
+	}
+	return e, nil
 }
 
 func (p gitProducer) fetchGeneration(
@@ -101,14 +248,14 @@ func (p gitProducer) fetchGeneration(
 	staged *payload,
 	fetch func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error),
 ) (*entry, error) {
-	e, prepareErr := p.prepareGeneration(c, staged)
-	if prepareErr != nil {
-		return nil, prepareErr
+	e, err := p.prepareGeneration(c, staged)
+	if err != nil {
+		return nil, err
 	}
 	g := e.git
 	storer := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
-	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, storer.Close())
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, errors.Join(ctxErr, storer.Close())
 	}
 	hash, err := fetch(ctx, storer, g.Worktree)
 	closeErr := storer.Close()
@@ -124,47 +271,194 @@ func (p gitProducer) fetchGeneration(
 		}
 		return nil, newProducerError(err)
 	}
-	if err := errors.Join(closeErr, ctx.Err()); err != nil {
-		return nil, err
+	if joinErr := errors.Join(closeErr, ctx.Err()); joinErr != nil {
+		return nil, joinErr
 	}
 	g.Commit = hash
-	e.descriptor = ocispec.Descriptor{Annotations: map[string]string{
-		prefix + "revision": hash.String(), prefix + "git-ref": p.key.Ref, prefix + "git-generation": g.id,
-	}}
-	if _, err := io.WriteString(staged.writer, g.id); err != nil {
-		return nil, err //nolint:wrapcheck // gitProducer.produce forwards the generation marker write error for cache classification.
-	}
 	return e, nil
 }
 
+func retainGitGeneration(ctx context.Context, ops *GitOperations, retained *GitGeneration, hash plumbing.Hash) bool {
+	if retained == nil || hash.IsZero() || retained.Commit != hash || ctx.Err() != nil {
+		return false
+	}
+	if retained.Worktree != nil {
+		storer := filesystem.NewStorageWithOptions(retained.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+		checkout := gitCheckout{storer: storer, files: retained.Worktree}
+		if !checkout.complete(ctx, int(git.DefaultSubmoduleRecursionDepth), hash) {
+			return false
+		}
+	}
+	return validateGitGeneration(ctx, ops, retained, true) == nil
+}
+
+func completeGitCheckout(ctx context.Context, repo *git.Repository, depth int) bool {
+	worktree, err := repo.Worktree()
+	if err != nil {
+		return false
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil || idx.ModTime.IsZero() {
+		return false
+	}
+	// The index records sparse omissions. A filesystem walk alone cannot detect missing files.
+	input := worktree.Filesystem()
+	for _, item := range idx.Entries {
+		if item.SkipWorktree || item.Mode == filemode.Submodule {
+			continue
+		}
+		if _, statErr := input.Lstat(item.Name); statErr != nil || ctx.Err() != nil {
+			return false
+		}
+	}
+	if depth < 0 {
+		return true
+	}
+	modules, err := worktree.Submodules()
+	if err != nil {
+		return false
+	}
+	for _, module := range modules {
+		cfg := module.Config()
+		child, err := repo.Storer.Module(cfg.Name)
+		if err != nil {
+			return false
+		}
+		files, err := input.Chroot(cfg.Path)
+		if err != nil {
+			return false
+		}
+		checkout := gitCheckout{storer: child, files: files}
+		if !checkout.complete(ctx, depth-1, plumbing.ZeroHash) {
+			return false
+		}
+	}
+	return true
+}
+
+type gitCheckout struct {
+	storer storage.Storer
+	files  billy.Filesystem
+}
+
+func (g gitCheckout) complete(ctx context.Context, depth int, hash plumbing.Hash) bool {
+	repo, err := git.Open(g.storer, g.files)
+	if err != nil {
+		if closer, ok := g.storer.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return false
+	}
+	if !hash.IsZero() {
+		head, err := repo.Head()
+		if err != nil || head.Hash() != hash {
+			_ = repo.Close()
+			return false
+		}
+	}
+	complete := completeGitCheckout(ctx, repo, depth)
+	return repo.Close() == nil && complete
+}
+
+func validateGitGeneration(ctx context.Context, ops *GitOperations, g *GitGeneration, checkObjects bool) error {
+	if ops.Validate != nil {
+		if err := ops.Validate(ctx, g, checkObjects); err != nil {
+			return newProducerError(err)
+		}
+	}
+	return ctx.Err()
+}
+
+func discardGitStaging(staged *payload) error {
+	if staged.discard == nil {
+		return nil
+	}
+	if err := staged.discard(); err != nil {
+		return err
+	}
+	staged.discard = nil
+	return nil
+}
+
+func (p gitProducer) install(
+	ctx context.Context,
+	staged *payload,
+	private string,
+	hash plumbing.Hash,
+) (*GitGeneration, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c := staged.disk
+	commitDir := gitCommitDir(staged.key.id, hash)
+	id := commitDir + "/" + filepath.Base(private)
+	if err := c.root.MkdirAll(generationPath(commitDir), cacheDirectoryMode); err != nil {
+		return nil, fmt.Errorf("create git commit directory: %w", err)
+	}
+	if err := c.root.Rename(generationPath(private), generationPath(id)); err != nil {
+		return nil, fmt.Errorf("install git generation: %w", err)
+	}
+	return p.openBacking(c, id, hash), nil
+}
+
 func (p gitProducer) prepareGeneration(c *Cache, staged *payload) (*entry, error) {
-	g := &GitGeneration{id: uuid.NewString()}
-	e := &entry{git: g}
-	if c.store == nil {
-		g.Backing = memfs.New()
+	if staged.disk == nil {
+		g := &GitGeneration{id: uuid.NewString(), Backing: memfs.New()}
 		if p.key.RecurseSubmodules {
 			g.Worktree = memfs.New()
 		}
-		return e, nil
+		return &entry{git: g}, nil
 	}
-	staged.discard = func() error {
-		if e.stored.Digest == "" {
-			return c.root.RemoveAll(generationPath(g.id))
+	id := gitStagingDir(staged.key.id) + "/" + uuid.NewString()
+	path := generationPath(id)
+	staged.discard = func() error { return c.root.RemoveAll(path) }
+	if err := c.root.MkdirAll(gitObjectsPath(path), cacheDirectoryMode); err != nil {
+		return nil, fmt.Errorf("create git object directory: %w", err)
+	}
+	if p.key.RecurseSubmodules {
+		if err := c.root.MkdirAll(gitWorktreePath(path), cacheDirectoryMode); err != nil {
+			return nil, fmt.Errorf("create git worktree directory: %w", err)
 		}
-		return nil
 	}
-	g.Backing = osfs.New(filepath.Join(c.root.Name(), gitObjectsPath(g.id)))
-	if err := c.root.MkdirAll(gitObjectsPath(g.id), cacheDirectoryMode); err != nil {
-		return nil, err //nolint:wrapcheck // gitProducer.prepareGeneration forwards the object directory MkdirAll PathError.
+	return &entry{git: p.openBacking(c, id, plumbing.ZeroHash)}, nil
+}
+
+func (p gitProducer) openBacking(c *Cache, id string, hash plumbing.Hash) *GitGeneration {
+	path := generationPath(id)
+	g := &GitGeneration{
+		id: id, Commit: hash, Backing: osfs.New(filepath.Join(c.root.Name(), gitObjectsPath(path))),
 	}
-	if !p.key.RecurseSubmodules {
-		return e, nil
+	if p.key.RecurseSubmodules {
+		g.Worktree = osfs.New(filepath.Join(c.root.Name(), gitWorktreePath(path)))
 	}
-	g.Worktree = osfs.New(filepath.Join(c.root.Name(), gitWorktreePath(g.id)))
-	if err := c.root.MkdirAll(gitWorktreePath(g.id), cacheDirectoryMode); err != nil {
-		return nil, err //nolint:wrapcheck // gitProducer.prepareGeneration forwards the worktree MkdirAll PathError.
+	return g
+}
+
+func (r *gitRecovery) findCopy(ctx context.Context, dir, excluded string) (*GitGeneration, error) {
+	copies, err := fs.ReadDir(r.cache.root.FS(), generationPath(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ctx.Err()
 	}
-	return e, nil
+	if err != nil {
+		return nil, fmt.Errorf("read git copies: %w", err)
+	}
+	for _, candidate := range copies {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		id := dir + "/" + candidate.Name()
+		if id == excluded || !isGitCopyDir(candidate) {
+			continue
+		}
+		g, err := r.producer.loadCopy(r.cache, id, r.commit)
+		if err != nil {
+			return nil, err
+		}
+		if retainGitGeneration(ctx, r.ops, g, r.commit) {
+			return g, nil
+		}
+	}
+	return nil, ctx.Err()
 }
 
 //nolint:gocritic // A value descriptor preserves its snapshot without allocating through the dynamic producer interface.
@@ -175,43 +469,47 @@ func (p gitProducer) restore(_ context.Context, c *Cache, desc ocispec.Descripto
 	resolved := e.resolved
 	e.resolved = time.Time{}
 	a := desc.Annotations
-	id, revision := a[prefix+"git-generation"], a[prefix+"revision"]
-	parsed, err := uuid.Parse(id)
-	if err != nil || parsed.String() != id || !plumbing.IsHash(revision) || a[prefix+"git-ref"] != p.key.Ref {
-		return nil //nolint:nilerr // This optional cache miss deliberately discards an unavailable prior result.
+	id := a[prefix+"git-generation"]
+	copyID, valid := gitMarkerCopy(id, &desc)
+	if !valid || copyID.acquisition != p.identity() ||
+		copyID.revision != a[prefix+"revision"] || a[prefix+"git-ref"] != p.key.Ref {
+		return nil
 	}
-	g := &GitGeneration{
-		id:      id,
-		Commit:  plumbing.NewHash(revision),
-		Backing: osfs.New(filepath.Join(c.root.Name(), gitObjectsPath(id))),
+	g, err := p.loadCopy(c, id, plumbing.NewHash(copyID.revision))
+	if g != nil {
+		e.git, e.resolved = g, resolved
 	}
-	if _, statErr := c.root.Stat(gitObjectDataPath(id)); statErr != nil {
-		if errors.Is(statErr, fs.ErrNotExist) {
-			return nil
-		}
-		return statErr //nolint:wrapcheck // gitProducer.restore forwards the object data Stat PathError.
-	}
+	return err
+}
+
+func (p gitProducer) loadCopy(c *Cache, id string, hash plumbing.Hash) (*GitGeneration, error) {
+	path := generationPath(id)
+	dirs := [2]string{gitObjectDataPath(path)}
+	count := 1
 	if p.key.RecurseSubmodules {
-		g.Worktree = osfs.New(filepath.Join(c.root.Name(), gitWorktreePath(id)))
-		if _, statErr2 := c.root.Stat(gitWorktreePath(id)); statErr2 != nil {
-			if errors.Is(statErr2, fs.ErrNotExist) {
-				return nil
-			}
-			return statErr2 //nolint:wrapcheck // gitProducer.restore forwards the worktree Stat PathError.
+		dirs[1], count = gitWorktreePath(path), 2
+	}
+	for _, dir := range dirs[:count] {
+		info, err := c.root.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			return nil, nil //nolint:nilnil // An incomplete copy is a cache miss.
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect git copy: %w", err)
 		}
 	}
+	g := p.openBacking(c, id, hash)
 	storer := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
-	commit, err := object.GetCommit(storer, g.Commit)
+	commit, err := object.GetCommit(storer, hash)
 	if err == nil {
 		_, err = commit.Tree()
 	}
 	closeErr := storer.Close()
 	if errors.Is(err, plumbing.ErrObjectNotFound) || errors.Is(err, io.EOF) {
-		return closeErr //nolint:wrapcheck // gitProducer.restore discards the missing object error but retains storer.Close failure.
+		return nil, closeErr //nolint:wrapcheck // An absent copy does not mask storer close failure.
 	}
-	if joinErr := errors.Join(err, closeErr); joinErr != nil {
-		return joinErr
+	if loadErr := errors.Join(err, closeErr); loadErr != nil {
+		return nil, loadErr
 	}
-	e.git, e.resolved = g, resolved
-	return nil
+	return g, nil
 }

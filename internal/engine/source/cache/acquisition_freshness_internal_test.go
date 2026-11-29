@@ -105,7 +105,7 @@ func testAcquireGenerationsAndFreshnessCase(t *testing.T, disk *bool,
 			t.Context(),
 			GitKey{Content: invalid},
 			&Policy{MaxAge: time.Hour},
-			nil,
+			GitOperations{},
 		)
 		assert.FatalIf(t, g != nil || gitInvalidID != "" ||
 			!errors.Is(gitErr, manifest.ErrInput), "invalid Git projection: id=%q, %v", gitInvalidID, gitErr)

@@ -273,7 +273,7 @@ func TestLoadChart_AcquiredGitWarmReuse(t *testing.T) {
 			t.Context(),
 			cache.GitKey{Content: id},
 			&cache.Policy{MaxAge: cache.Forever},
-			produce,
+			cache.GitOperations{Fetch: produce},
 		)
 		assert.NoError(t, err)
 

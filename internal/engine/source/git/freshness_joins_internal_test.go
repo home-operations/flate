@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-git/go-git/v6"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 
@@ -74,6 +76,14 @@ func testFetcherFreshnessCase(t *testing.T, tc *struct {
 			repo.Reference.Tag = "ignored"
 		}
 	}
+	if tc.name == "mutable branch" {
+		upstream, err := git.PlainOpen(src)
+		assert.NoError(t, err)
+		head, err := upstream.Head()
+		assert.NoError(t, err)
+		repo.Reference = &sourcev1.GitRepositoryRef{Branch: head.Name().Short()}
+		assert.NoError(t, upstream.Close())
+	}
 	first, err := fetchtest.Fetch(
 		t.Context(),
 		f.Fetch,
@@ -119,9 +129,9 @@ func testFetcherFreshnessCase(t *testing.T, tc *struct {
 func testFetcherFreshnessCaseCompletion(t *testing.T, captures *testFetcherFreshnessCaseCompletionInputs) {
 	t.Helper()
 	if (*captures.tc).interval == 0 && !(*captures.tc).pinned &&
-		(captures.advertisements.Load()-(*captures.beforeAdvertisements) != 1 || captures.uploads.Load()-(*captures.beforeUploads) != 1) {
+		(captures.advertisements.Load()-(*captures.beforeAdvertisements) != 2 || captures.uploads.Load()-(*captures.beforeUploads) != 1) {
 		t.Errorf(
-			"due changed ref: advertisements=%d upload_pack=%d, want 1 each", captures.advertisements.
+			"due changed ref: advertisements=%d upload_pack=%d, want 2 and 1", captures.advertisements.
 				Load()-(*captures.beforeAdvertisements), captures.uploads.
 				Load()-(*captures.beforeUploads),
 		)
@@ -301,6 +311,20 @@ func testFetcherFreshnessCaseTail(t *testing.T, scope *testFetcherFreshnessCaseT
 			assert.Equal(t, committed.Revision, (*scope.initial))
 		}
 		return
+	}
+
+	if (*scope.tc).interval == 0 && !(*scope.tc).pinned {
+		repo := *scope.repo
+		refreshed, err := fetchtest.Fetch(
+			t.Context(), (*scope.f).Fetch, repo, (testInputs{}).readSet(repo), &sourcecache.Policy{}, nil,
+		)
+		assert.NoError(t, err)
+		assert.Equal(t, refreshed.Revision, *scope.initial)
+		assert.Equal(t, refreshed.Content, (*scope.first).Content)
+		assert.Equal(t, scope.advertisements.Load(), beforeAdvertisements+1)
+		assert.Equal(t, scope.uploads.Load(), beforeUploads)
+		beforeAdvertisements = scope.advertisements.Load()
+		beforeConnections = scope.connections.Load()
 	}
 
 	mustCommitFile(t, (*scope.src), "hello.txt", "updated")

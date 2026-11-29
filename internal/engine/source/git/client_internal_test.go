@@ -166,21 +166,23 @@ func TestClient_InvocationIsolation(t *testing.T) {
 				t.Context(),
 				sourcecache.GitKey{Content: origin, Ref: "HEAD"},
 				&sourcecache.Policy{},
-				func(ctx context.Context, st storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
-					repo, err := git.CloneContext(
-						ctx,
-						st,
-						worktree,
-						&git.CloneOptions{URL: origin, NoCheckout: true, ClientOptions: clients[i].options},
-					)
-					if err != nil {
-						return plumbing.ZeroHash, err
-					}
-					head, err := repo.Head()
-					if err != nil {
-						return plumbing.ZeroHash, err
-					}
-					return head.Hash(), nil
+				sourcecache.GitOperations{
+					Fetch: func(ctx context.Context, st storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
+						repo, err := git.CloneContext(
+							ctx,
+							st,
+							worktree,
+							&git.CloneOptions{URL: origin, NoCheckout: true, ClientOptions: clients[i].options},
+						)
+						if err != nil {
+							return plumbing.ZeroHash, err
+						}
+						head, err := repo.Head()
+						if err != nil {
+							return plumbing.ZeroHash, err
+						}
+						return head.Hash(), nil
+					},
 				},
 			)
 		})
@@ -332,7 +334,7 @@ func TestClient_ListNegotiationErrorContext(t *testing.T) {
 		}},
 	})
 	assert.NoError(t, err)
-	refs, err := c.List(t.Context(), "failure://fixture/repository")
+	refs, err := c.List(t.Context(), "failure://fixture/repository", git.IgnorePeeled)
 	assert.Equal(t, len(refs), 0)
 	assert.Equal(t, conn.closed, 1)
 	assert.Equal(t, errors.Is(err, failure), true)

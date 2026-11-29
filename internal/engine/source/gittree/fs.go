@@ -62,7 +62,9 @@ type ViewOptions struct {
 	// Directory is empty for a full checkout.
 	Directory string
 	Worktree  billy.Filesystem
-	// PrepareBlobs fills the sealed view’s inventory before shaping reads policy.
+	// CheckObjects requires the selected checkout and policy blobs before shaping.
+	CheckObjects bool
+	// PrepareBlobs fetches missing blobs into a private acquisition.
 	PrepareBlobs func(context.Context, []plumbing.Hash) error
 	// Current supplies admitted bytes; Git views also expose read-only local objects.
 	Current fs.FS

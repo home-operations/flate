@@ -34,7 +34,7 @@ func testQualificationDemandPromotion(t *testing.T, timing string) {
 	st := store.New()
 	producer := &manifest.ResourceSet{Name: "candidate", Namespace: "apps"}
 	st.AddObject(producer)
-	st.SetIncluded(producer.Named(), true, false, false)
+	st.SetIncluded(producer.Named(), true, 0)
 	tasks := task.NewBounded(2)
 	l, filter := admissiontest.New(
 		t,
@@ -55,13 +55,17 @@ func testQualificationDemandPromotion(t *testing.T, timing string) {
 	controller.Configure(Options{Session: filter, Loader: l})
 	controller.StartLifecycle()
 	t.Cleanup(tasks.BlockTillDone)
-	var calls atomic.Int64
+	var projections, calls atomic.Int64
 	var screened Execution
 	screened.Init(controller, producer.Named())
 	defer screened.Reads.Close()
 	entered, release := make(chan struct{}), make(chan struct{})
 	run := func(e *Execution, ctx context.Context, object *manifest.ResourceSet, _ manifest.DrainLevel) error {
-		if e.AdmitQualification(false) {
+		settled := e.AdmitQualification(func() bool {
+			projections.Add(1)
+			return false
+		})
+		if settled {
 			close(entered)
 			if beforeFinish {
 				<-release
@@ -105,7 +109,7 @@ func testQualificationDemandPromotion(t *testing.T, timing string) {
 	} else {
 		admissiontest.Require(t, st, filter, members, false)
 	}
-	st.SetIncluded(producer.Named(), true, true, false)
+	st.SetIncluded(producer.Named(), true, store.DemandOrdinary)
 	if beforeFinish {
 		close(release)
 	}
@@ -141,6 +145,7 @@ func testQualificationDemandPromotion(t *testing.T, timing string) {
 	assert.Equal(t, reused.Disposition, store.AssessmentReused)
 	assert.Equal(t, reused.Progressed(), false)
 	assert.Equal(t, calls.Load(), int64(1))
+	assert.Equal(t, projections.Load(), int64(1))
 }
 
 func TestExecution_QualificationFailurePrecedence(t *testing.T) {
@@ -154,7 +159,7 @@ func TestExecution_QualificationFailurePrecedence(t *testing.T) {
 			for _, object := range []manifest.BaseManifest{producer, input} {
 				st.AddObject(object)
 			}
-			st.SetIncluded(producer.Named(), true, false, false)
+			st.SetIncluded(producer.Named(), true, 0)
 			controller := New(st, task.NewBounded(2))
 			var run Execution
 			run.Init(controller, producer.Named())
@@ -167,7 +172,7 @@ func TestExecution_QualificationFailurePrecedence(t *testing.T) {
 				&run,
 				func(e *Execution, _ context.Context, _ *manifest.ResourceSet, _ manifest.DrainLevel) error {
 					e.Reads.GetObject(input.Named())
-					assert.Equal(t, e.AdmitQualification(false), true)
+					assert.Equal(t, e.AdmitQualification(func() bool { return false }), true)
 					switch cause {
 					case "error":
 						return errors.New("qualification input failed")

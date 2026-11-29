@@ -1,11 +1,18 @@
 package loader
 
 import (
+	"context"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
@@ -61,6 +68,30 @@ func TestReaderFinalizer_ChartDependencies(t *testing.T) {
 				assert.Equal(t, len(rf.templateBodies[filepath.Join(root, "parent")]), 1)
 			}
 			assert.Equal(t, inputs.remote, false)
+
+			artifact := &store.SourceArtifact{FS: os.DirFS(root)}
+			ref := manifest.Reference{Use: "artifact", ArtifactOnly: true, ChartPath: "./parent"}
+			request := selection.SourceReadRequest{Reference: &ref, Input: artifact}
+			footprint := l.ReadReference(t.Context(), &request)
+			assert.Equal(t, footprint.Handled, true)
+			assert.Equal(t, slices.Contains(footprint.Files, "parent/Chart.yaml"), true)
+			assert.Equal(t, slices.Contains(footprint.Roots, "child"), missing)
+			if !missing {
+				assert.Equal(t, footprint.Complete, true)
+				assert.Equal(t, slices.Contains(footprint.Files, "child/templates/cm.yaml"), true)
+			}
+
+			request.Input = &store.SourceArtifact{}
+			footprint = l.ReadReference(t.Context(), &request)
+			assert.Equal(t, footprint.Handled, true)
+			assert.Equal(t, footprint.Complete, false)
+			assert.Diff(t, footprint.Files, []string(nil))
+
+			request.Input = &store.SourceArtifact{FS: fstest.MapFS{}}
+			footprint = l.ReadReference(t.Context(), &request)
+			assert.Equal(t, footprint.Handled, true)
+			assert.Equal(t, footprint.Complete, true)
+			assert.Diff(t, footprint.Roots, []string(nil))
 		})
 	}
 	t.Run("malformed_local_repository", func(t *testing.T) {
@@ -106,6 +137,134 @@ dependencies:
 	assert.Diff(t, files.missing, []string{"missing"})
 	assert.Equal(t, files.remote, true)
 	assert.Diff(t, bodies, [][]byte{input["present/templates/cm.yaml"].Data})
+}
+
+func TestReadReference_ChartCaptureLifetime(t *testing.T) {
+	t.Parallel()
+	l := New(store.New())
+	t.Cleanup(l.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const chart = "apiVersion: v2\nname: chart\nversion: 1.0.0\n"
+	files := &observedChartFS{
+		MapFS:  fstest.MapFS{"chart/Chart.yaml": {Data: []byte(chart)}, "chart/templates/before.yaml": {}},
+		cancel: cancel,
+	}
+	input := &store.SourceArtifact{FS: files}
+	reader := &manifest.HelmChartSource{
+		Name:      "reader",
+		Namespace: "apps",
+		Chart:     "chart",
+		SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: manifest.KindGitRepository, Name: "repo"},
+	}
+	l.Store.AddDeclaration(store.Declaration{Obj: reader})
+	reference := slices.Collect(manifest.References(reader, manifest.ReferenceRelations))[0]
+	request := selection.SourceReadRequest{Reader: reader.Named(), Reference: &reference, Input: input}
+	first := l.ReadReference(ctx, &request)
+	assert.Equal(t, first.Complete, false)
+	assert.Equal(t, ctx.Err(), context.Canceled)
+	assert.Equal(t, files.stats.Load(), int32(1))
+
+	paths := l.ReadReference(t.Context(), &request)
+	assert.Equal(t, paths.Complete, true)
+	assert.Equal(t, slices.Contains(paths.Files, "chart/templates/before.yaml"), true)
+	readCount := files.stats.Load()
+	assert.Equal(t, readCount > 1, true)
+
+	head := New(store.New())
+	t.Cleanup(head.Close)
+	head.referencePair.Store(&referencePair{
+		local: referenceView{footprints: head.footprints()}, peer: referenceView{footprints: l.footprints()},
+	})
+	headReference := reference
+	headReference.ChartPath = "other"
+	paired := request
+	paired.Reference, paired.Peer = &headReference, true
+	assert.Diff(t, head.ReadReference(t.Context(), &paired), paths)
+	assert.Equal(t, files.stats.Load() > readCount, true)
+
+	immutable := request
+	immutableFiles := &observedChartFS{
+		MapFS:  fstest.MapFS{"chart/Chart.yaml": {Data: []byte(chart)}, "chart/templates/before.yaml": {}},
+		cancel: cancel,
+	}
+	immutable.Input = &store.SourceArtifact{Content: "before", FS: immutableFiles}
+	assert.Diff(t, l.ReadReference(t.Context(), &immutable), paths)
+	immutableReads := immutableFiles.stats.Load()
+	for _, name := range []string{"current", "borrowed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			current := immutable
+			if name == "borrowed" {
+				current.Input = immutable.Input.WithReads(new(store.ReadSet))
+			}
+			assert.Diff(t, l.ReadReference(t.Context(), &current), paths)
+			assert.Equal(t, immutableFiles.stats.Load(), immutableReads)
+		})
+	}
+
+	delete(files.MapFS, "chart/templates/before.yaml")
+	files.MapFS["chart/templates/renamed.yaml"] = &fstest.MapFile{}
+	renamed := l.ReadReference(t.Context(), &request)
+	assert.Equal(t, renamed.Complete, true)
+	assert.Equal(t, slices.Contains(renamed.Files, "chart/templates/renamed.yaml"), true)
+	assert.Equal(t, slices.Contains(renamed.Files, "chart/templates/before.yaml"), false)
+
+	replaced := request
+	replaced.Input = input.WithSourceView(fstest.MapFS{
+		"chart/Chart.yaml": {Data: []byte(chart)}, "chart/templates/after.yaml": {},
+	})
+	pathsAfter := l.ReadReference(t.Context(), &replaced)
+	assert.Equal(t, pathsAfter.Complete, true)
+	assert.Equal(t, slices.Contains(pathsAfter.Files, "chart/templates/after.yaml"), true)
+	assert.Equal(t, slices.Contains(pathsAfter.Files, "chart/templates/before.yaml"), false)
+}
+
+func TestReadReference_IndexedPeerChart(t *testing.T) {
+	t.Parallel()
+	base, head := New(store.New()), New(store.New())
+	t.Cleanup(base.Close)
+	t.Cleanup(head.Close)
+	reader := &manifest.HelmChartSource{
+		Name: "reader", Namespace: "apps", Chart: "before",
+		SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: manifest.KindGitRepository, Name: "repo"},
+	}
+	ref := slices.Collect(manifest.References(reader, manifest.ReferenceRelations))[0]
+	base.Index.Records[reader.Named()] = manifest.DiscoveryRecord{
+		Declaration: reader, Refs: []manifest.NamedResource{ref.NamedResource},
+	}
+	input := &store.SourceArtifact{Content: "before", FS: fstest.MapFS{
+		"before/Chart.yaml":          {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+		"before/templates/peer.yaml": {},
+	}}
+	head.referencePair.Store(&referencePair{
+		local: referenceView{footprints: head.footprints()},
+		peer: referenceView{
+			footprints: base.footprints(),
+			declarations: base.captureIndexedReferences(t.Context(),
+				map[manifest.NamedResource]*store.SourceArtifact{ref.NamedResource: input}, nil),
+		},
+	})
+	assert.Equal(t, base.Store.GetDeclaration(reader.Named()), nil)
+	ref.ChartPath = "after"
+	got := head.ReadReference(t.Context(), &selection.SourceReadRequest{
+		Reader: reader.Named(), Reference: &ref, Input: input, Peer: true,
+	})
+	assert.Equal(t, got.Complete, true)
+	assert.Diff(t, got.Files, []string{"before/Chart.yaml", "before/templates/peer.yaml", "before/.helmignore"})
+}
+
+type observedChartFS struct {
+	fstest.MapFS
+
+	stats  atomic.Int32
+	cancel context.CancelFunc
+}
+
+func (f *observedChartFS) Stat(name string) (fs.FileInfo, error) {
+	f.stats.Add(1)
+	f.cancel()
+	return f.MapFS.Stat(name)
 }
 
 func TestFilter_ChartDependencyRepositoryInputs(t *testing.T) {
@@ -326,4 +485,78 @@ func TestReaderFinalizer_RepositoryProjection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadReference_ConcurrentChartWalks(t *testing.T) {
+	t.Parallel()
+	for _, distinct := range []bool{false, true} {
+		name := "matching"
+		if distinct {
+			name = "unequal mutable material"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				l := New(store.New())
+				defer l.Close()
+				walks := make(chan string, 2)
+				release := make(chan struct{})
+				newInput := func(file string) *store.SourceArtifact {
+					return &store.SourceArtifact{FS: &chartOpenObserver{
+						FS: fstest.MapFS{
+							"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+							file:               {},
+						},
+						onChart: func() {
+							walks <- file
+							<-release
+						},
+					}}
+				}
+				const before, after = "chart/templates/before.yaml", "chart/templates/after.yaml"
+				first := newInput(before)
+				second, secondFile := first.WithReads(new(store.ReadSet)), before
+				if distinct {
+					second, secondFile = newInput(after), after
+					assert.Equal(t, first.Input(store.ArtifactContent), second.Input(store.ArtifactContent))
+				}
+				ref := manifest.Reference{Use: "artifact", ArtifactOnly: true, ChartPath: "chart"}
+				a, b := make(chan selection.SourceReadPaths, 1), make(chan selection.SourceReadPaths, 1)
+				go func() { a <- l.ReadReference(t.Context(), &selection.SourceReadRequest{Reference: &ref, Input: first}) }()
+				assert.Equal(t, <-walks, before)
+				go func() {
+					b <- l.ReadReference(t.Context(), &selection.SourceReadRequest{Reference: &ref, Input: second})
+				}()
+				synctest.Wait()
+				assert.Equal(t, len(walks), 1)
+				assert.Equal(t, <-walks, secondFile)
+				close(release)
+
+				owner, waiter := <-a, <-b
+				assert.Equal(t, owner.Complete, true)
+				assert.Equal(t, waiter.Complete, true)
+				assert.Equal(t, slices.Contains(owner.Files, before), true)
+				assert.Equal(t, slices.Contains(waiter.Files, secondFile), true)
+				if distinct {
+					assert.Equal(t, slices.Contains(waiter.Files, before), false)
+				} else {
+					assert.Diff(t, waiter, owner)
+				}
+				assert.Equal(t, len(walks), 0)
+			})
+		})
+	}
+}
+
+type chartOpenObserver struct {
+	fs.FS
+
+	onChart func()
+}
+
+func (f *chartOpenObserver) Open(name string) (fs.File, error) {
+	if name == "chart/Chart.yaml" {
+		f.onChart()
+	}
+	return f.FS.Open(name)
 }

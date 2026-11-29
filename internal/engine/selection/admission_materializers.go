@@ -66,9 +66,8 @@ func (c *admissionClosure) materializers(
 		c.searched = map[materializerDemand]bool{}
 	}
 	c.searched[demand] = false
-	if c.materializerPending(consumer, &demand) {
-		return true
-	}
+	// A declared producer can satisfy the input while the consumer's owner refreshes its inventory.
+	pending := c.materializerPending(consumer)
 	target := demand.target
 	ref := manifest.Reference{
 		Kind:      target.Kind,
@@ -83,14 +82,14 @@ func (c *admissionClosure) materializers(
 			new(ref),
 			new(c.objects.ReferenceFacts(target, c.facts.SelectionIndex(), consumer)),
 		) == AvailableInput {
-		return false
+		c.searched[demand] = pending
+		return pending
 	}
 
 	available := c.materializerCandidates(demand.ordering)
 	candidates := func(yield func(manifest.NamedResource, OccurrenceFacts) bool) {
 		c.yieldMaterializerCandidates(&demand, available, yield)
 	}
-	pending := false
 	var opaque []OccurrenceFacts
 	//nolint:gocritic // The iterator supplies immutable value snapshots.
 	for id, occurrence := range candidates {
@@ -99,13 +98,20 @@ func (c *admissionClosure) materializers(
 			continue
 		}
 		match := c.materializerTargetsMatch(id, facts, &demand)
-		if !match && c.opaqueMaterializerPending(&demand, id, facts, target) {
-			opaque = append(opaque, occurrence)
-		}
-		if !match {
+		if !match && pending {
 			continue
 		}
-		pending = c.admitMatchedMaterializer(id, &demand) || pending
+		if consumer != (manifest.NamedResource{}) &&
+			slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
+				return p.Owner == consumer || p.Declaration == consumer
+			}) {
+			continue
+		}
+		if match {
+			pending = c.admitMatchedMaterializer(id, &demand) || pending
+		} else if c.opaqueMaterializerPending(&demand, id, facts, target) {
+			opaque = append(opaque, occurrence)
+		}
 	}
 	if !pending {
 		pending = c.admitOpaqueMaterializers(consumer, &demand, opaque)
@@ -390,17 +396,15 @@ func (c *admissionClosure) materializerTargetsMatch(
 			return true
 		}
 	}
+	scope := targetedClaimScope
 	if demand.ordering && c.session.request.Changed {
-		record, _ := c.facts.SelectionIndex().Lookup(target)
-		return slices.ContainsFunc(record.Productions, func(production manifest.Production) bool {
-			return production.Materializer(target) == id
-		})
+		scope = indexedClaimScope
 	}
-	return c.coversDeclaration(new(rootOwnerFact(facts.Catalog, c.rootReader())), target, targetedClaimScope) ||
-		demand.lookup && c.lookupPackageSource(id, target, facts)
+	return c.coversDeclaration(new(rootOwnerFact(facts.Catalog, c.rootReader())), target, scope) ||
+		scope == targetedClaimScope && demand.lookup && c.lookupPackageSource(id, target, facts)
 }
 
-func (c *admissionClosure) materializerPending(consumer manifest.NamedResource, demand *materializerDemand) bool {
+func (c *admissionClosure) materializerPending(consumer manifest.NamedResource) bool {
 	for owner := range c.materializerOwners(consumer) {
 		if owner == (manifest.NamedResource{}) || owner == consumer || !c.role(owner).needed {
 			continue
@@ -408,13 +412,7 @@ func (c *admissionClosure) materializerPending(consumer manifest.NamedResource, 
 		if c.object(owner) == nil && !c.isFileIndexed(owner) {
 			continue
 		}
-		status, _ := c.objects.GetStatus(owner)
-		if status.Outcome() == store.OutcomeFailed {
-			continue
-		}
-		output, ok := c.objects.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
-		if !ok || !output.Complete {
-			c.searched[*demand] = true
+		if c.producerInventoryPending(owner) {
 			return true
 		}
 	}
@@ -586,12 +584,16 @@ func (c *admissionClosure) opaqueMaterializerPending(
 	if !demand.required || target.Name == "" || !opaqueOccurrence(facts, templates) || c.replace[id] {
 		return false
 	}
+	return c.producerInventoryPending(id)
+}
+
+func (c *admissionClosure) producerInventoryPending(id manifest.NamedResource) bool {
 	status, _ := c.objects.GetStatus(id)
-	output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
 	if status.Outcome() == store.OutcomeFailed {
 		return false
 	}
-	return output == nil || !output.Complete || !output.OutputReads.Valid()
+	output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
+	return !output.HasCurrentInventory()
 }
 
 func (c *admissionClosure) acceptedMaterializerMatches(owner, target manifest.NamedResource) bool {
@@ -621,12 +623,6 @@ func (c *admissionClosure) candidateMaterializerFacts(
 	if id == consumer || id == target || otherSource {
 		return nil
 	}
-	if consumer != (manifest.NamedResource{}) &&
-		slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
-			return p.Owner == consumer || p.Declaration == consumer
-		}) {
-		return nil
-	}
 	facts := occurrence
 	if facts.Witness == nil && facts.Catalog == nil {
 		return nil
@@ -652,7 +648,7 @@ func (c *admissionClosure) materializerOutputMatches(
 		return materializerOutput{}
 	}
 	complete := false
-	if output, ok := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission); ok && output.Complete {
+	if output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission); output.HasCurrentInventory() {
 		status, _ := c.objects.GetStatus(id)
 		complete = status.Outcome() == store.OutcomePassed
 		if complete &&

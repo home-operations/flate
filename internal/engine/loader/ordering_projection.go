@@ -54,7 +54,7 @@ func (l *Loader) indexedOrderingKnown(occurrence *authoredOccurrence, checked ma
 func (l *Loader) scopePreservesOrdering(scope *scopeContribution) bool {
 	if scope.owner != (manifest.NamedResource{}) && !scope.owner.ReportHidden() {
 		owner, _ := l.CatalogObject(scope.owner).(*manifest.Kustomization)
-		if owner == nil || len(owner.Patches) != 0 || owner.PostBuild != nil {
+		if owner == nil || classifyFluxSpec(owner)&fluxOrderingOpaque != 0 || owner.PostBuild != nil {
 			return false
 		}
 	}
@@ -152,7 +152,7 @@ func (l *Loader) indexTransformingProducers() {
 		if owner == nil || owner.Suspended() {
 			continue
 		}
-		if hasFluxBuildInputs(owner) || l.scopeCanTransform(scope, owner) {
+		if classifyFluxSpec(owner)&fluxTransforming != 0 || l.scopeCanTransform(scope, owner) {
 			l.transformingProducers = append(l.transformingProducers, scope.owner)
 		}
 	}
@@ -160,10 +160,28 @@ func (l *Loader) indexTransformingProducers() {
 	l.transformingProducers = slices.Compact(l.transformingProducers)
 }
 
-// These Flux spec fields feed generateManifest through RenderDocument.
-func hasFluxBuildInputs(owner *manifest.Kustomization) bool {
-	return owner.TargetNamespace != "" || owner.NamePrefix != "" || owner.NameSuffix != "" ||
-		len(owner.Patches)+len(owner.Components)+len(owner.Images)+len(owner.BuildMetadata) != 0
+type fluxSpecProof uint8
+
+const (
+	fluxTransforming fluxSpecProof = 1 << iota
+	fluxOrderingOpaque
+	fluxNamesUnknown
+)
+
+// RenderDocument passes the typed v1 spec to the generator. Versioned patch
+// fields on recipe documents are handled by the recipe and patch readers.
+func classifyFluxSpec(owner *manifest.Kustomization) fluxSpecProof {
+	var proof fluxSpecProof
+	if owner.NamePrefix != "" || owner.NameSuffix != "" || len(owner.Images) != 0 {
+		proof |= fluxTransforming | fluxNamesUnknown
+	}
+	if len(owner.Patches) != 0 {
+		proof |= fluxTransforming | fluxOrderingOpaque
+	}
+	if owner.TargetNamespace != "" || len(owner.Components)+len(owner.BuildMetadata) != 0 {
+		proof |= fluxTransforming
+	}
+	return proof
 }
 
 func (l *Loader) scopeCanTransform(scope *scopeContribution, owner *manifest.Kustomization) bool {

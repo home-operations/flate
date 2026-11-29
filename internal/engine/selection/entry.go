@@ -7,21 +7,60 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func (c *admissionClosure) literalEntryChanged() bool {
-	if len(c.session.request.Roots) != 0 {
-		return false
-	}
-	delta, _, _ := c.delta(manifest.BootstrapSourceID)
-	return slices.ContainsFunc(delta.Paths(), c.entryFileDemand)
+type entryChange struct {
+	literal, indexed, projected, child bool
 }
 
-func (c *admissionClosure) indexedEntryChanged() bool {
-	if !c.session.request.Matches(manifest.NamedResource{}) {
-		return false
+func (c *admissionClosure) compareEntry(id manifest.NamedResource, object manifest.BaseManifest) entryChange {
+	route := c.proposal.entry
+	if id != (manifest.NamedResource{}) {
+		if !c.session.entryComparisonComplete || route == nil || route.Producer == (manifest.NamedResource{}) {
+			return entryChange{}
+		}
+		if !slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
+			return p.Owner == route.Producer
+		}) {
+			return entryChange{}
+		}
+		if object == nil {
+			object = c.object(id)
+		}
+		ref := manifest.Reference{NamedResource: id}
+		return entryChange{child: c.outputChanged(id, &ref, object).Changed}
 	}
-	owner := c.nativeEntryID()
+
+	evidence := entryChange{projected: route != nil && route.applicationChanged()}
+	if c.context.EntryPath == "" || !c.session.request.Changed || !c.session.request.Matches(manifest.NamedResource{}) {
+		return evidence
+	}
+	if len(c.session.request.Roots) == 0 {
+		delta, _, _ := c.delta(manifest.BootstrapSourceID)
+		evidence.literal = slices.ContainsFunc(delta.Paths(), c.entryFileDemand)
+	}
+	owner := c.nativeEntryCoordinate().owner
 	record, _ := c.indexedRecord(owner)
-	return len(record.ContentRoots[manifest.BootstrapSourceID]) != 0 && c.affected(owner, nil)
+	evidence.indexed = len(record.ContentRoots[manifest.BootstrapSourceID]) != 0 &&
+		c.affected(owner, nil)
+	return evidence
+}
+
+type entryCoordinate struct {
+	owner manifest.NamedResource
+	path  string
+}
+
+func (c *admissionClosure) nativeEntryCoordinate() entryCoordinate {
+	proposal := c.proposal
+	if proposal.coordinate.owner != (manifest.NamedResource{}) {
+		return proposal.coordinate
+	}
+	relative, _ := filepath.Rel(c.context.Root, c.context.EntryPath)
+	path := filepath.ToSlash(relative)
+	proposal.coordinate = entryCoordinate{
+		owner: manifest.NewEntryKustomization(manifest.BootstrapSourceID, path, manifest.NamedResource{}).Named(),
+		path:  path,
+	}
+	return proposal.coordinate
 }
 
 func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {
@@ -84,10 +123,4 @@ func (c *admissionClosure) runnableDeclarationFile(file string) bool {
 		known = true
 	}
 	return known
-}
-
-func (c *admissionClosure) nativeEntryID() manifest.NamedResource {
-	relative, _ := filepath.Rel(c.context.Root, c.context.EntryPath)
-	return manifest.NewEntryKustomization(manifest.BootstrapSourceID, filepath.ToSlash(relative), manifest.NamedResource{}).
-		Named()
 }

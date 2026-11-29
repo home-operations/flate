@@ -36,6 +36,8 @@ type treeFS struct {
 	slot         *task.Service
 	bases        map[remoteInput]string
 	origins      []mountOrigin
+
+	generationFailure *localPreparationFailure
 }
 
 type mountOrigin struct {

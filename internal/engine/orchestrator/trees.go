@@ -11,13 +11,12 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/helm"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
@@ -456,10 +455,8 @@ func (r *Invocation) qualifyReaders(ctx context.Context, i int) error {
 	current.cfg.ExternalChanges = resolved
 	if other != nil {
 		other.cfg.ExternalChanges = resolved
-		current.bindKustomizeInputs(ctx, other, resolved)
-		if err := current.session.CompareEntryApplications(
-			ctx, other.session, resolved, !r.Config.HeadOnly,
-		); err != nil {
+		current.bindReferenceReads(ctx, other, resolved)
+		if err := current.session.BindEntryApplications(ctx, other.session, resolved, !r.Config.HeadOnly); err != nil {
 			return err
 		}
 	}
@@ -566,7 +563,7 @@ func (r *Invocation) qualifyDeclarations(ctx context.Context) error {
 		if other != nil && j < i {
 			continue
 		}
-		err := o.qualifyDeclarationPair(ctx, other)
+		err := o.qualifyDeclarationPair(ctx, other, nil, false)
 		if err == nil && o.cfg.ID.Side == manifest.TreeBase {
 			err = r.prepareOrderingComparison(ctx, o, other)
 		}
@@ -674,7 +671,7 @@ func (o *Orchestrator) bindDeclaredReaders(ctx context.Context, other *Orchestra
 		current.cfg.ExternalChanges = resolved
 	}
 	if other != nil {
-		o.bindKustomizeInputs(ctx, other, o.cfg.ExternalChanges)
+		o.bindReferenceReads(ctx, other, o.cfg.ExternalChanges)
 	}
 	return ctx.Err()
 }

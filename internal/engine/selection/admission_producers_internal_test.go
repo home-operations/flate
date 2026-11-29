@@ -7,6 +7,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -460,6 +461,7 @@ func TestAdmission_ChangedSourceProducerWithoutOutputEvidence(t *testing.T) {
 
 func TestAdmission_ProducerFrontierGeneratedSource(t *testing.T) {
 	t.Parallel()
+	t.Run("comparison eligibility", testGeneratedSourceMaterializerEligibility)
 	for _, tc := range []struct {
 		name                string
 		physical, producers bool
@@ -606,6 +608,68 @@ func TestAdmission_ProducerFrontierGeneratedSource(t *testing.T) {
 				assert.Equal(t, st.GetObject(generator.Named()) == &replacement, true)
 				assert.Equal(t, captured.Valid(), false)
 			}
+		})
+	}
+}
+
+func testGeneratedSourceMaterializerEligibility(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	for _, pending := range []manifest.BaseManifest{
+		&manifest.RawObject{
+			APIVersion: manifest.SourceExtensionsDomain + "/v1beta1",
+			Kind:       manifest.KindArtifactGenerator, Name: "pending", Namespace: "apps",
+		},
+		&manifest.Kustomization{Name: "pending", Namespace: "apps"},
+	} {
+		t.Run(pending.Named().Kind, func(t *testing.T) {
+			t.Parallel()
+			target := &manifest.ExternalArtifact{Name: "bundle", Namespace: "apps"}
+			id := target.Named()
+			before, head := store.New(), store.New()
+			bootstrap := &store.SourceArtifact{FS: fstest.MapFS{}}
+			before.SetArtifact(manifest.BootstrapSourceID, bootstrap)
+			head.SetArtifact(manifest.BootstrapSourceID, bootstrap)
+			before.AddObject(pending)
+			head.AddObject(pending)
+			before.RecordEmitted(pending.Named(), &store.Emission{
+				Complete: true, Children: []store.Child{{Obj: target}},
+			}, map[manifest.NamedResource]*store.SourceArtifact{id: {FS: fstest.MapFS{}}})
+			captured := manifest.NamedResource{
+				Group: manifest.SourceExtensionsDomain, Kind: manifest.KindArtifactGenerator,
+				Name: "captured", Namespace: "apps",
+			}
+			live, unnamed := captured, captured
+			live.Name, unnamed.Name = "live", ""
+			structural := (&manifest.Kustomization{Name: "builder", Namespace: "apps"}).Named()
+			productions := []manifest.Production{{Owner: captured}, {Owner: structural}, {Owner: id}, {Owner: unnamed}}
+			facts := &solverFacts{store: head, index: manifest.DiscoveryIndex{
+				Records: map[manifest.NamedResource]manifest.DiscoveryRecord{id: {Productions: productions}},
+			}}
+			closure := solverClosure(t, head, facts)
+			closure.context.Side = manifest.TreeHead
+			changes, err := change.Qualify(t.Context(), nil, change.SourcePair{
+				Stores: [2]*store.Store{before, head}, Indexes: [2]*manifest.DiscoveryIndex{nil, &facts.index},
+			}, manifest.WorkScope{})
+			assert.NoError(t, err)
+			assert.Equal(t, changes.PendingSourceOwner(id, manifest.TreeHead), pending.Named())
+			assert.Diff(t, changes.SourceMaterializers(id, manifest.TreeHead), []manifest.NamedResource{captured})
+
+			closure.proposal.Request.Changes = changes
+			closure.states[id] = admissionState{
+				productionsKnown: true,
+				productions:      append(slices.Clone(productions), manifest.Production{Owner: live}),
+			}
+			want := []manifest.NamedResource{captured, live}
+			if !pending.Named().KindInfo().Structural {
+				want = append([]manifest.NamedResource{pending.Named()}, want...)
+			}
+			var owners []manifest.NamedResource
+			for owner, owed := range closure.generatedSourceOwners(id) {
+				assert.Equal(t, owed, owner == pending.Named())
+				owners = append(owners, owner)
+			}
+			assert.Diff(t, owners, want)
 		})
 	}
 }

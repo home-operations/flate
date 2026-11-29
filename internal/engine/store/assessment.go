@@ -83,26 +83,49 @@ func (s *Store) AssessmentsWithToleratedCRDs() []*ReadSet {
 	})
 }
 
+// ReadinessFailures borrows detached, valid failures after dispatch drains.
+func (s *Store) ReadinessFailures(ids iter.Seq[manifest.NamedResource], failed map[manifest.NamedResource]StatusInfo) {
+	for id := range ids {
+		sh := s.shardFor(id)
+		sh.mu.RLock()
+		head := sh.cells[id].links
+		sh.mu.RUnlock()
+		if head == nil {
+			continue
+		}
+		result := head.assessments[0].Load()
+		if result == nil || result.kind != AssessmentReadiness || result.readiness == nil {
+			continue
+		}
+		if s.obsoleteAssessment(result.reads) {
+			continue
+		}
+		if _, accepted := failed[id]; !accepted {
+			failed[id] = *result.readiness
+		}
+	}
+}
+
 // ControllerDemand permits the controller body to establish a required outcome.
 func (r *ReadSet) ControllerDemand(id manifest.NamedResource) bool {
-	return r.captureDemand(id) != 0
+	return r.captureDemand(id).AuthorizesController()
 }
 
 // ReadinessDemand distinguishes an assessed prerequisite from ordinary rendering.
 func (r *ReadSet) ReadinessDemand(id manifest.NamedResource) bool {
-	return r.captureDemand(id)&uint8(demandReadiness) != 0
+	return r.captureDemand(id)&DemandReadiness != 0
 }
 
-func (r *ReadSet) captureDemand(id manifest.NamedResource) uint8 {
-	r.GetObject(id)
+func (r *ReadSet) captureDemand(id manifest.NamedResource) Demand {
 	input := r.input(id)
-	input.demandCaptured = true
-	input.object.demand.Store(uint32(input.view.demand) | demandCaptured)
-	if input.object.head != nil && !input.object.demandCurrent() {
+	r.Capture(input)
+	cell := &input.object
+	cell.demand.Store(demandCaptured | uint32(input.view.demand))
+	if cell.head != nil && !cell.demandCurrent() {
 		r.invalid.Store(true)
-		input.object.head.shard.queue(input.object.head)
+		cell.head.shard.queue(cell.head)
 	}
-	return input.view.demand
+	return Demand(input.view.demand)
 }
 
 // QualificationSettled MUST retain the original assessment's validity around capture matching.
@@ -116,5 +139,5 @@ func (r *ReadSet) QualificationSettled(id manifest.NamedResource) bool {
 	if previous == nil || previous.kind != AssessmentQualificationSettled || !previous.reads.Valid() {
 		return false
 	}
-	return r.Matches(previous.reads) && !r.ControllerDemand(id) && previous.reads.Valid()
+	return r.Matches(previous.reads) && previous.reads.Valid()
 }

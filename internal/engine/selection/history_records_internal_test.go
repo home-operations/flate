@@ -63,7 +63,7 @@ func TestRefineHistory_OrderingClosure(t *testing.T) {
 		nil,
 	)
 	assert.Equal(t, f.closure.contentRecord(consumer.Named()).ContentRoots != nil, true)
-	assert.Diff(t, f.proposal.Readiness, []manifest.NamedResource{target})
+	assert.Equal(t, f.closure.role(target).readiness, true)
 	assert.Diff(t, f.closure.record(consumer.Named()).Refs, []manifest.NamedResource{source})
 	assert.Diff(
 		t,
@@ -129,7 +129,7 @@ func TestRefineHistory_OrderingReferences(t *testing.T) {
 			if changed == "consumer.yaml" {
 				want[consumer.Named()] = needed | selected
 				want[source] = needed
-				assert.Diff(t, f.proposal.Readiness, []manifest.NamedResource{target.Named()})
+				assert.Equal(t, f.closure.role(target.Named()).readiness, true)
 			} else {
 				want[target.Named()] = needed | selected
 				assert.Diff(t, f.proposal.Fatal, []manifest.NamedResource{consumer.Named()})
@@ -202,7 +202,7 @@ func TestRefineHistory_RenamedOrderingTarget(t *testing.T) {
 				t.Context(), changes, change.SourcePair{Stores: stores, Indexes: indexes}, manifest.WorkScope{},
 			)
 			assert.NoError(t, err)
-			changes, err = changes.WithDeclarations(t.Context(), change.DeclarationInputs{Stores: stores})
+			changes, err = changes.WithDeclarations(t.Context(), &change.DeclarationInputs{Stores: stores})
 			assert.NoError(t, err)
 			changes, err = changes.WithReaders(
 				t.Context(),
@@ -235,16 +235,16 @@ func TestRefineHistory_RenamedOrderingTarget(t *testing.T) {
 			assert.Equal(t, len(proposal.Ordinary), 0)
 			if tc.complete {
 				assert.Diff(t, proposal.Fatal, []manifest.NamedResource{root.Named()})
-				assert.Diff(
-					t,
-					proposal.Readiness,
-					[]manifest.NamedResource{missing, intermediate.Named(), root.Named()},
-				)
+				decision, _ := session.Snapshot().include(proposal, true)
+				for _, id := range []manifest.NamedResource{missing, intermediate.Named(), root.Named()} {
+					assert.Equal(t, decision.ReadinessDemand(id), true)
+				}
 				assert.Diff(t, proposal.ordering[root.Named()], []store.OrderingEdge{{Target: intermediate.Named()}})
 				assert.Diff(t, proposal.ordering[intermediate.Named()], []store.OrderingEdge{{Target: missing}})
 			} else {
 				assert.Equal(t, len(proposal.Fatal), 0)
-				assert.Equal(t, len(proposal.Readiness), 0)
+				decision, _ := session.Snapshot().include(proposal, true)
+				assert.Equal(t, decision.ReadinessDemand(root.Named()), false)
 			}
 		})
 	}

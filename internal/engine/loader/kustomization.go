@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -118,11 +119,11 @@ type documentReader struct {
 	declarationsOnly bool
 	skipDeclarations bool
 	intent           manifest.DocumentRole
-	coordinate       *occurrenceID
 	regular          bool
+	edgesDirty       bool
+	coordinate       *occurrenceID
 	changed          []string
 	bootstrap        string
-	edgesDirty       bool
 }
 
 func (r *documentReader) scanExcluded(file string) bool {
@@ -532,7 +533,7 @@ func (r *documentReader) classifyRecipeFields(dir string, data []byte, k *types.
 		k.APIVersion != "" && k.APIVersion != types.KustomizationVersion {
 		return 0
 	}
-	var fields map[string]any
+	var fields map[string]json.RawMessage
 	if err := yaml.UnmarshalStrict(data, &fields); err != nil {
 		return 0
 	}

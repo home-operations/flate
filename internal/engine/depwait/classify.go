@@ -63,8 +63,19 @@ func (w *Waiter) Classify(ctx context.Context, dep manifest.DependencyRef, level
 }
 
 func (w *Waiter) classifyCaptured(
-	ctx context.Context, dep *manifest.DependencyRef, level manifest.DrainLevel, ordering *orderingAssessment,
+	ctx context.Context, dep *manifest.DependencyRef, level manifest.DrainLevel, assessment *orderingAssessment,
 ) (Classification, []manifest.NamedResource) {
+	var ordering *orderingAssessment
+	if assessment != nil {
+		if w.parentObject != nil && !w.celParentCaptured && dep.ReadyExpr != nil && *dep.ReadyExpr != "" {
+			w.celParent = w.Decision.OrderingDeclaration(assessment.reads, w.Parent, true)
+			w.celParentCaptured = true
+		}
+		if dep.RequiresDeclaration && (w.parentObject != nil || assessment.reads.RequiresOrdering(dep.NamedResource)) &&
+			w.Decision.ProjectsOrdering(dep.NamedResource) {
+			ordering = assessment
+		}
+	}
 	if message := w.Store.Preflight(w.Parent).Message; message != "" {
 		return Classification{Err: manifest.NewError(manifest.ErrInput, nil, message)}, nil
 	}
@@ -98,7 +109,6 @@ func (w *Waiter) classify(
 	}
 	var downstream error
 	if ordering != nil {
-		ordering.reads.ControllerDemand(id)
 		downstream = ordering.projectReadiness(ctx, w, &observed, level)
 	}
 	var readiness expressionReadiness
@@ -178,16 +188,11 @@ func (w *Waiter) classifyAbsent(
 		}
 	}
 	var pending []manifest.NamedResource
-	if ordering != nil {
-		pending = w.orderingProducers(ordering.reads, id)
+	if dep.RequiresDeclaration {
+		pending = w.pendingDeclarationProducers(id, level, ordering)
 	}
-	if level < manifest.DrainCascade {
+	if level < manifest.DrainCascade || len(pending) != 0 {
 		return Classification{Kind: schedule.Blocked}, pending
-	}
-	if dep.RequiresDeclaration && level < manifest.DrainForce {
-		if ordering != nil && len(pending) != 0 || ordering == nil && len(w.Store.UnsettledProducers(id)) != 0 {
-			return Classification{Kind: schedule.Blocked}, pending
-		}
 	}
 	if w.Missing.allowsMissingDeclaration(id) {
 		result := w.artifactReady(dep, level)

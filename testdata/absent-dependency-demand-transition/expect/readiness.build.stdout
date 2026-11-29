@@ -1,0 +1,20 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: declaration-owner
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: declaration-owner-marker
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: after
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: readiness-reader
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: readiness-observed
+  namespace: apps

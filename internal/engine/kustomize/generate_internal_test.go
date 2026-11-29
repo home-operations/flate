@@ -455,7 +455,6 @@ func TestGenerateManifest_TypedOverrides(t *testing.T) {
 				testTreeFS(t, root),
 				root,
 				renderDoc(t, ks),
-				renderPaths{mount: root, explicit: true},
 			)
 			got, _, err := generateManifestResult1.data, generateManifestResult1.path, generateManifestResult1Err
 			assert.NoError(t, err)
@@ -535,7 +534,6 @@ func TestGenerateManifest_SourceIgnoreFiltersScan(t *testing.T) {
 		fsys,
 		root,
 		renderDoc(t, parsedKS(t, ksDoc(nil))),
-		renderPaths{mount: root, explicit: true},
 	)
 	data, kfile, err := generateManifestResult2.data, generateManifestResult2.path, generateManifestResult2Err
 	assert.FatalIf(t, err != nil, "generateManifest(ignore): %v", err)
@@ -559,7 +557,6 @@ func TestGenerateManifest_SourceIgnoreFiltersScan(t *testing.T) {
 			testTreeFS(t, root),
 			root,
 			renderDoc(t, parsedKS(t, ksDoc(nil))),
-			renderPaths{mount: root, explicit: true},
 		)
 		_, _, err := generateManifestResult3.data, generateManifestResult3.path, generateManifestResult3Err
 		assert.FatalIf(t, err == nil, "%s", "expected generate/scan to fail on the unfiltered .sops.yaml, got nil")
@@ -586,7 +583,7 @@ func TestFindOrGenerate_MemoryPopulatedSubdirNotDescended(t *testing.T) {
 		assert.FatalIf(t, err != nil, "seed memory: %v", err)
 	}
 
-	file, err := findOrGenerateKustomization(fsys, root, renderPaths{mount: root, explicit: true})
+	file, err := findOrGenerateKustomization(fsys, root)
 	data, foundExisting := file.data, file.existing
 	assert.FatalIf(t, err != nil, "findOrGenerateKustomization: %v", err)
 	assert.FatalIf(t, foundExisting, "%s", "expected auto-generate (root has no kustomization.yaml)")
@@ -621,7 +618,7 @@ func testGenerateManifestByteEquivalentToFluxCase(t *testing.T, tc *generateMani
 	borrowed := renderDoc(t, parsedKS(t, manifest.DeepCopyMap(doc)))
 	snapshot := manifest.DeepCopyMap(borrowed)
 	input := testTreeFS(t, root)
-	got, err := generateManifest(input, dir, borrowed, renderPaths{mount: root, explicit: true})
+	got, err := generateManifest(input, dir, borrowed)
 	if tc.blockedWrite {
 		assert.NoError(t, wantErr)
 		assert.NoError(t, err)

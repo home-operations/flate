@@ -201,12 +201,13 @@ func (d *admissionDriver) prepare(ctx context.Context) error {
 	for i := range d.request.Acquired {
 		d.forgetInvalidHistory(&d.request.Acquired[i])
 	}
+	request := d.request
 	var next *Admission
 	var err error
 	if d.options.Previous != nil {
-		next, err = d.session.refreshHistory(ctx, d.options.Previous, d.request)
+		next, err = d.session.refreshHistory(ctx, d.options.Previous, request)
 	} else {
-		next, err = d.session.Prepare(ctx, d.request)
+		next, err = d.session.Prepare(ctx, request)
 	}
 	d.proposal.Retire()
 	d.proposal = next
@@ -315,7 +316,7 @@ func (s *Session) publishAdmission(ctx context.Context, proposal *Admission, sta
 		if proposal.Request.AwaitEmission {
 			incoming = proposal.preparation.closure.incoming(id).Obj
 		}
-		s.Include(id, incoming)
+		s.include(id, incoming, current, next)
 	}
 	return next, proposal.admitObjects(ctx, s)
 }

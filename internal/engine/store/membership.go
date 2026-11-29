@@ -9,8 +9,8 @@ import (
 
 func (c *objectCell) demand() uint8 {
 	purpose := c.purpose
-	if c.inclusion == inclusionUnset {
-		purpose |= uint8(demandOrdinary)
+	if c.inclusion == inclusionUnset && purpose == 0 {
+		purpose = uint8(demandUnrestricted)
 	}
 	return purpose
 }
@@ -18,6 +18,7 @@ func (c *objectCell) demand() uint8 {
 type capture struct {
 	capturePayload
 
+	short          bool
 	composed       bool
 	excluded       bool
 	accepted       bool
@@ -25,6 +26,7 @@ type capture struct {
 	classified     bool
 	demand         uint8
 	bound          bool
+	producerKnown  bool
 	preflightCycle bool
 	binding        *Input
 	support        *Input
@@ -54,6 +56,29 @@ func (c *capture) declaration() manifest.BaseManifest {
 	return nil
 }
 
+type objectPresence uint8
+
+// Publishing stronger authority retires prior absence reads. Inclusion metadata carries no authority.
+const (
+	objectMissing objectPresence = iota
+	producerKnown
+	objectVisible
+	declarationAvailable
+)
+
+func (c *capture) presence() objectPresence {
+	switch {
+	case c.declaration() != nil:
+		return declarationAvailable
+	case c.child.Obj != nil:
+		return objectVisible
+	case c.producerKnown:
+		return producerKnown
+	default:
+		return objectMissing
+	}
+}
+
 func (sh *shard) objectLocked(id manifest.NamedResource) manifest.BaseManifest {
 	cell := sh.cells[id]
 	if !sh.derived && cell.binding == nil && (cell.static != nil || cell.reference == nil) {
@@ -63,19 +88,54 @@ func (sh *shard) objectLocked(id manifest.NamedResource) manifest.BaseManifest {
 	return obj
 }
 
+func (sh *shard) capturePresenceLocked(id manifest.NamedResource, cell *objectCell) objectPresence {
+	view := capture{short: true}
+	sh.captureLocked(id, cell, &view)
+	return view.presence()
+}
+
+func (sh *shard) plainCapture() bool {
+	return !sh.derived
+}
+
+func (c *objectCell) plainCapture() bool {
+	visible := !c.hidden && !c.retired
+	hasEvidence := c.reference != nil || c.binding != nil || c.support != nil
+	return visible && !hasEvidence
+}
+
+func (c *objectCell) staticChild() Child {
+	return Child{
+		Obj: c.static, Doc: c.document, Warnings: c.warnings,
+		policy: DeclarationPolicy{Root: true, Reconcile: c.reconcile, Report: c.report},
+	}
+}
+
+func (c *capture) setRepresentative(child *Child, cell *objectCell, classified bool) {
+	c.child = snapshotChild(child)
+	c.classified, c.independent, c.accepted = classified, cell.independent, cell.rooted
+}
+
 func (sh *shard) captureLocked(
 	id manifest.NamedResource,
-	cellValue *objectCell,
+	cell *objectCell,
 	view *capture,
 ) (manifest.BaseManifest, DeclarationPolicy) {
-	cell := *cellValue
+	short := view != nil && view.short
+	if short && sh.plainCapture() && cell.plainCapture() {
+		child := cell.staticChild()
+		view.setRepresentative(&child, cell, cell.classified)
+		return child.Obj, child.policy
+	}
+	classifiedHidden := view != nil && cell.classified && !cell.retired
+	bound := (!cell.hidden || classifiedHidden) && cell.bound()
 	if view != nil {
 		*view = capture{
+			short:          short,
 			composed:       cell.composed,
-			classified:     cell.classified && !cell.retired && cell.bound(),
 			demand:         cell.demand(),
-			independent:    cell.independent,
-			accepted:       cell.rooted,
+			bound:          !cell.hidden && bound,
+			producerKnown:  cell.hidden,
 			generation:     cell.generation,
 			excluded:       cell.inclusion == inclusionExcluded,
 			preflight:      cell.preflight,
@@ -91,28 +151,27 @@ func (sh *shard) captureLocked(
 			child = cell.reference.child()
 		}
 	} else {
-		child = sh.captureRepresentativeLocked(id, cellValue, view)
+		child = sh.captureRepresentativeLocked(id, cell, view, bound)
 	}
 	if view != nil {
-		view.child = snapshotChild(&child)
+		view.setRepresentative(&child, cell, cell.classified && !cell.retired && bound)
 	}
 	return child.Obj, child.policy
 }
 
-func (sh *shard) captureRepresentativeLocked(id manifest.NamedResource, cellValue *objectCell, view *capture) Child {
-	cell := *cellValue
-	policy := DeclarationPolicy{Root: true, Reconcile: cell.reconcile, Report: cell.report}
-	obj := cell.static
-	bound := cell.bound()
-	if view != nil {
-		view.bound = bound
-	}
+func (sh *shard) captureRepresentativeLocked(
+	id manifest.NamedResource,
+	cell *objectCell,
+	view *capture,
+	bound bool,
+) Child {
+	child := cell.staticChild()
 	if !bound {
-		obj = nil
+		child.Obj = nil
 	}
-	available := cell.rooted || !sh.derived && obj != nil
+	available := cell.rooted || !sh.derived && child.Obj != nil
 	if view == nil && bound && available {
-		return Child{Obj: obj, Doc: cell.document, Warnings: cell.warnings, policy: policy}
+		return child
 	}
 	chosen := sh.captureMembersLocked(id, view)
 	if !cell.rooted && (cell.links == nil || !cell.links.retained.Load()) || !bound {
@@ -128,14 +187,13 @@ func (sh *shard) captureRepresentativeLocked(id manifest.NamedResource, cellValu
 			return *child
 		}
 		if cell.retired {
-			obj = nil
+			child.Obj = nil
 		}
 	}
-	if obj == nil && cell.reference != nil {
+	if child.Obj == nil && cell.reference != nil {
 		return cell.reference.child()
 	}
-	child := Child{Obj: obj, Doc: cell.document, Warnings: cell.warnings, policy: policy}
-	if generated := sh.generatedDeclarations[id]; obj != nil && generated != nil {
+	if generated := sh.generatedDeclarations[id]; child.Obj != nil && generated != nil {
 		child.Generated, child.VisibleGeneration = true, true
 		child.Productions = generated.Productions
 	}
@@ -145,6 +203,7 @@ func (sh *shard) captureRepresentativeLocked(id manifest.NamedResource, cellValu
 type regionState struct {
 	id                                  manifest.NamedResource
 	before                              manifest.BaseManifest
+	presence                            objectPresence
 	document                            map[string]any
 	warnings                            []manifest.Warning
 	payload                             *SourceArtifact
@@ -354,9 +413,16 @@ func PreferProducer(candidate, selected manifest.NamedResource) bool {
 
 func (sh *shard) captureMembersLocked(id manifest.NamedResource, view *capture) *membership {
 	var chosen *membership
-	for i := range sh.members[id] {
-		m := &sh.members[id][i]
-		if m.declaration || !m.slot.visible.Load() {
+	members := sh.members[id]
+	for i := range members {
+		m := &members[i]
+		if m.declaration {
+			if view != nil {
+				view.producerKnown = true
+			}
+			continue
+		}
+		if !m.slot.visible.Load() {
 			continue
 		}
 		if chosen == nil || PreferProducer(m.slot.id, chosen.slot.id) {
@@ -484,9 +550,6 @@ func (s *Store) captureRegionStateLocked(state *regionState, admissions *[shardC
 	// Metadata-only cells may predate preparation; frozen facts cannot disagree.
 	state.independent = state.independent || state.cell.independent
 	state.cell.authority = state.cell.current()
-	if state.cell.generation == 0 {
-		admissions[kindShardIndex(id.Kind)]++
-	}
 	artifact := sh.artifacts[id]
 	for _, head := range []authority{artifact.authority, artifact.revisionHead, artifact.originHead} {
 		if head.generation == 0 {
@@ -504,6 +567,10 @@ func (s *Store) captureRegionStateLocked(state *regionState, admissions *[shardC
 	}
 	var view capture
 	sh.captureLocked(id, new(state.cell), &view)
+	state.presence = view.presence()
+	if state.presence < declarationAvailable {
+		admissions[kindShardIndex(id.Kind)]++
+	}
 	before := view.child
 	state.before, state.document, state.payload = before.Obj, before.Doc, view.payload
 	state.warnings = before.Warnings
@@ -617,14 +684,15 @@ func (s *Store) advanceRegionObjectLocked(stateValue *regionState, cell *objectC
 	sameAuthority := state.owner == view.owner && state.source.equal(&view.source) && sameDeclaration
 	sameVisibility := cell.retired == state.cell.retired && cell.hidden == state.cell.hidden &&
 		cell.policy == state.cell.policy
-	if state.direct && (cell.links == nil || !cell.links.retained.Load() || !sameAuthority || !sameVisibility) ||
-		!sameAuthority ||
-		cell.rooted != state.cell.rooted && state.cell.static == nil ||
-		!sameVisibility {
-		if cell.generation == 0 {
-			sh.admitAbsenceLocked(id, objectFacet, nil)
-		}
-		cell.authority = sh.advanceLocked(cell.current())
+	published := view.presence() > state.presence
+	if published {
+		sh.admitAbsenceLocked(id, objectFacet, nil)
+	}
+	directWithoutRetainedHead := state.direct && (cell.links == nil || !cell.links.retained.Load())
+	rootChanged := cell.rooted != state.cell.rooted && state.cell.static == nil
+	publicationChanged := published || !sameAuthority || !sameVisibility
+	if publicationChanged || directWithoutRetainedHead || rootChanged {
+		sh.advanceObjectLocked(cell)
 	}
 }
 
@@ -697,97 +765,86 @@ func (u *objectUpdate) advanceCollection(generation uint64) {
 	}
 }
 
-type capturedChild struct {
-	Warnings          []manifest.Warning
-	Obj               manifest.BaseManifest
-	Doc               map[string]any
-	Productions       []manifest.Production
-	Generated         bool
-	VisibleGeneration bool
-	policy            DeclarationPolicy
-}
-
-func snapshotChild(child *Child) capturedChild {
-	return capturedChild{
-		Obj:               child.Obj,
-		Doc:               child.Doc,
-		Productions:       child.Productions,
-		Warnings:          child.Warnings,
-		Generated:         child.Generated,
-		VisibleGeneration: child.VisibleGeneration,
-		policy:            child.policy,
-	}
-}
-
-func (c *capturedChild) input() Child {
-	return Child{
-		Obj: c.Obj, Doc: c.Doc, Productions: c.Productions, Warnings: c.Warnings,
-		Generated: c.Generated, VisibleGeneration: c.VisibleGeneration, policy: c.policy,
-	}
+// InclusionEvidence carries the pending declaration or a change in indexed assessment evidence.
+type InclusionEvidence struct {
+	Incoming       manifest.BaseManifest
+	IndexedChanged bool
 }
 
 // SetIncluded MUST never exclude an object after this Store invocation admits it.
-//
-//nolint:revive // Admission purposes and declaration authority share one publication.
 func (s *Store) SetIncluded(
-	id manifest.NamedResource, included, ordinary, readiness bool, incoming ...manifest.BaseManifest,
+	id manifest.NamedResource, included bool, demand Demand, evidence ...InclusionEvidence,
 ) {
-	expected := cmp.Or(incoming...)
-	included = included || ordinary || readiness
+	var proof InclusionEvidence
+	if len(evidence) != 0 {
+		proof = evidence[0]
+	}
+	included = included || demand.AuthorizesController()
 	sh := s.shardFor(id)
 	sh.mu.Lock()
 	cell := sh.cells[id]
-	if !included && cell.inclusion != inclusionUnset {
-		sh.mu.Unlock()
-		return
+	indexed := proof.IndexedChanged && sh.objectLocked(id) == nil
+	next := inclusionExcluded
+	if included || cell.inclusion == inclusionIncluded {
+		next = inclusionIncluded
 	}
 	var condition authority
 	var reset bool
-	next := inclusionExcluded
 	if included {
-		next = inclusionIncluded
-		record := sh.conditions[id]
-		info, _ := record.statusInfo()
-		reset = info.Outcome() == OutcomeUnchanged
-		if reset {
-			condition = record.stamp()
-		}
+		condition, reset = sh.inclusionReset(id, &cell, demand)
 	}
-	purpose := inclusionPurpose(cell.purpose, ordinary, readiness)
-	if cell.inclusion == inclusionIncluded && !reset && purpose == cell.purpose {
+	purpose := inclusionPurpose(cell.purpose, demand)
+	if cell.inclusion == next && !reset && purpose == cell.purpose && !indexed {
 		sh.mu.Unlock()
 		return
 	}
-	if (cell.inclusion == inclusionExcluded) == included || reset {
+	exclusionChanged := cell.inclusion != next && (cell.inclusion == inclusionExcluded || next == inclusionExcluded)
+	advance := exclusionChanged || reset || indexed && cell.links != nil
+	if advance {
 		sh.requireCapacityLocked(cell.authority, condition)
-		cell.authority = sh.advanceLocked(cell.current())
 	}
 	cell.inclusion, cell.purpose = next, purpose
-	if cell.links != nil {
-		cell.links.demand.Store(uint32(cell.demand()))
-		sh.queue(cell.links)
+	if advance {
+		sh.advanceObjectLocked(&cell)
+	} else {
+		sh.installObjectHeadLocked(&cell)
 	}
+	cell.links.demand.Store(uint32(cell.demand()))
+	sh.queue(cell.links)
 	sh.cells[id] = cell
 	var dispatch eventDispatch
 	if reset {
 		dispatch = sh.resetInclusion(s, id, &cell)
-	} else if included && !cell.hidden {
-		// Publication wakes the child after replacing its provisional declaration.
-		if obj := sh.objectLocked(id); obj != nil && cmp.Or(expected, obj) == obj {
-			dispatch = fireUnderLock(s, EventObjectAdded, id)
-			dispatch.payload = obj
-		}
+	} else if indexed || included && !cell.hidden {
+		dispatch = sh.inclusionArrival(s, id, proof.Incoming, indexed)
 	}
 	sh.mu.Unlock()
 	dispatch.run()
 }
 
-func inclusionPurpose(previous uint8, ordinary, readiness bool) uint8 {
-	if ordinary {
-		previous |= uint8(demandOrdinary)
+func (sh *shard) inclusionArrival(
+	s *Store, id manifest.NamedResource, expected manifest.BaseManifest, indexed bool,
+) eventDispatch {
+	// Publication wakes the child after replacing its provisional declaration.
+	obj := sh.objectLocked(id)
+	if indexed || obj != nil && cmp.Or(expected, obj) == obj {
+		dispatch := fireUnderLock(s, EventObjectAdded, id)
+		dispatch.payload = obj
+		return dispatch
 	}
-	if readiness {
-		return previous | uint8(demandReadiness)
+	return eventDispatch{}
+}
+
+func (sh *shard) inclusionReset(id manifest.NamedResource, cell *objectCell, demand Demand) (authority, bool) {
+	record := sh.conditions[id]
+	info, _ := record.statusInfo()
+	promoted := demand.AuthorizesController() && !Demand(cell.purpose).AuthorizesController()
+	if info.Outcome() == OutcomeUnchanged || promoted && record.readinessProjected() {
+		return record.stamp(), true
 	}
-	return previous &^ uint8(demandReadiness)
+	return authority{}, false
+}
+
+func inclusionPurpose(previous uint8, demand Demand) uint8 {
+	return previous&uint8(DemandOrdinary) | uint8(demand)
 }

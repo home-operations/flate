@@ -32,10 +32,10 @@ func (c *admissionClosure) applicationDeclaration(id manifest.NamedResource) ([]
 	return nil, OccurrenceID{}
 }
 
-func (c *admissionClosure) prepareApplicationDemand(route *EntryRoute, literalChanged bool) {
+func (c *admissionClosure) prepareApplicationDemand(route *EntryRoute, evidence entryChange) {
 	named := slices.ContainsFunc(c.session.request.Roots, func(id manifest.NamedResource) bool { return id.Name != "" })
 	switch {
-	case route.Bound && route.Winners == nil && (!route.Changed || !c.session.request.Changed):
+	case route.Bound && route.Winners == nil && (!evidence.projected || !c.session.request.Changed):
 		return
 	case named:
 		if !route.possibleSelectedApplication() {
@@ -43,12 +43,12 @@ func (c *admissionClosure) prepareApplicationDemand(route *EntryRoute, literalCh
 		}
 	case !c.session.request.Changed || !c.session.request.Matches(manifest.NamedResource{}):
 		return
-	case literalChanged || !route.Projected && !route.ProjectedPatches:
+	case evidence.literal || !route.Projected && !route.ProjectedPatches:
 		return
 	}
 	for _, identity := range c.identities {
 		chain, query := c.applicationDemand(identity.id, route, named)
-		if query == (OccurrenceID{}) || !c.acquireApplication(chain, query, route) {
+		if query == (OccurrenceID{}) || !c.acquireApplication(chain, query, route, evidence.projected) {
 			continue
 		}
 		if c.entryPending == nil {
@@ -80,14 +80,19 @@ func (c *admissionClosure) applicationDemand(
 	return chain, query
 }
 
+func (r *EntryRoute) applicationChanged() bool {
+	return r.MatchedApplication != nil || !r.Selected && r.Applications != nil
+}
+
 func (r *EntryRoute) possibleSelectedApplication() bool {
-	return r.Selected || r.Changed || !r.Bound && r.Projected
+	return r.Selected || r.applicationChanged() || !r.Bound && r.Projected
 }
 
 func (c *admissionClosure) acquireApplication(
 	chain []manifest.NamedResource,
 	query OccurrenceID,
 	route *EntryRoute,
+	projectedChanged bool,
 ) bool {
 	id, declaration := chain[0], chain[len(chain)-1]
 	if !route.Bound && route.Winners == nil {
@@ -96,7 +101,7 @@ func (c *admissionClosure) acquireApplication(
 		c.acquire(Demand{Identity: id, Application: query, Source: source, Artifact: occurrence.Mounted})
 		return true
 	}
-	if route.Changed && c.session.request.Changed {
+	if projectedChanged && c.session.request.Changed {
 		c.add(id, admissionRole{needed: true, selected: true, dirty: true})
 	}
 	var producer manifest.NamedResource
@@ -112,8 +117,7 @@ func (c *admissionClosure) acquireApplication(
 	c.add(producer, admissionRole{needed: true, ordinary: true, dirty: c.states[producer].changed})
 	output, _ := c.objects.GetArtifact(producer, store.ArtifactContent).(*store.Emission)
 	status, _ := c.objects.GetStatus(producer)
-	return (output == nil || !output.Complete || !output.OutputReads.Valid()) &&
-		status.Outcome() == store.OutcomePending
+	return !output.HasCurrentInventory() && status.Outcome() == store.OutcomePending
 }
 
 func (c *admissionClosure) acquireEntryPath() bool {

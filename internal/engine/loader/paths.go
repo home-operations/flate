@@ -279,7 +279,7 @@ func (l *Loader) projectionNames(
 	active bool,
 ) (projectionNames, error) {
 	declared, err := child.RenderDocument()
-	known := err == nil && child.NamePrefix == "" && child.NameSuffix == "" && len(child.Images) == 0
+	known := err == nil && classifyFluxSpec(child)&fluxNamesUnknown == 0
 	declared, decoded := projectionPatches(declared)
 	known = known && decoded
 	names := projectionSubstitutionNames(

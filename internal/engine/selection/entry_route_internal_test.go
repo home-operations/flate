@@ -77,8 +77,8 @@ func TestEntryRoute_InheritedAndGuarded(t *testing.T) {
 				<-prepared
 				switch change {
 				case "publication":
-					st.SetIncluded(owner.Named(), false, false, false)
-					st.SetIncluded(owner.Named(), true, true, false)
+					st.SetIncluded(owner.Named(), false, 0)
+					st.SetIncluded(owner.Named(), true, store.DemandOrdinary)
 				case "source":
 					st.SetArtifact(
 						manifest.BootstrapSourceID,
@@ -239,7 +239,7 @@ func TestEntryRoute_SettledRouteSkipsApplicationDemand(t *testing.T) {
 	defer reads.Close()
 	c.proposal.reads, c.objects = &reads, &reads
 
-	c.prepareApplicationDemand(&EntryRoute{Bound: true, Selected: true}, false)
+	c.prepareApplicationDemand(&EntryRoute{Bound: true, Selected: true}, entryChange{})
 
 	assert.Equal(t, len(c.proposal.demands), 0)
 	assert.Equal(t, len(c.entryPending), 0)

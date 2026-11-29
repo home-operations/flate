@@ -317,7 +317,7 @@ func TestAdmission_MultipleReferences(t *testing.T) {
 				assert.NoError(t, err)
 				changes, err = changes.WithDeclarations(
 					t.Context(),
-					change.DeclarationInputs{
+					&change.DeclarationInputs{
 						Stores:   [2]*store.Store{stores[0], stores[1]},
 						Prepared: [2]map[manifest.NamedResource]store.Child{},
 					},

@@ -4,7 +4,9 @@ import (
 	"context"
 	"iter"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -12,26 +14,24 @@ import (
 func (w *Waiter) Prediction(
 	ctx context.Context,
 	reads *store.ReadSet,
-	references iter.Seq[manifest.Reference],
+	prediction *selection.Prediction,
 	index *manifest.DiscoveryIndex,
 ) error {
 	assessment := *w
 	assessment.Existence = nil
-	if assessment.Decision.EvaluationOnly(w.Parent) {
-		assessment.orderingParent = assessment.Decision.OrderingDeclaration(reads, w.Parent, true)
+	assessment.prediction = prediction
+	if err := assessment.assessDeclaration(ctx, reads, manifest.DrainForce, false); err != nil {
+		return err
 	}
-	for _, stage := range [...]manifest.GateStage{manifest.GateParents, manifest.GateInputs, manifest.GateArtifacts} {
+	references := prediction.References
+	for _, stage := range [...]manifest.GateStage{manifest.GateInputs, manifest.GateArtifacts} {
 		if stage == manifest.GateArtifacts {
 			if err := assessment.predictData(ctx, reads, references, index); err != nil {
 				return err
 			}
 		}
-		for _, dep := range SelectGates(references, stage, 0, reads) {
-			if stage == manifest.GateParents {
-				reads.RequireMaterializer(dep.NamedResource)
-			} else {
-				reads.Require(dep)
-			}
+		for _, dep := range store.SelectGates(references, stage, 0, reads) {
+			reads.Require(dep)
 		}
 		if err := assessment.Assess(ctx, reads, manifest.DrainForce, AssessGates); err != nil {
 			return err
@@ -47,7 +47,10 @@ func (w *Waiter) predictData(
 	index *manifest.DiscoveryIndex,
 ) error {
 	var data DataAssessment
-	for ref := range DataReferences(references) {
+	for ref := range references {
+		if _, included := values.DataReference(&ref); !included {
+			continue
+		}
 		data.Inputs = append(data.Inputs, DataDependency{
 			Reference: ref, Input: reads.ReferenceFacts(ref.NamedResource, index, w.Parent),
 		})

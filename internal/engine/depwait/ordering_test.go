@@ -1,14 +1,17 @@
 package depwait_test
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
+	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/depwait"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -17,6 +20,63 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestAssess_OrderingWithoutDispatchDemand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		changed  bool
+		ordinary bool
+		ready    bool
+	}{
+		{name: "changed qualification", changed: true, ready: true},
+		{name: "changed ordinary", changed: true, ordinary: true},
+		{name: "full qualification"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			reader := &manifest.Kustomization{
+				Name: "reader", Namespace: "apps",
+				DependsOn: []kustomizev1.DependencyReference{{Name: "target"}},
+			}
+			target := &manifest.Kustomization{Name: "target", Namespace: "apps"}
+			st.AddObject(reader)
+			st.AddObject(target)
+			_, session := admissiontest.New(t, admissiontest.Config{
+				Inventory: st, Request: selection.Request{
+					Changed: tc.changed, Roots: []manifest.NamedResource{reader.Named()},
+				},
+			})
+			st.SetIncluded(reader.Named(), true, 0)
+			if tc.ordinary {
+				admissiontest.Require(t, st, session, []manifest.NamedResource{target.Named()}, false)
+			}
+
+			var reads store.ReadSet
+			reads.Init(st, reader.Named(), nil)
+			defer reads.Retire()
+			assert.Equal(t, session.Snapshot().EvaluationOnly(target.Named()), false)
+			for _, gate := range store.OrderingGates(reader, &reads) {
+				reads.Require(gate)
+			}
+			waiter := depwait.Waiter{
+				Store: &reads, Parent: reader.Named(), Missing: depwait.NewMissingPolicy(nil),
+				Decision: session.Snapshot(),
+			}
+			err := waiter.Assess(t.Context(), &reads, manifest.DrainForce, depwait.AssessGates)
+			if tc.ready {
+				assert.NoError(t, err)
+			} else {
+				failed, ok := errors.AsType[*manifest.DependencyFailedError](err)
+				assert.FatalIf(t, !ok, "expected dependency failure, got %v", err)
+				assert.Equal(t, failed.Reasons[target.Named()].Message, "not ready")
+			}
+			_, statusWritten := st.GetStatus(target.Named())
+			assert.Equal(t, statusWritten, false)
+		})
+	}
+}
 
 func TestAssess_OrderingProducerPublication(t *testing.T) {
 	t.Parallel()
@@ -59,7 +119,7 @@ func TestAssess_OrderingProducerPublication(t *testing.T) {
 			var reads store.ReadSet
 			reads.Init(st, app.Named(), nil)
 			defer reads.Retire()
-			for _, gate := range depwait.OrderingGates(app, &reads) {
+			for _, gate := range store.OrderingGates(app, &reads) {
 				reads.Require(gate)
 			}
 			waiter := depwait.Waiter{
@@ -88,7 +148,7 @@ func TestAssess_OrderingProducerPublication(t *testing.T) {
 			var current store.ReadSet
 			current.Init(st, app.Named(), nil)
 			defer current.Retire()
-			for _, gate := range depwait.OrderingGates(app, &current) {
+			for _, gate := range store.OrderingGates(app, &current) {
 				current.Require(gate)
 			}
 			waiter.Store = &current
@@ -147,7 +207,7 @@ func TestAssess_OrderingExpressionsAndCycles(t *testing.T) {
 			var reads store.ReadSet
 			reads.Init(st, app.Named(), nil)
 			defer reads.Retire()
-			for _, gate := range depwait.OrderingGates(app, &reads) {
+			for _, gate := range store.OrderingGates(app, &reads) {
 				reads.Require(gate)
 			}
 			waiter := depwait.Waiter{
@@ -270,7 +330,7 @@ func TestAssess_OrderingExpressionProducerPublication(t *testing.T) {
 	indexedReader := decision.OrderingDeclaration(&nested, reader, false)
 	assert.FatalIf(t, indexedReader == nil, "missing indexed reader")
 	assert.Equal(t, decision.OrderingDeclaration(&nested, reader, true), nil)
-	for _, gate := range depwait.OrderingGates(st.GetDeclaration(app), &nested) {
+	for _, gate := range store.OrderingGates(st.GetDeclaration(app), &nested) {
 		nested.Require(gate)
 	}
 	waiter.Store = &nested
@@ -281,24 +341,40 @@ func TestAssess_OrderingExpressionProducerPublication(t *testing.T) {
 
 	prediction.Init(st, reader, nil)
 	defer prediction.Retire()
+	for _, gate := range store.OrderingGates(indexedReader, &prediction) {
+		prediction.Require(gate)
+	}
 	waiter.Parent, waiter.Store = reader, &prediction
-	err = waiter.Prediction(
-		t.Context(),
-		&prediction,
-		manifest.References(indexedReader, manifest.ReferenceRelations),
-		l.Index,
-	)
+	err = waiter.AssessOrdering(t.Context(), &prediction, indexedReader, manifest.DrainForce)
 	failure, ok := errors.AsType[*manifest.DependencyFailedError](err)
 	assert.FatalIf(t, !ok, "expected readiness expression failure during prediction, got %v", err)
 	assert.Equal(t, failure.Reasons[dependency].Message, "readyExpr timeout: context deadline exceeded")
+
+	controller := base.New(st, nil)
+	controller.Configure(base.Options{Loader: l, Session: session, Index: l.Index})
+	var execution base.Execution
+	execution.Init(controller, reader)
+	defer execution.Close()
+	execution.Dispatch(t.Context(), manifest.DrainForce, struct{}{},
+		func(struct{}, context.Context, *manifest.Kustomization, manifest.DrainLevel) error {
+			t.Error("indexed readiness ran the controller")
+			return nil
+		})
+	assert.Equal(t, st.GetObject(reader), nil)
+	assert.Equal(t, st.HasInventory(reader), false)
+	statuses := st.FailedResources()
+	st.ReadinessFailures(slices.Values([]manifest.NamedResource{reader}), statuses)
+	assert.Diff(t, statuses[reader].BlockedBy(), []manifest.NamedResource{dependency})
+	assert.Equal(t, statuses[reader].Message, failure.Error())
 
 	st.AddObject(readerProducer)
 	st.RecordEmitted(readerOwner, &store.Emission{Children: []store.Child{{Obj: indexedReader}}, Complete: true}, nil)
 	var settled store.ReadSet
 	settled.Init(st, reader, nil)
 	defer settled.Retire()
+	for _, gate := range store.OrderingGates(indexedReader, &settled) {
+		settled.Require(gate)
+	}
 	waiter.Store = &settled
-	assert.NoError(t, waiter.Prediction(
-		t.Context(), &settled, manifest.References(indexedReader, manifest.ReferenceRelations), l.Index,
-	))
+	assert.NoError(t, waiter.AssessOrdering(t.Context(), &settled, indexedReader, manifest.DrainForce))
 }

@@ -132,7 +132,6 @@ type Orchestrator struct {
 	session              *discovery.Session
 	preparation          *selection.AdmissionResult
 	admissionPreparation *selection.Preparation
-	kustomizeInputs      *kustomizeInputSide
 	discoveryResult      *discovery.Result
 	probes               *base.Execution
 	history              map[manifest.NamedResource]struct {

@@ -3,6 +3,8 @@ package selection
 import (
 	"maps"
 
+	"github.com/home-operations/flate/internal/engine/change"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -20,9 +22,52 @@ type EntryRoute struct {
 	Reads                  *store.ReadSet
 	Reach                  *EntryReach
 	Bound                  bool
-	Changed                bool
+	Applications           *EntryApplicationPair
+	MatchedApplication     manifest.BaseManifest
 	Projected              bool
 	ProjectedPatches       bool
+}
+
+// ProjectedEntryApplication borrows an application and its indexed owner before dispatch.
+type ProjectedEntryApplication struct {
+	Owner   manifest.NamedResource
+	Object  manifest.BaseManifest
+	Patched bool
+}
+
+// EntryApplicationProjections retains the discovery records used to compare entry applications.
+type EntryApplicationProjections struct {
+	Index        *manifest.DiscoveryIndex
+	Applications []ProjectedEntryApplication
+}
+
+// EntryApplicationPair holds the projected applications in base and head order.
+type EntryApplicationPair [2][]ProjectedEntryApplication
+
+// CompareEntryApplications takes an immutable snapshot before discovery can update either index.
+func CompareEntryApplications(
+	changes *change.Set, projections [2]EntryApplicationProjections,
+) EntryApplicationPair {
+	var pair EntryApplicationPair
+	paths := changes.Paths()
+	for side, projection := range projections {
+		if len(projection.Applications) == 0 {
+			continue
+		}
+		affected := make(map[manifest.NamedResource]bool)
+		for _, file := range paths {
+			for reader := range projection.Index.ReadersOfFile(file) {
+				affected[reader.Reader] = true
+			}
+		}
+		for _, application := range projection.Applications {
+			record, _ := projection.Index.Lookup(application.Owner)
+			if affected[application.Owner] || changes.Contains(record.File) {
+				pair[side] = append(pair[side], application)
+			}
+		}
+	}
+	return pair
 }
 
 // EntryReach binds immutable reach evidence to the current qualification producer.

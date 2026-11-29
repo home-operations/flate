@@ -12,6 +12,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/kustomize"
+	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -30,9 +31,9 @@ type Controller struct {
 	retry cache.RetryConfig
 
 	// Trees shares remote fetches and persisted renders.
-	Trees       *kustomize.TreeCache
-	Discovery   *discovery.Result
-	localInputs map[manifest.NamedResource]*kustomize.LocalInputs
+	Trees     *kustomize.TreeCache
+	Discovery *discovery.Result
+	loader    *loader.Loader
 
 	strictSubstitutions bool
 	restricted          bool
@@ -43,8 +44,7 @@ type Controller struct {
 type Options struct {
 	base.Options
 
-	Discovery   *discovery.Result
-	LocalInputs map[manifest.NamedResource]*kustomize.LocalInputs
+	Discovery *discovery.Result
 
 	// StrictSubstitutions rejects undefined variables without defaults.
 	StrictSubstitutions bool
@@ -79,7 +79,7 @@ func New(s *store.Store, t *task.Service, trees *kustomize.TreeCache) *Controlle
 //nolint:gocritic // Configure snapshots the public value options before concurrent dispatch.
 func (c *Controller) Configure(opts Options, retry cache.RetryConfig) {
 	c.Controller.Configure(opts.Options)
-	c.Discovery, c.localInputs = opts.Discovery, opts.LocalInputs
+	c.Discovery, c.loader = opts.Discovery, opts.Loader
 	if c.Discovery != nil && c.Discovery.Binding.Failure != nil {
 		c.Store.UpdateFailure(c.Discovery.Binding.Producer, c.Discovery.Binding.Failure)
 	}
@@ -168,7 +168,7 @@ func (c *execution) render(
 
 	_, _, attempt = c.run.Reads.GetEmission(id)
 	request.Work = c.run.Reads.Work().Scope().RenderWork()
-	request.LocalInputs = c.localInputs[id]
+	request.LocalInputs = c.loader.PreparedLocalReads(ks, source)
 	c.matchPreparation(&request)
 	docs, receipt, err := kustomize.Render(ctx, c.Trees, request, c.retry)
 	if err != nil {

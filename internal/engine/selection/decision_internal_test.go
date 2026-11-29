@@ -558,7 +558,7 @@ func TestDecision_ReadinessDemand(t *testing.T) {
 	t.Parallel()
 	id := testutil.KustomizationID("apps", "candidate")
 	for _, changed := range []bool{false, true} {
-		name := "named"
+		name := "full"
 		if changed {
 			name = "changed"
 		}
@@ -570,17 +570,41 @@ func TestDecision_ReadinessDemand(t *testing.T) {
 				Request{Changed: changed, Roots: []manifest.NamedResource{id}},
 			)
 			assert.NoError(t, err)
-			decision, included := session.Snapshot().include(&Admission{Readiness: []manifest.NamedResource{id}}, true)
-			var want []manifest.NamedResource
-			if !changed {
-				want = []manifest.NamedResource{id}
-			}
-			assert.Diff(t, included, want)
+			reader := testutil.KustomizationID("apps", "reader")
+			decision, included := session.Snapshot().include(&Admission{
+				Ordinary: []manifest.NamedResource{reader},
+				ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: {{Target: id}}},
+			}, true)
+			assert.Diff(t, included, []manifest.NamedResource{id, reader})
 			assert.Equal(t, decision.Reconcile(id), !changed)
 			assert.Equal(t, decision.ReadinessDemand(id), true)
 			assert.Equal(t, decision.OrdinaryDemand(id), false)
 			assert.Equal(t, decision.Output(id), false)
 			assert.Equal(t, decision.reportsFailure(id), false)
+
+			want := store.DemandReadiness
+			if changed {
+				want = 0
+			}
+			assert.Equal(t, decision.demand(id), want)
+			assert.Equal(t, decision.demand(id).AuthorizesController(), !changed)
+			assert.Equal(t, decision.EvaluationOnly(id), changed)
+			assert.Equal(t, (admissionRole{readiness: true}).evaluationOnly(changed), changed)
+			assert.Equal(t, decision.ProjectsOrdering(reader), false)
+			assert.Equal(t, decision.ProjectsOrdering(testutil.KustomizationID("apps", "unrequested")), changed)
+			combined, _ := decision.include(&Admission{Ordinary: []manifest.NamedResource{id}}, true)
+			assert.Equal(t, combined.ReadinessDemand(id), true)
+			assert.Equal(t, combined.OrdinaryDemand(id), true)
+			assert.Equal(t, combined.EvaluationOnly(id), false)
+			assert.Equal(t, (admissionRole{readiness: true, ordinary: true}).evaluationOnly(changed), false)
+			assert.Equal(t, combined.demand(id), store.DemandReadiness|store.DemandOrdinary)
+			assert.Equal(t, combined.demand(id).AuthorizesController(), true)
+			withdrawal := &Admission{ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: nil}}
+			withdrawn, _ := combined.include(withdrawal, true)
+			assert.Equal(t, withdrawn.ReadinessDemand(id), false)
+			assert.Equal(t, withdrawn.OrdinaryDemand(id), true)
+			assert.Equal(t, withdrawn.EvaluationOnly(id), false)
+			assert.Equal(t, withdrawn.demand(id), store.DemandOrdinary)
 
 			next, _ := decision.include(&Admission{Fatal: []manifest.NamedResource{id}}, true)
 			assert.Equal(t, next.reportsFailure(id), true)
@@ -625,11 +649,12 @@ func TestDecision_OrderingDeclarationAuthority(t *testing.T) {
 			id: {Productions: []manifest.Production{{Owner: owner.Named(), Source: manifest.BootstrapSourceID}}},
 		}},
 	)
+	reader := testutil.KustomizationID("apps", "reader")
 	decision, _ := session.Snapshot().include(&Admission{
-		Readiness:            []manifest.NamedResource{id},
+		Ordinary:             []manifest.NamedResource{reader},
+		ordering:             map[manifest.NamedResource][]store.OrderingEdge{reader: {{Target: id}}},
 		orderingDeclarations: map[manifest.NamedResource]orderingDeclaration{id: evidence},
 	}, true)
-	reader := testutil.KustomizationID("apps", "reader")
 	var original, moved, replaced, published, withdrawn store.ReadSet
 	original.Init(session.store, reader, nil)
 	defer original.Retire()
@@ -750,21 +775,21 @@ func TestDecision_OrderingExpressionChange(t *testing.T) {
 	old := store.OrderingEdge{Target: dependency, ReadyExpr: "true"}
 	current := store.OrderingEdge{Target: dependency, ReadyExpr: "self.metadata.name == dep.metadata.name"}
 	before, _ := session.Snapshot().include(&Admission{
-		Ordinary:  []manifest.NamedResource{reader},
-		Readiness: []manifest.NamedResource{dependency},
-		ordering:  map[manifest.NamedResource][]store.OrderingEdge{reader: {old}},
+		Ordinary: []manifest.NamedResource{reader},
+		ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: {old}},
 	}, true)
 	var reads store.ReadSet
 	reads.Init(session.store, reader, nil)
 	defer reads.Retire()
 	reads.AssessOrdering()
 	reads.RequireOrdering(&current)
-	assert.Equal(t, before.MatchesOrdering(&reads), false)
-	after, _ := before.include(&Admission{
-		ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: {current}},
-	}, true)
-	assert.Equal(t, after.MatchesOrdering(&reads), true)
-	assert.Equal(t, before.MatchesOrdering(&reads), false)
+	assert.Diff(t, before.ordering[reader], []store.OrderingEdge{old})
+	proposal := &Admission{}
+	closure := admissionClosure{decision: before, proposal: proposal}
+	closure.publishCapturedOrdering(&reads)
+	after, _ := before.include(proposal, true)
+	assert.Diff(t, after.ordering[reader], []store.OrderingEdge{current})
+	assert.Diff(t, before.ordering[reader], []store.OrderingEdge{old})
 	assert.Equal(t, after.version(), before.version()+1)
 	assert.Equal(t, after.OrdinaryDemand(dependency), false)
 }

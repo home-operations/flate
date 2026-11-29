@@ -8,7 +8,7 @@ import (
 
 // SourcePaths projects the source paths of a complete accepted inventory.
 func (e *Emission) SourcePaths() []manifest.SourceEvidence {
-	if e == nil || !e.accepted || !e.Complete || e.OutputReads == nil || !e.OutputReads.Valid() {
+	if e == nil || !e.accepted || e.OutputReads == nil || !e.HasCurrentInventory() {
 		return nil
 	}
 	if record, _ := e.family.Lookup(e.origin); record.StaticOutput && !e.origin.ReportHidden() && e.Render == nil {

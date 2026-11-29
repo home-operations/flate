@@ -400,15 +400,16 @@ type Admission struct {
 	requestedEntry        manifest.EntryApplication
 	entryTargets          []entryTarget
 	entryOccurrences      []kustomize.EntryOccurrence
-	entryChanged          bool
 	entryProjected        bool
 	entryProjectedPatches bool
-	changedApplications   []manifest.BaseManifest
+	entryApplications     *selection.EntryApplicationPair
+	entryMatch            manifest.BaseManifest
 	entryEvidence         *kustomize.EntryEvidence
 	documents             *entryDocuments
 	generation            map[manifest.NamedResource][]retainedGeneration
 	applications          atomic.Pointer[applicationEvidence]
 	entryBound            atomic.Bool
+	privateOperands       atomic.Pointer[[]manifest.NamedResource]
 	resolvedSources       *entrySourcePublisher
 	input                 *store.SourceArtifact
 	path                  string
@@ -712,8 +713,7 @@ func (p *entrySourcePublisher) aliasWarning() *manifest.Warning {
 	var names []string
 	resolutions := p.snapshot()
 	for id := range resolutions {
-		resolution := resolutions[id]
-		switch resolution.checkout {
+		switch resolution := resolutions[id]; resolution.checkout {
 		case checkoutBootstrap:
 			continue
 		case checkoutDefaultSync:

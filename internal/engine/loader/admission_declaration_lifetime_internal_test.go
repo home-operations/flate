@@ -136,7 +136,7 @@ func testAdmissionPreparedDeclarationUsesFullDocumentCase(
 	assert.NoError(t, err)
 	changes, err = changes.WithDeclarations(
 		t.Context(),
-		change.DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
+		&change.DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
 	)
 	assert.NoError(t, err)
 	l := New(stores[0])

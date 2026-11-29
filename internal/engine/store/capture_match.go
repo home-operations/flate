@@ -15,7 +15,7 @@ func (r *ReadSet) matchesInput(input *Input, exact bool) bool {
 			return false
 		}
 	}
-	if input.demandCaptured && r.captureDemand(id) != input.view.demand {
+	if input.object.demand.Load() != 0 && Demand(input.view.demand).comparable() != r.captureDemand(id).comparable() {
 		return false
 	}
 	if input.declaration && (r.GetDeclaration(id) == nil) != (new(input.view).declaration() == nil) {

@@ -8,28 +8,13 @@ import (
 	"strings"
 
 	"github.com/home-operations/flate/internal/engine/helm/chartinput"
-	"github.com/home-operations/flate/internal/engine/selection"
-	"github.com/home-operations/flate/internal/engine/store"
 )
 
-// ChartReadPaths returns the same chart inputs that reader finalization indexes.
-func (*Loader) ChartReadPaths(
-	ctx context.Context,
-	input *store.SourceArtifact,
-	chart string,
-) selection.SourceReadPaths {
-	if input == nil || input.FS == nil {
-		return selection.SourceReadPaths{}
-	}
-	chart = path.Clean(chart)
-	names, _, _ := chartFiles(ctx, fileInput{fs: input.FS, name: chart}, chart, false)
-	return selection.SourceReadPaths{Files: names.names, Roots: names.missing}
-}
-
 type chartReaders struct {
-	names   []string
-	missing []string
-	remote  bool
+	names      []string
+	missing    []string
+	remote     bool
+	incomplete bool
 }
 
 func (rf *readerFinalizer) chartNames(ctx context.Context, location, chartPath string) (chartReaders, error) {
@@ -54,7 +39,7 @@ func chartFiles(
 ) (chartReaders, [][]byte, error) {
 	var names chartReaders
 	var templates [][]byte
-	description, parentMissing, _ := chartinput.Describe(ctx, input.fs, chartinput.Options{
+	description, parentMissing, describeErr := chartinput.Describe(ctx, input.fs, chartinput.Options{
 		Name: input.name,
 	}, func(file string, _ fs.FileInfo, data []byte) {
 		names.names = append(names.names, path.Join(chartPath, file))
@@ -67,6 +52,7 @@ func chartFiles(
 			}
 		}
 	})
+	names.incomplete = describeErr != nil && !parentMissing
 	if !parentMissing {
 		if description.Parent.Files != nil {
 			names.names = append(names.names, path.Join(chartPath, ".helmignore"))

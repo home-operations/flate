@@ -2133,6 +2133,19 @@ The fixture uses no network service and disables persistent caching.
 Expected output follows the declared ConfigMap and its Flux ownership labels.
 Expected diagnostics follow the missing target identity and the report formatter.
 
+## Absent dependency demand
+
+`absent-dependency-demand-transition/witness` adds a ResourceSet that waits for the dependent's failed Ready condition.
+It publishes a ConfigMap and a second reader of the missing Kustomization.
+The full and changed-only renders compare complete output, diagnostics, and exit codes.
+
+`absent-dependency-demand-transition/control` keeps the dependent's ordering edge and the missing-target diagnostic.
+Both cases repeat with fresh caches and use two render workers.
+
+`absent-dependency-demand-transition/readiness-condition` changes the reader's payload and removes a transitive prerequisite.
+The reader's ordering expression requires Ready=False and the missing dependency name from the unchanged Kustomization.
+The test compares both output streams and the exit code twice with two workers and persistent caching disabled.
+
 ## Parent-rendered declarations
 
 `rendered-declaration-path` retains issue #1537: a parent patch supplies the child path.

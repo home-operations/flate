@@ -17,6 +17,35 @@ type ChildDocuments struct {
 	Failures []manifest.DocOccurrence
 }
 
+type capturedChild struct {
+	Warnings          []manifest.Warning
+	Obj               manifest.BaseManifest
+	Doc               map[string]any
+	Productions       []manifest.Production
+	Generated         bool
+	VisibleGeneration bool
+	policy            DeclarationPolicy
+}
+
+func snapshotChild(child *Child) capturedChild {
+	return capturedChild{
+		Obj:               child.Obj,
+		Doc:               child.Doc,
+		Productions:       child.Productions,
+		Warnings:          child.Warnings,
+		Generated:         child.Generated,
+		VisibleGeneration: child.VisibleGeneration,
+		policy:            child.policy,
+	}
+}
+
+func (c *capturedChild) input() Child {
+	return Child{
+		Obj: c.Obj, Doc: c.Doc, Productions: c.Productions, Warnings: c.Warnings,
+		Generated: c.Generated, VisibleGeneration: c.VisibleGeneration, policy: c.policy,
+	}
+}
+
 // Child retains an admitted object and its authoritative sanitized document.
 type Child struct {
 	Entry             *manifest.EntryApplication
@@ -90,6 +119,17 @@ type RenderedOutput struct {
 }
 
 func (*Emission) artifact() {}
+
+// HasCurrentInventory reports whether the emission can prove that an output is absent.
+func (e *Emission) HasCurrentInventory() bool {
+	return e != nil && e.Complete && e.OutputReads.Valid()
+}
+
+// Omits reports a missing output only when the inventory is complete and current.
+func (e *Emission) Omits(id manifest.NamedResource) bool {
+	return e.HasCurrentInventory() &&
+		!slices.ContainsFunc(e.Children, func(child Child) bool { return child.Obj.Named() == id })
+}
 
 // DocumentChild reads the accepted binding at the same position as Manifests.
 func (e *Emission) DocumentChild(i int) manifest.NamedResource {

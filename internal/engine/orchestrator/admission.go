@@ -9,13 +9,17 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
+	"github.com/home-operations/flate/internal/engine/kustomize"
+	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func (o *Orchestrator) qualifyDeclarationPair(ctx context.Context, other *Orchestrator) error {
+func (o *Orchestrator) qualifyDeclarationPair(
+	ctx context.Context, other *Orchestrator, inventories [][2]change.DeclarationInventory, reuseAuthored bool,
+) error {
 	base, head := o.store, (*store.Store)(nil)
 	if other != nil {
 		head = other.store
@@ -26,7 +30,7 @@ func (o *Orchestrator) qualifyDeclarationPair(ctx context.Context, other *Orches
 	stores := [2]*store.Store{base, head}
 	work := o.cfg.work.Scope()
 	changes := o.cfg.ExternalChanges
-	if o.hasComparison(other, changes) {
+	if !reuseAuthored && o.hasComparison(other, changes) {
 		var err error
 		pair := change.SourcePair{Stores: stores, Indexes: o.readerInputs(other, o.cfg.ID.Side).indexes}
 		changes, err = change.Qualify(ctx, changes, pair, work)
@@ -34,15 +38,41 @@ func (o *Orchestrator) qualifyDeclarationPair(ctx context.Context, other *Orches
 			return err
 		}
 	}
-	prepared := o.declarationChildren(other, base, head)
-	changes, err := changes.WithDeclarations(
-		ctx,
-		change.DeclarationInputs{Stores: stores, Prepared: prepared, Work: work},
-	)
+	input := change.DeclarationInputs{
+		Stores:        stores,
+		Inventories:   inventories,
+		Work:          work,
+		ReuseAuthored: reuseAuthored,
+	}
+	if !reuseAuthored {
+		input.Prepared = o.declarationChildren(other, base, head)
+	}
+	if len(inventories) != 0 {
+		loaders := [2]*Orchestrator{o, other}
+		if o.cfg.ID.Side == manifest.TreeHead {
+			loaders[0], loaders[1] = loaders[1], loaders[0]
+		}
+		input.IndexedFile = func(side int, id manifest.NamedResource) string {
+			return loaders[side].loader.IndexedDeclarationFile(id)
+		}
+	}
+	refined, err := changes.WithDeclarations(ctx, &input)
 	if err != nil {
 		return err
 	}
-	return o.bindDeclaredReaders(ctx, other, changes)
+	if reuseAuthored {
+		if refined != changes {
+			o.cfg.ExternalChanges, other.cfg.ExternalChanges = refined, refined
+		}
+		return nil
+	}
+	return o.bindDeclaredReaders(ctx, other, refined)
+}
+
+func (o *Orchestrator) bindReferenceReads(ctx context.Context, other *Orchestrator, changes *change.Set) {
+	var pair [2]*loader.Loader
+	pair[o.cfg.ID.Side], pair[other.cfg.ID.Side] = o.loader, other.loader
+	loader.BindReferenceReads(ctx, pair, changes, kustomize.CaptureInputs)
 }
 
 func (o *Orchestrator) prepareInvocation(ctx context.Context) error {

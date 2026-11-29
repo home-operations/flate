@@ -593,27 +593,49 @@ func TestSnapshot_ChildrenByParent(t *testing.T) {
 
 func TestSnapshot_HiddenParentPredictions(t *testing.T) {
 	t.Parallel()
-	for _, blocked := range []bool{false, true} {
-		name := "failed parent"
-		if blocked {
-			name = "blocked parent"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocked bool
+		indexed bool
+	}{
+		{name: "failed parent"},
+		{name: "blocked parent", blocked: true},
+		{name: "indexed child", indexed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			parent := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{}).Named()
 			child := testutil.KustomizationID("apps", "child")
 			st := store.New()
 			failure := store.StatusInfo{Status: store.StatusFailed}
-			if blocked {
+			if tc.blocked {
 				failure = store.FailureStatus(&manifest.DependencyFailedError{
 					Parent: parent, Failed: []manifest.NamedResource{manifest.BootstrapSourceID},
 				})
 			}
+
+			occurrence := OccurrenceFacts{Declaration: OccurrenceID{File: "child.yaml"}}
+			var wantRefs []manifest.Reference
+			if tc.indexed {
+				gate := manifest.Reference{
+					NamedResource: manifest.BootstrapSourceID,
+					Gate:          manifest.GateArtifacts,
+				}
+				relation := manifest.Reference{
+					Kind: manifest.KindConfigMap, Name: "values",
+					Use: "substituteFrom", NamespaceDefault: true,
+				}
+				occurrence.ImplicitGate = &gate
+				occurrence.Refs = []manifest.Reference{relation}
+				relation.Namespace = "apps"
+				wantRefs = []manifest.Reference{gate, relation}
+			}
+
 			index := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
 				child: {File: "child.yaml", Parent: parent},
 			}}
 			facts := &solverFacts{roots: map[manifest.NamedResource]RootEvidence{
-				child: {Occurrence: OccurrenceFacts{Declaration: OccurrenceID{File: "child.yaml"}}},
+				child: {Occurrence: occurrence},
 			}}
 			snapshot := Snapshot{
 				Store: st, Index: index, Facts: facts,
@@ -621,19 +643,18 @@ func TestSnapshot_HiddenParentPredictions(t *testing.T) {
 			}
 			assert.Equal(t, parent.ReportHidden(), true)
 			assert.Equal(t, st.EmissionOwner(parent), manifest.NamedResource{})
-			predictions := map[manifest.NamedResource][]manifest.Reference{}
-			for id, references := range snapshot.Predictions() {
-				predictions[id] = slices.Collect(references)
-			}
+			predictions := maps.Collect(snapshot.Predictions())
 			assert.Equal(t, len(predictions), 1)
-			references := predictions[child]
-			assert.FatalIf(
-				t, len(references) != 1, "predicted child references = %v, want one materializer", references,
-			)
-			assert.Equal(t, references[0].NamedResource, parent)
-			assert.Equal(t, references[0].Use, "materializer")
-			assert.Equal(t, references[0].Gate, manifest.GateParents)
-			assert.Equal(t, references[0].Optional, true)
+			prediction := predictions[child]
+			assert.Equal(t, prediction.Parent, parent)
+			assert.Equal(t, prediction.ParentOptional, true)
+			refs := slices.Collect(prediction.References)
+			assert.FatalIf(t, len(refs) != len(wantRefs), "got %d references, want %d", len(refs), len(wantRefs))
+			for i, ref := range refs {
+				assert.Equal(t, ref.NamedResource, wantRefs[i].NamedResource)
+				assert.Equal(t, ref.Gate, wantRefs[i].Gate)
+				assert.Equal(t, ref.Use, wantRefs[i].Use)
+			}
 			assert.Equal(t, st.GetDeclaration(child), nil)
 		})
 	}

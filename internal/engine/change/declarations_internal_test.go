@@ -102,7 +102,7 @@ func TestWithDeclarations_LocalApplicabilityAndSelectedKey(t *testing.T) {
 	)
 	assert.NoError(t, err)
 	frozen, err := changes.WithDeclarations(
-		t.Context(), DeclarationInputs{Stores: [2]*store.Store{
+		t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 			stores[0],
 			stores[1],
 		}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
@@ -151,7 +151,7 @@ func TestWithDeclarations_LocalApplicabilityAndSelectedKey(t *testing.T) {
 	}
 	unknown, err := changes.WithDeclarations(
 		t.Context(),
-		DeclarationInputs{
+		&DeclarationInputs{
 			Stores:   [2]*store.Store{stores[0], nil},
 			Prepared: [2]map[manifest.NamedResource]store.Child{},
 		},
@@ -196,7 +196,7 @@ func TestWithDeclarations_ProducerOwnedRawIsUnknown(t *testing.T) {
 	)
 	assert.NoError(t, err)
 	frozen, err := changes.WithDeclarations(
-		t.Context(), DeclarationInputs{Stores: [2]*store.Store{
+		t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 			stores[0],
 			stores[1],
 		}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
@@ -244,7 +244,7 @@ func TestWithDeclarations_DoesNotRetainSourceCaptures(t *testing.T) {
 	assert.NoError(t, err)
 	for _, other := range []*store.Store{stores[1], nil} {
 		frozen, err := qualified.WithDeclarations(
-			t.Context(), DeclarationInputs{Stores: [2]*store.Store{
+			t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 				stores[0],
 				other,
 			}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
@@ -323,7 +323,7 @@ func TestWithDeclarations_PreparedNamespaceMove(t *testing.T) {
 		if !complete {
 			input[1] = nil
 		}
-		refined, err := changes.WithDeclarations(t.Context(), DeclarationInputs{Stores: stores, Prepared: input})
+		refined, err := changes.WithDeclarations(t.Context(), &DeclarationInputs{Stores: stores, Prepared: input})
 		assert.NoError(t, err)
 		for side, child := range children {
 			known := complete || side == 0
@@ -415,7 +415,7 @@ func TestWithReaders_UnchangedAncestorOutput(t *testing.T) {
 			)
 			assert.NoError(t, err)
 			changes, err = changes.WithDeclarations(
-				t.Context(), DeclarationInputs{Stores: [2]*store.Store{
+				t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 					stores[0],
 					stores[1],
 				}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
@@ -562,7 +562,7 @@ func testWithDeclarationsOneSidedInputCase(t *testing.T, testCaseInput *struct {
 	)
 	assert.NoError(t, err)
 	frozen, err := changes.WithDeclarations(
-		t.Context(), DeclarationInputs{Stores: [2]*store.Store{
+		t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 			stores[0],
 			stores[1],
 		}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
@@ -643,7 +643,7 @@ func testWithDeclarationsPreparedProductionCase(
 	assert.NoError(t, err)
 	frozen, err := changes.WithDeclarations(
 		t.Context(),
-		DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
+		&DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
 	)
 	assert.NoError(t, err)
 	for side, child := range children {
@@ -691,7 +691,7 @@ func testWithDeclarationsEffectiveInputApplicabilityCase(
 	freeze := func(ctx context.Context) {
 		var err error
 		frozen, err = changes.WithDeclarations(
-			ctx, DeclarationInputs{Stores: [2]*store.Store{
+			ctx, &DeclarationInputs{Stores: [2]*store.Store{
 				f.stores[0],
 				f.stores[1],
 			}, Prepared: [2]map[manifest.NamedResource]store.Child{}},

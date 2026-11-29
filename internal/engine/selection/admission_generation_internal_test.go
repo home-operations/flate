@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,41 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestAdmission_RebuildsGenerationIndexAfterInterruptedRefresh(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
+	st.AddObject(parent)
+	session := newSolverSession(t, st, nil, Request{Roots: []manifest.NamedResource{parent.Named()}})
+	child := &manifest.ConfigMap{Name: "child", Namespace: "apps"}
+	var preparation *Preparation
+	defer func() { preparation.Retire() }()
+	request := PrepareRequest{
+		Owner: parent.Named(), Generation: []store.Child{{Obj: child}}, Preparation: &preparation,
+	}
+	first, err := session.prepareTest(t.Context(), request)
+	assert.NoError(t, err)
+	defer first.Retire()
+	closure := &preparation.closure
+	assert.Equal(t, closure.nextGeneration[child.Named()], 1)
+	observation := closure.productionObservation
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted := &orderingPublicationContext{Context: ctx, beforeCommit: func() {
+		if closure.productionObservation != observation {
+			cancel()
+		}
+	}}
+	_, err = session.prepareTest(interrupted, request)
+	assert.Equal(t, err, context.Canceled)
+	assert.Equal(t, closure.nextGeneration == nil, true)
+	retry, err := session.prepareTest(t.Context(), request)
+	assert.NoError(t, err)
+	defer retry.Retire()
+	assert.Equal(t, closure.nextGeneration[child.Named()], 1)
+	assert.Equal[manifest.BaseManifest](t, closure.incoming(child.Named()).Obj, child)
+}
 
 //nolint:paralleltest,tparallel // Transition cases MUST share retained generation and evidence.
 func TestAdmission_OneCapturePerGeneration(t *testing.T) {
@@ -36,6 +72,7 @@ func TestAdmission_OneCapturePerGeneration(t *testing.T) {
 	var preparation *Preparation
 	defer func() { preparation.Retire() }()
 	var evidence *store.ReadSet
+	var observation uint64
 	for i := range generation {
 		var reads store.ReadSet
 		reads.Init(st, parent.Named(), nil)
@@ -46,7 +83,9 @@ func TestAdmission_OneCapturePerGeneration(t *testing.T) {
 		assert.NoError(t, err)
 		if i == 0 {
 			evidence = proposal.reads
+			observation = preparation.closure.productionObservation
 		}
+		assert.Equal(t, preparation.closure.productionObservation, observation)
 		assert.Equal(t, proposal.reads, evidence)
 		assert.Equal(t, proposal.reused, i != 0)
 		inputs := slices.Collect(proposal.reads.Inputs())
@@ -94,6 +133,12 @@ func TestAdmission_OneCapturePerGeneration(t *testing.T) {
 			}
 			assert.Equal(t, proposal.reused, false)
 			assert.Equal(t, proposal.reads == evidence, false)
+			observation++
+			assert.Equal(t, preparation.closure.productionObservation, observation)
+			for _, child := range generation {
+				state := preparation.closure.states[child.Obj.Named()]
+				assert.Equal(t, state.productionObservation, observation+1)
+			}
 			evidence = proposal.reads
 			_, committed, err := session.publishProposal(t.Context(), proposal, Execution)
 			assert.NoError(t, err)

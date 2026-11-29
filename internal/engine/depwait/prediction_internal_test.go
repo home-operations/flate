@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -14,12 +15,15 @@ import (
 func TestPrediction_DetachedReadiness(t *testing.T) {
 	t.Parallel()
 	t.Run("checkpoints", testPredictionCheckpointPrecedence)
-	for _, blocked := range []bool{false, true} {
-		name := "failed parent"
-		if blocked {
-			name = "blocked parent"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		blocked, required bool
+	}{
+		{name: "failed parent"},
+		{name: "blocked parent", blocked: true},
+		{name: "required blocked parent", blocked: true, required: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
 			parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
@@ -27,13 +31,16 @@ func TestPrediction_DetachedReadiness(t *testing.T) {
 			missing := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "missing"}
 			st.AddObject(parent)
 			failure := errors.New("parent failed")
-			if blocked {
+			if tc.blocked {
 				failure = &manifest.DependencyFailedError{
 					Parent: parent.Named(),
 					Failed: []manifest.NamedResource{missing},
 				}
 			}
 			st.UpdateFailure(parent.Named(), failure)
+			st.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				child.Named(): {Productions: []manifest.Production{{Owner: parent.Named()}}},
+			}})
 			before := st.FailedResources()
 			var reads store.ReadSet
 			reads.Init(st, child.Named(), nil)
@@ -41,13 +48,27 @@ func TestPrediction_DetachedReadiness(t *testing.T) {
 			waiter := Waiter{Store: &reads, Parent: child.Named(), Missing: NewMissingPolicy(nil)}
 			references := []manifest.Reference{
 				{NamedResource: missing, Gate: manifest.GateInputs, Use: "dependsOn"},
-				{NamedResource: parent.Named(), Use: "materializer", Optional: true},
 			}
-			err := waiter.Prediction(t.Context(), &reads, slices.Values(references), nil)
+			err := waiter.Prediction(t.Context(), &reads, &selection.Prediction{
+				References: slices.Values(references), Parent: parent.Named(), ParentOptional: !tc.required,
+			}, nil)
 			assert.Equal(t, err != nil, true)
 			status := store.FailureStatus(err)
 			assert.Equal(t, status.Outcome(), store.OutcomeBlocked)
-			assert.Diff(t, status.BlockedBy(), []manifest.NamedResource{missing})
+			if tc.required {
+				var live store.ReadSet
+				live.Init(st, child.Named(), nil)
+				defer live.Retire()
+				waiter.Store = &live
+				liveErr := waiter.Assess(t.Context(), &live, manifest.DrainForce, AssessDeclaration)
+				assert.FatalIf(t, liveErr == nil, "the live declaration must keep the failed parent")
+				assert.Equal(t, err.Error(), liveErr.Error())
+				assert.Diff(t, status.BlockedBy(), []manifest.NamedResource{parent.Named()})
+				assert.Diff(t, status.DependencyReason(manifest.DiagnosticFor(child.Named(), nil)).Causes,
+					store.FailureStatus(liveErr).DependencyReason(manifest.DiagnosticFor(child.Named(), nil)).Causes)
+			} else {
+				assert.Diff(t, status.BlockedBy(), []manifest.NamedResource{missing})
+			}
 			assert.Equal(t, len(st.FailedResources()), len(before))
 			_, exists := st.GetStatus(child.Named())
 			assert.Equal(t, exists, false)
@@ -120,7 +141,12 @@ func testPredictionCheckpointPrecedence(t *testing.T) {
 					Gate: tc.chartGate, ArtifactStages: manifest.GateArtifacts,
 				})
 			}
-			err := waiter.Prediction(t.Context(), &reads, slices.Values(references), index)
+			err := waiter.Prediction(
+				t.Context(),
+				&reads,
+				&selection.Prediction{References: slices.Values(references)},
+				index,
+			)
 			assert.FatalIf(t, err == nil, "expected a detached assessment failure")
 			status := store.FailureStatus(err)
 			if tc.blocked == (manifest.NamedResource{}) {

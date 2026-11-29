@@ -143,7 +143,7 @@ func (c *admissionClosure) materializerDeclarationUnchanged(
 	if !c.compareDeclarationFile(id, manifest.NamedResource{}, record, true).stable {
 		return false
 	}
-	if c.declarationChanged(id, object).Changed {
+	if c.declarationChanged(id, object, false).Changed {
 		return false
 	}
 	if object == c.catalogWitness(id) {
@@ -156,7 +156,7 @@ func (c *admissionClosure) materializerDeclarationUnchanged(
 func (c *admissionClosure) demandMaterialization(id manifest.NamedResource) {
 	status, _ := c.objects.GetStatus(id)
 	output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
-	if output != nil && output.Complete && output.OutputReads.Valid() {
+	if output.HasCurrentInventory() {
 		return
 	}
 	if status.Outcome() == store.OutcomePending || output != nil && !output.Reads.Valid() {
@@ -208,6 +208,7 @@ func (c *admissionClosure) changedClaim(readerValue *manifest.FileReader, file s
 		if comparison := c.declarationChanged(
 			reader.Declaration,
 			c.object(reader.Declaration),
+			false,
 		); comparison.Known &&
 			!comparison.Changed {
 			return false
@@ -272,6 +273,10 @@ func (c *admissionClosure) coordinates(pValue *manifest.Production) productionCo
 
 //nolint:gocritic // slices.ContainsFunc requires the value-parameter method type.
 func (c *admissionClosure) changedProduction(p manifest.Production) bool {
+	return c.productionChanged(&p, nil)
+}
+
+func (c *admissionClosure) productionChanged(p *manifest.Production, coordinates *productionCoordinates) bool {
 	if p.File == "" {
 		return false
 	}
@@ -284,14 +289,16 @@ func (c *admissionClosure) changedProduction(p manifest.Production) bool {
 	if delta == nil {
 		return false
 	}
-	coordinates3 := c.coordinates(new(p))
-	if coordinates3.indexed == "" {
+	if coordinates == nil {
+		coordinates = new(c.coordinates(p))
+	}
+	if coordinates.indexed == "" {
 		return false
 	}
 	if paired {
-		return delta.Contains(coordinates3.relative)
+		return delta.Contains(coordinates.relative)
 	}
-	return delta.Contains(coordinates3.indexed)
+	return delta.Contains(coordinates.indexed)
 }
 
 // refValue MUST come from references for this object.

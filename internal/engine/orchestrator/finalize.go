@@ -103,9 +103,16 @@ func (o *Orchestrator) classifyCompleted() {
 	}
 }
 
-func (o *Orchestrator) finalize() error {
+func (o *Orchestrator) resourceFailures(decision *selection.Decision) map[manifest.NamedResource]store.StatusInfo {
 	failed := o.store.FailedResources()
-	snapshot := selection.Snapshot{Store: o.store, Index: o.index, Decision: o.selection.Snapshot()}
+	o.store.ReadinessFailures(decision.EvaluationSubjects(), failed)
+	return failed
+}
+
+func (o *Orchestrator) finalize() error {
+	decision := o.selection.Snapshot()
+	failed := o.resourceFailures(decision)
+	snapshot := selection.Snapshot{Store: o.store, Index: o.index, Decision: decision}
 	if o.selection != nil {
 		snapshot.Facts = o.loader.DetachCatalog()
 	}

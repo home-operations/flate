@@ -67,3 +67,8 @@ func TestE2E_DeclarationReadiness(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // cli.Run changes process-global logging and environment.
+func TestE2E_AbsentDependencyDemandTransition(t *testing.T) {
+	testScopeCases(t, "absent-dependency-demand-transition", []string{"witness", "control", "readiness-condition"})
+}

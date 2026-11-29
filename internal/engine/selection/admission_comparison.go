@@ -2,9 +2,7 @@ package selection
 
 import (
 	"cmp"
-	"io/fs"
 	"iter"
-	"path"
 	"slices"
 	"strings"
 
@@ -158,20 +156,10 @@ func (c *admissionClosure) stableWorkingTreeBinding(source manifest.NamedResourc
 		(head == bootstrap[manifest.TreeHead] || head.Provider == store.ProviderAlias)
 }
 
-func (c *admissionClosure) orderingDeclarationChanged(id manifest.NamedResource) bool {
-	if c.declarationChanged(id, c.object(id)).Changed {
-		return true
-	}
-	return c.context.SideKnown && c.proposal.Request.Changes.EffectiveDeclarationChanged(
-		c.context.Side, id, func(source manifest.NamedResource) *store.SourceArtifact {
-			return c.boundSource(source).Input
-		},
-	)
-}
-
 func (c *admissionClosure) declarationChanged(
 	id manifest.NamedResource,
 	object manifest.BaseManifest,
+	ordering bool,
 ) change.Comparison {
 	if c.proposal.Request.Changes == nil {
 		return change.Comparison{}
@@ -189,8 +177,16 @@ func (c *admissionClosure) declarationChanged(
 			document = child.Doc
 		}
 	}
+	changes := c.proposal.Request.Changes
+	if ordering && c.context.SideKnown && changes.DeclarationRemoved(
+		c.context.Side, id, func(source manifest.NamedResource) *store.SourceArtifact {
+			return c.boundSource(source).Input
+		},
+	) {
+		return change.Comparison{Known: true, Changed: true}
+	}
 	source := c.source(id)
-	comparison := c.proposal.Request.Changes.DeclarationChanged(c.context.Side, source, id, nil)
+	comparison := changes.DeclarationChanged(c.context.Side, source, id, nil)
 	if !comparison.Known {
 		return comparison
 	}
@@ -202,7 +198,7 @@ func (c *admissionClosure) declarationChanged(
 		content := c.declarationContents(document)
 		evidence = &content
 	}
-	return c.proposal.Request.Changes.DeclarationChanged(c.context.Side, source, id, evidence)
+	return changes.DeclarationChanged(c.context.Side, source, id, evidence)
 }
 
 func (c *admissionClosure) affected(id manifest.NamedResource, obj manifest.BaseManifest) bool {
@@ -226,9 +222,13 @@ func (c *admissionClosure) deriveAffected(id manifest.NamedResource, obj manifes
 	if c.proposal.Request.Changes == nil {
 		return affectedResult{settled: true}
 	}
-	if c.entryDeclarationChanged(id, obj) {
+	if c.compareEntry(id, obj).child {
 		return affectedResult{changed: true, settled: true}
 	}
+	return c.deriveFileAffected(id, obj)
+}
+
+func (c *admissionClosure) deriveFileAffected(id manifest.NamedResource, obj manifest.BaseManifest) affectedResult {
 	record := c.contentRecord(id)
 	impact := c.affectedProductions(id, &record)
 	if !impact.fileOwned {
@@ -238,7 +238,7 @@ func (c *admissionClosure) deriveAffected(id manifest.NamedResource, obj manifes
 	if impact.direct {
 		comparison := c.outputChanged(id, new(manifest.Reference{NamedResource: id}), obj)
 		if !comparison.Known {
-			comparison = c.declarationChanged(id, obj)
+			comparison = c.declarationChanged(id, obj, false)
 		}
 		if !comparison.Known || comparison.Changed {
 			return affectedResult{changed: true, settled: true}
@@ -266,21 +266,19 @@ func (c *admissionClosure) affectedContentReads(
 	settled := true
 	var generatedSources []manifest.NamedResource
 	for ref := range c.references(id, obj) {
-		paths := c.referenceReadPaths(&ref)
-		comparison, generated := c.generatedKustomizeRead(id, obj, &ref)
+		paths, comparison, generated := c.referenceRead(id, obj, &ref, func() []string {
+			return roots[ref.NamedResource]
+		})
 		var result affectedResult
 		switch {
 		case generated:
-			generatedSources = append(generatedSources, ref.NamedResource)
-			result = affectedResult{changed: comparison.Changed, settled: comparison.Known}
-		case len(paths.Roots)+len(paths.Files) != 0:
-			result = c.affectedSourceRoots(id, ref.NamedResource, &paths, record)
-		case len(roots[ref.NamedResource]) == 0:
-			comparison, generated = c.generatedRead(ref.NamedResource, nil)
-			if !generated || !c.reverse(id, obj, &ref) {
+			if !paths.Handled && len(paths.Roots) == 0 && !c.reverse(id, obj, &ref) {
 				continue
 			}
+			generatedSources = append(generatedSources, ref.NamedResource)
 			result = affectedResult{changed: comparison.Changed, settled: comparison.Known}
+		case paths.Handled && len(paths.Roots)+len(paths.Files) != 0:
+			result = c.affectedOrdinarySourceRoots(id, ref.NamedResource, &paths, record)
 		default:
 			continue
 		}
@@ -302,20 +300,6 @@ func (c *admissionClosure) affectedContentReads(
 	return affectedResult{settled: settled}
 }
 
-func (c *admissionClosure) entryDeclarationChanged(id manifest.NamedResource, object manifest.BaseManifest) bool {
-	route := c.proposal.entry
-	if !c.session.entryComparisonComplete || route == nil || route.Producer == (manifest.NamedResource{}) {
-		return false
-	}
-	ref := manifest.Reference{NamedResource: id}
-	if !c.outputChanged(id, &ref, object).Changed {
-		return false
-	}
-	return slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
-		return p.Owner == route.Producer
-	})
-}
-
 type productionImpact struct{ direct, fileOwned bool }
 
 func (c *admissionClosure) affectedProductions(
@@ -328,11 +312,12 @@ func (c *admissionClosure) affectedProductions(
 		productionValues := c.productions(id)
 		for productionIndex := range productionValues {
 			production := productionValues[productionIndex]
-			indexed := c.coordinates(new(production)).indexed
+			coordinates := c.coordinates(&production)
+			indexed := coordinates.indexed
 			fileOwned = fileOwned || indexed != "" && indexed == record.File
 			if production.Declaration == (manifest.NamedResource{}) &&
 				(production.Materializer(id) != (manifest.NamedResource{}) || production.Owner == (manifest.NamedResource{}) || manifest.Resolve(production.Authored, id.Namespace, "") == id) &&
-				c.changedProduction(production) {
+				c.productionChanged(&production, &coordinates) {
 				direct = true
 			}
 		}
@@ -364,29 +349,30 @@ func (c *admissionClosure) affectedCoordinates(
 	return affectedLocation{base: base, prefix: prefix, known: true}
 }
 
-func (c *admissionClosure) populateContentRoots(
-	id manifest.NamedResource,
-	obj manifest.BaseManifest,
-	roots map[manifest.NamedResource][]string,
-) {
+func (c *admissionClosure) deriveContentRoots(
+	id manifest.NamedResource, obj manifest.BaseManifest,
+) map[manifest.NamedResource][]string {
+	var roots map[manifest.NamedResource][]string
 	var paths []string
-	initialized := false
 	for root := range manifest.RenderRoots(obj) {
-		if !initialized {
-			initialized = true
+		if roots == nil {
+			incoming := c.incoming(id).Obj != nil
+			roots = make(map[manifest.NamedResource][]string)
 			for source := range c.sources(id) {
-				if _, input, _ := c.delta(source); c.incoming(id).Obj != nil || input != nil && input.FS != nil {
+				if _, input, _ := c.delta(source); incoming || input != nil && input.FS != nil {
 					roots[source] = nil
 				}
 			}
+			if len(roots) == 0 {
+				return nil
+			}
 		}
-		if len(roots) != 0 {
-			paths = append(paths, root)
-		}
+		paths = append(paths, root)
 	}
 	for source := range roots {
 		roots[source] = paths
 	}
+	return roots
 }
 
 func (c *admissionClosure) affectedSourceRoots(
@@ -394,10 +380,18 @@ func (c *admissionClosure) affectedSourceRoots(
 	paths *SourceReadPaths,
 	record *manifest.DiscoveryRecord,
 ) affectedResult {
-	evidence := c.boundSource(source)
 	if comparison, generated := c.generatedRead(source, paths); generated {
 		return affectedResult{changed: comparison.Changed, settled: comparison.Known}
 	}
+	return c.affectedOrdinarySourceRoots(id, source, paths, record)
+}
+
+func (c *admissionClosure) affectedOrdinarySourceRoots(
+	id, source manifest.NamedResource,
+	paths *SourceReadPaths,
+	record *manifest.DiscoveryRecord,
+) affectedResult {
+	evidence := c.boundSource(source)
 	if evidence.Delta == nil || record.Pinned && !evidence.Paired {
 		return affectedResult{settled: true}
 	}
@@ -447,39 +441,47 @@ func (c *admissionClosure) generatedRead(
 	source manifest.NamedResource, paths *SourceReadPaths,
 ) (change.Comparison, bool) {
 	var compare func(*change.Set) change.Comparison
-	if paths != nil && len(paths.Roots)+len(paths.Files) != 0 {
+	if paths != nil && (paths.Handled || len(paths.Roots)+len(paths.Files) != 0) {
 		compare = func(delta *change.Set) change.Comparison {
-			if delta.Len() == 0 {
-				return change.Comparison{Known: true}
-			}
-			resolved, known := c.resolveReadPaths(source, paths)
-			if !known {
-				return change.Comparison{}
-			}
-			return delta.ComparePaths(resolved.matches)
+			return c.compareReadPaths(source, delta, func() SourceReadPaths { return *paths })
 		}
 	}
 	return c.compareGeneratedRead(source, compare, false)
 }
 
+func (c *admissionClosure) compareReadPaths(
+	source manifest.NamedResource, delta *change.Set, read func() SourceReadPaths,
+) change.Comparison {
+	if delta.Len() == 0 {
+		return change.Comparison{Known: true}
+	}
+	paths := read()
+	if !paths.Handled && len(paths.Roots)+len(paths.Files) == 0 {
+		return delta.ComparePaths(nil)
+	}
+	resolved, known := c.resolveReadPaths(source, &paths)
+	comparison := delta.ComparePaths(resolved.matches)
+	comparison.Known = comparison.Changed || known && (!paths.Handled || paths.Complete)
+	return comparison
+}
+
 func (c *admissionClosure) compareGeneratedRead(
 	source manifest.NamedResource, compare func(*change.Set) change.Comparison, prepare bool,
 ) (change.Comparison, bool) {
-	if source == manifest.BootstrapSourceID || !source.KindInfo().SourceArtifact ||
-		!c.context.SideKnown || !c.proposal.Request.Changes.Paired() {
+	changes, side := c.proposal.Request.Changes, c.context.Side
+	if !c.context.SideKnown || !changes.Paired() || source == manifest.BootstrapSourceID ||
+		!source.KindInfo().SourceArtifact {
 		return change.Comparison{}, false
 	}
 	evidence := c.boundSource(source)
-	if evidence.Input.CheckoutView() && evidence.Input.Provider == store.ProviderAlias && !evidence.External {
+	input := evidence.Input
+	if change.CheckoutAlias(input) {
 		return change.Comparison{}, false
 	}
-	input := evidence.Input
 	if evidence.Paired {
 		input = evidence.Snapshots[c.context.Side]
 	}
-	comparison, generated := c.proposal.Request.Changes.CompareSource(
-		source, c.context.Side, input, compare,
-	)
+	comparison, generated := changes.CompareSource(source, side, input, compare)
 	if evidence.Declaration != evidence.Declarations[c.context.Side] {
 		comparison = change.Comparison{}
 	}
@@ -503,22 +505,23 @@ func (c *admissionClosure) resolveReadPaths(
 	source manifest.NamedResource, paths *SourceReadPaths,
 ) (SourceReadPaths, bool) {
 	resolved := *paths
-	copied := false
+	known, copied := true, false
 	for i, root := range paths.Roots {
-		name, known := c.affectedRoot(source, root)
-		if !known {
-			return SourceReadPaths{}, false
-		}
-		if name == root {
-			continue
-		}
+		name, rootKnown := c.affectedRoot(source, root)
 		if !copied {
-			resolved.Roots = slices.Clone(paths.Roots)
+			if rootKnown && name == root {
+				continue
+			}
+			resolved.Roots = slices.Clone(paths.Roots[:i])
 			copied = true
 		}
-		resolved.Roots[i] = name
+		if rootKnown {
+			resolved.Roots = append(resolved.Roots, name)
+		} else {
+			known = false
+		}
 	}
-	return resolved, true
+	return resolved, known
 }
 
 func (c *admissionClosure) reverseChanged(
@@ -527,15 +530,10 @@ func (c *admissionClosure) reverseChanged(
 	ref *manifest.Reference,
 ) bool {
 	if ref.NamedResource.KindInfo().SourceArtifact && c.proposal.Request.Changes.Paired() {
-		comparison, generated := c.generatedKustomizeRead(id, obj, ref)
-		if !generated {
+		_, comparison, generated := c.referenceRead(id, obj, ref, func() []string {
 			record := c.contentRecord(id)
-			paths := c.referenceReadPaths(ref)
-			if len(paths.Files)+len(paths.Roots) == 0 {
-				paths.Roots = c.contentRoots(id, obj, &record)[ref.NamedResource]
-			}
-			comparison, generated = c.generatedRead(ref.NamedResource, &paths)
-		}
+			return c.contentRoots(id, obj, &record)[ref.NamedResource]
+		})
 		if generated {
 			// Pending generated reads cannot inherit dirtiness through their producer.
 			return comparison.Changed
@@ -543,54 +541,6 @@ func (c *admissionClosure) reverseChanged(
 	}
 	comparison := c.outputChanged(id, ref, obj)
 	return !comparison.Known || comparison.Changed
-}
-
-type kustomizeReadKey struct {
-	id, source manifest.NamedResource
-	object     manifest.BaseManifest
-}
-
-type kustomizeReadPaths struct {
-	sides    [2]SourceReadPaths
-	complete bool
-}
-
-func (c *admissionClosure) generatedKustomizeRead(
-	id manifest.NamedResource, obj manifest.BaseManifest, ref *manifest.Reference,
-) (change.Comparison, bool) {
-	if c.session == nil || c.session.readKustomizeInputs == nil || c.evaluationContext == nil {
-		return change.Comparison{}, false
-	}
-	if !id.KindInfo().Structural || !ref.BindsSource() || !ref.ReadsSourceTree() {
-		return change.Comparison{}, false
-	}
-	source := ref.NamedResource
-	return c.compareGeneratedRead(source, func(delta *change.Set) change.Comparison {
-		if delta.Len() == 0 {
-			return change.Comparison{Known: true}
-		}
-		if obj == nil {
-			record := c.record(id)
-			owner := c.declarationProductionOwner(id, record.Parent)
-			obj = c.completeHydrate(c.evaluationContext, id, owner, &record)
-		}
-		key := kustomizeReadKey{id: id, source: source, object: obj}
-		reads, ok := c.kustomizeReads[key]
-		if !ok {
-			reads.sides, reads.complete = c.session.readKustomizeInputs(
-				c.evaluationContext, id, obj, c.boundSource(source),
-			)
-			if c.kustomizeReads == nil {
-				c.kustomizeReads = make(map[kustomizeReadKey]kustomizeReadPaths)
-			}
-			c.kustomizeReads[key] = reads
-		}
-		comparison := delta.ComparePaths(func(file string) bool {
-			return reads.sides[0].matches(file) || reads.sides[1].matches(file)
-		})
-		comparison.Known = comparison.Changed || reads.complete
-		return comparison
-	}, false)
 }
 
 func (c *admissionClosure) initialSourceChanged(source manifest.NamedResource) bool {
@@ -602,15 +552,22 @@ func (c *admissionClosure) generatedSourceOwners(
 	source manifest.NamedResource,
 ) iter.Seq2[manifest.NamedResource, bool] {
 	return func(yield func(manifest.NamedResource, bool) bool) {
-		peer := c.proposal.Request.Changes.PendingSourceOwner(source, c.context.Side)
-		eligible := func(owner manifest.NamedResource) bool {
-			return owner.Name != "" && !owner.KindInfo().Structural
-		}
-		if peer != source && eligible(peer) && !yield(peer, true) {
+		changes, side := c.proposal.Request.Changes, c.context.Side
+		peer := changes.PendingSourceOwner(source, side)
+		if change.GeneratedMaterializer(peer, source) && !yield(peer, true) {
 			return
 		}
-		for owner := range c.localMaterializers(source) {
-			if owner != peer && eligible(owner) && !yield(owner, false) {
+		indexed := changes.SourceMaterializers(source, side)
+		for _, owner := range indexed {
+			if owner != peer && !yield(owner, false) {
+				return
+			}
+		}
+		productions := c.productions(source)
+		for i := range productions {
+			owner := productions[i].Materializer(source)
+			if owner != peer && change.GeneratedMaterializer(owner, source) &&
+				!slices.Contains(indexed, owner) && !yield(owner, false) {
 				return
 			}
 		}
@@ -668,65 +625,60 @@ func (c *admissionClosure) contentRoots(
 		roots = nil
 	}
 	if roots == nil && obj != nil {
-		roots = map[manifest.NamedResource][]string{}
-		c.populateContentRoots(id, obj, roots)
+		roots = c.deriveContentRoots(id, obj)
 	}
 
 	return roots
 }
 
-func (c *admissionClosure) referenceReadPaths(ref *manifest.Reference) SourceReadPaths {
-	if c.evaluationContext == nil || !ref.BindsSource() || ref.ChartPath == "" {
+func (c *admissionClosure) referenceRead(
+	id manifest.NamedResource, object manifest.BaseManifest, ref *manifest.Reference, roots func() []string,
+) (SourceReadPaths, change.Comparison, bool) {
+	source := ref.NamedResource
+	var paths SourceReadPaths
+	comparison, generated := c.compareGeneratedRead(source, func(delta *change.Set) change.Comparison {
+		return c.compareReadPaths(source, delta, func() SourceReadPaths {
+			paths = c.referenceReadPaths(id, object, ref, true)
+			if !paths.Handled {
+				paths.Roots = roots()
+			}
+			return paths
+		})
+	}, false)
+	if !generated {
+		paths = c.referenceReadPaths(id, object, ref, false)
+	}
+	return paths, comparison, generated
+}
+
+func (c *admissionClosure) referenceReadPaths(
+	id manifest.NamedResource, object manifest.BaseManifest, ref *manifest.Reference, generated bool,
+) SourceReadPaths {
+	explicit := ref.ChartPath != "" || len(ref.Files) != 0
+	if c.evaluationContext == nil || !ref.BindsSource() || !generated && !explicit {
 		return SourceReadPaths{}
 	}
 	evidence := c.boundSource(ref.NamedResource)
 	if evidence.Delta == nil || evidence.Delta.Len() == 0 {
 		return SourceReadPaths{}
 	}
-	chart := path.Clean(ref.ChartPath)
-	paths := c.chartReadPaths(evidence.Input, chart)
+	if generated && object == nil && ref.ChartPath == "" && ref.ReadsSourceTree() {
+		record := c.record(id)
+		owner := c.declarationProductionOwner(id, record.Parent)
+		object = c.completeHydrate(c.evaluationContext, id, owner, &record)
+	}
+	request := SourceReadRequest{
+		Reader: id, Declaration: object, Reference: new(*ref), Input: evidence.Input,
+	}
+	paths := c.facts.ReadReference(c.evaluationContext, &request)
 	if evidence.Paired && c.context.SideKnown {
-		peer := c.chartReadPaths(evidence.Snapshots[1-c.context.Side], chart)
-		paths.Files = append(paths.Files, peer.Files...)
-		paths.Roots = append(paths.Roots, peer.Roots...)
+		request.Input, request.Peer = evidence.Snapshots[1-c.context.Side], true
+		peer := c.facts.ReadReference(c.evaluationContext, &request)
+		paths.Files = append(slices.Clip(paths.Files), peer.Files...)
+		paths.Roots = append(slices.Clip(paths.Roots), peer.Roots...)
+		paths.Complete = paths.Complete && peer.Complete
+		paths.Handled = paths.Handled || peer.Handled
 	}
-	for _, file := range ref.Files {
-		if name := path.Clean(file); fs.ValidPath(name) && name != "." && strings.IndexByte(name, 0) < 0 {
-			paths.Files = append(paths.Files, name)
-		}
-	}
-	return paths
-}
-
-type chartReadKey struct {
-	input store.ArtifactInput
-	chart string
-}
-
-type chartReadPaths struct {
-	input *store.SourceArtifact
-	paths SourceReadPaths
-}
-
-func (c *admissionClosure) chartReadPaths(input *store.SourceArtifact, chart string) SourceReadPaths {
-	if input == nil || input.FS == nil {
-		return SourceReadPaths{}
-	}
-	key := chartReadKey{input: input.Input(store.ArtifactContent), chart: chart}
-	reads := c.chartReads[key]
-	for i := range reads {
-		if key.input.Content != "" || reads[i].input.SameMaterial(input, store.ArtifactContent) {
-			return reads[i].paths
-		}
-	}
-	paths := c.facts.ChartReadPaths(c.evaluationContext, input, chart)
-	// Current and peer paths MUST keep their backing arrays when callers append values files.
-	paths.Files, paths.Roots = slices.Clip(paths.Files), slices.Clip(paths.Roots)
-	if c.evaluationContext.Err() == nil {
-		if c.chartReads == nil {
-			c.chartReads = make(map[chartReadKey][]chartReadPaths)
-		}
-		c.chartReads[key] = append(reads, chartReadPaths{input: input, paths: paths})
-	}
+	paths.AddExplicit(ref)
 	return paths
 }

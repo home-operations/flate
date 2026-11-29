@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: dependent-output, namespace: apps}
+data: {value: after}

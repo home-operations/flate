@@ -355,7 +355,9 @@ func TestEntryQualification_NamedOperandsAdvanceInOrder(t *testing.T) {
 	later := &manifest.ResourceSet{Name: "later", Namespace: "apps"}
 	st.AddObject(first)
 	st.AddObject(later)
-	q := &entryQualification{packages: [][]selection.OccurrenceFacts{{
+	l := loader.New(st)
+	t.Cleanup(l.Retire)
+	q := &entryQualification{loader: l, packages: [][]selection.OccurrenceFacts{{
 		{Identity: first.Named(), Object: first},
 		{Identity: later.Named(), Object: later},
 	}}}

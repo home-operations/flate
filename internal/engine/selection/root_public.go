@@ -146,7 +146,7 @@ func acceptedRootEntry(facts *RootEvidence) bool {
 	for i := range facts.CoveringOwners {
 		candidate := &facts.CoveringOwners[i]
 		output := candidate.Output
-		if output == nil || !output.Complete || len(output.Failures) != 0 || !output.OutputReads.Valid() {
+		if output == nil || len(output.Failures) != 0 || !output.HasCurrentInventory() {
 			continue
 		}
 		if !slices.ContainsFunc(facts.Productions, func(production manifest.Production) bool {

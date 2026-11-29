@@ -118,7 +118,7 @@ func TestAdmission_ReverseInputForIndexedReader(t *testing.T) {
 			id := reader.Named()
 			declaration := store.Child{Obj: reader}
 			prepared := map[manifest.NamedResource]store.Child{id: declaration}
-			changes, err = changes.WithDeclarations(t.Context(), change.DeclarationInputs{
+			changes, err = changes.WithDeclarations(t.Context(), &change.DeclarationInputs{
 				Stores: stores, Prepared: [2]map[manifest.NamedResource]store.Child{prepared, prepared},
 			})
 			assert.NoError(t, err)

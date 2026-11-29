@@ -120,9 +120,7 @@ func (w *qualificationWalk) rankEntryOperands(
 
 func (w *qualificationWalk) prepareProjectedOperands(ctx context.Context) {
 	a, q := w.admission, w.q
-	if len(a.entryTargets) != 0 {
-		a.entryChanged = slices.ContainsFunc(a.changedApplications, w.projectedApplication)
-	}
+	a.entryMatch = w.matchEntryApplication()
 	if q.closed || len(q.active) != 0 {
 		return
 	}
@@ -152,6 +150,21 @@ func (w *qualificationWalk) prepareProjectedOperands(ctx context.Context) {
 	if operands := w.projectedOperands(ctx, projections, qualifies); len(operands) != 0 {
 		q.packages = [][]selection.OccurrenceFacts{operands}
 	}
+}
+
+func (w *qualificationWalk) matchEntryApplication() manifest.BaseManifest {
+	a := w.admission
+	if len(a.entryTargets) == 0 || a.entryApplications == nil {
+		return nil
+	}
+	for _, applications := range a.entryApplications {
+		for _, application := range applications {
+			if w.projectedApplication(application.Object) {
+				return application.Object
+			}
+		}
+	}
+	return nil
 }
 
 type projectedOperandVisits struct {
@@ -355,10 +368,7 @@ func (a *Admission) generatorInventories(ctx context.Context) ([]*declarationRen
 
 // Physical package members start work without publishing an aggregate.
 func (w *qualificationWalk) admitOperandPackage(operands []selection.OccurrenceFacts) {
-	var decision *selection.Decision
-	if w.q.changedOnly {
-		decision = w.q.loader.Options.Session.Snapshot()
-	}
+	decision := w.q.loader.Options.Session.Snapshot()
 	for i := range operands {
 		operand := &operands[i]
 		obj := operand.EffectiveObject()
@@ -366,9 +376,8 @@ func (w *qualificationWalk) admitOperandPackage(operands []selection.OccurrenceF
 			continue
 		}
 		id := obj.Named()
-		evaluationOnly := decision.ReadinessDemand(id) && decision.EvaluationOnly(id)
 		hasPackageEvidence := operand.Structural != nil || operand.HasPath
-		if evaluationOnly && !hasPackageEvidence && len(w.q.loader.ProjectedObjects(obj)) == 0 {
+		if !hasPackageEvidence && decision.EvaluationOnly(id) && len(w.q.loader.ProjectedObjects(obj)) == 0 {
 			continue
 		}
 		if w.store.GetDeclaration(id) == nil {

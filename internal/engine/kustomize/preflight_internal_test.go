@@ -406,7 +406,7 @@ func TestPreflight_UppercaseAndMixedCaseScheme(t *testing.T) {
 	}
 }
 
-func TestObserveLocalInputs_ExactOperandsAndDeclaredRoots(t *testing.T) {
+func TestCaptureInputs_ExactOperandsAndDeclaredRoots(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -454,11 +454,7 @@ configMapGenerator:
 			}
 			ks := &manifest.Kustomization{Name: "app", Namespace: "apps"}
 			ks.Path, ks.Components, ks.IgnoreMissingComponents = "app", []string{"../optional"}, true
-			inputs := ObserveLocalInputs(t.Context(), &RenderRequest{
-				Source:  &store.SourceArtifact{FS: files, Content: tc.name},
-				SubPath: ks.Path,
-				Spec:    ks,
-			})
+			inputs := CaptureInputs(t.Context(), &store.SourceArtifact{FS: files, Content: tc.name}, ks, ks.Path)
 			assert.Equal(t, inputs.Complete, true)
 			assert.Diff(t, inputs.Roots, wantRoots)
 			assert.Diff(t, inputs.Files, wantFiles)

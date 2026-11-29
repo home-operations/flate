@@ -1,10 +1,12 @@
 package selection
 
 import (
+	"cmp"
 	"context"
 	"hash/maphash"
 	"iter"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -22,7 +24,6 @@ type Session struct {
 	decision                atomic.Pointer[Decision]
 	entry                   atomic.Pointer[EntryRoute]
 	catalog                 atomic.Pointer[admissionCatalog]
-	readKustomizeInputs     func(context.Context, manifest.NamedResource, manifest.BaseManifest, *SourceFacts) ([2]SourceReadPaths, bool)
 	entryComparisonPending  bool
 	entryComparisonComplete bool
 	orderingComparison      []manifest.NamedResource
@@ -30,7 +31,23 @@ type Session struct {
 }
 
 // DeferEntryComparison MUST precede dispatch of both trees.
-func (s *Session) DeferEntryComparison() { s.entryComparisonPending = true }
+func (s *Session) DeferEntryComparison(pair *EntryApplicationPair) {
+	if s == nil || s.entryComparisonPending || pair == nil {
+		return
+	}
+	if len(pair[0]) == 0 || len(pair[1]) == 0 {
+		return
+	}
+	for _, applications := range pair {
+		if slices.ContainsFunc(
+			applications,
+			func(application ProjectedEntryApplication) bool { return application.Patched },
+		) {
+			s.entryComparisonPending = true
+			return
+		}
+	}
+}
 
 // EntryComparisonPending reports whether root outputs are still being collected.
 func (s *Session) EntryComparisonPending() bool { return s != nil && s.entryComparisonPending }
@@ -51,13 +68,6 @@ func New(st *store.Store, facts census, request Request) (*Session, error) {
 		},
 	)
 	return s, nil
-}
-
-// BindKustomizeInputs MUST run at a quiescent construction boundary.
-func (s *Session) BindKustomizeInputs(
-	read func(context.Context, manifest.NamedResource, manifest.BaseManifest, *SourceFacts) ([2]SourceReadPaths, bool),
-) {
-	s.readKustomizeInputs = read
 }
 
 // ComparesDeclarations MUST follow the immutable invocation request.
@@ -99,22 +109,35 @@ func (s *Session) Include(id manifest.NamedResource, incoming ...manifest.BaseMa
 		return
 	}
 	decision := s.Snapshot()
-	if decision.unrestricted {
+	s.include(id, cmp.Or(incoming...), decision, decision)
+}
+
+func (s *Session) include(id manifest.NamedResource, incoming manifest.BaseManifest, previous, next *Decision) {
+	if next.unrestricted {
 		return
 	}
 	for {
-		s.store.SetIncluded(
-			id,
-			decision.execution && decision.Assess(id),
-			decision.execution && decision.OrdinaryDemand(id),
-			decision.execution && decision.ReadinessDemand(id) && !decision.EvaluationOnly(id),
-			incoming...,
-		)
-		current := s.Snapshot()
-		if current == decision {
-			break
+		var demand store.Demand
+		if next.execution {
+			demand = next.demand(id)
 		}
-		decision = current
+		if !next.execution && next.EvaluationOnly(id) {
+			return
+		}
+		var indexedChanged bool
+		if previous != next || incoming != nil {
+			before, after := previous.IndexedAssessment(id), next.IndexedAssessment(id)
+			indexedChanged = before != after || after &&
+				(incoming != nil || previous.orderingDeclarations[id] != next.orderingDeclarations[id])
+		}
+		s.store.SetIncluded(id, next.execution && next.Assess(id), demand, store.InclusionEvidence{
+			Incoming: incoming, IndexedChanged: indexedChanged,
+		})
+		current := s.Snapshot()
+		if current == next {
+			return
+		}
+		previous, next = next, current
 	}
 }
 
@@ -131,7 +154,6 @@ type Admission struct {
 	Selected     []manifest.NamedResource
 	Dirty        []manifest.NamedResource
 	Ordinary     []manifest.NamedResource
-	Readiness    []manifest.NamedResource
 	Fatal        []manifest.NamedResource
 	Objects      []store.Child
 	Blocked      []string
@@ -139,6 +161,7 @@ type Admission struct {
 	Namespaces   []string
 	EntryReceipt *manifest.EntryApplication
 	entry        *EntryRoute
+	coordinate   entryCoordinate
 	entryReads   *store.ReadSet
 	scopes       entryScopeCapture
 	owned        store.ReadSet

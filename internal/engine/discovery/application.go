@@ -173,7 +173,7 @@ func (c *entryCapture) captureSource(id manifest.NamedResource, artifact *store.
 
 func (c *entryCapture) captureOutput(id manifest.NamedResource) bool {
 	if output, ok := c.reads.GetArtifact(id, store.ArtifactContent).(*store.Emission); ok {
-		if !output.Complete || !output.OutputReads.Valid() || output.Render == nil && !id.ReportHidden() {
+		if !output.HasCurrentInventory() || output.Render == nil && !id.ReportHidden() {
 			slog.Debug(
 				"discovery: entry application evidence incomplete",
 				"resource",
@@ -252,6 +252,7 @@ func (d *Session) Admission() *Admission {
 }
 
 func (a *Admission) publishEntry(reads *store.ReadSet, producer manifest.NamedResource) *selection.EntryRoute {
+	a.publishPrivateEntryOperands()
 	if a.loader == nil || a.loader.Options.Session == nil {
 		return nil
 	}
@@ -259,10 +260,9 @@ func (a *Admission) publishEntry(reads *store.ReadSet, producer manifest.NamedRe
 		a.loader.Options.Session.PublishEntry(a.acceptedEntry)
 		return a.acceptedEntry
 	}
-	changed := a.entryChanged || len(a.entryTargets) == 0 && len(a.changedApplications) != 0
 	route := &selection.EntryRoute{
-		Bound: a.entryBound.Load(), Selected: len(a.entryTargets) != 0, Changed: changed, Projected: a.entryProjected,
-		ProjectedPatches: a.entryProjectedPatches,
+		Bound: a.entryBound.Load(), Selected: len(a.entryTargets) != 0, Projected: a.entryProjected,
+		ProjectedPatches: a.entryProjectedPatches, Applications: a.entryApplications, MatchedApplication: a.entryMatch,
 	}
 	if a.trees != nil && a.input != nil && a.requestedEntry.Source != (manifest.NamedResource{}) {
 		route.Application = &a.requestedEntry
@@ -673,7 +673,7 @@ func (w *qualificationWalk) ordinaryApplication(
 	id := evidence.object.Named()
 	policy := w.reads.Policy(id)
 	if w.q.session != nil || !policy.Root || policy.Supplied() ||
-		!w.q.loader.Options.Session.Snapshot().OrdinaryDemand(id) || !w.reads.ControllerDemand(id) {
+		!w.q.loader.Options.Session.Snapshot().OrdinaryDemand(id) {
 		return false
 	}
 	if possible {
@@ -744,15 +744,34 @@ func (a *Admission) acceptProducerKeys(producer, key manifest.NamedResource) {
 	}
 }
 
-// PrivateEntryOperands returns physical roots that must settle before ordinary full execution.
+// PrivateEntryOperands borrows the published roots that must settle before ordinary execution.
 func (a *Admission) PrivateEntryOperands() []manifest.NamedResource {
-	if a == nil || a.qualification == nil || a.qualification.operandsSettled || a.entryBound.Load() {
+	if a == nil {
 		return nil
 	}
-	if len(a.entryTargets) != 0 {
-		return a.qualification.candidates
+	if operands := a.privateOperands.Load(); operands != nil {
+		return *operands
 	}
-	return a.qualification.active
+	return nil
+}
+
+func (a *Admission) publishPrivateEntryOperands() {
+	var operands []manifest.NamedResource
+	if q := a.qualification; q != nil && !q.operandsSettled && !a.entryBound.Load() {
+		// The walk only appends to active and replaces candidates.
+		operands = q.active
+		if len(a.entryTargets) != 0 {
+			operands = q.candidates
+		}
+	}
+	if slices.Equal(a.PrivateEntryOperands(), operands) {
+		return
+	}
+	if len(operands) == 0 {
+		a.privateOperands.Store(nil)
+		return
+	}
+	a.privateOperands.Store(new(operands))
 }
 
 func (q *entryQualification) orderMatches() {

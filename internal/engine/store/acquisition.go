@@ -25,6 +25,7 @@ const (
 	AssessmentReused
 	AssessmentQualificationSettled
 	AssessmentEntryBinding
+	AssessmentReadiness
 )
 
 type acceptedAssessment struct {
@@ -34,6 +35,7 @@ type acceptedAssessment struct {
 	acquisition AcquisitionState
 	evidence    *ReadSet
 	condition   uint64
+	readiness   *StatusInfo
 }
 
 // SetAcquisition stages settlement without changing the accepted result.
@@ -83,6 +85,27 @@ func (r *ReadSet) GetAcquisition(id manifest.NamedResource) AcquisitionState {
 
 // Accept publishes only against the predecessor captured by this execution.
 func (r *ReadSet) Accept(kind AssessmentKind) {
+	r.accept(kind, nil)
+}
+
+// AcceptReadiness retains diagnostics independently of a controller render.
+func (r *ReadSet) AcceptReadiness(err error, ready bool) {
+	info := StatusInfo{Status: StatusPending}
+	var failure *StatusInfo
+	switch {
+	case err != nil:
+		info = FailureStatus(err)
+		failure = new(info)
+	case ready:
+		info.Status = StatusReady
+	}
+	r.accept(AssessmentReadiness, failure)
+	if r.accepted.Load() {
+		r.store.setCondition(r.id, new(readyCondition(info.Status, info.Reason, info.Message)), 0, info.failure, r)
+	}
+}
+
+func (r *ReadSet) accept(kind AssessmentKind, readiness *StatusInfo) {
 	r.GetObject(r.id)
 	slot := 0
 	if kind == AssessmentEntryBinding {
@@ -92,7 +115,7 @@ func (r *ReadSet) Accept(kind AssessmentKind) {
 	if head == nil || r.retired.Load() || !r.Valid() {
 		return
 	}
-	if kind == AssessmentEntryBinding {
+	if slot == 1 {
 		r.ReleaseCapture()
 	}
 	previous := r.expected[slot]
@@ -100,7 +123,7 @@ func (r *ReadSet) Accept(kind AssessmentKind) {
 		r.invalid.Store(true)
 		return
 	}
-	proposal := r.assessmentProposal(kind, previous, slot)
+	proposal := r.assessmentProposal(kind, previous, readiness)
 	if proposal == nil {
 		return
 	}
@@ -120,19 +143,21 @@ func (r *ReadSet) Accept(kind AssessmentKind) {
 	}
 }
 
-func (r *ReadSet) assessmentProposal(kind AssessmentKind, previous *acceptedAssessment, slot int) *acceptedAssessment {
+func (r *ReadSet) assessmentProposal(
+	kind AssessmentKind, previous *acceptedAssessment, readiness *StatusInfo,
+) *acceptedAssessment {
 	var evidence *ReadSet
 	var state AcquisitionState
 	var condition uint64
-	if slot == 0 && r.hasAcquisition {
+	sameAttempt := previous != nil && previous.reads == r && previous.kind == kind
+	if kind != AssessmentEntryBinding && r.hasAcquisition {
 		state = r.acquisition
 		var valid bool
 		condition, valid = r.acquisitionCondition(state)
 		if !valid {
 			return nil
 		}
-		if previous != nil && previous.reads == r && previous.kind == kind && previous.acquisition == state &&
-			previous.condition == condition &&
+		if sameAttempt && previous.acquisition == state && previous.condition == condition &&
 			r.sameEvidence(previous.evidence) {
 			return nil
 		}
@@ -140,7 +165,7 @@ func (r *ReadSet) assessmentProposal(kind AssessmentKind, previous *acceptedAsse
 		if !evidence.Valid() {
 			return nil
 		}
-	} else if previous != nil && previous.reads == r && previous.kind == kind {
+	} else if sameAttempt && previous.readiness == readiness {
 		return nil
 	}
 	revision := uint64(1)
@@ -161,6 +186,7 @@ func (r *ReadSet) assessmentProposal(kind AssessmentKind, previous *acceptedAsse
 		acquisition: state,
 		evidence:    evidence,
 		condition:   condition,
+		readiness:   readiness,
 	}
 	return proposal
 }

@@ -1,0 +1,28 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: publisher, namespace: apps}
+spec:
+  dependsOn:
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      name: dependent
+      readyExpr: >-
+        dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'False'
+        && c.message.contains('absent-demand-target'))
+  resources:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: publisher-ran, namespace: apps}
+      data: {publication: late}
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSet
+      metadata: {name: role-reader, namespace: apps}
+      spec:
+        dependsOn:
+          - apiVersion: kustomize.toolkit.fluxcd.io/v1
+            kind: Kustomization
+            name: absent-demand-target
+        resources:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata: {name: blocked-by-missing, namespace: apps}

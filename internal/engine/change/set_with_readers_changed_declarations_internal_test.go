@@ -250,7 +250,7 @@ func TestSet_WithReadersRequalification(t *testing.T) {
 	assert.Diff(t, before.Visibility[0].Inputs[input], []string{"removed.yaml"})
 	frozen, err := first.WithDeclarations(
 		t.Context(),
-		DeclarationInputs{Stores: [2]*store.Store{nil, nil}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
+		&DeclarationInputs{Stores: [2]*store.Store{nil, nil}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
 	)
 	assert.NoError(t, err)
 	qualified, err := frozen.WithReaders(
@@ -336,6 +336,27 @@ func TestSet_WithReadersGeneratedInventory(t *testing.T) {
 	comparison, _ = qualified.CompareSource(id, manifest.TreeHead, before, nil)
 	assert.Equal(t, comparison, Comparison{})
 
+	alias := &store.SourceArtifact{Provider: store.ProviderAlias, FS: after.FS}
+	comparison, generated = qualified.CompareSource(id, manifest.TreeHead, alias, nil)
+	assert.Equal(t, generated, false)
+	assert.Equal(t, comparison, Comparison{})
+
+	pending := (&manifest.ExternalArtifact{Name: "pending", Namespace: "apps"}).Named()
+	indexed := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		pending: {Productions: []manifest.Production{
+			{Owner: owner.Named()}, {Owner: pending}, {Owner: testutil.KustomizationID("apps", "structural")},
+		}},
+	}}
+	qualified, err = Qualify(t.Context(), qualified, SourcePair{
+		Stores: stores, Indexes: [2]*manifest.DiscoveryIndex{nil, indexed},
+	}, manifest.WorkScope{})
+	assert.NoError(t, err)
+	assert.Equal(t, qualified.GeneratedSource(pending, manifest.TreeBase), true)
+	assert.Diff(t, qualified.SourceMaterializers(pending, manifest.TreeHead), []manifest.NamedResource{owner.Named()})
+	comparison, generated = qualified.CompareSource(pending, manifest.TreeHead, nil, nil)
+	assert.Equal(t, generated, true)
+	assert.Equal(t, comparison, Comparison{})
+
 	assertGeneratedAbsenceGuards(t, stores[0], owner, child)
 }
 
@@ -392,7 +413,7 @@ func assertGeneratedAbsenceGuards(
 			case "listed child":
 				current, ok := peer.GetArtifact(owner.Named(), store.ArtifactContent).(*store.Emission)
 				assert.FatalIf(t, !ok || len(current.Children) != 1, "expected the child in inventory")
-				assert.Equal(t, inventoryOmits(current, id), false)
+				assert.Equal(t, current.Omits(id), false)
 			case "present object":
 				peer.AddObject(child)
 			case "alternate materializer":
@@ -645,43 +666,45 @@ func testSetInputVisibilityDuplicateSourcePolicyCase(
 	assert.Diff(t, maps.Collect(bound.Inputs(manifest.NamedResource{})), want)
 }
 
-func TestSet_RemovedDeclarations(t *testing.T) {
+func TestSet_DeclarationRemovals(t *testing.T) {
 	t.Parallel()
 	old := testutil.HelmReleaseID("web", "old")
 	newID := testutil.HelmReleaseID("web", "new")
 	onlyAdded := testutil.KustomizationID("web", "added")
 	source := manifest.BootstrapSourceID
-	set := &Set{removedDeclarations: [2]map[manifest.NamedResource]bool{
-		{newID: true, onlyAdded: true},
-		{old: true},
+	set := &Set{removals: map[manifest.NamedResource]declarationRemovals{
+		source: {records: map[manifest.NamedResource]declarationRemoval{
+			newID: {authored: [2]bool{true, false}}, onlyAdded: {authored: [2]bool{true, false}},
+			old: {authored: [2]bool{false, true}},
+		}},
 	}}
 	assert.Diff(
 		t,
-		slices.Collect(set.RemovedDeclarations(manifest.TreeBase, source, nil, true)),
+		slices.Collect(set.DeclarationRemovals(manifest.TreeBase, source, nil, true)),
 		[]manifest.NamedResource{newID},
 	)
 	assert.Diff(
 		t,
-		slices.Collect(set.RemovedDeclarations(manifest.TreeHead, source, nil, true)),
+		slices.Collect(set.DeclarationRemovals(manifest.TreeHead, source, nil, true)),
 		[]manifest.NamedResource{old},
 	)
-	assert.Equal(t, len(slices.Collect(set.RemovedDeclarations(manifest.TreeHead, source, nil, false))), 0)
+	assert.Equal(t, len(slices.Collect(set.DeclarationRemovals(manifest.TreeHead, source, nil, false))), 0)
 
 	input := &store.SourceArtifact{LocalPath: "/head"}
-	set = &Set{effectiveRemovals: map[manifest.NamedResource]effectiveInventoryPair{
+	set = &Set{removals: map[manifest.NamedResource]declarationRemovals{
 		source: {
-			input:   [2]*store.SourceArtifact{nil, input},
-			removed: [2]map[manifest.NamedResource]bool{nil, {old: true}},
+			inputs:  [2]*store.SourceArtifact{nil, input},
+			records: map[manifest.NamedResource]declarationRemoval{old: {inventory: [2]bool{false, true}}},
 		},
 	}}
 	assert.Diff(
 		t,
-		slices.Collect(set.RemovedDeclarations(manifest.TreeHead, source, input, false)),
+		slices.Collect(set.DeclarationRemovals(manifest.TreeHead, source, input, false)),
 		[]manifest.NamedResource{old},
 	)
 	assert.Equal(
 		t,
-		len(slices.Collect(set.RemovedDeclarations(manifest.TreeHead, source, &store.SourceArtifact{}, false))),
+		len(slices.Collect(set.DeclarationRemovals(manifest.TreeHead, source, &store.SourceArtifact{}, false))),
 		0,
 	)
 }

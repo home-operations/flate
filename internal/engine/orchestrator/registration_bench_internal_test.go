@@ -110,11 +110,10 @@ func benchmarkDirtyRerunDynamicEmissionChainSegment(b *testing.B, root *string) 
 func benchmarkDirtyRerunDynamicEmissionChainCase(b *testing.B, root *string, workers int) {
 	b.Helper()
 	cfg := treeConfig{
-		CacheDir:    b.TempDir(),
-		Concurrency: workers,
-		Path:        (*root),
-		RepoRoot:    (*root),
-		SelfURLs:    []string{dynamicEmissionSourceURL},
+		CacheDir: b.TempDir(), Concurrency: workers,
+		Path:     *root,
+		RepoRoot: *root,
+		SelfURLs: []string{dynamicEmissionSourceURL},
 	}
 	assert.NoError(b, snapshotSubstitutions(&cfg.Config))
 	var renders int64
@@ -140,7 +139,6 @@ func benchmarkDirtyRerunDynamicEmissionChainCase(b *testing.B, root *string, wor
 			},
 		)
 		tree.Input, tree.Path = input, path
-		tree.SelfURLs = []string{"https://example.test/cluster.git"}
 		o, constructionErr := newOrchestrator(b.Context(), new(config), new(tree), task.NewBounded(config.Concurrency))
 		assert.NoError(b, constructionErr)
 		if localErr := o.bootstrap(b.Context()); localErr != nil {

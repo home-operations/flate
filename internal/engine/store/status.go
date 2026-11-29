@@ -131,7 +131,8 @@ type conditionRecord struct {
 type conditionState struct {
 	authority
 
-	first [1]Condition
+	first          [1]Condition
+	projectedReady bool
 }
 
 func (r conditionRecord) stamp() authority {
@@ -270,7 +271,13 @@ func (r conditionRecord) statusInfo() (StatusInfo, bool) {
 // StatusUpdated event when the StatusInfo rollup changes. Snapshot
 // exposes the full condition state. An empty reason derives the normal reason from status.
 func (s *Store) UpdateStatus(id manifest.NamedResource, info StatusInfo) {
-	s.setCondition(id, new(readyCondition(info.Status, info.Reason, info.Message)), info.applyingObjects, info.failure)
+	s.setCondition(
+		id,
+		new(readyCondition(info.Status, info.Reason, info.Message)),
+		info.applyingObjects,
+		info.failure,
+		nil,
+	)
 }
 
 // ReportProgress dispatches transient phase text without changing Ready conditions.
@@ -296,15 +303,30 @@ func FailureStatus(err error) StatusInfo {
 	return info
 }
 
+//nolint:revive // The capture guard MUST share the condition publication's shard lock.
 func (s *Store) setCondition(
 	id manifest.NamedResource, condValue *Condition,
 	applyingObjects int,
 	failure *dependencyFailure,
+	guard *ReadSet,
 ) {
 	cond := *condValue
 	sh := s.shardFor(id)
 	sh.mu.Lock()
-	updated, changed := sh.setConditionLocked(id, new(cond), applyingObjects, failure)
+	if guard != nil {
+		current := guard.originHead.assessments[0].Load() == guard.expected[0] && !guard.retired.Load()
+		if !current || !guard.Valid() || sh.objectLocked(id) == nil ||
+			!sh.conditions[id].permitsReadinessProjection(cond.Status) {
+			sh.mu.Unlock()
+			return
+		}
+	}
+	projected := guard != nil && cond.Status != metav1.ConditionUnknown
+	updated, changed := sh.setConditionLocked(
+		id, new(cond),
+		StatusInfo{applyingObjects: applyingObjects, failure: failure},
+		projected,
+	)
 	if !changed {
 		sh.mu.Unlock()
 		return
@@ -322,30 +344,48 @@ func (s *Store) setCondition(
 	dispatch.run()
 }
 
+func (r conditionRecord) readinessProjected() bool {
+	return r.state != nil && r.state.projectedReady
+}
+
+func (r conditionRecord) permitsReadinessProjection(status metav1.ConditionStatus) bool {
+	info, _ := r.statusInfo()
+	projectedFailure := r.readinessProjected() && info.Status == StatusFailed
+	switch status {
+	case metav1.ConditionTrue:
+		return projectedFailure || info.Status == "" || info.Status == StatusPending
+	case metav1.ConditionUnknown:
+		return projectedFailure
+	case metav1.ConditionFalse:
+		return true
+	}
+	return false
+}
+
 // Caller MUST hold sh.mu and project conditions before unlocking: the returned
 // record aliases the live condition slice. Failure IDs remain immutable.
 // Existing conditions with unchanged provenance MUST be overwritten in place
 // without reassigning the map entry, preserving the allocation-free hot path.
 func (sh *shard) setConditionLocked(
 	id manifest.NamedResource, condValue *Condition,
-	applyingObjects int,
-	failure *dependencyFailure,
+	info StatusInfo,
+	projected bool,
 ) (conditionRecord, bool) {
 	cond := *condValue
 	record := sh.conditions[id]
 	ready := cond.Type == ConditionReady
-	objects := record.applyingObjects
-	objectsChanged := ready && objects != applyingObjects
-	clearApplyingMessage(&cond, ready, applyingObjects)
-	failureChanged := ready && !record.failure.same(failure)
-	for i := range record.conditions {
-		previous := &record.conditions[i]
-		if previous.Type != cond.Type {
-			continue
-		}
-		changed := record.conditionChanged(previous, &cond, ready, applyingObjects)
+	objectsChanged := ready && record.applyingObjects != info.applyingObjects
+	if ready && record.state != nil {
+		record.state.projectedReady = projected
+	}
+	clearApplyingMessage(&cond, ready, info.applyingObjects)
+	failureChanged := ready && !record.failure.same(info.failure)
+	index := slices.IndexFunc(record.conditions, func(previous Condition) bool { return previous.Type == cond.Type })
+	if index >= 0 {
+		previous := &record.conditions[index]
+		changed := record.conditionChanged(previous, &cond, ready, info.applyingObjects)
 		// An unchanged blocker set MUST retain its first diagnostic to bound cyclic propagation.
-		if record.retainsFailure(failure, failureChanged, &cond, i) {
+		if record.retainsFailure(info.failure, failureChanged, &cond, index) {
 			return record, false
 		}
 		if changed || failureChanged {
@@ -355,8 +395,8 @@ func (sh *shard) setConditionLocked(
 			*previous = cond
 		}
 		if failureChanged || objectsChanged {
-			record.failure = failure
-			record.applyingObjects = applyingObjects
+			record.failure = info.failure
+			record.applyingObjects = info.applyingObjects
 			sh.conditions[id] = record
 		}
 		return record, changed || failureChanged
@@ -364,10 +404,11 @@ func (sh *shard) setConditionLocked(
 	sh.initializeConditionsLocked(id, &record)
 	record.advanceLocked(sh)
 	if failureChanged {
-		record.failure = failure
+		record.failure = info.failure
 	}
 	if ready {
-		record.applyingObjects = applyingObjects
+		record.applyingObjects = info.applyingObjects
+		record.state.projectedReady = projected
 	}
 	record.conditions = append(record.conditions, cond)
 	sh.conditions[id] = record

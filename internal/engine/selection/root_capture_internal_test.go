@@ -143,7 +143,7 @@ func TestCaptureRoot_ProspectiveComponentClaim(t *testing.T) {
 	defer reads.Retire()
 	c.objects, c.proposal.reads = &reads, &reads
 	c.generation = []store.Child{{Obj: owner, Productions: productions}}
-	c.states[owner.Named()] = admissionState{incoming: 1, incomingProductions: productions}
+	c.states[owner.Named()] = admissionState{incoming: 1}
 	application, err := json.Marshal(map[string]any{
 		"apiVersion": manifest.FluxKustomizeDomain + "/v1", "kind": manifest.KindKustomization,
 		"metadata": map[string]any{"name": owner.Name, "namespace": owner.Namespace},

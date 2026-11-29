@@ -141,11 +141,8 @@ func (c *admissionClosure) productions(id manifest.NamedResource) []manifest.Pro
 	if !state.productionsKnown {
 		c.derive()
 		productions = c.currentSourceProductions(id, &state)
-
-		if c.states == nil {
-			c.states = map[manifest.NamedResource]admissionState{}
-		}
 		state.productions, state.productionsKnown = productions, true
+		c.queuePrerequisites(id, &state)
 		c.states[id] = state
 	}
 	if len(c.accepted) == 0 {
@@ -164,87 +161,9 @@ func (c *admissionClosure) productions(id manifest.NamedResource) []manifest.Pro
 	return productions
 }
 
-func (c *admissionClosure) bootstrapPrerequisite(
-	id manifest.NamedResource,
-) bool {
-	record := c.record(id)
-	if !HasPhysicalDeclaration(record.Path, record.Builder) || !c.directBootstrap(id) {
-		return false
-	}
-	required := func(object manifest.BaseManifest) bool {
-		owner := RootCoveringOwner{Object: object}
-		if object != nil {
-			owner.Identity = object.Named()
-			if owner.Identity != record.Parent {
-				owner = rootOwnerFact(object, c.rootReader())
-			}
-		}
-		return c.bootstrapInputRequired(&owner, id, &record, targetedClaimScope)
-	}
-	if required(c.object(record.Parent)) || c.incoming(id).Obj != nil && required(c.incoming(id).Obj) {
-		return true
-	}
-	owners := c.capturedRoot(id).Scope.Owners
-	for i := range owners {
-		owner := &owners[i]
-		if required(c.objects.GetDeclaration(owner.Identity)) {
-			return true
-		}
-	}
-	return c.hasOwner(func(owner *RootCoveringOwner) bool {
-		return c.bootstrapInputRequired(owner, id, &record, fullClaimScope)
-	})
-}
-
-func (c *admissionClosure) directBootstrap(id manifest.NamedResource) bool {
-	occurrence, found := c.occurrence(id)
-	input, _ := c.objects.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
-	return found && input != nil &&
-		(input.LocalPath == occurrence.Declaration.Source || input.OriginPath(input.LocalPath) == occurrence.Declaration.Source) &&
-		c.objects.SourceAdmission(id, manifest.BootstrapSourceID)
-}
-
-func (c *admissionClosure) bootstrapInputRequired(
-	owner *RootCoveringOwner,
-	id manifest.NamedResource,
-	record *manifest.DiscoveryRecord,
-	scope ownerClaimScope,
-) bool {
-	if owner.Object == nil {
-		return false
-	}
-	for ref := range manifest.References(owner.Object, manifest.ReferenceRelations) {
-		if !ref.Ordering && !ref.ContentInput() {
-			continue
-		}
-		if ref.NamedResource != id {
-			input := c.record(ref.NamedResource)
-			productions := c.productions(ref.NamedResource)
-			parent := len(input.Productions) == 0 && len(productions) == 0 && input.Parent == id
-			if !parent && !slices.ContainsFunc(productions, func(production manifest.Production) bool {
-				return (production.Materializer(ref.NamedResource) == id || production.Declaration == id) &&
-					c.bootstrapProductionCurrent(ref.NamedResource, &production)
-			}) {
-				continue
-			}
-		}
-		return record.Parent == owner.Identity || c.coversDeclaration(owner, id, scope)
-	}
-	return false
-}
-
-func (c *admissionClosure) bootstrapProductionCurrent(id manifest.NamedResource, production *manifest.Production) bool {
-	location := c.boundSource(production.Source)
-	if location.Pinned || location.External || escapedPath(production.File) {
-		return false
-	}
-	if c.incoming(id).Obj != nil {
-		return true
-	}
-	owner := production.Materializer(id)
+func (c *admissionClosure) producerInventoryAllows(id, owner manifest.NamedResource) bool {
 	output, _ := c.objects.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
-	return output == nil || !output.Complete || !output.OutputReads.Valid() ||
-		slices.ContainsFunc(output.Children, func(child store.Child) bool { return child.Obj.Named() == id })
+	return !output.Omits(id)
 }
 
 func (c *admissionClosure) coversDeclaration(
@@ -252,13 +171,18 @@ func (c *admissionClosure) coversDeclaration(
 	id manifest.NamedResource,
 	scope ownerClaimScope,
 ) bool {
-	if owner.Object == nil || owner.Input == nil {
+	if owner.Object == nil || !manifest.KindOf(owner.Object).Parent ||
+		!owner.Object.EmissionPolicy().MatchesNamespace(id) {
 		return false
 	}
-	if !manifest.KindOf(owner.Object).Parent || !owner.Object.EmissionPolicy().MatchesNamespace(id) {
-		return false
+	if scope == indexedClaimScope {
+		record, _ := c.indexedRecord(id)
+		matches := slices.ContainsFunc(record.Productions, func(production manifest.Production) bool {
+			return production.Materializer(id) == owner.Identity
+		})
+		return matches && c.producerInventoryAllows(id, owner.Identity)
 	}
-	return c.completeCoversDeclaration(id, owner, scope)
+	return owner.Input != nil && c.completeCoversDeclaration(id, owner, scope)
 }
 
 func (c *admissionClosure) unchangedDeclaration(id, owner manifest.NamedResource, object manifest.BaseManifest) bool {
@@ -281,7 +205,7 @@ func (c *admissionClosure) unchangedDeclaration(id, owner manifest.NamedResource
 }
 
 func (c *admissionClosure) declarationUnchanged(id, owner manifest.NamedResource, object manifest.BaseManifest) bool {
-	declared := c.declarationChanged(id, object)
+	declared := c.declarationChanged(id, object, false)
 	record := c.record(id)
 	produced := owner != (manifest.NamedResource{}) || record.Builder != ""
 	authoritative := declared.Known || record.Authored == id || record.Builder != "" && record.BuilderOwner == owner
@@ -324,7 +248,7 @@ func (c *admissionClosure) declarationUnchanged(id, owner manifest.NamedResource
 func (c *admissionClosure) generatedDeclarationStability(
 	id, owner manifest.NamedResource, object manifest.BaseManifest,
 ) declarationStability {
-	if c.session.entryComparisonComplete && c.entryDeclarationChanged(owner, c.object(owner)) {
+	if c.compareEntry(owner, nil).child {
 		return declarationStability{known: true}
 	}
 	route := c.proposal.entry
@@ -434,10 +358,16 @@ func (c *admissionClosure) yieldIndexedReferences(id manifest.NamedResource, yie
 }
 
 func (c *admissionClosure) currentProductions(id manifest.NamedResource) []manifest.Production {
-	if child := c.incoming(id); child.Obj != nil {
-		return c.objects.IncomingProductions(child, c.facts.SelectionIndex())
+	state := c.states[id]
+	if state.productionObservation != c.productionObservation+1 {
+		child := c.incoming(id)
+		c.observeProductions(id, &state, &child, &c.proposal.Request)
+		if c.states == nil {
+			c.states = make(map[manifest.NamedResource]admissionState)
+		}
+		c.states[id] = state
 	}
-	return c.objects.Productions(id, c.facts.SelectionIndex())
+	return state.observedProductions
 }
 
 func (c *admissionClosure) currentSourceProductions(
@@ -445,8 +375,53 @@ func (c *admissionClosure) currentSourceProductions(
 	state *admissionState,
 ) []manifest.Production {
 	productions := c.currentProductions(id)
+	state.productionObservation = c.productionObservation + 1
+	state.observedProductions = productions
 	c.extendProductions(id, state, &productions)
 	return productions
+}
+
+func (c *admissionClosure) observeProductions(
+	id manifest.NamedResource,
+	state *admissionState,
+	child *store.Child,
+	request *PrepareRequest,
+) []manifest.Production {
+	if state.productionObservation != c.productionObservation+1 {
+		recaptured := c.prerequisitesMatched && state.captured &&
+			state.productionObservation == c.productionObservation
+		if recaptured {
+			// A matching read set already recaptured stored productions. Incoming
+			// productions have a current observation from matchesPreparation.
+			state.productionObservation = c.productionObservation + 1
+			return state.observedProductions
+		}
+		index := c.facts.SelectionIndex()
+		storedIndex := index
+		promotes := child.Obj != nil && len(child.Productions) == 0 && request.Owner == (manifest.NamedResource{})
+		if promotes && request.Reads == nil {
+			storedIndex = nil
+		}
+		productions := c.objects.Productions(id, storedIndex)
+		if child.Obj != nil {
+			incoming := *child
+			switch {
+			case promotes && request.Reads != nil:
+				incoming.Productions = request.Reads.Promotions(id, nil)
+			case promotes:
+				incoming.Productions = productions
+			case request.Owner != (manifest.NamedResource{}) && request.Owner != id:
+				incoming.Productions = append(
+					slices.Clone(child.Productions),
+					manifest.Production{Owner: request.Owner},
+				)
+			}
+			productions = c.objects.IncomingProductions(incoming, index)
+		}
+		state.observedProductions = productions
+		state.productionObservation = c.productionObservation + 1
+	}
+	return state.observedProductions
 }
 
 func (c *admissionClosure) extendProductions(
@@ -714,6 +689,16 @@ func (e *declarationEvidence) allowsOwner(owner manifest.NamedResource) bool {
 	published := materialized && owner == e.owner
 	qualifiedBuild := e.built && e.qualification && owner == e.owner
 	return !hidden && !published && !qualifiedBuild
+}
+
+// A changed input can arrive before the entry producer publishes the effective reader.
+func (c *admissionClosure) canPromoteReader(id manifest.NamedResource) bool {
+	route := c.proposal.entry
+	if !c.context.Frozen || route == nil || route.Producer != (manifest.NamedResource{}) {
+		return true
+	}
+	evidence := c.declarationEvidence(id)
+	return evidence.accepted || evidence.authored || Root(*c.capturedRoot(id)).InitialIndependent
 }
 
 func (c *admissionClosure) declarationEvidence(id manifest.NamedResource) declarationEvidence {

@@ -435,12 +435,15 @@ func testAdmissionClosedRootFrontierCase(t *testing.T, testCaseInput *string,
 		selection.PrepareRequest{Changes: l.Options.Changes, Generation: []store.Child{incoming}, Reads: &reads},
 	)
 	assert.NoError(t, err)
-	assert.Equal(t, slices.Contains(proposal.Readiness, provider), *testCaseInput != "incoming")
 	assert.Equal(t, slices.Contains(proposal.Needed, provider), true)
 	if (*testCaseInput) == "incoming" {
 		settings.Name = "new-settings"
 		assert.Equal(t, slices.Contains(proposal.Needed, settings), true)
 	}
+	_, committed, err = l.commitSelection(t.Context(), t, proposal, selection.Execution)
+	assert.NoError(t, err)
+	assert.Equal(t, committed, true)
+	assert.Equal(t, l.Options.Session.Snapshot().ReadinessDemand(provider), *testCaseInput != "incoming")
 }
 
 func assertAdmissionSuppliedDependency(

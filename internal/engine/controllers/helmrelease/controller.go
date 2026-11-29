@@ -186,7 +186,7 @@ func (c *execution) admitQualification(admission helm.RenderAdmission) bool {
 	if c.run.EntryReplay && admission.Accepted {
 		c.run.Disposition = store.AssessmentReused
 	}
-	return c.run.AdmitQualification(admission.Possible)
+	return c.run.AdmitQualification(func() bool { return admission.Possible })
 }
 
 func (c *execution) renderRequest(

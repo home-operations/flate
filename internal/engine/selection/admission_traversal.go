@@ -126,18 +126,11 @@ func (c *admissionClosure) selectIncomingProducers(
 	if incoming := c.incoming(id); evidence.selectorPending || incoming.Obj == nil || incoming.VisibleGeneration {
 		return
 	}
-	lookupRecord, _ := c.facts.SelectionIndex().Lookup(id)
-	{
-		productionValues3 := lookupRecord.Productions
-		for productionIndex3 := range productionValues3 {
-			production := productionValues3[productionIndex3]
-			owner := production.Materializer(id)
-			if !evidence.allowsOwner(owner) {
-				continue
-			}
-			if c.isFileIndexed(owner) || c.object(owner) != nil {
-				c.add(owner, admissionRole{needed: true, ordinary: true, dirty: role.dirty && c.role(owner).selected})
-			}
+	record, _ := c.facts.SelectionIndex().Lookup(id)
+	for i := range record.Productions {
+		owner := record.Productions[i].Materializer(id)
+		if evidence.allowsOwner(owner) && (c.isFileIndexed(owner) || c.object(owner) != nil) {
+			c.add(owner, admissionRole{needed: true, ordinary: true, dirty: role.dirty && c.role(owner).selected})
 		}
 	}
 }
@@ -299,7 +292,7 @@ func (c *admissionClosure) walkObject(
 	}
 	state.walked, state.walkedOnce = role, true
 	c.states[id] = state
-	if c.session.request.Changed && role.readiness && !role.ordinary {
+	if role.evaluationOnly(c.decision.changedOnly) {
 		return c.walkOrderingObject(ctx, id, materializers)
 	}
 	obj := c.object(id)
@@ -332,12 +325,14 @@ func (c *admissionClosure) walkObject(
 		evidence.independent = false
 	}
 
-	if !pending {
+	ordering, prepared := c.orderingDeclaration(id)
+	if !pending && !prepared && !c.retainsStoredDeclaration(id, ordering) {
 		obj = c.hydrateDeclaration(ctx, id, obj, &evidence)
+		ordering = cmp.Or(c.children[id].Obj, ordering)
 	}
 	c.selectInventoryChildren(id, role)
 
-	return c.walkReferences(id, obj, materializers)
+	return c.walkReferences(id, obj, ordering, materializers)
 }
 
 func (c *admissionClosure) walkOrderingObject(
@@ -345,23 +340,17 @@ func (c *admissionClosure) walkOrderingObject(
 	id manifest.NamedResource,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) error {
-	if object := c.hydratedDeclaration(id); object != nil {
-		return c.walkReferences(id, object, materializers)
+	obj, prepared := c.orderingDeclaration(id)
+	if prepared || c.retainsStoredDeclaration(id, obj) {
+		return c.walkReferences(id, obj, obj, materializers)
 	}
 	evidence := c.declarationEvidence(id)
 	evidence.independent = c.rootEvidence(id).Independent || c.bootstrapPrerequisite(id)
 	if evidence.authored || evidence.independent || evidence.built {
-		c.hydrateDeclaration(ctx, id, nil, &evidence)
-	}
-	obj := c.objects.GetDeclaration(id)
-	if child := c.children[id]; child.Obj != nil {
-		obj = child.Obj
-	}
-	if incoming := c.incoming(id); incoming.Obj != nil {
-		obj = incoming.Obj
+		obj = cmp.Or(c.hydrateDeclaration(ctx, id, nil, &evidence), obj)
 	}
 	if obj != nil {
-		return c.walkReferences(id, obj, materializers)
+		return c.walkReferences(id, obj, obj, materializers)
 	}
 	occurrence, known := c.catalogOccurrence(id)
 	if !known {
@@ -382,7 +371,7 @@ func (c *admissionClosure) walkOrderingObject(
 		c.proposal.orderingDeclarations = make(map[manifest.NamedResource]orderingDeclaration)
 	}
 	c.proposal.orderingDeclarations[id] = candidate
-	return c.walkReferences(id, candidate.object, materializers)
+	return c.walkReferences(id, candidate.object, candidate.object, materializers)
 }
 
 func (c *admissionClosure) indexedOrderingDeclaration(
@@ -409,7 +398,10 @@ func (c *admissionClosure) needOrderingOwner(id, owner manifest.NamedResource) {
 }
 
 func (c *admissionClosure) requireOrderingOperand(id manifest.NamedResource) {
-	if id.Name == "" || c.incoming(id).Obj != nil || c.children[id].Obj != nil || c.objects.GetDeclaration(id) != nil {
+	if id.Name == "" {
+		return
+	}
+	if object, _ := c.orderingDeclaration(id); object != nil {
 		return
 	}
 	if _, known := c.catalogOccurrence(id); known {
@@ -448,14 +440,18 @@ func (c *admissionClosure) catalogApplicationSource(id manifest.NamedResource) (
 
 func (c *admissionClosure) walkReferences(
 	id manifest.NamedResource,
-	obj manifest.BaseManifest,
+	obj, ordering manifest.BaseManifest,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) error {
 	generatedTargets := c.referenceTargets(id, obj)
 	role := c.role(id)
 	orderingDemand := role.ordinary || role.readiness
-	evaluationOnly := c.session.request.Changed && role.readiness && !role.ordinary
-	var orderingInputs []store.OrderingEdge
+	evaluationOnly := role.evaluationOnly(c.decision.changedOnly)
+	if orderingDemand && !c.decision.unrestricted {
+		if effective := cmp.Or(ordering, c.proposal.orderingDeclarations[id].object); effective != nil {
+			c.captureOrdering(id, effective)
+		}
+	}
 	references := c.references(id, obj)
 	if evaluationOnly {
 		references = manifest.References(obj, manifest.ReferenceAll)
@@ -471,15 +467,63 @@ func (c *admissionClosure) walkReferences(
 		if err := c.walkReference(id, new(ref), materializers); err != nil {
 			return err
 		}
-		if ref.Ordering && ref.Name != "" {
-			orderingInputs = append(orderingInputs, store.OrderingEdgeFor(&ref.DependencyRef))
-		}
-	}
-	if len(orderingInputs) != 0 || len(c.decision.ordering[id]) != 0 {
-		slices.SortFunc(orderingInputs, store.OrderingEdge.Compare)
-		c.setOrdering(id, slices.Compact(orderingInputs))
 	}
 	return nil
+}
+
+func (c *admissionClosure) withdrawOrdering(owner manifest.NamedResource) {
+	if !c.decision.HasOrdering() && len(c.decision.orderingDeclarations) == 0 {
+		return
+	}
+	_, _, previous := c.objects.GetEmission(owner)
+	defer previous.Finish()
+	for i := range previous.Children {
+		id := previous.Children[i].Obj.Named()
+		if c.incoming(id).Obj != nil {
+			continue
+		}
+		if c.decision.HasOrderingFor(id) {
+			c.setOrdering(id, nil)
+		}
+		evidence := c.decision.orderingDeclarations[id]
+		if evidence.owner == owner && evidence.object != nil {
+			if c.proposal.orderingDeclarations == nil {
+				c.proposal.orderingDeclarations = make(map[manifest.NamedResource]orderingDeclaration)
+			}
+			c.proposal.orderingDeclarations[id] = orderingDeclaration{}
+		}
+	}
+}
+
+func (c *admissionClosure) captureOrdering(id manifest.NamedResource, obj manifest.BaseManifest) {
+	if obj.ReferenceCapacity().References == 0 && !c.decision.HasOrderingFor(id) && len(c.proposal.ordering[id]) == 0 {
+		return
+	}
+	// This scratch capture MUST NOT register store reads because the next capture resets it.
+	if c.orderingReads == nil {
+		c.orderingReads = &store.ReadSet{}
+	}
+	reads := c.orderingReads
+	reads.Init(c.session.store, id, nil)
+	store.OrderingGates(obj, reads)
+	c.publishCapturedOrdering(reads)
+	reads.Retire()
+}
+
+func (c *admissionClosure) publishCapturedOrdering(reads *store.ReadSet) {
+	if !c.decision.PublishesOrdering(reads, c.proposal.ordering) {
+		return
+	}
+	targets := slices.Collect(reads.Ordering())
+	slices.SortFunc(targets, store.OrderingEdge.Compare)
+	c.setOrdering(reads.ID(), targets)
+}
+
+func (c *admissionClosure) setOrdering(id manifest.NamedResource, targets []store.OrderingEdge) {
+	if c.proposal.ordering == nil {
+		c.proposal.ordering = make(map[manifest.NamedResource][]store.OrderingEdge)
+	}
+	c.proposal.ordering[id] = targets
 }
 
 func (c *admissionClosure) referenceTargets(
@@ -552,7 +596,7 @@ func (c *admissionClosure) prepareReferenceInput(
 				id,
 			)
 		}
-	case !ref.Optional && !ref.ContentInput() && ref.Gate == 0 && ref.Use != "materializer":
+	case !ref.Optional && !ref.ContentInput() && ref.Gate == 0:
 		return false
 	}
 	state := c.states[ref.NamedResource]
@@ -715,19 +759,22 @@ func (c *admissionClosure) unavailableGeneratedData(id manifest.NamedResource) b
 		})
 }
 
-func (c *admissionClosure) hydratedDeclaration(id manifest.NamedResource) manifest.BaseManifest {
+func (c *admissionClosure) orderingDeclaration(id manifest.NamedResource) (manifest.BaseManifest, bool) {
 	if object := c.incoming(id).Obj; object != nil {
-		return object
+		return object, true
 	}
 	if object := c.children[id].Obj; object != nil {
-		return object
+		return object, true
+	}
+	return c.objects.GetDeclaration(id), false
+}
+
+func (c *admissionClosure) retainsStoredDeclaration(id manifest.NamedResource, obj manifest.BaseManifest) bool {
+	if obj == nil {
+		return false
 	}
 	_, policy := c.objects.Lookup(id)
-	if object := c.objects.GetDeclaration(id); object != nil &&
-		(policy.Root || policy.Supplied() && !c.rootEvidence(id).Admitted) {
-		return object
-	}
-	return nil
+	return policy.Root || policy.Supplied() && !c.rootEvidence(id).Admitted
 }
 
 func (c *admissionClosure) hydrateDeclaration(
@@ -736,9 +783,6 @@ func (c *admissionClosure) hydrateDeclaration(
 	obj manifest.BaseManifest,
 	evidence *declarationEvidence,
 ) manifest.BaseManifest {
-	if c.hydratedDeclaration(id) != nil {
-		return obj
-	}
 	if c.awaitsEntryPublication(id) {
 		return obj
 	}
@@ -769,7 +813,7 @@ func (c *admissionClosure) awaitsEntryPublication(id manifest.NamedResource) boo
 	if Root(physical).Independent {
 		return false
 	}
-	owner := c.nativeEntryID()
+	owner := c.nativeEntryCoordinate().owner
 	status, _ := c.objects.GetStatus(owner)
 	return c.decision.Output(manifest.NamedResource{}) ||
 		status.Outcome() != store.OutcomeFailed && (c.role(owner).needed || !c.session.request.Changed)
@@ -781,8 +825,8 @@ func (c *admissionClosure) hydrateBuilt(id manifest.NamedResource, child *store.
 		slices.ContainsFunc(c.proposal.demands, func(demand Demand) bool {
 			return demand.Identity == id && demand.Materialize
 		})
-	controllerDemand := role.ordinary || role.readiness && !c.session.request.Changed
-	preparation := role.needed && controllerDemand && qualification && id.KindInfo().Runnable
+	demand := executionDemand(role.ordinary, role.readiness, c.decision.changedOnly)
+	preparation := role.needed && demand.AuthorizesController() && qualification && id.KindInfo().Runnable
 	if !Root(*c.capturedRoot(id)).InitialIndependent && !c.states[id].requested &&
 		!preparation &&
 		(role.ordinary || !role.needed) {

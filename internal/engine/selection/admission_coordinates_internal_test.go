@@ -281,13 +281,50 @@ func TestAdmission_FileCoordinates(t *testing.T) {
 			assert.Equal(t, c.fileChanged(c.boundSource(manifest.BootstrapSourceID), tc.file).changed, tc.want)
 		})
 	}
+	t.Run("ordinary reference to another owner's file", func(t *testing.T) {
+		t.Parallel()
+		const file = "app/nested/input.yaml"
+		source := manifest.BootstrapSourceID
+		consumer := &manifest.Kustomization{Name: "consumer", Namespace: "apps"}
+		id := consumer.Named()
+		owner := (&manifest.Kustomization{Name: "owner", Namespace: "apps"}).Named()
+		delta := detectChanges(t, []string{file}, nil)
+		for _, tc := range []struct {
+			name, path string
+			subtree    bool
+			changed    bool
+		}{
+			{name: "explicit file", path: file, changed: true},
+			{name: "claimed subtree", path: "app", subtree: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				facts := &solverFacts{
+					index: manifest.DiscoveryIndex{
+						Claims: map[string][]manifest.NamedResource{"app/": {id}, "app/nested/": {owner}},
+					},
+					sources: map[manifest.NamedResource]SourceFacts{source: {
+						Delta: delta, Files: []SourceFile{{Path: file, Indexed: file}},
+					}},
+					occurrences: map[manifest.NamedResource]OccurrenceFacts{id: {
+						Identity: id, Object: consumer, CatalogKnown: true, Refs: []manifest.Reference{{
+							NamedResource: source, Use: "artifact", ArtifactOnly: true,
+							Files: []string{tc.path}, Subtree: tc.subtree,
+						}},
+					}},
+				}
+				assert.Diff(t, facts.index.OwnersOfFile(file).Owners, []manifest.NamedResource{owner})
+				c := solverClosure(t, store.New(), facts)
+				c.evaluationContext = t.Context()
+				c.proposal.Request.Changes = delta
+				assert.Equal(t, c.affectedContentReads(id, consumer, &manifest.DiscoveryRecord{}),
+					affectedResult{changed: tc.changed, settled: true})
+			})
+		}
+	})
 	declaration := (&manifest.ResourceSet{Name: "materializer", Namespace: "apps"}).Named()
 	const file = "materializer.yaml"
-	for _, tc := range []struct {
-		name, origin, authoredFile, mount string
-		transformed, built, unindexed     bool
-		noFile, stale, stable             bool
-	}{
+	for _, tc := range []declarationCoordinateCase{
 		{name: "mapped_declaration", origin: "/work", stable: true},
 		{name: "unmapped_declaration", origin: "relative"},
 		{name: "unmapped_nofile", origin: "relative", noFile: true},
@@ -301,75 +338,7 @@ func TestAdmission_FileCoordinates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			input := &store.SourceArtifact{
-				LocalPath: "/mounted", LocalRoot: tc.origin, Provider: store.ProviderAlias,
-				FS: fstest.MapFS{file: {Data: []byte("same content")}},
-			}
-			delta, err := change.Detect(t.Context(), input, input, change.DetectConfig{})
-			assert.NoError(t, err)
-			record := manifest.DiscoveryRecord{Authored: declaration, File: file}
-			records := map[manifest.NamedResource]manifest.DiscoveryRecord{}
-			if tc.transformed {
-				owner := &manifest.Kustomization{Name: "transformer", Namespace: "apps"}
-				record.Productions = []manifest.Production{{Owner: owner.Named(), Declaration: declaration}}
-			}
-			if tc.built {
-				owner := (&manifest.Kustomization{Name: "builder", Namespace: "apps"}).Named()
-				record.Parent, record.BuilderOwner, record.Builder = owner, owner, "kustomization.yaml"
-				record.Productions = []manifest.Production{
-					{Owner: owner, Authored: declaration, Declaration: declaration, File: file},
-				}
-				records[owner] = manifest.DiscoveryRecord{Authored: owner, File: "owner.yaml"}
-			}
-			records[declaration] = record
-			authoredFile := cmp.Or(tc.authoredFile, file)
-			if tc.noFile {
-				authoredFile = ""
-			}
-			occurrences := map[manifest.NamedResource]OccurrenceFacts{
-				declaration: {
-					Identity:     declaration,
-					Authored:     declaration,
-					Located:      true,
-					CatalogKnown: true,
-					Declaration: OccurrenceID{
-						Source: cmp.Or(tc.mount, input.LocalPath),
-						File:   authoredFile,
-					},
-				},
-			}
-			if tc.unindexed {
-				authored := declaration
-				authored.Name = "original"
-				record.Authored = authored
-				record.Productions[0].Authored = authored
-				record.Productions[0].Declaration = authored
-				records[declaration] = record
-				records[authored] = manifest.DiscoveryRecord{Authored: authored, File: file}
-				occurrence := occurrences[declaration]
-				occurrence.Identity, occurrence.Authored = authored, authored
-				occurrences[authored] = occurrence
-				delete(occurrences, declaration)
-			}
-			facts := &solverFacts{
-				index: manifest.DiscoveryIndex{Records: records},
-				sources: map[manifest.NamedResource]SourceFacts{
-					manifest.BootstrapSourceID: {
-						Input: input, Origin: tc.origin, Delta: delta, Paired: true, CurrentSnapshot: !tc.stale,
-						Snapshots: [2]*store.SourceArtifact{input, input},
-					},
-				},
-				occurrences: occurrences,
-			}
-			c := solverClosure(t, store.New(), facts)
-			c.context.Root = "/work"
-			assert.Equal(
-				t,
-				store.RawDeclarationAuthority(facts.SelectionIndex(), declaration, false),
-				!tc.transformed && !tc.built,
-			)
-			assert.Equal(t, c.compareDeclarationFile(declaration, manifest.NamedResource{}, &record, true),
-				declarationStability{stable: tc.stable, known: tc.stable})
+			tc.run(t, declaration, file)
 		})
 	}
 
@@ -425,6 +394,85 @@ func TestAdmission_FileCoordinates(t *testing.T) {
 			)
 		})
 	}
+}
+
+type declarationCoordinateCase struct {
+	name, origin, authoredFile, mount string
+	transformed, built, unindexed     bool
+	noFile, stale, stable             bool
+}
+
+func (tc declarationCoordinateCase) run(t *testing.T, declaration manifest.NamedResource, file string) {
+	t.Helper()
+	input := &store.SourceArtifact{
+		LocalPath: "/mounted", LocalRoot: tc.origin, Provider: store.ProviderAlias,
+		FS: fstest.MapFS{file: {Data: []byte("same content")}},
+	}
+	delta, err := change.Detect(t.Context(), input, input, change.DetectConfig{})
+	assert.NoError(t, err)
+	record := manifest.DiscoveryRecord{Authored: declaration, File: file}
+	records := map[manifest.NamedResource]manifest.DiscoveryRecord{}
+	if tc.transformed {
+		owner := &manifest.Kustomization{Name: "transformer", Namespace: "apps"}
+		record.Productions = []manifest.Production{{Owner: owner.Named(), Declaration: declaration}}
+	}
+	if tc.built {
+		owner := (&manifest.Kustomization{Name: "builder", Namespace: "apps"}).Named()
+		record.Parent, record.BuilderOwner, record.Builder = owner, owner, "kustomization.yaml"
+		record.Productions = []manifest.Production{
+			{Owner: owner, Authored: declaration, Declaration: declaration, File: file},
+		}
+		records[owner] = manifest.DiscoveryRecord{Authored: owner, File: "owner.yaml"}
+	}
+	records[declaration] = record
+	authoredFile := cmp.Or(tc.authoredFile, file)
+	if tc.noFile {
+		authoredFile = ""
+	}
+	occurrences := map[manifest.NamedResource]OccurrenceFacts{
+		declaration: {
+			Identity:     declaration,
+			Authored:     declaration,
+			Located:      true,
+			CatalogKnown: true,
+			Declaration: OccurrenceID{
+				Source: cmp.Or(tc.mount, input.LocalPath),
+				File:   authoredFile,
+			},
+		},
+	}
+	if tc.unindexed {
+		authored := declaration
+		authored.Name = "original"
+		record.Authored = authored
+		record.Productions[0].Authored = authored
+		record.Productions[0].Declaration = authored
+		records[declaration] = record
+		records[authored] = manifest.DiscoveryRecord{Authored: authored, File: file}
+		occurrence := occurrences[declaration]
+		occurrence.Identity, occurrence.Authored = authored, authored
+		occurrences[authored] = occurrence
+		delete(occurrences, declaration)
+	}
+	facts := &solverFacts{
+		index: manifest.DiscoveryIndex{Records: records},
+		sources: map[manifest.NamedResource]SourceFacts{
+			manifest.BootstrapSourceID: {
+				Input: input, Origin: tc.origin, Delta: delta, Paired: true, CurrentSnapshot: !tc.stale,
+				Snapshots: [2]*store.SourceArtifact{input, input},
+			},
+		},
+		occurrences: occurrences,
+	}
+	c := solverClosure(t, store.New(), facts)
+	c.context.Root = "/work"
+	assert.Equal(
+		t,
+		store.RawDeclarationAuthority(facts.SelectionIndex(), declaration, false),
+		!tc.transformed && !tc.built,
+	)
+	assert.Equal(t, c.compareDeclarationFile(declaration, manifest.NamedResource{}, &record, true),
+		declarationStability{stable: tc.stable, known: tc.stable})
 }
 
 func TestAdmission_DeclarationMountSource(t *testing.T) {

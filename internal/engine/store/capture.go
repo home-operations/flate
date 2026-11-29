@@ -40,6 +40,7 @@ type ReadSet struct {
 	hasAcquisition     bool
 	hasToleratedCRDs   bool
 	orderingAssessed   bool
+	hasOrdering        bool
 }
 
 // Input co-owns a captured dependency and its authority registrations.
@@ -65,7 +66,6 @@ type Input struct {
 	qualification   bool
 	ordering        bool
 	orderingDefault bool
-	demandCaptured  bool
 	hasStatus       bool
 	derived         uint8
 	acquisitionRead bool
@@ -74,7 +74,7 @@ type Input struct {
 type inputDetails struct {
 	inputPayload
 
-	cells            [7]atomic.Pointer[registration]
+	cells            [reconciliationFacet - 2]atomic.Pointer[registration]
 	gates            *readinessGate
 	orderingExprs    []string
 	inventory        *[shardCount]registration
@@ -135,7 +135,7 @@ func (r *ReadSet) Init(s *Store, id manifest.NamedResource, inputs []Input) {
 	r.originHead, r.expected = nil, [2]*acceptedAssessment{}
 	r.acceptedRecord = acceptedAssessment{}
 	r.acquisition, r.hasAcquisition = AcquisitionPending, false
-	r.hasToleratedCRDs, r.orderingAssessed = false, false
+	r.hasToleratedCRDs, r.orderingAssessed, r.hasOrdering = false, false, false
 	for i := range inputs {
 		inputs[i].next, r.spare = r.spare, &inputs[i]
 	}
@@ -202,8 +202,8 @@ func (r *ReadSet) GetObject(id manifest.NamedResource) manifest.BaseManifest {
 // GetDeclaration captures the effective input authorized by static or accepted support.
 func (r *ReadSet) GetDeclaration(id manifest.NamedResource) manifest.BaseManifest {
 	input := r.input(id)
-	r.Capture(input)
 	input.declaration = true
+	r.Capture(input)
 	return input.view.declaration()
 }
 
@@ -217,22 +217,16 @@ func (r *ReadSet) GeneratedDocument(id manifest.NamedResource) bool {
 func (r *ReadSet) Capture(input *Input) manifest.BaseManifest {
 	r.attachInput(input)
 	id := input.Ref.NamedResource
-	if input.derived&capturedObject == 0 {
-		{
-			childValues := r.produced
-			for childIndex := range childValues {
-				child := childValues[childIndex]
-				if child.child.Obj.Named() == id {
-					input.view.child, input.view.independent, input.derived = snapshotChild(
-						&child.child,
-					), child.independent, input.derived|capturedObject
-					break
-				}
-			}
-		}
-	}
 	if input.derived&capturedObject != 0 {
 		return input.view.child.Obj
+	}
+	for i := range r.produced {
+		child := &r.produced[i]
+		if child.child.Obj.Named() == id {
+			input.view.child, input.view.independent = snapshotChild(&child.child), child.independent
+			input.derived |= capturedObject
+			return input.view.child.Obj
+		}
 	}
 	sh := r.store.shardFor(id)
 	sh.mu.RLock()
@@ -242,12 +236,13 @@ func (r *ReadSet) Capture(input *Input) manifest.BaseManifest {
 	registration := &input.object
 	registration.generation.Store(view.generation)
 	registration.owner = r
-	if !present {
+	// An execution's own capture MUST keep the authority it needs to accept an assessment.
+	if !present || input.declaration && id != r.id && view.presence() == objectMissing {
+		registration.generation.Store(0)
 		registration.absent = input
 		registration.head = &sh.absence
 		registration.link()
 	} else if cell.links != nil {
-		cell.links.demand.Store(uint32(view.demand))
 		registration.head = cell.links
 		if cell.links.first.Load() == nil && !cell.links.detached.Load() {
 			cell.links.generation.Store(view.generation)
@@ -572,7 +567,7 @@ func (s *Store) SetPreflight(id manifest.NamedResource, failure PreflightFailure
 	}
 	sh.requireCapacityLocked(cell.authority)
 	cell.preflight, cell.preflightCycle = failure.Message, failure.DependencyCycle
-	cell.authority = sh.advanceLocked(cell.current())
+	sh.advanceObjectLocked(&cell)
 	sh.cells[id] = cell
 	sh.mu.Unlock()
 }
@@ -762,7 +757,7 @@ func (r *ReadSet) captureSourceAuthorities(view *capture) {
 
 func (sh *shard) resetInclusion(s *Store, id manifest.NamedResource, cell *objectCell) eventDispatch {
 	var dispatch eventDispatch
-	updated, _ := sh.setConditionLocked(id, new(readyCondition(StatusPending, "", "")), 0, nil)
+	updated, _ := sh.setConditionLocked(id, new(readyCondition(StatusPending, "", "")), StatusInfo{}, false)
 	if !sh.derived || !cell.hidden {
 		dispatch = fireUnderLock(s, EventStatusUpdated, id)
 		if dispatch.listeners != nil {

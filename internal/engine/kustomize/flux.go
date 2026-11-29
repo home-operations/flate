@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	kustomizestate "github.com/home-operations/flate/internal/engine/kustomize/krusty"
+	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -26,9 +28,9 @@ import (
 // RenderRequest carries the authoritative source and its mount label. Label is
 // metadata and need not name an existing host path.
 type RenderRequest struct {
-	Preparation      *Preparation      `json:"-"`
-	EntryOccurrences []EntryOccurrence `json:"-"`
-	LocalInputs      *LocalInputs      `json:"-"`
+	Preparation      *Preparation                `json:"-"`
+	EntryOccurrences []EntryOccurrence           `json:"-"`
+	LocalInputs      *kustomizeinput.LocalInputs `json:"-"`
 	// Work borrows stage counters from this render execution.
 	Work *manifest.RenderWork `json:"-"`
 	// HeldSlot is TreeCache's borrowed service when this render holds its slot.
@@ -104,6 +106,7 @@ func Render(
 
 // Preparation MUST remain owned by one logical render consumer until transfer or retirement.
 type Preparation struct {
+	failure        *localPreparationFailure
 	decoded        *decodedRender
 	shaping        *preparedShaping
 	cache          *sourcecache.Cache
@@ -116,6 +119,12 @@ type Preparation struct {
 	root, key      string
 	binding        sourcecache.RenderBinding[renderPolicy]
 	lookups        sourcecache.RenderLookups
+}
+
+type localPreparationFailure struct {
+	source *store.SourceArtifact
+	files  map[string]string
+	decode *generatedInputError
 }
 
 // Matches MUST NOT grant publication authority or validate current source bytes.
@@ -350,13 +359,36 @@ func (r *renderRequest) produce(
 	result *renderResult,
 	w sourcecache.ProducerInput,
 ) (sourcecache.ProducerResult, error) {
+	source := r.request.Source
+	immutable := source.Content != ""
+	prior := r.failure
+	if prior != nil && (ctx.Err() != nil || !prior.source.Reads.Valid() || !source.Reads.Valid()) {
+		prior = nil
+	}
+	if immutable && prior != nil && prior.source.SameMaterial(source, store.ArtifactContent) {
+		return sourcecache.ProducerResult{}, r.request.diagnosticPaths(r.root).generationError(prior.decode)
+	}
 	rec := newReadSet(r.root)
-	rec.immutable = r.request.Source.Content != ""
+	rec.immutable = immutable
 	memFS := newTreeFS(r.lower, r.root, rec)
+	if !immutable && prior != nil && prior.files != nil {
+		memFS.generationFailure = prior
+	}
 	memFS.work = r.request.Work.Attribution()
 	memFS.retry = r.retry
 	memFS.maxAge = r.maxAge
 	files, err := prepareFilesAndPreflight(ctx, &r.request, memFS, cache)
+	if retained := r.request.Preparation; retained != nil {
+		retained.failure = nil
+		decode, invalidInput := errors.AsType[*generatedInputError](err)
+		cacheable := invalidInput && (immutable || decode.scanPath != "")
+		if cacheable && ctx.Err() == nil && source.Reads.Valid() {
+			retained.failure = &localPreparationFailure{source: source, decode: decode}
+			if !immutable {
+				retained.failure.files = rec.files
+			}
+		}
+	}
 	if err != nil {
 		return sourcecache.ProducerResult{}, err
 	}
@@ -388,22 +420,20 @@ type buildFiles struct {
 func prepareFilesAndPreflight(
 	ctx context.Context, req *RenderRequest, memFS *treeFS, cache *TreeCache,
 ) (buildFiles, error) {
-	if inputs := req.LocalInputs; inputs.matches(req, memFS.root) {
-		if err := writeGeneratedManifest(memFS, &inputs.generated); err != nil {
+	if inputs := req.LocalInputs; inputs.Matches(req.Spec, req.Source) && inputs.Usable &&
+		inputs.MatchesRenderCoordinates(memFS.root, req.SubPath) && req.Source.Content != "" {
+		if err := writeGeneratedManifest(
+			memFS,
+			&generatedManifest{path: inputs.GeneratedPath, data: inputs.Generated},
+		); err != nil {
 			return buildFiles{}, err
 		}
-		w := inputWalk{cache: cache, fs: memFS, parsed: inputs.controls}
-		return buildFiles{control: inputs.generated.path, dir: inputs.dir}, w.preflight(ctx, inputs.dir)
+		w := inputWalk{cache: cache, fs: memFS, parsed: inputs.Controls}
+		return buildFiles{control: inputs.GeneratedPath, dir: inputs.Dir}, w.preflight(ctx, inputs.Dir)
 	}
-	dir, err := buildDirectory(memFS, req.SubPath)
-	if err != nil {
-		return buildFiles{}, err
-	}
-	generated, err := generateFiles(req, memFS, dir)
-	if err != nil {
-		return buildFiles{}, err
-	}
-	return buildFiles{control: generated.path, dir: dir}, preflightRemoteResources(ctx, cache, memFS, dir)
+	w := inputWalk{cache: cache, fs: memFS}
+	files, _, err := w.prepare(ctx, req)
+	return files, err
 }
 
 func buildDirectory(memFS *treeFS, subPath string) (string, error) {

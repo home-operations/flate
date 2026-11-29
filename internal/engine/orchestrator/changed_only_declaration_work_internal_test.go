@@ -2,16 +2,21 @@ package orchestrator
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
+	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
+	enginesource "github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
@@ -494,4 +499,184 @@ func TestRenderTrees_OrderingPrerequisiteControllerFailure(t *testing.T) {
 	for _, batch := range result.Manifests {
 		assert.Equal(t, batch.Parent.Named() == app, false)
 	}
+}
+
+func TestRenderTrees_FatalReadinessWithOmittedTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		suspended bool
+	}{
+		{name: "active"},
+		{name: "suspended", suspended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reader := testutil.KustomizationID("apps", "indexed-reader")
+			leaf := testutil.KustomizationID("apps", "leaf")
+			readerSpec := "  path: ./output\n  dependsOn: [{name: leaf}]\n"
+			if tc.suspended {
+				readerSpec += "  suspend: true\n"
+			}
+			const removed = "entry/leaf.yaml"
+			files := map[string]string{
+				"entry/owner.yaml":          testutil.KustomizationYAML("owner", "apps", "  path: ./reader\n"),
+				"reader/kustomization.yaml": "resources: [reader.yaml]\n",
+				"reader/reader.yaml":        testutil.KustomizationYAML(reader.Name, reader.Namespace, readerSpec),
+				removed:                     testutil.KustomizationYAML(leaf.Name, leaf.Namespace, "  suspend: true\n"),
+			}
+			base := writeWitness(t, files)
+			delete(files, removed)
+			head := writeWitness(t, files)
+			inputs := [2]*store.SourceArtifact{testDirectoryInput(t, base), testDirectoryInput(t, head)}
+			changes := detectChanges(t, []string{removed}, nil)
+			trees := make([]Tree, 2)
+			for side, root := range []string{base, head} {
+				trees[side] = Tree{
+					ID:   manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
+					Path: filepath.Join(root, "entry"), RepoRoot: root,
+					Input: inputs[side], BaseInput: inputs[1-side], ExternalChanges: changes,
+				}
+			}
+			runs, err := renderTreesForTest(t.Context(), t, trees, Config{
+				CacheDir: t.TempDir(), Concurrency: 2, RecordWork: true,
+				Selection: selection.Request{Changed: true},
+			})
+			assert.FatalIf(t, len(runs) != 2 || runs[1].Result == nil, "missing head result: %v", err)
+			run := runs[1]
+			assert.Equal(t, err != nil, !tc.suspended)
+			assert.Equal(t, run.store.HasInventory(reader), false)
+			assert.Equal(t, witnessWork(run.Result.Work, manifest.WorkKustomize)[reader], uint64(0))
+			assert.Equal(t, len(run.Result.Orphans), 0)
+			if tc.suspended {
+				assert.Equal(t, len(run.Result.Failed), 0)
+				return
+			}
+			failure := run.Result.Failed[reader]
+			assert.Diff(t, failure.BlockedBy(), []manifest.NamedResource{leaf})
+			assert.Diff(
+				t,
+				failure.DependencyReason(manifest.DiagnosticFor(reader, nil)).Causes,
+				[]manifest.DiagnosticReason{{
+					Subject: manifest.DiagnosticFor(leaf, nil), Message: "dependency not found",
+				}},
+			)
+			assertIndexedAssessmentWaitsForPrivateEntry(t, trees, reader)
+		})
+	}
+}
+
+func assertIndexedAssessmentWaitsForPrivateEntry(t *testing.T, trees []Tree, reader manifest.NamedResource) {
+	t.Helper()
+	ctx := t.Context()
+	invocation, err := NewInvocation(ctx, Config{
+		Concurrency: 2, Cache: cachetest.New(t, "", sourcecache.New), Selection: selection.Request{Changed: true},
+	})
+	assert.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, invocation.Close()) })
+	inputs := enginesource.NewHTTPInputs(invocation.Config.Cache, invocation.Config.Network, invocation.budget)
+	t.Cleanup(inputs.Close)
+	invocation.trees, err = invocation.prepareTrees(ctx, trees, &inputs)
+	assert.NoError(t, err)
+	n := len(invocation.trees)
+	invocation.results = make([]Rendered, n)
+	invocation.stores = make([]*store.Store, n)
+	invocation.byID = make(map[manifest.TreeID]int, n)
+	t.Cleanup(invocation.stopRemaining)
+	invocation.discoverTrees(ctx)
+	invocation.Config.projections.Clear()
+	assert.NoError(t, invocation.stopFailedDiscovery())
+	assert.NoError(t, invocation.constructTrees(ctx))
+	invocation.completeDiscovery(ctx)
+	assert.NoError(t, invocation.qualifyDeclarations(ctx))
+	invocation.installAdmission(ctx)
+
+	var indexed *Orchestrator
+	for _, result := range invocation.results {
+		if run := result.Orchestrator; run != nil && run.selection.Snapshot().IndexedAssessment(reader) &&
+			run.store.GetDeclaration(reader) == nil {
+			indexed = run
+			break
+		}
+	}
+	assert.FatalIf(t, indexed == nil, "expected an indexed readiness subject before dispatch")
+	pending := preparePrivateEntryForIndexedArrival(t)
+
+	// A real indexed arrival can be replayed on either side of entry settlement.
+	watcher := &Orchestrator{
+		admission:   pending.admission,
+		store:       indexed.store,
+		selection:   indexed.selection,
+		controllers: indexed.controllers,
+	}
+	var dispatched atomic.Bool
+	sched := schedule.New(task.NewBounded(2), fixtureDispatcher{
+		store: indexed.store,
+		dispatch: func(_ context.Context, id schedule.NodeID, _ manifest.DrainLevel, _ schedule.Result) schedule.Result {
+			if id == reader {
+				dispatched.Store(true)
+			}
+			return schedule.Result{}
+		},
+	})
+	defer func() { assert.NoError(t, sched.Close(ctx)) }()
+	defer watcher.watchDAG(sched)()
+	incoming := &manifest.Kustomization{Name: reader.Name, Namespace: reader.Namespace}
+	var arrived bool
+	defer indexed.store.AddListener(store.EventObjectAdded, func(id manifest.NamedResource, payload any) {
+		if id == reader && payload == nil {
+			arrived = true
+		}
+	}, false)()
+
+	indexed.selection.Include(reader, incoming)
+	assert.Equal(t, arrived, true)
+	assert.NoError(t, sched.Drain(ctx))
+	assert.Equal(t, dispatched.Load(), false)
+
+	assert.NoError(t, pending.run(ctx))
+	assert.Equal(t, len(pending.admission.PrivateEntryOperands()), 0)
+	arrived = false
+	indexed.selection.Include(reader, incoming)
+	assert.Equal(t, arrived, true)
+	assert.NoError(t, sched.Drain(ctx))
+	assert.Equal(t, dispatched.Load(), true)
+}
+
+func preparePrivateEntryForIndexedArrival(t *testing.T) *Orchestrator {
+	t.Helper()
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "entry/package/kustomization.yaml", "resources: [producer.yaml]\n")
+	testutil.WriteFile(t, root, "entry/package/producer.yaml", `apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: private, namespace: apps}
+spec:
+  resources:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: emitted, namespace: apps}
+`)
+	ctx := t.Context()
+	invocation, err := NewInvocation(ctx, Config{Concurrency: 2, Cache: cachetest.New(t, "", sourcecache.New)})
+	assert.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, invocation.Close()) })
+	inputs := enginesource.NewHTTPInputs(invocation.Config.Cache, invocation.Config.Network, invocation.budget)
+	t.Cleanup(inputs.Close)
+	invocation.trees, err = invocation.prepareTrees(ctx, []Tree{{
+		ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
+		RepoRoot: root, Path: filepath.Join(root, "entry"), Input: testDirectoryInput(t, root),
+	}}, &inputs)
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(invocation.trees) != 1, "expected one private entry tree")
+	invocation.results = make([]Rendered, 1)
+	invocation.stores = make([]*store.Store, 1)
+	invocation.byID = make(map[manifest.TreeID]int, 1)
+	t.Cleanup(invocation.stopRemaining)
+	invocation.discoverTrees(ctx)
+	assert.NoError(t, invocation.stopFailedDiscovery())
+	pending := invocation.results[0].Orchestrator
+	assert.Diff(t, pending.admission.PrivateEntryOperands(), []manifest.NamedResource{{
+		Group: manifest.FluxOperatorDomain, Kind: manifest.KindResourceSet, Namespace: "apps", Name: "private",
+	}})
+	return pending
 }

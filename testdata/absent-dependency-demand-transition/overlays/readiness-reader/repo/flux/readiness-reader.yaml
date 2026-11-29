@@ -1,0 +1,13 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: readiness-reader, namespace: apps}
+spec:
+  interval: 10m
+  path: ./reader
+  prune: true
+  sourceRef: {kind: GitRepository, name: entry}
+  dependsOn:
+    - name: dependent
+      readyExpr: >-
+        dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'False'
+        && c.message.contains('absent-demand-target'))

@@ -25,6 +25,8 @@ func (e *offlineRenderError) Unwrap() error { return e.error }
 type Execution struct {
 	*Controller
 
+	readinessRetry bool
+
 	feedback              *renderFeedback
 	independentRender     bool
 	construction          bool
@@ -106,6 +108,7 @@ func (e *Execution) Init(c *Controller, id manifest.NamedResource) {
 	e.Controller = c
 	e.construction = c.construction
 	e.probe = false
+	e.readinessRetry = false
 	e.Reads.Init(c.Store, id, nil)
 	e.Reads.BeginExecution(nil)
 }
@@ -150,6 +153,7 @@ func (e *Execution) Take(previous schedule.Result) {
 	if e.declaration == nil {
 		e.declaration = e.Reads.GetObject(e.Reads.ID())
 	}
+	e.readinessRetry = prior.Disposition == store.AssessmentReadiness
 	e.AdmissionPreparation, prior.AdmissionPreparation = prior.AdmissionPreparation, nil
 	e.dispatchGeneration, prior.dispatchGeneration = prior.dispatchGeneration, nil
 	e.dispatchPolicy = prior.dispatchPolicy
@@ -174,7 +178,8 @@ func (e *Execution) Valid() bool {
 	if !e.Reads.Valid() {
 		return false
 	}
-	if e.Outcome() == schedule.Blocked || !e.Reads.Admitted() || e.Disposition == store.AssessmentQualificationSettled {
+	settled := e.Disposition == store.AssessmentQualificationSettled || e.Disposition == store.AssessmentReadiness
+	if e.Outcome() == schedule.Blocked || !e.Reads.Admitted() || settled {
 		return true
 	}
 	if output, ok := e.Store.GetArtifact(e.Reads.ID(), store.ArtifactContent).(*store.SourceArtifact); ok &&
@@ -253,8 +258,15 @@ func (e *Execution) publish(
 
 // Require assesses and retains readiness gates from the captured inputs.
 func (e *Execution) Require(ctx context.Context, deps []manifest.DependencyRef, level manifest.DrainLevel) error {
+	if err := e.captureRequirements(ctx, deps); err != nil {
+		return err
+	}
+	return e.assess(ctx, level, depwait.AssessGates)
+}
+
+func (e *Execution) captureRequirements(ctx context.Context, deps []manifest.DependencyRef) error {
 	decision := e.selection.Snapshot()
-	admit := !decision.MatchesOrdering(&e.Reads)
+	admit := decision.PublishesOrdering(&e.Reads, nil)
 	for _, dep := range deps {
 		e.Reads.Require(dep)
 		admit = admit || !decision.Reconcile(dep.NamedResource) &&
@@ -264,12 +276,12 @@ func (e *Execution) Require(ctx context.Context, deps []manifest.DependencyRef, 
 		if _, err := e.KeepEmitted(
 			ctx,
 			manifest.NamedResource{},
-			selection.PrepareRequest{Generation: nil, Reads: &e.Reads, Preparation: &e.AdmissionPreparation},
+			selection.PrepareRequest{Reads: &e.Reads, Preparation: &e.AdmissionPreparation},
 		); err != nil {
 			return err
 		}
 	}
-	return e.assess(ctx, level, depwait.AssessGates)
+	return nil
 }
 
 func (e *Execution) assess(ctx context.Context, level manifest.DrainLevel, stage depwait.AssessmentStage) error {
@@ -288,7 +300,11 @@ func (e *Execution) Settle(ctx context.Context, level manifest.DrainLevel) {
 	}); ok {
 		e.finish(ctx, pending.Settle(ctx, level))
 	} else if e.resume != nil {
-		e.finish(ctx, e.resume(ctx, level))
+		if e.Disposition == store.AssessmentReadiness {
+			e.finishOrdering(ctx, e.resume(ctx, level))
+		} else {
+			e.finish(ctx, e.resume(ctx, level))
+		}
 	} else {
 		e.finish(ctx, e.assess(ctx, level, depwait.AssessGates))
 	}
@@ -408,7 +424,7 @@ func (e *Execution) Dispatch[T manifest.BaseManifest, S any](
 	if typed {
 		incoming = raw
 	}
-	decision, admissionErr := e.admitDispatchDeclaration(ctx, incoming, policy)
+	admissionErr := e.admitDispatchDeclaration(ctx, incoming, policy)
 	if admissionErr != nil {
 		e.finish(ctx, admissionErr)
 		return
@@ -416,7 +432,9 @@ func (e *Execution) Dispatch[T manifest.BaseManifest, S any](
 
 	e.declaration = e.Reads.GetDeclaration(id)
 	obj, ok := e.declaration.(T)
-	if typed && (!policy.Root && !policy.Reconcile || e.preGate(raw)) {
+	evaluationOnly := e.selection.Snapshot().EvaluationOnly(id)
+	excluded := !policy.Root && !policy.Reconcile
+	if typed && !evaluationOnly && (excluded || e.preGate(raw)) {
 		e.acceptReads(ctx)
 		return
 	}
@@ -426,8 +444,14 @@ func (e *Execution) Dispatch[T manifest.BaseManifest, S any](
 			return
 		}
 	}
-	if ok && decision.ReadinessDemand(id) && decision.EvaluationOnly(id) {
-		e.assessOrdering(ctx, obj, level)
+	if evaluationOnly {
+		e.Reads.ControllerDemand(id)
+		e.assessOrdering(ctx, level)
+		return
+	}
+	if e.readinessRetry && !e.Reads.ControllerDemand(id) {
+		e.Disposition = store.AssessmentReadiness
+		e.Reads.AcceptReadiness(nil, false)
 		return
 	}
 	if e.acceptUnadmitted(ctx, id, obj, ok) {
@@ -517,31 +541,67 @@ func (e *Execution) recordPanic(id manifest.NamedResource) {
 	panic(recovered)
 }
 
-func (e *Execution) assessOrdering(ctx context.Context, obj manifest.BaseManifest, level manifest.DrainLevel) {
-	e.initial, _ = e.Store.GetStatus(e.Reads.ID())
-	e.recovering = e.initial.IsDependencyFailure()
+func (e *Execution) assessOrdering(ctx context.Context, level manifest.DrainLevel) {
+	e.Disposition = store.AssessmentReadiness
 	e.resume = func(ctx context.Context, level manifest.DrainLevel) error {
-		return e.Require(ctx, depwait.OrderingGates(obj, &e.Reads), level)
+		id := e.Reads.ID()
+		waiter := e.dependencyWaiter()
+		if !waiter.Decision.EvaluationOnly(id) {
+			return nil
+		}
+		obj := waiter.Decision.OrderingDeclaration(&e.Reads, id, false)
+		if obj == nil {
+			return nil
+		}
+		if err := e.captureRequirements(ctx, store.OrderingGates(obj, &e.Reads)); err != nil {
+			return err
+		}
+		current := e.selection.Snapshot()
+		if current != waiter.Decision {
+			if !current.EvaluationOnly(id) {
+				return nil
+			}
+			waiter.Decision = current
+			obj = current.OrderingDeclaration(&e.Reads, id, false)
+			if obj == nil {
+				return nil
+			}
+		}
+		return waiter.AssessOrdering(ctx, &e.Reads, obj, level)
 	}
-	e.finish(ctx, e.resume(ctx, level))
+	e.finishOrdering(ctx, e.resume(ctx, level))
+}
+
+func (e *Execution) finishOrdering(ctx context.Context, err error) {
+	e.Blocked, e.kind = nil, schedule.Terminal
+	if blocked, ok := errors.AsType[*depwait.BlockedError](err); ok {
+		e.Blocked, e.kind = blocked.Deps, schedule.Blocked
+		return
+	}
+	e.resume = nil
+	id := e.Reads.ID()
+	if ctx.Err() != nil || !e.Reads.Valid() || !e.selection.Snapshot().EvaluationOnly(id) {
+		return
+	}
+	if _, failed := errors.AsType[*manifest.DependencyFailedError](err); failed {
+		e.kind = schedule.DependencyFailed
+	}
+	ready := err == nil && e.Reads.GetDeclaration(id) != nil && e.Reads.Valid()
+	e.Reads.AcceptReadiness(err, ready)
 }
 
 func (e *Execution) admitDispatchDeclaration(
 	ctx context.Context,
 	obj manifest.BaseManifest,
 	policy store.DeclarationPolicy,
-) (*selection.Decision, error) {
+) error {
 	decision := e.selection.Snapshot()
 	id := e.Reads.ID()
-	if decision.ReadinessDemand(id) {
-		renderDemand := e.Reads.ControllerDemand(id)
-		// An accepted evaluation-only declaration publishes changed prerequisites through Require.
-		if !renderDemand && decision.EvaluationOnly(id) && e.Reads.GetDeclaration(id) != nil {
-			return decision, nil
-		}
-	}
 	if obj == nil || decision.Output(manifest.NamedResource{}) {
-		return decision, nil
+		return nil
+	}
+	if decision.EvaluationOnly(id) && (e.Reads.GetDeclaration(id) != nil || decision.IndexedAssessment(id)) {
+		return nil
 	}
 	if len(e.dispatchGeneration) == 0 || e.dispatchGeneration[0].Obj != obj || e.dispatchPolicy != policy {
 		e.dispatchGeneration = []store.Child{policy.Child(obj)}
@@ -552,7 +612,7 @@ func (e *Execution) admitDispatchDeclaration(
 		Reads:       &e.Reads,
 		Preparation: &e.AdmissionPreparation,
 	})
-	return e.selection.Snapshot(), err
+	return err
 }
 
 func (e *Execution) acceptReads(ctx context.Context) {
@@ -582,8 +642,8 @@ type Deduplication struct {
 }
 
 // AdmitQualification settles a negative precondition only without controller demand.
-func (e *Execution) AdmitQualification(possible bool) bool {
-	if !possible && !e.Reads.ControllerDemand(e.Reads.ID()) {
+func (e *Execution) AdmitQualification(possible func() bool) bool {
+	if !e.Reads.ControllerDemand(e.Reads.ID()) && !possible() {
 		e.Disposition = store.AssessmentQualificationSettled
 		return true
 	}

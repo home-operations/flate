@@ -137,6 +137,7 @@ type ownerClaimScope uint8
 
 const (
 	targetedClaimScope ownerClaimScope = iota
+	indexedClaimScope
 	fullClaimScope
 )
 
@@ -171,22 +172,6 @@ func (c *admissionClosure) rootOwnerClaims(
 	owners := [1]RootCoveringOwner{*owner}
 	captureOwnerClaims(owners[:], c.facts.SelectionIndex(), root, &c.ownerClaims)
 	return owners[0].claims
-}
-
-func (c *admissionClosure) hasOwner(matches func(*RootCoveringOwner) bool) bool {
-	c.collectOwners()
-	for i := range c.ownerCandidates {
-		owner := &c.ownerCandidates[i]
-		if owner.Object == nil || !manifest.KindOf(owner.Object).Structural {
-			continue
-		}
-		if matches(owner) && slices.ContainsFunc(c.productions(owner.Identity), func(p manifest.Production) bool {
-			return p.Owner != (manifest.NamedResource{}) && p.Owner != owner.Identity
-		}) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *admissionClosure) collectOwners() {

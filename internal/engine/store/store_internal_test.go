@@ -442,7 +442,7 @@ func TestStore_AdmissionResetsUnchangedReadiness(t *testing.T) {
 	obj := &manifest.OCIRepository{Name: "source", Namespace: "apps"}
 	id := obj.Named()
 	s.AddObject(obj)
-	s.SetIncluded(id, false, false, false)
+	s.SetIncluded(id, false, 0)
 	s.UpdateStatus(id, StatusInfo{Status: StatusReady, Reason: ReasonUnchanged, Message: "unchanged"})
 	var reads ReadSet
 	reads.Init(s, id, nil)
@@ -468,7 +468,7 @@ func TestStore_AdmissionResetsUnchangedReadiness(t *testing.T) {
 	}, false)
 	go func() {
 		defer close(done)
-		s.SetIncluded(id, true, true, false)
+		s.SetIncluded(id, true, DemandOrdinary)
 	}()
 	<-published
 	var current ReadSet
@@ -478,7 +478,7 @@ func TestStore_AdmissionResetsUnchangedReadiness(t *testing.T) {
 	assert.Equal(t, current.Admitted(), true)
 	assert.Equal(t, observed.Outcome(), OutcomePending)
 	assert.Equal(t, observed.Conditions[0].Status, metav1.ConditionUnknown)
-	s.SetIncluded(id, true, true, false)
+	s.SetIncluded(id, true, DemandOrdinary)
 	assert.Equal(t, current.Valid(), true)
 	release()
 	<-done
@@ -588,7 +588,7 @@ func TestStore_SetCondition_NonReadyFiresStatusEvent(t *testing.T) {
 	s.AddListener(EventStatusUpdated, func(_ manifest.NamedResource, _ any) {
 		statusEvents++
 	}, false)
-	s.setCondition(id, new(Condition{Type: "Healthy", Status: metav1.ConditionTrue, Reason: "Healthy"}), 0, nil)
+	s.setCondition(id, new(Condition{Type: "Healthy", Status: metav1.ConditionTrue, Reason: "Healthy"}), 0, nil, nil)
 	assert.Equal(t, statusEvents, 1)
 	var observation Observation
 	_, observation = s.Snapshot(id, true)

@@ -259,6 +259,7 @@ func (d *Session) finishAdmission(ctx context.Context) *Admission {
 			admission.qualification.close()
 		}
 		admission.qualification = nil
+		admission.privateOperands.Store(nil)
 	}
 	if admission.qualification != nil && d.cfg.Trees != nil && d.cfg.Selection.Changed && d.binding == (Binding{}) {
 		d.entryReceipt(ctx, admission, admission.Input())

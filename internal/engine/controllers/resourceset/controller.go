@@ -166,7 +166,7 @@ func (c *execution) render(ctx context.Context, rs *manifest.ResourceSet) error 
 	defer attempt.Finish()
 	handled := false
 	docs, warnings, err := resourceset.Render(rs, c.inputs, func(content any) (bool, error) {
-		if c.run.AdmitQualification(c.entryPrecondition(rs)) {
+		if c.run.AdmitQualification(func() bool { return c.entryPrecondition(rs) }) {
 			return true, nil
 		}
 		dedup, err := c.run.FingerprintDedup(ctx, id, content, &attempt)

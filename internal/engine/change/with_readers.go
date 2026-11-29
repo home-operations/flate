@@ -20,6 +20,68 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+// WithReaders derives affected inputs from raw facts and current discovery observations.
+// The receiver and both discovery indexes remain immutable.
+func (s *Set) WithReaders(
+	ctx context.Context,
+	indexes [2]*manifest.DiscoveryIndex,
+	inputs [2]map[manifest.NamedResource]inputprojection.Projection,
+	scope manifest.WorkScope,
+) (*Set, error) {
+	if s == nil {
+		return nil, nil //nolint:nilnil // A nil result denotes successful absence.
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context: %w", err)
+	}
+	bindings := *s
+	bindings.declarations = maps.Clone(s.declarations)
+	origins := s.origins
+	if bootstrap, ok := s.sources[manifest.BootstrapSourceID]; ok {
+		origins = bootstrap.artifacts
+	}
+	if len(s.sources) == 0 {
+		out := s.withReaders(
+			indexes,
+			&bindings,
+			&readerComparison{artifacts: origins, source: manifest.BootstrapSourceID, inputs: inputs},
+			scope.Source(manifest.BootstrapSourceID).Record(manifest.WorkPreparation, "readers"),
+		)
+		out.declarations, out.removals = bindings.declarations, bindings.removals
+		return out, nil
+	}
+	out := *s
+	out.paired = indexes[0] != nil && indexes[1] != nil
+	out.sources = maps.Clone(s.sources)
+	out.inputs = nil
+	for ref := range s.sources {
+		evidence := s.sources[ref]
+		if evidence.changes == nil {
+			continue
+		}
+		qualified := evidence.changes.withReaders(
+			indexes,
+			&bindings,
+			&readerComparison{artifacts: evidence.artifacts, source: ref, inputs: inputs},
+			scope.Source(ref).Record(manifest.WorkPreparation, "readers"),
+		)
+		evidence.changes = qualified
+		out.sources[ref] = evidence
+		if ref == manifest.BootstrapSourceID {
+			out.inputs = evidence.changes.inputs
+		}
+	}
+	out.declarations, out.removals = bindings.declarations, bindings.removals
+	out.groupSources()
+	return &out, nil
+}
+
+type readerComparison struct {
+	inputs    [2]map[manifest.NamedResource]inputprojection.Projection
+	source    manifest.NamedResource
+	artifacts [2]*store.SourceArtifact
+}
+
 type readerScope struct {
 	changes        *Set
 	bindings       *Set
@@ -30,6 +92,7 @@ type readerScope struct {
 	qualified      [2]map[manifest.NamedResource]bool
 	work           *manifest.WorkRecord
 	out            *Set
+	removalsCopied bool
 }
 
 func (s *Set) withReaders(
@@ -44,9 +107,6 @@ func (s *Set) withReaders(
 	out := *s
 	r.out = &out
 	if r.completeSources() {
-		for side := range out.removedDeclarations {
-			out.removedDeclarations[side] = maps.Clone(out.removedDeclarations[side])
-		}
 		r.compareDeclarations()
 	}
 	r.out.inputs = nil
@@ -215,16 +275,31 @@ func (r *readerScope) compareDeclared(side int, id manifest.NamedResource, recor
 }
 
 func (r *readerScope) recordDeclarationPresence(id manifest.NamedResource, comparison *declarationComparison) {
-	for side, fingerprint := range comparison.declared {
-		removed := &r.out.removedDeclarations[side]
-		if fingerprint != "" {
-			delete(*removed, id)
-			continue
+	source := r.evidence.source
+	record := r.bindings.removals[source].records[id]
+	authored := [2]bool{comparison.declared[0] == "", comparison.declared[1] == ""}
+	if record.authored == authored {
+		return
+	}
+	if !r.removalsCopied {
+		r.bindings.removals = maps.Clone(r.bindings.removals)
+		if r.bindings.removals == nil {
+			r.bindings.removals = make(map[manifest.NamedResource]declarationRemovals)
 		}
-		if *removed == nil {
-			*removed = make(map[manifest.NamedResource]bool)
+		removals := r.bindings.removals[source]
+		removals.records = maps.Clone(removals.records)
+		if removals.records == nil {
+			removals.records = make(map[manifest.NamedResource]declarationRemoval)
 		}
-		(*removed)[id] = true
+		r.bindings.removals[source] = removals
+		r.removalsCopied = true
+	}
+	records := r.bindings.removals[source].records
+	record.authored = authored
+	if record == (declarationRemoval{}) {
+		delete(records, id)
+	} else {
+		records[id] = record
 	}
 }
 
@@ -661,11 +736,33 @@ func (s *Set) Paired() bool { return s != nil && s.paired }
 
 // PendingSourceOwner returns the prior producer that still owes absence evidence on this side.
 func (s *Set) PendingSourceOwner(source manifest.NamedResource, side manifest.TreeSide) manifest.NamedResource {
-	evidence := s.sources[source]
-	if evidence.pendingOwner != nil && evidence.artifacts[side] == nil {
-		return *evidence.pendingOwner
+	if s == nil || side > manifest.TreeHead {
+		return manifest.NamedResource{}
 	}
-	return manifest.NamedResource{}
+	return s.sources[source].pendingOwner[side]
+}
+
+// SourceMaterializers borrows indexed and accepted candidates for this side.
+func (s *Set) SourceMaterializers(source manifest.NamedResource, side manifest.TreeSide) []manifest.NamedResource {
+	if s == nil || side > manifest.TreeHead {
+		return nil
+	}
+	return s.sources[source].materializers[side]
+}
+
+// GeneratedSource reports whether either side establishes generated source authority.
+func (s *Set) GeneratedSource(source manifest.NamedResource, side manifest.TreeSide) bool {
+	if !s.Paired() || side > manifest.TreeHead {
+		return false
+	}
+	evidence := s.sources[source]
+	input := evidence.artifacts[side]
+	return evidence.generated && !CheckoutAlias(input)
+}
+
+// CheckoutAlias identifies an alias that reads directly from the checkout.
+func CheckoutAlias(input *store.SourceArtifact) bool {
+	return input.CheckoutView() && input.Provider == store.ProviderAlias
 }
 
 // CompareSource evaluates a generated read against its current paired source generation.
@@ -673,13 +770,10 @@ func (s *Set) CompareSource(
 	source manifest.NamedResource, side manifest.TreeSide, current *store.SourceArtifact,
 	compare func(*Set) Comparison,
 ) (Comparison, bool) {
-	if s == nil || side > manifest.TreeHead {
+	if !s.GeneratedSource(source, side) || CheckoutAlias(current) {
 		return Comparison{}, false
 	}
 	evidence := s.sources[source]
-	if !evidence.generated {
-		return Comparison{}, false
-	}
 	if current != evidence.artifacts[side] ||
 		current != nil && !current.Reads.Valid() {
 		return Comparison{}, true
@@ -763,50 +857,4 @@ func (s *Set) DeclarationChanged(
 		return Comparison{}
 	}
 	return Comparison{Changed: current != fact.declared[side], Known: true}
-}
-
-// RemovedDeclarations yields paired observations that can belong to a removal or rename.
-func (s *Set) RemovedDeclarations(
-	side manifest.TreeSide, source manifest.NamedResource, input *store.SourceArtifact, paired bool,
-) iter.Seq[manifest.NamedResource] {
-	return func(yield func(manifest.NamedResource) bool) {
-		if s == nil || side > manifest.TreeHead {
-			return
-		}
-		delta, _, _ := s.ForSource(source)
-		var authored, effective [2]map[manifest.NamedResource]bool
-		if paired && delta != nil {
-			authored = delta.removedDeclarations
-		}
-		current := s.effectiveRemovals[source]
-		if current.matchesInput(side, input) {
-			effective = current.removed
-		}
-		for target := range authored[side] {
-			if removalEligible(side, target, authored, effective) && !yield(target) {
-				return
-			}
-		}
-		for target := range effective[side] {
-			if !authored[side][target] && removalEligible(side, target, authored, effective) && !yield(target) {
-				return
-			}
-		}
-	}
-}
-
-func removalEligible(
-	side manifest.TreeSide, id manifest.NamedResource, authored, effective [2]map[manifest.NamedResource]bool,
-) bool {
-	if side != manifest.TreeBase {
-		return true
-	}
-	for _, removed := range []map[manifest.NamedResource]bool{authored[manifest.TreeHead], effective[manifest.TreeHead]} {
-		for target := range removed {
-			if target.Group == id.Group && target.Kind == id.Kind {
-				return true
-			}
-		}
-	}
-	return false
 }

@@ -38,6 +38,16 @@ func testIncludeCase(t *testing.T, name string) {
 	t.Helper()
 	fixture := harness.Open(t, "artifact-composition", name)
 	want := fixture.Want(t)
+	if name == "independent-diff" {
+		if ordinary := fixture.Run(t); !slices.Equal(ordinary, want) {
+			t.Fatalf("ordinary fetch:\nwant %#v\ngot %#v", want, ordinary)
+		}
+		const witness = "kubernetes/components/cnpg-common/backup-values.yaml"
+		fixture.UseSparseGit(t, "git://input.fixture.invalid/repo", map[string]string{
+			"remote-before": witness,
+			"remote-after":  witness,
+		})
+	}
 	first, second := fixture.Run(t), fixture.Run(t)
 	if !slices.Equal(first, want) {
 		t.Fatalf("first sequence:\nwant %#v\ngot %#v", want, first)

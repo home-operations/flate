@@ -24,18 +24,18 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 )
 
-func openGeneration(
+func (f *Fetcher) openGeneration(
 	t *testing.T,
-	f *Fetcher,
 	spec *manifest.GitRepository,
 	artifact *store.SourceArtifact,
+	inputs testInputs,
 ) *git.Repository {
 	t.Helper()
 	ref := "HEAD"
 	if label := (*manifest.GitRepositoryRef)(spec.Reference).Label(); label != "" {
 		ref = label
 	}
-	request, err := (&operation{Fetcher: f}).resolveTransport(spec, &sourcecache.Policy{})
+	request, err := (&operation{Fetcher: f, secrets: inputs.lookup(spec)}).resolveTransport(spec, &sourcecache.Policy{})
 	assert.NoError(t, err)
 
 	key := sourcecache.GitKey{Content: struct {
@@ -107,7 +107,7 @@ func TestFetcher_NarrowInitialFetchSkipsOtherRefs(t *testing.T) {
 	)
 	assert.FatalIf(t, err != nil, "Fetch tag: %v", err)
 
-	generationRepo := openGeneration(t, f, repo, art)
+	generationRepo := f.openGeneration(t, repo, art, testInputs{})
 	selected, err = generationRepo.CommitObject(selectedHash)
 	assert.FatalIf(t, err != nil, "fetched commit: %v", err)
 	if len(selected.ParentHashes) != 1 || selected.ParentHashes[0] != parentHash {

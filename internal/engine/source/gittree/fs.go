@@ -60,6 +60,8 @@ type ViewOptions struct {
 	Sparse   []string
 	Ignore   string
 	Worktree billy.Filesystem
+	// PrepareBlobs fills the sealed view’s inventory before shaping reads policy.
+	PrepareBlobs func(context.Context, []plumbing.Hash) error
 	// Current supplies admitted bytes; Git views also expose read-only local objects.
 	Current fs.FS
 	// CurrentObserved borrows observations from the same construction stage.
@@ -515,10 +517,19 @@ func (g *gitView) ReadDir(name string) ([]fs.DirEntry, error) {
 	return slices.Clone(g.nodes[name].children), nil
 }
 
+func (g *gitView) openNode(name string) (*gitNode, error) {
+	node := g.nodes[name]
+	if node != nil && node.mode&fs.ModeSymlink != 0 {
+		return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}
+	}
+	return node, nil
+}
+
 // Open returns an independent cursor and retains backing through reader Close.
 func (g *gitView) Open(name string) (fs.File, error) {
-	if node := g.nodes[name]; node != nil && node.mode&fs.ModeSymlink != 0 {
-		return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}
+	node, err := g.openNode(name)
+	if err != nil {
+		return nil, err
 	}
 	info, err := g.Lstat(name)
 	if err != nil {
@@ -527,13 +538,13 @@ func (g *gitView) Open(name string) (fs.File, error) {
 	f := &gitFile{info: info, input: g}
 	switch {
 	case info.IsDir():
-		f.entries = g.nodes[name].children
+		f.entries = node.children
 	case g.current != nil && !g.changes[name]:
 		f.reader, err = g.current.Open(name)
 	case g.worktree != nil:
 		f.reader, err = g.worktree.Open(filepath.FromSlash(name))
 	default:
-		f.reader, err = g.openBlob(g.nodes[name].hash)
+		f.reader, err = g.openBlob(node.hash)
 	}
 	if err != nil {
 		return nil, err
@@ -619,27 +630,26 @@ func (f *gitFile) ReadDir(n int) ([]fs.DirEntry, error) {
 // ReadFile reads admitted source members with plain filesystem reads. The local
 // checkout MUST remain stable for the lifetime of its source view.
 func (g *gitView) ReadFile(name string) ([]byte, error) {
-	node := g.nodes[name]
-	if node != nil && node.mode.IsRegular() && !g.changes[name] {
+	node, err := g.readFileNode(name)
+	if err != nil {
+		return nil, err
+	}
+	if node != nil && !g.changes[name] {
 		var mounted *localView
 		var local bool
 		if current, ok := g.current.(*FS); ok {
 			mounted, local = current.view.(*localView)
 		}
 		if local {
-			abs, err := mounted.mounted(name)
-			if err != nil {
-				return nil, err
+			abs, mountErr := mounted.mounted(name)
+			if mountErr != nil {
+				return nil, mountErr
 			}
 			//nolint:wrapcheck // ReadFile forwards current filesystem bytes and PathError fields.
 			return os.ReadFile(abs)
 		}
 	}
-	open := g.Open
-	if node != nil && node.mode.IsRegular() {
-		open = g.OpenRegular
-	}
-	f, err := open(name)
+	f, err := g.OpenRegular(name)
 	if err != nil {
 		return nil, err
 	}
@@ -755,6 +765,12 @@ func (g *FS) finishGitView(
 	opts *ViewOptions,
 	identity string,
 ) (*FS, string, error) {
+	if prepare := opts.PrepareBlobs; prepare != nil {
+		opts.PrepareBlobs = nil
+		if err := g.prepareBlobs(ctx, opts, prepare); err != nil {
+			return warningOnly(g), "", err
+		}
+	}
 	v := g.view.(*gitView) //nolint:errcheck // New constructs *gitView before finishGitView selects its nodes; corruption MUST panic.
 	if commit != plumbing.ZeroHash {
 		identity = ""

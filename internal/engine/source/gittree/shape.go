@@ -19,6 +19,56 @@ import (
 // DefaultSourcePolicyKey lets discovery reuse a view without reapplying the default exclusions.
 const DefaultSourcePolicyKey = "default"
 
+func (g *FS) prepareBlobs(
+	ctx context.Context, opts *ViewOptions, prepare func(context.Context, []plumbing.Hash) error,
+) error {
+	v := g.view.(*gitView) //nolint:errcheck // New prepares blobs only for the Git inventory it just constructed.
+	checkout := ViewOptions{Mode: Checkout, Sparse: NormalizeSparsePaths(opts.Sparse)}
+	kept, err := g.selectNodes(slices.Sorted(maps.Keys(v.nodes)), &checkout, nil, nil)
+	if err != nil {
+		return err
+	}
+	blobs := make(map[plumbing.Hash]struct{})
+	for name := range kept {
+		if node := v.nodes[name]; !node.mode.IsDir() {
+			blobs[node.hash] = struct{}{}
+		}
+	}
+	err = sourceignore.WalkPolicy(g, func(name string) error {
+		node, readErr := v.readFileNode(name)
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return readErr
+		}
+		if node != nil {
+			blobs[node.hash] = struct{}{}
+		}
+		return ctx.Err()
+	})
+	// The source reader reports a directory at a policy path. A checkout can still use the tree.
+	if err != nil && !errors.Is(err, fs.ErrInvalid) {
+		return err
+	}
+	wants := slices.Collect(maps.Keys(blobs))
+	plumbing.HashesSort(wants)
+	if err := prepare(ctx, wants); err != nil {
+		return err
+	}
+	// The reader's pack index predates the blob fetch.
+	v.storer.Store(nil)
+	return nil
+}
+
+func (g *gitView) readFileNode(name string) (*gitNode, error) {
+	node, err := g.openNode(name)
+	if node != nil && node.mode.IsDir() {
+		if _, statErr := g.Lstat(name); statErr != nil {
+			return nil, statErr
+		}
+		return nil, fs.ErrInvalid
+	}
+	return node, err
+}
+
 func (g *gitView) shape(ctx context.Context, optsValue *ViewOptions, input *FS) error {
 	opts := *optsValue
 	mutable := g.identity == "" && (opts.Current != nil || opts.Worktree != nil)

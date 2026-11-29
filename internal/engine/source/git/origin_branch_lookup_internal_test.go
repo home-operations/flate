@@ -59,7 +59,7 @@ func testCheckoutRefPreservesOriginFirstBranchLookupCase(
 		nil,
 	)
 	assert.NoError(t, err)
-	acquired := openGeneration(t, f, spec, artifact)
+	acquired := f.openGeneration(t, spec, artifact, testInputs{})
 	local, err := acquired.Reference(branch, true)
 	assert.NoError(t, err)
 	origin, err := acquired.Reference(plumbing.NewRemoteReferenceName("origin", "pinned"), true)

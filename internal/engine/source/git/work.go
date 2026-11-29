@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -11,6 +12,8 @@ import (
 func recordTransfer(accounting *manifest.AcquisitionWork, protocol string, err error) {
 	work := accounting.Physical()
 	switch {
+	case errors.Is(err, transport.ErrFilterNotSupported):
+		return
 	case protocol == "file":
 		work.Add(&manifest.WorkCounts{LocalAcquisitions: 1})
 	case errors.Is(err, git.NoErrAlreadyUpToDate):

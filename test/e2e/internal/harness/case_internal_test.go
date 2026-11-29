@@ -33,6 +33,28 @@ func TestCase_PersistenceExpectations(t *testing.T) {
 	}
 }
 
+func TestResult_RenderPersistenceDisabled(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, stderr string
+		disabled     bool
+	}{
+		{name: "empty"},
+		{name: "unrelated warning", stderr: "    [PathConfig] input path changed\n"},
+		{
+			name:     "persistence warning",
+			stderr:   "    [PathConfig] input path changed\n    [RenderPersistenceDisabled] render persistence is disabled\n",
+			disabled: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			result := Result{Stderr: test.stderr}
+			assert.Equal(t, result.RenderPersistenceDisabled(), test.disabled)
+		})
+	}
+}
+
 func TestConcurrencyDefault_ExpectationToken(t *testing.T) {
 	t.Parallel()
 	for _, input := range []string{"<CONCURRENCY_DEFAULT>", "default <CONCURRENCY_DEFAULT>\n", "<CONCURRENCY_DEFAULT> <CONCURRENCY_DEFAULT>"} {

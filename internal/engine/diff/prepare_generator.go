@@ -1,11 +1,10 @@
 package diff
 
 import (
-	"strings"
-
 	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
+	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -72,17 +71,23 @@ func generatorOriginal(resource manifest.NamedResource, p *pair, docs [2][]Doc) 
 	if p.Old == nil {
 		side, pos = 1, p.NewPos
 	}
-	original := docs[side][pos].Manifest
+	doc := &docs[side][pos]
 	// Identity normalization must remain authoritative; data normalization must not alter hash inputs.
-	if manifest.DocIdentity(original) != resource {
+	if manifest.DocIdentity(doc.Manifest) != resource {
 		return nil
 	}
-	return original
+	if doc.Original == nil {
+		return doc.Manifest
+	}
+	if manifest.DocMetadata(doc.Original).Name != resource.Name {
+		return nil
+	}
+	return doc.Original
 }
 
 func verifiedGeneratorName(original map[string]any, name string) string {
-	dash := strings.LastIndexByte(name, '-')
-	if dash <= 0 || len(name)-dash-1 != 10 {
+	dash := kustomize.GeneratorHashSeparator(name)
+	if dash < 0 {
 		return ""
 	}
 	shorter, suffix := name[:dash], name[dash+1:]

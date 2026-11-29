@@ -229,6 +229,21 @@ func TestPair_GeneratorBoundaries(t *testing.T) {
 			}
 		}, 2},
 		{"one valid side", func(_, current *Doc) { current.Manifest["data"].(map[string]any)["k"] = "patched" }, 2},
+		{"original on one side with substituted namespace", func(_, current *Doc) {
+			current.Original = manifest.DeepCopyMap(current.Manifest)
+			current.Original["metadata"].(map[string]any)["namespace"] = "${NAMESPACE}"
+			current.Manifest["data"].(map[string]any)["k"] = "substituted"
+		}, 1},
+		{"mismatched original name", func(_, current *Doc) {
+			current.Original = manifest.DeepCopyMap(current.Manifest)
+			current.Original["metadata"].(map[string]any)["name"] = "different"
+		}, 2},
+		{"only final data matches suffix", func(old, current *Doc) {
+			for _, doc := range []*Doc{old, current} {
+				doc.Original = manifest.DeepCopyMap(doc.Manifest)
+				doc.Original["data"].(map[string]any)["k"] = "${VALUE}"
+			}
+		}, 2},
 		{"later name prefix", func(_, current *Doc) {
 			meta := current.Manifest["metadata"].(map[string]any)
 			meta["name"] = "prefix-" + meta["name"].(string)

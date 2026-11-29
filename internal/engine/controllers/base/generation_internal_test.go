@@ -225,6 +225,152 @@ func TestGeneratedObjects_ReplayReadinessAndReceipt(t *testing.T) {
 	}
 }
 
+func TestGeneratedObjects_OriginalPositions(t *testing.T) {
+	t.Parallel()
+	prefix := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "prefix"}}
+	discarded := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "discarded"}}
+	other := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "other"}}
+	retained := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "retained"}}
+	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
+	documents := []manifest.DocOccurrence{
+		{Document: prefix},
+		{Document: discarded, Ordinal: 1},
+		{Document: other, Ordinal: 2},
+		{Document: retained, Ordinal: 3},
+		{Document: discarded, Ordinal: 4},
+	}
+	originals := map[int]map[string]any{0: prefix, 1: discarded, 2: other, 3: original, 4: discarded}
+	emission := store.Emission{Manifests: documents, Originals: originals}
+	missing := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "missing"}}
+	generationDocuments(&emission, []store.Child{{Doc: missing, VisibleGeneration: true}})
+	assert.Equal(t, &emission.Manifests[0], &documents[0])
+	emission.Originals[3] = discarded
+	assert.Diff(t, originals[3], discarded)
+	emission.Originals[3] = original
+	generationDocuments(&emission, []store.Child{
+		{Doc: discarded, VisibleGeneration: true},
+		{Doc: other, VisibleGeneration: true},
+	})
+	assert.Diff(t, emission.Manifests, []manifest.DocOccurrence{{Document: prefix}, {Document: retained, Ordinal: 3}})
+	assert.Diff(t, emission.Originals, map[int]map[string]any{0: prefix, 1: original})
+	assert.Diff(t, documents, []manifest.DocOccurrence{
+		{Document: prefix},
+		{Document: discarded, Ordinal: 1},
+		{Document: other, Ordinal: 2},
+		{Document: retained, Ordinal: 3},
+		{Document: discarded, Ordinal: 4},
+	})
+	assert.Diff(t, originals, map[int]map[string]any{0: prefix, 1: discarded, 2: other, 3: original, 4: discarded})
+}
+
+func TestGeneratedObjects_ProvisionalDropsReplacedOriginal(t *testing.T) {
+	t.Parallel()
+	s := store.New()
+	var calls atomic.Int64
+	child := &manifest.ConfigMap{Name: "generated", Namespace: "apps"}
+	owner := &configGenerator{
+		Kustomization: &manifest.Kustomization{Name: "owner", Namespace: "apps"},
+		objects:       []manifest.BaseManifest{child},
+		calls:         &calls,
+	}
+	id := owner.Named()
+	s.AddObject(owner)
+	document := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata":   map[string]any{"name": child.Name, "namespace": child.Namespace},
+	}
+	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
+	_, _, initial := s.GetEmission(id)
+	defer initial.Finish()
+	initial.Children = []store.Child{{Obj: child, Doc: document, Generated: true, VisibleGeneration: true}}
+	initial.Manifests = []manifest.DocOccurrence{{Document: document}}
+	initial.Originals = map[int]map[string]any{0: original}
+	initial.Complete = true
+	s.RecordEmitted(id, &initial, nil)
+
+	run := newExecution(New(s, task.NewBounded(2)), id)
+	defer run.Close()
+	_, _, before := run.Reads.GetEmission(id)
+	defer before.Finish()
+	assert.Diff(t, before.Originals, map[int]map[string]any{0: original})
+	assert.NoError(t, run.prepare(t.Context(), owner))
+	_, _, after := s.GetEmission(id)
+	defer after.Finish()
+	assert.Equal(t, len(after.Manifests), 0)
+	assert.Equal(t, len(after.Originals), 0)
+	assert.Equal(t, calls.Load(), 1)
+	assert.Equal(t, s.HasGeneratedObjects(id), true)
+}
+
+func TestExecution_FingerprintReplayOriginal(t *testing.T) {
+	t.Parallel()
+	s := store.New()
+	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+	id := owner.Named()
+	s.AddObject(owner)
+	controller := New(s, task.NewBounded(2))
+	run := newExecution(controller, id)
+	defer run.Close()
+	document := map[string]any{"data": map[string]any{"value": "output"}}
+	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
+	_, _, completed := run.Reads.GetEmission(id)
+	completed.Manifests = []manifest.DocOccurrence{{Document: document}}
+	completed.Originals = map[int]map[string]any{0: original}
+	completed.Fingerprint, completed.Complete = manifest.Fingerprint("input"), true
+	completed.Finish()
+
+	_, _, receiving := run.Reads.GetEmission(id)
+	defer receiving.Finish()
+	assert.Equal(t, len(receiving.Originals), 0)
+	result, err := run.FingerprintDedup(t.Context(), id, "input", &receiving)
+	assert.NoError(t, err)
+	assert.Equal(t, result.Reused, true)
+	assert.Diff(t, receiving.Originals, completed.Originals)
+	assert.Diff(t, receiving.Manifests, completed.Manifests)
+}
+
+func TestExecution_ConstructionReplayOriginal(t *testing.T) {
+	t.Parallel()
+	s := store.New()
+	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+	s.AddObject(owner)
+	dependency := &manifest.ConfigMap{Name: "input", Namespace: "apps", Data: map[string]any{"value": "first"}}
+	s.AddObject(dependency)
+	controller := New(s, task.NewBounded(2))
+	first := newExecution(controller, owner.Named())
+	assert.Equal(t, first.Reads.GetObject(dependency.Named()), manifest.BaseManifest(dependency))
+	defer first.Close()
+	first.construction = true
+	document := map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "generated"},
+		"data": map[string]any{"value": "output"},
+	}
+	original := manifest.DeepCopyMap(document)
+	original["data"].(map[string]any)["value"] = "${VALUE}"
+	output := store.Emission{
+		Manifests: []manifest.DocOccurrence{{Document: document}}, Originals: map[int]map[string]any{0: original},
+		Fingerprint: manifest.Fingerprint(document), Complete: true,
+	}
+	defer output.Finish()
+	assert.NoError(t, first.Emit(t.Context(), owner.Named(), &output, nil))
+	s.UpdateStatus(owner.Named(), store.StatusInfo{Status: store.StatusReady})
+	s.AddObject(&manifest.ConfigMap{Name: dependency.Name, Namespace: dependency.Namespace})
+	s.AddObject(dependency)
+	_, _, receiving := s.GetEmission(owner.Named())
+	defer receiving.Finish()
+	assert.Equal(t, receiving.OutputReads.Valid(), false)
+	assert.Equal(t, len(receiving.Originals), 0)
+	second := newExecution(controller, owner.Named())
+	defer second.Close()
+	second.initial, _ = s.GetStatus(owner.Named())
+	assert.Equal(t, second.replayConstruction(t.Context(), owner.Named()), true)
+	_, _, got := s.GetEmission(owner.Named())
+	defer got.Finish()
+	assert.Diff(t, got.Originals, output.Originals)
+	assert.Diff(t, got.Manifests, output.Manifests)
+}
+
 func testGeneratedObjectsLifecycleCase(t *testing.T, testCaseInput *string,
 ) {
 	t.Helper()
@@ -387,6 +533,7 @@ func testGeneratedObjectsReplayReadinessAndReceiptCase(
 	}
 	s.AddObject(object)
 	receipt := &manifest.RenderReceipt{}
+	original := map[string]any{"data": map[string]any{"VALUE": "${INPUT}"}}
 	first := newExecution(c, object.Named())
 	first.Dispatch(
 		t.Context(),
@@ -416,6 +563,7 @@ func testGeneratedObjectsReplayReadinessAndReceiptCase(
 				},
 			)
 			output.Manifests = []manifest.DocOccurrence{{Document: doc}}
+			output.Originals = map[int]map[string]any{0: original}
 			output.Complete, output.Fingerprint, output.Render = true, manifest.Fingerprint("same"), receipt
 			return run.Emit(t.Context(), object.Named(), &output, nil)
 		},
@@ -488,6 +636,7 @@ func testGeneratedObjectsReplayReadinessAndReceiptCase(
 		assert.FatalIf(t, output == nil ||
 			output.Render != wantReceipt ||
 			second.Disposition != store.AssessmentReused, "replay receipt = %v, reused = %t", output, second.Disposition == store.AssessmentReused)
+		assert.Diff(t, output.Originals, map[int]map[string]any{0: original})
 	}
 
 	{

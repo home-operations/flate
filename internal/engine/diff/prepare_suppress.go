@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -132,7 +133,7 @@ func (s Snapshot) keep(plans map[manifest.NamedResource]suppressionPlan, side si
 	}
 	out := s
 	out.Manifests = make([]manifest.DocumentBatch, 0, len(s.Manifests))
-	out.Producers = nil
+	out.DocumentMetadata = nil
 	for i, batch := range s.Manifests {
 		if batch.Parent != nil {
 			key, _ := s.Bindings.Slot(batch.Parent.Named())
@@ -145,11 +146,11 @@ func (s Snapshot) keep(plans map[manifest.NamedResource]suppressionPlan, side si
 				continue
 			}
 		}
-		if producers := s.Producers[i]; len(producers) != 0 {
-			if out.Producers == nil {
-				out.Producers = make(map[int]map[int]manifest.DiagnosticIdentity)
+		if metadata := s.DocumentMetadata[i]; len(metadata) != 0 {
+			if out.DocumentMetadata == nil {
+				out.DocumentMetadata = make(map[int]map[int]selection.DocumentMetadata)
 			}
-			out.Producers[len(out.Manifests)] = producers
+			out.DocumentMetadata[len(out.Manifests)] = metadata
 		}
 		out.Manifests = append(out.Manifests, batch)
 	}

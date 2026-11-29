@@ -335,7 +335,8 @@ func (o *Orchestrator) collectCompletedManifests(
 			child := attempt.DocumentChild(i)
 			_, shared := overlaps[id][child]
 			emission.Documents[i] = selection.DocumentFact{
-				Document: doc, Identity: policy.EmittedIdentity(doc), Child: child, GeneratedOverlap: shared,
+				Document: doc, Original: attempt.Originals[i],
+				Identity: policy.EmittedIdentity(doc), Child: child, GeneratedOverlap: shared,
 			}
 		}
 		emissions = append(emissions, emission)

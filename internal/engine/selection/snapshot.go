@@ -26,6 +26,7 @@ type EntryIdentity struct {
 // DocumentFact MUST preserve the accepted child identity for producer conflicts.
 type DocumentFact struct {
 	Document         map[string]any
+	Original         map[string]any
 	Identity         manifest.NamedResource
 	Child            manifest.NamedResource
 	GeneratedOverlap bool
@@ -181,7 +182,7 @@ func (s *Snapshot) collectEmission(
 			positions[parent] = position
 			s.Manifests = append(s.Manifests, manifest.DocumentBatch{Parent: parentObject})
 		}
-		owner := documentOwner{producer: producer, peerOnly: peerOnly}
+		owner := documentOwner{producer: producer, original: document.Original, peerOnly: peerOnly}
 		if entryScope != nil {
 			owner.declaration = &document.Child
 		}

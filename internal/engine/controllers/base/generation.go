@@ -2,6 +2,7 @@ package base
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/patch"
@@ -32,6 +33,7 @@ func (e *Execution) prepare(ctx context.Context, obj manifest.BaseManifest) erro
 	_, _, inventory := e.Reads.GetEmission(e.Reads.ID())
 	defer inventory.Finish()
 	inventory.Children, inventory.Manifests, inventory.Complete = e.generated.Children, e.generated.Visible, false
+	inventory.Originals = nil
 	return e.Emit(ctx, e.Reads.ID(), &inventory, nil)
 }
 
@@ -62,7 +64,7 @@ func (e *Execution) generatedChildren(ctx context.Context, next *store.Emission)
 			children = append(children, *child)
 		}
 	}
-	next.Manifests = generationDocuments(next.Manifests, next.Children)
+	generationDocuments(next, next.Children)
 	ordinary := len(children)
 	var visible []manifest.DocOccurrence
 	var retained map[manifest.NamedResource]preparedGeneration
@@ -102,27 +104,54 @@ func (e *Execution) generatedChildren(ctx context.Context, next *store.Emission)
 	next.Children = children
 	if len(visible)+len(e.generated.Visible) != 0 {
 		// A producer's own document survives replay even though the store omits its self-edge.
-		next.Manifests = generationDocuments(next.Manifests, children[ordinary:])
+		generationDocuments(next, children[ordinary:])
 		next.Manifests = slices.Concat(next.Manifests, visible, e.generated.Visible)
 	}
 	return nil
 }
 
-func generationDocuments(documents []manifest.DocOccurrence, children []store.Child) []manifest.DocOccurrence {
+func generationDocuments(next *store.Emission, children []store.Child) {
+	documents := next.Manifests
+	originals := next.Originals
 	owned := false
 	for i := range children {
 		child := &children[i]
 		if !child.VisibleGeneration || child.Doc == nil {
 			continue
 		}
+		matches := func(document manifest.DocOccurrence) bool {
+			return manifest.ValueEqual(document.Document, child.Doc)
+		}
+		first := slices.IndexFunc(documents, matches)
+		if first < 0 {
+			continue
+		}
 		if !owned {
 			documents, owned = slices.Clone(documents), true
+			originals = maps.Clone(originals)
 		}
-		documents = slices.DeleteFunc(documents, func(document manifest.DocOccurrence) bool {
-			return manifest.ValueEqual(document.Document, child.Doc)
-		})
+		delete(originals, first)
+		after := first
+		for before := first + 1; before < len(documents); before++ {
+			document := documents[before]
+			original := originals[before]
+			delete(originals, before)
+			if matches(document) {
+				continue
+			}
+			documents[after] = document
+			if original != nil {
+				originals[after] = original
+			}
+			after++
+		}
+		clear(documents[after:])
+		documents = documents[:after]
 	}
-	return documents
+	if owned && len(originals) == 0 {
+		originals = nil
+	}
+	next.Manifests, next.Originals = documents, originals
 }
 
 func (e *Execution) prepareChildrenGeneration(ctx context.Context, next *store.Emission) error {

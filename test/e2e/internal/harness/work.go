@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 // RunWithWork compares the complete fixture results before reading a fresh debug replay.
@@ -24,6 +25,11 @@ func (c *Case) RunWithWork(t *testing.T) []Result {
 		assert.Equal(t, result.Stdout, want[i].Stdout)
 	}
 	return debug
+}
+
+// RenderPersistenceDisabled reports the warning that makes disk cache work unavailable.
+func (r Result) RenderPersistenceDisabled() bool {
+	return strings.Contains(r.Stderr, "["+manifest.WarnRenderPersistenceDisabled+"]")
 }
 
 var reconcileRecord = regexp.MustCompile(

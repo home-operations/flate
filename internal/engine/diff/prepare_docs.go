@@ -11,14 +11,15 @@ func documents(snapshot Snapshot) []Doc {
 	for i, batch := range snapshot.Manifests {
 		parent := objectParent(batch.Parent)
 		defaultProducer := manifest.DiagnosticFor(parent.NamedResource, batch.Parent)
-		producers := snapshot.Producers[i]
+		metadata := snapshot.DocumentMetadata[i]
 		for j, doc := range batch.Documents {
-			producer, ok := producers[j]
-			if !ok {
-				producer = defaultProducer
+			document := metadata[j]
+			producer := defaultProducer
+			if document.Producer != nil {
+				producer = *document.Producer
 			}
 			out = append(out, Doc{
-				Manifest: doc, Parent: parent, Producer: producer,
+				Manifest: doc, Original: document.Original, Parent: parent, Producer: producer,
 			})
 		}
 	}

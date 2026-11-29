@@ -156,10 +156,10 @@ func (d *diffFlags) payload(inv *selectedInvocation, encoder output.Encoder) sel
 
 func diffSnapshot(result *selection.Result) diff.Snapshot {
 	return diff.Snapshot{
-		Subjects:    result.Subjects,
-		Manifests:   result.Manifests,
-		Producers:   result.Producers,
-		Unavailable: result.Unavailable,
-		Bindings:    result.Bindings,
+		Subjects:         result.Subjects,
+		Manifests:        result.Manifests,
+		DocumentMetadata: result.DocumentMetadata,
+		Unavailable:      result.Unavailable,
+		Bindings:         result.Bindings,
 	}
 }

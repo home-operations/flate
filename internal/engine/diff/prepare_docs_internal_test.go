@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -62,6 +63,11 @@ func TestDocuments_ProducerAfterSuppressedBatch(t *testing.T) {
 	parent := &manifest.Kustomization{Name: "reporting", Namespace: "apps", Path: "./apps"}
 	emitter := &manifest.ResourceSet{Name: "driver", Namespace: "apps"}
 	producer := manifest.DiagnosticFor(emitter.Named(), emitter)
+	first := map[string]any{"data": map[string]any{"value": "${FIRST}"}}
+	second := map[string]any{"data": map[string]any{"value": "${SECOND}"}}
+	metadata := map[int]map[int]selection.DocumentMetadata{
+		1: {0: {Original: first}, 1: {Producer: &producer, Original: second}},
+	}
 	orig := Snapshot{
 		Manifests: []manifest.DocumentBatch{
 			{Parent: failed, Documents: []map[string]any{{"kind": "ConfigMap"}}},
@@ -70,7 +76,7 @@ func TestDocuments_ProducerAfterSuppressedBatch(t *testing.T) {
 				{"kind": "ConfigMap", "metadata": map[string]any{"name": "second"}},
 			}},
 		},
-		Producers: map[int]map[int]manifest.DiagnosticIdentity{1: {1: producer}},
+		DocumentMetadata: metadata,
 	}
 	current := Snapshot{Unavailable: map[manifest.NamedResource]store.StatusInfo{
 		failed.Named(): {Status: store.StatusFailed, Message: "current render failed"},
@@ -80,7 +86,9 @@ func TestDocuments_ProducerAfterSuppressedBatch(t *testing.T) {
 	docs := documents(retained.Orig)
 	assert.FatalIf(t, len(docs) != 2, "got %d documents, want 2", len(docs))
 	assert.Diff(t, docs[0].Producer, manifest.DiagnosticFor(parent.Named(), parent))
+	assert.Diff(t, docs[0].Original, first)
 	assert.Diff(t, docs[1].Producer, producer)
+	assert.Diff(t, docs[1].Original, second)
 	assert.Diff(t, docs[1].Parent, Parent{NamedResource: parent.Named(), Path: "apps"})
-	assert.Diff(t, orig.Producers, map[int]map[int]manifest.DiagnosticIdentity{1: {1: producer}})
+	assert.Diff(t, orig.DocumentMetadata, metadata)
 }

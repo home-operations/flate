@@ -11,6 +11,7 @@ import (
 	"github.com/homeport/dyff/pkg/dyff"
 
 	"github.com/home-operations/flate/internal/engine/image/imageutil"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -18,11 +19,11 @@ import (
 // Snapshot contains selected document batches and their render availability.
 // Manifests and status entries remain immutable during comparison.
 type Snapshot struct {
-	Subjects    map[manifest.NamedResource]manifest.DiagnosticIdentity
-	Manifests   []manifest.DocumentBatch
-	Producers   map[int]map[int]manifest.DiagnosticIdentity
-	Unavailable map[manifest.NamedResource]store.StatusInfo
-	Bindings    store.ProducerBindings
+	Subjects         map[manifest.NamedResource]manifest.DiagnosticIdentity
+	Manifests        []manifest.DocumentBatch
+	DocumentMetadata map[int]map[int]selection.DocumentMetadata
+	Unavailable      map[manifest.NamedResource]store.StatusInfo
+	Bindings         store.ProducerBindings
 }
 
 // Group retains selected errors so partial output stays available.

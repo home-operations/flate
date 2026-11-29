@@ -1,0 +1,85 @@
+--- ConfigMap default/plain-k946m65mmb (apps)
++++ ConfigMap default/plain-k946m65mmb (apps)
+@@ -1,12 +1,12 @@
+ apiVersion: v1
+ data:
+   values.yaml: |
+-    replicas: 1
++    replicas: 2
+ kind: ConfigMap
+ metadata:
+   labels:
+     kustomize.toolkit.fluxcd.io/name: apps
+     kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: plain-794m9d5mh7
++  name: plain-k946m65mmb
+   namespace: default
+ 
+
+--- ConfigMap default/substituted-fb5t75kb55 (apps)
++++ ConfigMap default/substituted-fb5t75kb55 (apps)
+@@ -1,7 +1,7 @@
+ apiVersion: v1
+ data:
+   values.yaml: |
+-    replicas: 1
++    replicas: 2
+     greeting: hello
+     default: hello
+ kind: ConfigMap
+@@ -9,6 +9,6 @@
+   labels:
+     kustomize.toolkit.fluxcd.io/name: apps
+     kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: substituted-kk797mbd67
++  name: substituted-fb5t75kb55
+   namespace: default
+ 
+
+--- ConfigMap default/unrelated-aaaaaaaaaa (apps)
++++ ConfigMap default/unrelated-aaaaaaaaaa (apps)
+@@ -1,11 +1 @@
+-apiVersion: v1
+-data:
+-  value: old
+-kind: ConfigMap
+-metadata:
+-  labels:
+-    kustomize.toolkit.fluxcd.io/name: apps
+-    kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: unrelated-aaaaaaaaaa
+-  namespace: default
+ 
+
+--- ConfigMap default/unrelated-bbbbbbbbbb (apps)
++++ ConfigMap default/unrelated-bbbbbbbbbb (apps)
+@@ -1 +1,11 @@
++apiVersion: v1
++data:
++  value: new
++kind: ConfigMap
++metadata:
++  labels:
++    kustomize.toolkit.fluxcd.io/name: apps
++    kustomize.toolkit.fluxcd.io/namespace: flux-system
++  name: unrelated-bbbbbbbbbb
++  namespace: default
+ 
+
+--- Secret default/synthetic-d4c297dhdm (apps)
++++ Secret default/synthetic-d4c297dhdm (apps)
+@@ -1,12 +1,12 @@
+ apiVersion: v1
+ data:
+-  values.yaml: dmFsdWU6IHN5bnRoZXRpYy0xCg==
++  values.yaml: dmFsdWU6IHN5bnRoZXRpYy0yCg==
+ kind: Secret
+ metadata:
+   labels:
+     kustomize.toolkit.fluxcd.io/name: apps
+     kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: synthetic-976dh5b9hd
++  name: synthetic-d4c297dhdm
+   namespace: default
+ type: Opaque
+ 

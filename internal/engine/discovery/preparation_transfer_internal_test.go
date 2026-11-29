@@ -87,6 +87,22 @@ func TestResult_PreparationTransfer(t *testing.T) {
 	assert.Equal(t, request.Preparation.Matches(cfg.Trees, &request), false)
 }
 
+func TestPackagePreparation_SubstitutesGeneratedData(t *testing.T) {
+	t.Parallel()
+	fixture := newPreparedConstructionFixture(t, false)
+	input := fixture.cfg.Input
+	input.FS.(fstest.MapFS)["parent/kustomization.yaml"].Data = []byte(
+		"configMapGenerator:\n  - name: generated\n    literals: ['team=${TEAM}']\n",
+	)
+	policy := fixture.cfg.packagePreparation()
+	frame := declarationRender{owner: fixture.parent, source: input}
+	assert.NoError(t, policy.inventory(t.Context(), &frame, nil, nil))
+	assert.FatalIf(t, len(frame.children) != 1 || len(frame.failedDocuments) != 0, "inventory: %+v", frame.children)
+	child := frame.children[0]
+	assert.Equal(t, kustomize.GeneratorHashSeparator(child.Obj.Named().Name), len("generated"))
+	assert.Diff(t, child.Doc["data"], map[string]any{"team": "shared"})
+}
+
 func TestResult_AggregatePreparationTransfer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

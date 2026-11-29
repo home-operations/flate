@@ -324,16 +324,28 @@ func (e *Emission) retainPreviousDocuments(prev *Emission, prepared []admission)
 		available[key] = append(available[key], i)
 	}
 	used := make([]bool, len(e.Manifests))
+	originalsOwned := false
 	for i, doc := range prev.Manifests {
 		owner := prev.documentOwners[i]
 		if _, replaced := visited[owner]; owner != (manifest.NamedResource{}) && replaced {
 			continue
 		}
-		present := e.consumePreviousDocument(doc, available, used)
-		if !present {
-			e.Manifests = append(e.Manifests, doc)
-			e.documentOwners = append(e.documentOwners, owner)
+		if e.consumePreviousDocument(doc, available, used) {
+			continue
 		}
+		if original := prev.Originals[i]; original != nil {
+			if !originalsOwned {
+				if e.Originals == nil {
+					e.Originals = make(map[int]map[string]any)
+				} else {
+					e.Originals = maps.Clone(e.Originals)
+				}
+				originalsOwned = true
+			}
+			e.Originals[len(e.Manifests)] = original
+		}
+		e.Manifests = append(e.Manifests, doc)
+		e.documentOwners = append(e.documentOwners, owner)
 	}
 }
 

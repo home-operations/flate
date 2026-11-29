@@ -39,9 +39,14 @@ type Result struct {
 	// Unrelated contains prepared advisories for failures outside named fatal scope.
 	Unrelated []manifest.Warning
 	// External contains paired external-source skip disclosures, honoring explicit namespace scope.
-	External []manifest.Warning
-	// Producers maps batch and document positions to emitters that differ from the reporting parent.
-	Producers map[int]map[int]manifest.DiagnosticIdentity
+	External         []manifest.Warning
+	DocumentMetadata map[int]map[int]DocumentMetadata
+}
+
+// DocumentMetadata borrows read-only comparison data for one accepted document.
+type DocumentMetadata struct {
+	Producer *manifest.DiagnosticIdentity
+	Original map[string]any
 }
 
 // BlockedCount excludes dependency-cycle roots promoted to primary failures.

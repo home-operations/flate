@@ -285,7 +285,7 @@ func (c *selectionCollection) collectBatches() {
 		}
 	}
 	s.result.Manifests = collapseOverlaps(s.result.Manifests, selectedOwners)
-	s.result.Producers = selectedOwners.producers(s.result.Manifests)
+	s.result.DocumentMetadata = selectedOwners.documentMetadata(s.result.Manifests)
 }
 
 type batchSelection struct {

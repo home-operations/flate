@@ -1,0 +1,309 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "21664c89cf894970dda586cedab32b47680fb4a8",
+    "paths": [
+      "internal/engine/diff/prepare_generator.go"
+    ],
+    "reductions": "Issue #1715 file-backed ConfigMaps, with an authored Secret and false suffixes."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.test/cluster.git"
+        }
+      ]
+    },
+    {
+      "name": "baseline",
+      "directory": "",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.test/cluster.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "before",
+      "overlay": "before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "after",
+      "overlay": "after",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "before"
+      ]
+    },
+    {
+      "repository": "baseline",
+      "name": "baseline",
+      "overlay": "before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    }
+  ],
+  "overlays": [
+    {
+      "name": "before",
+      "directory": "overlays/before"
+    },
+    {
+      "name": "after",
+      "directory": "overlays/after"
+    }
+  ],
+  "cases": [
+    {
+      "name": "renames",
+      "description": "Pair generated names after substitution and reject false suffixes.",
+      "setup": [
+        {
+          "commit": "after"
+        },
+        {
+          "commit": "baseline"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reuse"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "flux",
+              "--path-orig",
+              "@@baseline@@/flux",
+              "--output",
+              "diff",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--skip-kinds=CustomResourceDefinition",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "full",
+              "reset": false
+            },
+            "expect": {
+              "stdout": "expect/renames.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "changed-only",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "flux",
+              "--base",
+              "@@commit:before@@",
+              "--output",
+              "diff",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--skip-kinds=CustomResourceDefinition",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "changed-only",
+              "reset": false
+            },
+            "expect": {
+              "stdout": "expect/renames.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/renames.stdout",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Show the three generator renames and the separate removal and addition."
+    },
+    {
+      "path": "expect/render.stderr",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Allow the render persistence notice when the environment disables caching."
+    },
+    {
+      "path": "overlays/after/repo/apps/plain.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Change replicas in the plain ConfigMap."
+    },
+    {
+      "path": "overlays/after/repo/apps/substituted.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Change replicas in the substituted ConfigMap."
+    },
+    {
+      "path": "overlays/after/repo/apps/synthetic.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Change the Secret generator input."
+    },
+    {
+      "path": "overlays/after/repo/apps/unrelated.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Replace the unrelated resource with another false suffix."
+    },
+    {
+      "path": "overlays/before/baseline/apps/kustomization.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Generate two ConfigMaps and a synthetic Secret."
+    },
+    {
+      "path": "overlays/before/baseline/apps/plain.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply unchanged literal data for hashing except for replicas."
+    },
+    {
+      "path": "overlays/before/baseline/apps/skipped.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Omit an earlier resource from the accepted document positions."
+    },
+    {
+      "path": "overlays/before/baseline/apps/substituted.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Hash literal variables and render the declared and default values."
+    },
+    {
+      "path": "overlays/before/baseline/apps/synthetic.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply harmless data to the Secret generator."
+    },
+    {
+      "path": "overlays/before/baseline/apps/unrelated.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply an ordinary name with a hash-like suffix."
+    },
+    {
+      "path": "overlays/before/baseline/flux/cluster.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Activate substitution in the workload Kustomization."
+    },
+    {
+      "path": "overlays/before/baseline/flux/kustomization.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Load the Flux source and Kustomization."
+    },
+    {
+      "path": "overlays/before/repo/apps/kustomization.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Generate two ConfigMaps and a synthetic Secret."
+    },
+    {
+      "path": "overlays/before/repo/apps/plain.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply unchanged literal data for hashing except for replicas."
+    },
+    {
+      "path": "overlays/before/repo/apps/skipped.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Omit an earlier resource from the accepted document positions."
+    },
+    {
+      "path": "overlays/before/repo/apps/substituted.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Hash literal variables and render the declared and default values."
+    },
+    {
+      "path": "overlays/before/repo/apps/synthetic.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply harmless data to the Secret generator."
+    },
+    {
+      "path": "overlays/before/repo/apps/unrelated.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Supply an ordinary name with a hash-like suffix."
+    },
+    {
+      "path": "overlays/before/repo/flux/cluster.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Activate substitution in the workload Kustomization."
+    },
+    {
+      "path": "overlays/before/repo/flux/kustomization.yaml",
+      "cases": [
+        "renames"
+      ],
+      "purpose": "Load the Flux source and Kustomization."
+    }
+  ]
+}

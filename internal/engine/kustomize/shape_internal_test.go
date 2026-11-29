@@ -345,13 +345,47 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 			encodings := 0
 			doc := map[string]any{
 				"apiVersion": "v1", "kind": "ConfigMap",
-				"metadata": map[string]any{"name": "input"},
+				"metadata": map[string]any{"name": "input-aaaaaaaaaa"},
 				"data":     map[string]any{"value": "${VALUE}", "counted": countedYAML{count: &encodings}},
 			}
 			if sanitize {
 				doc["sops"] = map[string]any{"mac": "unreadable"}
 			}
-			docs := []manifest.DocOccurrence{{Document: doc}}
+			plain := map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]any{"name": "plain-bbbbbbbbbb"},
+				"data":     map[string]any{"value": "plain"},
+			}
+			excluded := manifest.DeepCopyMap(plain)
+			excluded["metadata"].(map[string]any)["name"] = "excluded-cccccccccc"
+			excluded["metadata"].(map[string]any)["labels"] = map[string]any{
+				"kustomize.toolkit.fluxcd.io/substitute": "disabled",
+			}
+			excluded["data"].(map[string]any)["value"] = "${VALUE}"
+			otherKind := map[string]any{
+				"apiVersion": "v1", "kind": "Service",
+				"metadata": map[string]any{"name": "${VALUE}-dddddddddd"},
+			}
+			secret := map[string]any{
+				"apiVersion": "v1", "kind": "Secret",
+				"metadata": map[string]any{"name": "secret-eeeeeeeeee", "namespace": "${VALUE}"},
+			}
+			ordinary := map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]any{"name": "ordinary"},
+				"data":     map[string]any{"value": "${VALUE}"},
+			}
+			short := manifest.DeepCopyMap(ordinary)
+			short["metadata"].(map[string]any)["name"] = "short-fffffffff"
+			docs := []manifest.DocOccurrence{
+				{Document: doc, Ordinal: 2},
+				{Document: plain, Ordinal: 4},
+				{Document: excluded, Ordinal: 7},
+				{Document: otherKind, Ordinal: 8},
+				{Document: secret, Ordinal: 9},
+				{Document: ordinary, Ordinal: 10},
+				{Document: short, Ordinal: 11},
+			}
 			ks := &manifest.Kustomization{
 				PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VALUE": "readable"}},
 			}
@@ -365,7 +399,8 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 			assert.Equal(t, encodings, 1)
 			raw := string(shaping.inputs[0].data)
 			prepared := preparation.shaping
-			assert.NoError(t, shaping.Apply(t.Context(), ShapeOptions{Strict: true}))
+			var originals map[int]map[string]any
+			assert.NoError(t, shaping.Apply(t.Context(), ShapeOptions{Strict: true, Originals: &originals}))
 			assert.Equal(t, preparation.shaping == nil, true)
 			assert.Equal(t, string(prepared.inputs[0].data), raw)
 			want := 1
@@ -374,6 +409,16 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 			}
 			assert.Equal(t, encodings, want)
 			assert.Diff(t, docs[0].Document["data"], map[string]any{"value": "readable", "counted": "readable"})
+			assert.Equal(t, len(originals), 2)
+			assert.Equal(t, originals[2]["data"].(map[string]any)["value"], any("${VALUE}"))
+			assert.Diff(t, originals[9], secret)
+			assert.Equal(t, manifest.DocMetadata(docs[3].Document).Name, "readable-dddddddddd")
+			assert.Equal(t, manifest.DocMetadata(docs[4].Document).Namespace, "readable")
+			assert.Diff(t, docs[5].Document["data"], map[string]any{"value": "readable"})
+			assert.Diff(t, docs[6].Document["data"], map[string]any{"value": "readable"})
+			assert.Diff(t, originals[11], map[string]any(nil))
+			assert.Diff(t, docs[1].Document, plain)
+			assert.Diff(t, docs[2].Document, excluded)
 			assert.Equal(t, docs[0].Document["sops"] == nil, true)
 			assert.Equal(t, manifest.Fingerprint(shaping.Content()), before)
 			assert.Equal(t, shaping.inputs == nil && shaping.docs == nil && shaping.spec == nil, true)

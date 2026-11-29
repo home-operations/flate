@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources: [skipped.yaml, unrelated.yaml]
+configMapGenerator:
+- name: plain
+  files: [values.yaml=plain.yaml]
+- name: substituted
+  files: [values.yaml=substituted.yaml]
+secretGenerator:
+- name: synthetic
+  files: [values.yaml=synthetic.yaml]

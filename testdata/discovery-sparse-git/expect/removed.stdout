@@ -1,0 +1,13 @@
+--- ConfigMap discovered-output (app/found)
++++ ConfigMap discovered-output (app/found)
+@@ -1,10 +1 @@
+-apiVersion: v1
+-data:
+-  value: found
+-kind: ConfigMap
+-metadata:
+-  labels:
+-    kustomize.toolkit.fluxcd.io/name: discovered
+-    kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: discovered-output
+ 

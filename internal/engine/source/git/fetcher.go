@@ -22,6 +22,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	gitssh "github.com/go-git/go-git/v6/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v6/storage"
@@ -216,6 +217,11 @@ type gitAcquisition struct {
 	material  any
 }
 
+func (r *gitAcquisition) restartFull() error {
+	r.options.Filter = ""
+	return sourcecache.ErrRestartGit
+}
+
 func (r *gitAcquisition) complete(
 	ctx context.Context,
 	f *Fetcher,
@@ -263,6 +269,9 @@ func (f *Fetcher) fetch(
 		viewOptions.Mode, viewOptions.Ignore = gittree.Checkout, ""
 	}
 	policy.Timeout = new(repo.OperationTimeout())
+	if len(repo.SparseCheckout) > 0 && !repo.RecurseSubmodules {
+		request.options.Filter = packp.FilterBlobNone()
+	}
 	var input *gittree.FS
 	var identity string
 	generation, id, err := f.Cache.Git(
@@ -271,38 +280,30 @@ func (f *Fetcher) fetch(
 		&policy,
 		func(ctx context.Context, storer storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
 			input = nil
-			cloned, err := f.acquire(ctx, storer, worktree, &request)
-			if err != nil {
-				return plumbing.ZeroHash, errors.Join(ctx.Err(), err)
-			}
-			hash, err := resolveRefHash(cloned, repo.Reference, true)
+			cloned, hash, err := f.acquireRevision(ctx, storer, worktree, &request)
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
-			if worktree != nil {
-				if checkoutRefErr := checkoutRef(cloned, hash, repo.SparseCheckout); checkoutRefErr != nil {
-					return plumbing.ZeroHash, checkoutRefErr
-				}
-				if updateSubmodulesErr := f.updateSubmodules(
-					ctx,
-					cloned,
-					submoduleOptions{
-						auth:  request.auth,
-						depth: git.DefaultSubmoduleRecursionDepth,
-						work:  request.work,
-					},
-				); updateSubmodulesErr != nil {
-					return plumbing.ZeroHash, errors.Join(ctx.Err(), updateSubmodulesErr)
+
+			opts := viewOptions
+			opts.Worktree = worktree
+			if request.options.Filter != "" {
+				opts.PrepareBlobs = func(ctx context.Context, wants []plumbing.Hash) error {
+					if request.fetchBlobs(ctx, cloned, wants) != nil {
+						return request.restartFull()
+					}
+					return nil
 				}
 			}
-
-			viewOptions.Worktree = worktree
 			input, identity, err = gittree.New(
 				ctx,
 				storer.(*filesystem.Storage).Filesystem(), //nolint:errcheck // cache.gitProducer.produce passes filesystem.Storage to this callback; a mismatched storage intentionally panics.
 				hash,
-				viewOptions,
+				opts,
 			)
+			if errors.Is(err, sourcecache.ErrRestartGit) {
+				return plumbing.ZeroHash, err
+			}
 			if err != nil {
 				return plumbing.ZeroHash, manifest.NewError(
 					manifest.ErrInput,
@@ -343,6 +344,39 @@ func (f *Fetcher) fetch(
 		Content:  identity,
 		Warnings: gitWarnings(input, repo.Named(), repo.URL, refLabel),
 	}, nil
+}
+
+func (f *Fetcher) acquireRevision(
+	ctx context.Context,
+	storer storage.Storer,
+	worktree billy.Filesystem,
+	request *gitAcquisition,
+) (*git.Repository, plumbing.Hash, error) {
+	cloned, err := f.acquire(ctx, storer, worktree, request)
+	if request.options.Filter != "" && errors.Is(err, transport.ErrFilterNotSupported) {
+		return nil, plumbing.ZeroHash, request.restartFull()
+	}
+	if err != nil {
+		return nil, plumbing.ZeroHash, errors.Join(ctx.Err(), err)
+	}
+	hash, err := resolveRefHash(cloned, request.spec.Reference, true)
+	if err != nil {
+		return nil, plumbing.ZeroHash, err
+	}
+	if worktree == nil {
+		return cloned, hash, nil
+	}
+	if err := checkoutRef(cloned, hash, request.spec.SparseCheckout); err != nil {
+		return nil, plumbing.ZeroHash, err
+	}
+	if err := f.updateSubmodules(ctx, cloned, submoduleOptions{
+		auth:  request.auth,
+		depth: git.DefaultSubmoduleRecursionDepth,
+		work:  request.work,
+	}); err != nil {
+		return nil, plumbing.ZeroHash, errors.Join(ctx.Err(), err)
+	}
+	return cloned, hash, nil
 }
 
 func gitWarningArtifact(input *gittree.FS, id manifest.NamedResource, repository, ref string) *store.SourceArtifact {
@@ -392,7 +426,10 @@ func (f *Fetcher) acquire(
 		return nil, err
 	}
 	options.ClientOptions = client.options
-	fetch := &git.FetchOptions{ClientOptions: client.options, Depth: options.Depth, Tags: git.NoTags}
+	requestValue.options.ClientOptions = client.options
+	fetch := &git.FetchOptions{
+		ClientOptions: client.options, Depth: options.Depth, Tags: git.NoTags, Filter: options.Filter,
+	}
 
 	if kind == commitReference && ref.Branch == "" {
 		repo, initErr := initRemote(storer, worktree, options.URL)
@@ -627,6 +664,9 @@ func (r *gitAcquisition) fetchPin(
 	fetch *git.FetchOptions,
 ) error {
 	err := r.fetchRevision(ctx, repo, fetch)
+	if errors.Is(err, transport.ErrFilterNotSupported) {
+		return err
+	}
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			sourcecache.CredentialsUnavailable(err) {

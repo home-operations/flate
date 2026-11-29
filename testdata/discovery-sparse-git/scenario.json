@@ -1,0 +1,362 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "058402de7e8352e04f79356a1699ddf92bb10b36",
+    "paths": [
+      "testdata/discovery-remote-source-walk",
+      "internal/testutil/sparsegit.go"
+    ],
+    "reductions": "A remote branch adds a declaration inside the sparse paths. Only the discovered output changes."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://cluster.fixture.invalid/repo"
+        }
+      ]
+    },
+    {
+      "name": "baseline",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://cluster.fixture.invalid/repo"
+        }
+      ]
+    },
+    {
+      "name": "remote",
+      "directory": "remote",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://sparse.fixture.invalid/remote"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "remote",
+      "name": "remote-before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/before"
+      ]
+    },
+    {
+      "repository": "remote",
+      "name": "remote-after",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "remote-before"
+      ],
+      "overlay": "discovered",
+      "refs": [
+        "refs/heads/after"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "current-before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "current-after",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "current-before"
+      ],
+      "overlay": "after"
+    },
+    {
+      "repository": "baseline",
+      "name": "baseline-before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "baseline",
+      "name": "baseline-after",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "baseline-before"
+      ],
+      "overlay": "after"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "after",
+      "directory": "overlays/after"
+    },
+    {
+      "name": "discovered",
+      "directory": "overlays/discovered"
+    }
+  ],
+  "cases": [
+    {
+      "name": "added",
+      "description": "Compare both scopes with the remote Kustomization added.",
+      "setup": [
+        {
+          "commit": "remote-after"
+        },
+        {
+          "commit": "current-after"
+        },
+        {
+          "commit": "baseline-before"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--path-orig",
+              "@@baseline@@/flux",
+              "--output=diff",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir=",
+              "--skip-kinds=GitRepository,Kustomization"
+            ],
+            "expect": {
+              "stdout": "expect/added.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "changed-only",
+          "invoke": {
+            "argv": [
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--path-orig",
+              "@@baseline@@/flux",
+              "--output=diff",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir=",
+              "--skip-kinds=GitRepository,Kustomization"
+            ],
+            "expect": {
+              "stdout": "expect/added.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "removed",
+      "description": "Compare both scopes with the remote Kustomization removed.",
+      "setup": [
+        {
+          "commit": "remote-after"
+        },
+        {
+          "commit": "current-before"
+        },
+        {
+          "commit": "baseline-after"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--path-orig",
+              "@@baseline@@/flux",
+              "--output=diff",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir=",
+              "--skip-kinds=GitRepository,Kustomization"
+            ],
+            "expect": {
+              "stdout": "expect/removed.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "changed-only",
+          "invoke": {
+            "argv": [
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--path-orig",
+              "@@baseline@@/flux",
+              "--output=diff",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir=",
+              "--skip-kinds=GitRepository,Kustomization"
+            ],
+            "expect": {
+              "stdout": "expect/removed.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/added.stdout",
+      "cases": [
+        "added"
+      ],
+      "purpose": "Complete unified diff for the remote declaration added case."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Both directions succeed without diagnostics."
+    },
+    {
+      "path": "expect/removed.stdout",
+      "cases": [
+        "removed"
+      ],
+      "purpose": "Complete unified diff for the remote declaration removed case."
+    },
+    {
+      "path": "overlays/after/baseline/flux/remote.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "The original side uses the later branch in the removal case."
+    },
+    {
+      "path": "overlays/after/repo/flux/remote.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "The later remote branch adds one nested declaration."
+    },
+    {
+      "path": "overlays/discovered/remote/app/found.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "New declaration from the remote entry."
+    },
+    {
+      "path": "overlays/discovered/remote/app/found/input.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Only the discovered Kustomization produces this resource."
+    },
+    {
+      "path": "overlays/discovered/remote/app/found/kustomization.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Package for the discovered declaration."
+    },
+    {
+      "path": "overlays/discovered/remote/app/kustomization.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "The later branch emits a Kustomization."
+    },
+    {
+      "path": "remote/app/input.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Unchanged root output in both revisions."
+    },
+    {
+      "path": "remote/app/kustomization.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Root render before discovery."
+    },
+    {
+      "path": "remote/unselected.txt",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Unrelated remote content."
+    },
+    {
+      "path": "repo/flux/remote.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "The earlier remote branch has no nested declaration."
+    },
+    {
+      "path": "repo/flux/sync.yaml",
+      "cases": [
+        "added",
+        "removed"
+      ],
+      "purpose": "Self-referencing cluster entry."
+    }
+  ]
+}

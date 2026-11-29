@@ -27,6 +27,7 @@ type GitSSH struct {
 	Roots         []string
 	Authenticated atomic.Int32
 	AfterAuth     func() error
+	Upload        func(io.ReadWriter) error
 }
 
 // LocalGitSSH uses a local socket to exercise real SSH authentication.
@@ -114,6 +115,11 @@ func (f *GitSSH) serveSession(
 	if root == "" {
 		return
 	}
+	f.servePack(tb, channel, root, failure)
+}
+
+func (f *GitSSH) servePack(tb testing.TB, channel ssh.Channel, root string, failure error) {
+	tb.Helper()
 	endpoint, err := transport.ParseURL(root)
 	if err != nil {
 		tb.Error(err)
@@ -145,6 +151,13 @@ func (f *GitSSH) serveSession(
 			return
 		}
 		_, _ = channel.Write(advertisement.Bytes()[:advertisement.Len()-pktline.LenSize-1])
+		return
+	}
+	if f.Upload != nil {
+		if uploadErr := f.Upload(channel); uploadErr != nil {
+			tb.Error(uploadErr)
+		}
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 		return
 	}
 	err = transport.UploadPack(

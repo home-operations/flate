@@ -143,6 +143,16 @@ The diff cases omit Flux declarations from output and retain complete failure di
 | `discovery-remote-source-walk/reference-added` | The current side adds the remote reference without admitting cluster B. |
 | `discovery-remote-source-walk/reference-removed` | The original side retains the remote reference without admitting cluster B. |
 
+`discovery-sparse-git/` compares both directions of a remote branch change.
+The remote checkout selects `./app`. The later branch adds a Kustomization there.
+Full and changed-only diffs show only the discovered ConfigMap.
+Each case compares full fetch and filtered fetch against the same complete outcome.
+
+| Case | Behavior |
+| --- | --- |
+| `discovery-sparse-git/added` | The current branch supplies the discovered ConfigMap. |
+| `discovery-sparse-git/removed` | The original branch supplies the discovered ConfigMap. |
+
 `dependency-report-all-inputs/` covers complete missing-input diagnostics for one Kustomization.
 The committed bootstrap declares the root and apps consumers in `clusters/a/sync.yaml`.
 The apps consumer requires `first-vars` and `second-vars` and renders `${A}` and `${B}`.

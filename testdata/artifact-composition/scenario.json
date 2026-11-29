@@ -194,6 +194,14 @@
     {
       "name": "failure-component",
       "directory": "overlays/failure-component"
+    },
+    {
+      "name": "sparse-input-v1",
+      "directory": "overlays/sparse-input-v1"
+    },
+    {
+      "name": "sparse-input-v2",
+      "directory": "overlays/sparse-input-v2"
     }
   ],
   "commits": [
@@ -605,6 +613,39 @@
         "remote-before"
       ],
       "overlay": "remote-outside-only"
+    },
+    {
+      "repository": "repo",
+      "name": "current-sparse-before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "current-before"
+      ],
+      "overlay": "sparse-input-v1"
+    },
+    {
+      "repository": "repo",
+      "name": "current-sparse-after",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "current-sparse-before"
+      ],
+      "overlay": "sparse-input-v2"
+    },
+    {
+      "repository": "baseline",
+      "name": "baseline-sparse-before",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "baseline-before"
+      ],
+      "overlay": "sparse-input-v1"
     }
   ],
   "cases": [
@@ -616,10 +657,10 @@
           "commit": "remote-after"
         },
         {
-          "commit": "current-after"
+          "commit": "current-sparse-after"
         },
         {
-          "commit": "baseline-before"
+          "commit": "baseline-sparse-before"
         },
         {
           "ref": {
@@ -710,7 +751,7 @@
               "-o",
               "yaml",
               "--base",
-              "@@commit:current-before@@"
+              "@@commit:current-sparse-before@@"
             ],
             "cache": {
               "name": "default"
@@ -2164,7 +2205,9 @@
   "files": [
     {
       "path": "expect/sops-changed.stdout",
-      "cases": ["sops"],
+      "cases": [
+        "sops"
+      ],
       "purpose": "Authored ciphertext edit retained in composed source output."
     },
     {
@@ -3649,6 +3692,27 @@
         "outside-copied-path"
       ],
       "purpose": "Authored source fixture or independent complete CLI expectation."
+    },
+    {
+      "path": "overlays/sparse-input-v1/baseline/entry/input.yaml",
+      "cases": [
+        "independent-diff"
+      ],
+      "purpose": "Directory diff reads the baseline sparse input at tag v1."
+    },
+    {
+      "path": "overlays/sparse-input-v1/repo/entry/input.yaml",
+      "cases": [
+        "independent-diff"
+      ],
+      "purpose": "Committed diff reads the prior sparse input at tag v1."
+    },
+    {
+      "path": "overlays/sparse-input-v2/repo/entry/input.yaml",
+      "cases": [
+        "independent-diff"
+      ],
+      "purpose": "Both diff routes and the full run read the current sparse input at tag v2."
     },
     {
       "path": "remote/kubernetes/components/cnpg-common/alternative.yaml",

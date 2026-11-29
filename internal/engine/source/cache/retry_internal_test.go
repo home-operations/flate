@@ -370,7 +370,12 @@ func TestGit_RetryDiscardsGeneration(t *testing.T) {
 	for _, disk := range []bool{false, true} {
 		t.Run(strconv.FormatBool(disk), func(t *testing.T) {
 			t.Parallel()
-			testGitRetryDiscardsGenerationCase(t, &disk)
+			for name, failure := range map[string]error{"transient": connReset(), "restart": ErrRestartGit} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					testGitRetryDiscardsGenerationCase(t, &disk, failure)
+				})
+			}
 		},
 		)
 	}

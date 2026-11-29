@@ -17,8 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 )
 
-func testGitRetryDiscardsGenerationCase(t *testing.T, disk *bool,
-) {
+func testGitRetryDiscardsGenerationCase(t *testing.T, disk *bool, first error) {
 	t.Helper()
 
 	root := ""
@@ -27,16 +26,26 @@ func testGitRetryDiscardsGenerationCase(t *testing.T, disk *bool,
 	}
 	c := cachetest.New(t, root, New)
 	calls := 0
+	attempts := 2
+	if errors.Is(first, ErrRestartGit) {
+		attempts = 1
+	}
 	g, _, err := c.Git(
 		t.Context(),
 		GitKey{Content: "partial-git", RecurseSubmodules: true},
-		&Policy{MaxAge: Forever, Retry: fastRetry(2)},
+		&Policy{MaxAge: Forever, Retry: fastRetry(attempts)},
 		func(callbackArg1 context.Context, callbackArg2 storage.Storer, worktree billy.Filesystem) (plumbing.Hash, error) {
 			return testGitRetryDiscardsGenerationCaseCallback(
 				callbackArg1,
 				callbackArg2,
 				worktree,
-				testGitRetryDiscardsGenerationCaseCallbackInputs{t: &t, disk: &disk, c: &c, calls: &calls},
+				testGitRetryDiscardsGenerationCaseCallbackInputs{
+					t:     &t,
+					disk:  &disk,
+					c:     &c,
+					calls: &calls,
+					first: first,
+				},
 			)
 		},
 	)
@@ -65,6 +74,7 @@ type testGitRetryDiscardsGenerationCaseCallbackInputs struct {
 	disk  **bool
 	c     **Cache
 	calls *int
+	first error
 }
 
 func testGitRetryDiscardsGenerationCaseCallback(
@@ -89,7 +99,7 @@ func testGitRetryDiscardsGenerationCaseCallback(
 		if err := f.Close(); err != nil {
 			return plumbing.ZeroHash, err
 		}
-		return plumbing.ZeroHash, connReset()
+		return plumbing.ZeroHash, testCaseInput.first
 	}
 	if *(*testCaseInput.disk) {
 		entries, err := os.ReadDir(filepath.Dir(filepath.Join((*testCaseInput.c).root.Name(), gitObjectsPath(""))))

@@ -39,7 +39,7 @@ var defaultMatcher = flux.NewDefaultMatcher(nil, nil)
 func NewFS(input fs.FS, files []string, extra string, withDefaults bool) (*Matcher, error) {
 	m := &Matcher{withDefaults: withDefaults}
 	if files == nil {
-		err := m.loadPolicy(input, ".")
+		err := WalkPolicy(input, func(name string) error { return m.readPolicy(input, name) })
 		if err != nil {
 			return nil, fmt.Errorf("sourceignore load: %w", err)
 		}
@@ -100,18 +100,23 @@ func (m *Matcher) readPolicy(input fs.FS, name string) error {
 	return nil
 }
 
-func (m *Matcher) loadPolicy(input fs.FS, dir string) error {
+// WalkPolicy visits policy paths in the same order as Flux policy loading.
+func WalkPolicy(input fs.FS, read func(string) error) error {
+	return walkPolicy(input, ".", read)
+}
+
+func walkPolicy(input fs.FS, dir string, read func(string) error) error {
 	entries, err := fs.ReadDir(input, dir)
 	if err != nil {
 		// Flux gives ignore-file read errors priority over directory-listing errors.
-		if readErr := m.readPolicy(input, path.Join(dir, flux.IgnoreFile)); readErr != nil {
+		if readErr := read(path.Join(dir, flux.IgnoreFile)); readErr != nil {
 			return readErr
 		}
 		return fmt.Errorf("list ignore directory %q: %w", dir, err)
 	}
 	for _, entry := range entries {
 		if entry.Name() == flux.IgnoreFile {
-			if readErr := m.readPolicy(input, path.Join(dir, flux.IgnoreFile)); readErr != nil {
+			if readErr := read(path.Join(dir, flux.IgnoreFile)); readErr != nil {
 				return readErr
 			}
 			break
@@ -121,7 +126,7 @@ func (m *Matcher) loadPolicy(input fs.FS, dir string) error {
 		if !entry.IsDir() || entry.Name() == ".git" {
 			continue
 		}
-		if walkErr := m.loadPolicy(input, path.Join(dir, entry.Name())); walkErr != nil {
+		if walkErr := walkPolicy(input, path.Join(dir, entry.Name()), read); walkErr != nil {
 			return walkErr
 		}
 	}

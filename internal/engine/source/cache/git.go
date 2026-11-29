@@ -39,6 +39,9 @@ type GitGeneration struct {
 	id       string
 }
 
+// ErrRestartGit discards one unpublished generation before retry classification.
+var ErrRestartGit = errors.New("restart Git acquisition")
+
 type gitProducer struct {
 	key GitKey
 }
@@ -76,6 +79,28 @@ func (p gitProducer) produce(
 	staged *payload,
 	fetch func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error),
 ) (*entry, error) {
+	e, err := p.fetchGeneration(ctx, c, staged, fetch)
+	if errors.Is(err, ErrRestartGit) {
+		if staged.discard != nil {
+			if discardErr := staged.discard(); discardErr != nil {
+				return nil, discardErr
+			}
+			staged.discard = nil
+		}
+		e, err = p.fetchGeneration(ctx, c, staged, fetch)
+		if errors.Is(err, ErrRestartGit) {
+			return nil, newProducerError(err)
+		}
+	}
+	return e, err
+}
+
+func (p gitProducer) fetchGeneration(
+	ctx context.Context,
+	c *Cache,
+	staged *payload,
+	fetch func(context.Context, storage.Storer, billy.Filesystem) (plumbing.Hash, error),
+) (*entry, error) {
 	e, prepareErr := p.prepareGeneration(c, staged)
 	if prepareErr != nil {
 		return nil, prepareErr
@@ -87,6 +112,12 @@ func (p gitProducer) produce(
 	}
 	hash, err := fetch(ctx, storer, g.Worktree)
 	closeErr := storer.Close()
+	if errors.Is(err, ErrRestartGit) {
+		if closeErr != nil {
+			return nil, closeErr //nolint:wrapcheck // A storage failure takes precedence over the restart signal.
+		}
+		return nil, ErrRestartGit
+	}
 	if err != nil {
 		if closeErr != nil {
 			return nil, errors.Join(err, closeErr)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -87,7 +88,8 @@ func NewSparseGit(tb testing.TB, files int, blobBytes int64) SparseGit {
 	if setIndexErr := repo.Storer.SetIndex(idx); setIndexErr != nil {
 		tb.Fatal(setIndexErr)
 	}
-	opts := &git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}}
+	const authorName = "fixture"
+	opts := &git.CommitOptions{Author: &object.Signature{Name: authorName, Email: "fixture@example.test"}}
 	base, err := wt.Commit("before", opts)
 	if err != nil {
 		tb.Fatal(err)
@@ -211,4 +213,43 @@ func writeSparseBlob(tb testing.TB, root string, repo *git.Repository, blobBytes
 		tb.Fatalf("stream blob: bytes=%d want=%d error=%v", n, blobBytes, errors.Join(err, closeErr))
 	}
 	return hasher.Sum()
+}
+
+// AddSparsePolicy commits the paths needed by the source and checkout views.
+func (s *SparseGit) AddSparsePolicy(tb testing.TB) plumbing.Hash {
+	tb.Helper()
+	files := []struct{ name, content string }{
+		{".sourceignore", "/app/input.yaml\n"},
+		{"app/.sourceignore", "# selected policy\n"},
+		{"apple/prefix.txt", "visible\n"},
+		{"apple/repeated.txt", "visible\n"},
+		{"unrelated/.sourceignore", "# outside policy\n"},
+		{"unrelated/target", "# omitted policy alias\n"},
+	}
+	for _, file := range files {
+		WriteFile(tb, s.Root, file.name, file.content)
+	}
+	if err := os.Symlink("input.yaml", filepath.Join(s.Root, "app", "link")); err != nil {
+		tb.Fatal(err)
+	}
+	WriteFile(tb, s.Root, "external/target", "# alias target\n")
+	if err := os.Symlink("target", filepath.Join(s.Root, "external", ".sourceignore")); err != nil {
+		tb.Fatal(err)
+	}
+	wt, err := s.Repo.Worktree()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for _, name := range []string{".sourceignore", "app", "apple", "unrelated/.sourceignore", "unrelated/target", "external"} {
+		if _, addErr := wt.Add(name); addErr != nil {
+			tb.Fatal(addErr)
+		}
+	}
+	head, err := wt.Commit("sparse policy", &git.CommitOptions{Author: &object.Signature{
+		Name: "fixture", Email: "fixture@example.test", When: time.Unix(1, 0).UTC(),
+	}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return head
 }

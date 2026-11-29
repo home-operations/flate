@@ -265,7 +265,7 @@ func (p *Preparation) bindSource(req *RenderRequest) {
 // of the render content. Filesystem handles and retry/storage policy are never encoded.
 func renderKey(incoming *RenderRequest, root, policyKey string) string {
 	req := *incoming
-	if req.Label == "" && req.Source.WorkingTree() && req.Source.Extent == store.ExtentInput {
+	if req.Label == "" && req.Source.CompleteCheckout() {
 		root = req.Source.OriginPath(root)
 	}
 	var immutable any

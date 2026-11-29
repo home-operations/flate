@@ -1,0 +1,307 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "bfe4194629f74c5fd94b75cb68e123cfb0a27491",
+    "paths": [
+      "clusters/demo/kustomization.yaml",
+      "clusters/demo/flux-system/kustomization.yaml",
+      "clusters/demo/flux-system/sync.yaml"
+    ],
+    "reductions": "Use the synthetic demo reported on this revision. Keep the explicit namespaces and nested namespace transformer."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.com/demo.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "patched",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "control",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "patched"
+      ],
+      "overlay": "control"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "control",
+      "directory": "overlays/control"
+    }
+  ],
+  "cases": [
+    {
+      "name": "patched",
+      "description": "Build and test a self-referencing Kustomization with a parent patch.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "patched"
+          }
+        },
+        {
+          "commit": "patched"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/patched-build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff-all",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--base",
+              "@@commit:control@@",
+              "-o",
+              "diff"
+            ],
+            "expect": {
+              "stdout": "expect/add-patch.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "control",
+      "description": "Build and test the same layout without the parent patch.",
+      "setup": [
+        {
+          "ref": {
+            "repository": "repo",
+            "name": "refs/heads/main",
+            "commit": "control"
+          }
+        },
+        {
+          "commit": "control"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/control-build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff-all",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/demo",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--base",
+              "@@commit:patched@@",
+              "-o",
+              "diff"
+            ],
+            "expect": {
+              "stdout": "expect/remove-patch.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/add-patch.stdout",
+      "cases": [
+        "patched"
+      ],
+      "purpose": "The diff reports only the annotation addition."
+    },
+    {
+      "path": "expect/control-build.stdout",
+      "cases": [
+        "control"
+      ],
+      "purpose": "Complete labeled output without the patch annotation."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "patched",
+        "control"
+      ],
+      "purpose": "Both commands succeed without diagnostics."
+    },
+    {
+      "path": "expect/patched-build.stdout",
+      "cases": [
+        "patched"
+      ],
+      "purpose": "Complete labeled output with the patch annotation."
+    },
+    {
+      "path": "expect/remove-patch.stdout",
+      "cases": [
+        "control"
+      ],
+      "purpose": "The diff reports only the annotation removal."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "patched",
+        "control"
+      ],
+      "purpose": "The Kustomization and its GitRepository pass."
+    },
+    {
+      "path": "overlays/control/repo/clusters/demo/kustomization.yaml",
+      "cases": [
+        "control"
+      ],
+      "purpose": "The parent package with its patch removed."
+    },
+    {
+      "path": "repo/clusters/demo/flux-system/kustomization.yaml",
+      "cases": [
+        "patched",
+        "control"
+      ],
+      "purpose": "The nested builder sets the namespace."
+    },
+    {
+      "path": "repo/clusters/demo/flux-system/sync.yaml",
+      "cases": [
+        "patched",
+        "control"
+      ],
+      "purpose": "The source and application declare their namespaces explicitly."
+    },
+    {
+      "path": "repo/clusters/demo/kustomization.yaml",
+      "cases": [
+        "patched"
+      ],
+      "purpose": "The parent package patches the bootstrap Kustomization."
+    }
+  ]
+}

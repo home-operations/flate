@@ -47,8 +47,10 @@ type entryBuilderLookup struct {
 }
 
 type entryCoordinates struct {
-	packagePath string
-	partitioned bool
+	bootstrap     *store.SourceArtifact
+	requestedPath string
+	packagePath   string
+	partitioned   bool
 }
 
 func (e *entryCoordinates) scanPath(requested string) string {
@@ -64,6 +66,7 @@ func (e *entryCoordinates) isPartitioned() bool {
 
 type entryInputs struct {
 	input             store.SourceArtifact
+	bootstrap         *store.SourceArtifact
 	parsed            *loader.ParsedInputs
 	aliasViews        sourceViews
 	sources           map[manifest.NamedResource]entryResolution
@@ -121,7 +124,7 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 		if relErr != nil {
 			return nil, fmt.Errorf("entry path: %w", relErr)
 		}
-		entry := aggregateEntry{requested: d.cfg.Path, directory: relative, authored: d.hasEntryBuilder()}
+		entry := aggregateEntry{requested: d.cfg.Path, directory: relative, authored: d.hasEntryBuilder(d.cfg.Input)}
 		entries[i].Input, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
 			return d.packages, nil
 		})
@@ -164,7 +167,9 @@ func (p *entryInputs) merge(root *clusterRoot) {
 
 func (d *Session) prepareEntry(ctx context.Context, entry *Entry, roots []clusterRoot) error {
 	input := d.cfg.Input
-	prepared := &entryInputs{input: *input, projections: d.cfg.Projections}
+	prepared := &entryInputs{
+		input: *input, projections: d.cfg.Projections, bootstrap: inputprojection.Authored(d.bootstrapInput),
+	}
 	if entry.aggregate {
 		prepared.unknown = aggregateRequiresBuild(entry, d.packages)
 	}
@@ -676,7 +681,7 @@ func (d *Session) beginRootPlan(ctx context.Context) error {
 	}
 	d.packages = slices.Clone(packages)
 	d.planner = &entryPlanner{
-		directoryInventory: !d.hasEntryBuilder(),
+		directoryInventory: !d.hasEntryBuilder(d.cfg.Input),
 		session:            d,
 		inputs:             map[string]*store.SourceArtifact{d.cfg.Input.LocalPath: d.cfg.Input},
 		coordinates:        map[selection.OccurrenceID]bool{},
@@ -710,20 +715,19 @@ func (d *Session) beginRootPlan(ctx context.Context) error {
 
 func (d *Session) requiresEntry() bool {
 	if d.loader == nil || d.loader.Options.Session.Snapshot().Output(manifest.NamedResource{}) {
-		return d.hasEntryOperands() || d.hasEntryBuilder()
+		return d.hasEntryOperands() || d.hasEntryBuilder(d.cfg.Input)
 	}
 	if d.entryDemand || d.entryReceiptRequest != nil {
 		return true
 	}
-	return d.aggregateRequiresBuild && d.hasEntryBuilder()
+	return d.aggregateRequiresBuild && d.hasEntryBuilder(d.cfg.Input)
 }
 
 func (d *Session) entryScanPath() string {
 	return d.entryCoordinates.scanPath(d.cfg.Path)
 }
 
-func (d *Session) hasEntryBuilder() bool {
-	input := d.cfg.Input
+func (d *Session) hasEntryBuilder(input *store.SourceArtifact) bool {
 	if input == nil {
 		return false
 	}
@@ -745,4 +749,22 @@ func (d *Session) cachedEntryBuilder(input *store.SourceArtifact, absolute strin
 		return d.entryBuilder.file, true
 	}
 	return "", false
+}
+
+func (d *Session) unresolvedEntry() error {
+	if !d.entryDemand || !d.cfg.Selection.Matches(manifest.NamedResource{}) ||
+		d.binding != (Binding{}) || !d.entryState.settled() {
+		return nil
+	}
+	input, requested := inputprojection.Authored(d.bootstrapInput), d.cfg.Path
+	if d.entryCoordinates != nil {
+		input, requested = d.entryCoordinates.bootstrap, d.entryCoordinates.requestedPath
+	}
+	if !d.hasEntryBuilder(input) {
+		return nil
+	}
+	if relative, err := filepath.Rel(input.LocalPath, requested); err == nil && filepath.IsLocal(relative) {
+		requested = filepath.Join(cmp.Or(input.LocalRoot, input.LocalPath), relative)
+	}
+	return manifest.NewError(manifest.ErrInput, nil, fmt.Sprintf("entry %q could not be resolved", requested))
 }

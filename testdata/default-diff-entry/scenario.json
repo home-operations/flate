@@ -1,0 +1,146 @@
+{
+  "source": {
+    "repository": "JJGadgets/Biohazard",
+    "revision": "4e4bb6180d6417990dc5f195852730ed77a3142f",
+    "paths": [
+      "kube/clusters/biohazard/flux",
+      "kube/deploy/apps/atuin"
+    ],
+    "reductions": "Keep the nested self-applying entry and its filtered Git source. Use a fork remote, a file outside the filter, and external Git and OCI consumers. Replace the edited release with a ConfigMap."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://fork.fixture.invalid/site.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "dirty",
+      "directory": "overlays/dirty"
+    }
+  ],
+  "cases": [
+    {
+      "name": "dirty-head",
+      "description": "Compare a dirty workload with HEAD from a nested entry.",
+      "directory": "@@repo@@",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "dirty",
+          "edit": {
+            "overlay": "dirty"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "--base",
+              "HEAD",
+              "--path",
+              "kube/clusters/example/flux",
+              "-o",
+              "diff",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/kube/clusters/example/flux/kustomization.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Native package at the requested entry."
+    },
+    {
+      "path": "repo/kube/workload/kustomization.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Native package outside the requested entry."
+    },
+    {
+      "path": "repo/kube/workload/config.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Committed workload value."
+    },
+    {
+      "path": "overlays/dirty/repo/kube/workload/config.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Uncommitted workload value."
+    },
+    {
+      "path": "repo/kube/clusters/example/flux/flux.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Self-applying entry, filtered local source, and external Git and OCI consumers."
+    },
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Complete workload diff."
+    },
+    {
+      "path": "expect/diff.stderr",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "External source warnings for both snapshots."
+    },
+    {
+      "path": "repo/outside/ignored.yaml",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Set the filtered source apart from the full checkout."
+    }
+  ]
+}

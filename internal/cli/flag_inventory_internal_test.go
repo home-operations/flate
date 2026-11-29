@@ -100,6 +100,14 @@ func commandInventory() map[string]commandSpec {
 			[]string{"Secret", "CustomResourceDefinition"},
 		},
 		{
+			"source-root",
+			"",
+			"Resolve a source's paths from this directory, as [namespace/]name=dir (repeatable flag)",
+			"FLATE_SOURCE_ROOT",
+			"stringArray",
+			[]string{},
+		},
+		{
 			"strict-substitutions",
 			"",
 			"Reject undefined substitutions without defaults",

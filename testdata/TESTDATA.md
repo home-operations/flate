@@ -42,6 +42,17 @@ The expectations retain the handwritten regression assertions and never derive f
 | `rootless-aggregate/ancestor-bootstrap` | Retain sibling-target applications, their changed output, and complete blocked-input diagnostics. |
 | `rootless-aggregate/ancestor-bootstrap-indexed-producer` | Retain the indexed producer and its reader when the enclosing application is blocked. The diff allows the missing input and shows the reader value change. |
 
+`source-root/` covers an OCI tag whose published files come from a checkout subdirectory.
+It compares complete streams and exit codes for the default root, the selected root, an unknown selector, and a missing directory.
+The invalid registry reference keeps the default-root failure offline.
+
+| Case | Behavior |
+| --- | --- |
+| `source-root/oci-tag` | Render a ConfigMap from the selected source directory. Report fatal input errors for an unknown selector or a missing directory. |
+
+`default-diff-entry/dirty-head` covers a nested entry in a fork checkout with a filtered Git source.
+The case compares an uncommitted workload edit with HEAD on two runs with two workers.
+Both snapshots report the Git and OCI sources outside the checkout.
 
 `resourceset-transitive-reach/` covers a ResourceSet applied by the Kustomization in `seed/sync.yaml`.
 Issue #1716 edits `apps/demo/base/cm.yaml`, which the generated overlay imports.

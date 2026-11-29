@@ -332,7 +332,7 @@ func (d *Session) addGenerationSources(
 			continue
 		}
 		group := groups[application.Source]
-		reaches := d.occurrenceReachesEntry(&application, occurrence)
+		reaches := d.occurrenceReachesEntry(&application, occurrence, root.Obj, group.object)
 		group.entry = group.entry || reaches
 		if group.object == source.Obj && admission.syncInScope(&application, declaration, reaches) {
 			group.sync = &syncSource{
@@ -344,7 +344,7 @@ func (d *Session) addGenerationSources(
 }
 
 func (p *entryPlanner) scopedSyncSource(
-	selected *selection.OccurrenceFacts, source *store.Child, scope *rootScope, reached bool,
+	selected *selection.OccurrenceFacts, source manifest.BaseManifest, scope *rootScope, reached bool,
 ) *syncSource {
 	admission := p.session.admission()
 	for occurrence := range scope.objects() {
@@ -355,14 +355,14 @@ func (p *entryPlanner) scopedSyncSource(
 		key.input = p.inputs[occurrence.Declaration.Source]
 		root := p.objects[key]
 		application, applies := runnableApplication(root.Obj, nil)
-		if applies && root.VisibleGeneration && application.Source == source.Obj.Named() &&
+		if applies && root.VisibleGeneration && application.Source == source.Named() &&
 			admission.syncInScope(&application, selected, false) {
-			return &syncSource{source: source.Obj, application: root.Obj, occurrence: selected.Declaration}
+			return &syncSource{source: source, application: root.Obj, occurrence: selected.Declaration}
 		}
 	}
-	before := p.session.resolvedSources.snapshot()[source.Obj.Named()]
+	before := p.session.resolvedSources.snapshot()[source.Named()]
 	mounted := selected.Mounted != nil && selected.Mounted == before.artifact
-	if reached && mounted && before.object == source.Obj {
+	if reached && mounted && before.object == source {
 		return before.sync
 	}
 	return nil
@@ -372,9 +372,10 @@ func (p *entryPlanner) rootRequiresPreparation(root *clusterRoot, input *store.S
 	if p.session.cfg.Trees == nil {
 		return false
 	}
+	scope := rootScope{occurrences: root.seeds}
 	for i := range root.seeds {
 		occurrence := &root.seeds[i]
-		if occurrence.RequiresBuild && p.occurrenceRequiresPreparation(occurrence, input) {
+		if occurrence.RequiresBuild && p.occurrenceRequiresPreparation(occurrence, input, &scope) {
 			return true
 		}
 	}
@@ -382,7 +383,7 @@ func (p *entryPlanner) rootRequiresPreparation(root *clusterRoot, input *store.S
 }
 
 func (p *entryPlanner) occurrenceRequiresPreparation(
-	occurrence *selection.OccurrenceFacts, input *store.SourceArtifact,
+	occurrence *selection.OccurrenceFacts, input *store.SourceArtifact, scope *rootScope,
 ) bool {
 	request := p.session.cfg.Selection
 	kind := occurrence.Identity.KindInfo()
@@ -393,11 +394,12 @@ func (p *entryPlanner) occurrenceRequiresPreparation(
 			return true
 		}
 	}
-	if !occurrence.Application {
+	application, applies := occurrence.EntryApplication()
+	if !applies {
 		return false
 	}
-	_, contains := configuredApplicationTarget(input, occurrence.Path, occurrence)
-	return contains
+	target := p.provisionalApplicationTarget(&application, occurrence, input, scope)
+	return containsDeclaration(target, &occurrence.Declaration, occurrence.Mounted, input)
 }
 
 func rootProducerCount(occurrences []selection.OccurrenceFacts) int {

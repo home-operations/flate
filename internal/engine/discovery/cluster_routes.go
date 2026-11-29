@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/home-operations/flate/internal/core/kustpath"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -140,7 +141,7 @@ func (p *entryPlanner) prepareRoute(
 	application.Path = filepath.ToSlash(filepath.Clean(manifest.NormalizeClaimBase(application.Path)))
 	target.path = application.Path
 	declaration := physicalDeclaration(occurrence)
-	qualifies := seed && p.bootstrapRoot(root, occurrence, input, application)
+	qualifies := seed && p.bootstrapRoot(root, occurrence, &target.source, application)
 	absolute, local := p.followTarget(root, input, target.path, seed)
 	target.local = local
 	if absolute == "" {
@@ -218,4 +219,111 @@ func (r *clusterRoot) recordAnchor(target string, reference *manifest.Reference)
 	} else if r.anchors[i].source == (manifest.NamedResource{}) {
 		r.anchors[i].source = source
 	}
+}
+
+type entryScope uint8
+
+const (
+	entryUnscoped entryScope = iota
+	entryRejected
+	entryAccepted
+)
+
+func (p *entryPlanner) scopedEntry(
+	ctx context.Context, id manifest.NamedResource, source manifest.BaseManifest, scope *rootScope,
+) (entryScope, error) {
+	if !manifest.BootstrapSourceEligible(source, true, nil) {
+		return entryUnscoped, nil
+	}
+	admission := p.session.admission()
+	selected := scopedSource{object: source}
+	if admission.sourceRoots.directory(id) != "" {
+		selected.input = admission.entryArtifact(id, nil, &selected)
+	}
+	var target string
+	for _, candidate := range scope.checkoutTargets(admission) {
+		application := &candidate.application
+		if application.Source != id {
+			continue
+		}
+		path := candidate.checkoutPath
+		if candidate.explicit {
+			occurrence := candidate.occurrence
+			path = admission.checkoutTarget(application, occurrence, occurrence.EffectiveObject(), &selected)
+		}
+		if len(path) > len(target) {
+			target = path
+		}
+	}
+	if target == "" {
+		return entryUnscoped, nil
+	}
+	shadowed, err := p.checkoutShadows(ctx, scope, source, target)
+	if err != nil || shadowed {
+		return entryRejected, err
+	}
+	return entryAccepted, nil
+}
+
+func (p *entryPlanner) checkoutShadows(
+	ctx context.Context, scope *rootScope, source manifest.BaseManifest, target string,
+) (bool, error) {
+	admission := p.session.admission()
+	id := source.Named()
+	explicit := admission.sourceRoots.directory(id) != ""
+	preferred := manifest.BootstrapSourceEligible(source, explicit, admission.remotes)
+	shadows := func(path string) bool {
+		relation := kustpath.RelateHost(target, path)
+		return relation == kustpath.HostAncestor || relation == kustpath.HostEqual && !preferred
+	}
+	type sourceKey struct {
+		scope *rootScope
+		id    manifest.NamedResource
+	}
+	sources := map[sourceKey]scopedSource{}
+	// A broader target MUST NOT displace a narrower self-applying entry.
+	for candidateScope, candidate := range scope.checkoutTargets(admission) {
+		other := &candidate.application
+		if other.Source == id || !candidate.explicit &&
+			!shadows(candidate.checkoutPath) && !shadows(admission.entryOrigin(other, nil)) {
+			continue
+		}
+		key := sourceKey{scope: candidateScope, id: other.Source}
+		selected, known := sources[key]
+		if !known {
+			var group entrySourceGroup
+			_, declaration, err := p.loadSourceDeclaration(ctx, candidateScope, other.Source, &group)
+			switch {
+			case err != nil:
+				return false, err
+			case declaration != nil && declaration.RequiresBuild:
+			default:
+				selected.object = group.object
+				selected.input = admission.entryArtifact(other.Source, nil, &selected)
+			}
+			sources[key] = selected
+		}
+		observed := selected.input.ApplicationOrigin(other.Path)
+		path := observed
+		switch {
+		case observed != "":
+		case candidate.explicit:
+			occurrence := candidate.occurrence
+			path = admission.checkoutTarget(other, occurrence, occurrence.EffectiveObject(), &selected)
+		default:
+			path = candidate.checkoutPath
+		}
+		if shadows(path) && (observed != "" ||
+			manifest.BootstrapSourceEligible(selected.object, path != target || candidate.explicit, admission.remotes)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type scopedEntryTarget struct {
+	occurrence   *selection.OccurrenceFacts
+	application  manifest.EntryApplication
+	checkoutPath string
+	explicit     bool
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/selection"
-
-	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/kustomize"
@@ -36,6 +33,7 @@ type entryResolution struct {
 	placeholder *manifest.BaseManifest // Synthetic declaration retained until its producer emits.
 	input       *store.SourceArtifact
 	git         *manifest.GitRepository
+	directory   string
 	synthetic   bool
 	entry       bool
 	entryScoped bool // A scoped denial is authoritative for the selected declaration.
@@ -58,8 +56,9 @@ func (r *entryResolution) merge(next *entryResolution) {
 	if next.object != nil && !next.synthetic {
 		gainsEntry := next.entry && !r.entry
 		gainsScope := next.entryScoped && !r.entryScoped
-		replace = r.object == nil || r.synthetic || r.projected ||
-			r.sameDeclaration(next) && (gainsEntry || gainsScope)
+		replacesPlaceholder := r.object == nil || r.synthetic || r.projected
+		bindingChanged := gainsEntry || gainsScope || r.directory != next.directory
+		replace = replacesPlaceholder || r.sameDeclaration(next) && bindingChanged
 	}
 	if replace {
 		*r = *next
@@ -68,7 +67,7 @@ func (r *entryResolution) merge(next *entryResolution) {
 }
 
 func (r *entryResolution) reusesSynthetic(candidate *entryResolution) bool {
-	return r.synthetic && candidate.synthetic && r.input == candidate.input && r.artifact != nil
+	return r.synthetic && candidate.synthetic && r.sameCheckout(candidate) && r.artifact != nil
 }
 
 func (r *entryResolution) ownsDeclaration(object manifest.BaseManifest) bool {
@@ -299,6 +298,7 @@ func (d *Session) resolveEntrySource(
 			object:    obj,
 			sync:      group.sync,
 			reference: group.reference,
+			required:  len(group.refs) != 0,
 			work:      d.cfg.Work,
 			scoped:    group.scoped,
 			producers: group.producers,
@@ -307,7 +307,10 @@ func (d *Session) resolveEntrySource(
 		},
 	)
 	if err != nil {
-		return false, err
+		if !candidate.projected || !isSourceDirectoryError(err) || admission.hasSourceDeclaration(id, nil) {
+			return false, err
+		}
+		candidate.artifact, candidate.provider = nil, store.ProviderGenerator
 	}
 	for i := range candidate.warnings {
 		d.cfg.Store.AddWarning(candidate.warnings[i])
@@ -340,7 +343,7 @@ func (d *Session) publishResolvedSource(candidate *entryResolution, projectedFro
 		store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin,
 	) &&
 		current.Reads.Valid()
-	sameMaterial = sameMaterial || d.sourceMaterial(id, candidate.artifact) != nil
+	sameMaterial = sameMaterial || d.sourceMaterial(id, candidate) != nil
 	previous := d.resolvedSources.snapshot()[id]
 	refresh := previous.artifact != nil && previous.input != candidate.input
 	object := d.cfg.Store.GetObject(id)
@@ -382,7 +385,7 @@ func (d *Session) bindBootstrapArtifact(candidate *entryResolution) {
 	if !candidate.object.Composition().Composed() {
 		return
 	}
-	if artifact := d.sourceMaterial(manifest.BootstrapSourceID, candidate.artifact); artifact != nil {
+	if artifact := d.sourceMaterial(manifest.BootstrapSourceID, candidate); artifact != nil {
 		d.cfg.Input = artifact
 	}
 }
@@ -411,6 +414,7 @@ type Admission struct {
 	path                  string
 	entryCoordinates      *entryCoordinates
 	remotes               []string
+	sourceRoots           *PreparedSourceRoots
 	// Construction MUST finish all view writes before runtime admission.
 	aliasViews    sourceViews
 	entryDemand   bool
@@ -451,6 +455,7 @@ func (d *Session) admission() *Admission {
 		path:              d.cfg.Path,
 		entryCoordinates:  d.entryCoordinates,
 		remotes:           d.remotes,
+		sourceRoots:       d.cfg.PreparedSourceRoots,
 		aliasViews:        maps.Clone(d.aliasViews),
 		resolvedSources:   d.resolvedSources,
 		store:             d.cfg.Store,
@@ -550,7 +555,14 @@ func (a *Admission) Publish(
 	}
 	reference := sourceReference(reads.GetDeclaration(reads.ID()), id)
 	resolved, err := a.resolve(ctx, id, &sourceRequest{reference: reference, reads: reads, work: reads.WorkScope()})
-	if err != nil || resolved.object == nil {
+	if err != nil {
+		if isSourceDirectoryError(err) &&
+			(a.hasSourceDeclaration(id, reads) || reference.BindsSource() && !resolved.projected) {
+			return false, err
+		}
+		return false, nil
+	}
+	if resolved.object == nil {
 		return false, nil
 	}
 	if resolved.artifact == nil && !reference.RequiresDeclaration {
@@ -607,23 +619,32 @@ func (a *Admission) resolve(
 		candidate.artifact != nil {
 		return candidate, err
 	}
-	if id == manifest.BootstrapSourceID && candidate.provider == store.ProviderAlias &&
-		candidate.usesFullGitCheckout() {
-		composition := candidate.object.Composition()
-		view := bootstrap
-		// Planned projections MUST retain their alias coordinates until runtime captures the declaration.
-		if request.reads != nil && needsSourcePolicy(bootstrap) && a.resolvedSources.snapshot()[id].input == bootstrap {
-			view = a.Input()
-		}
-		if view.Available() && gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey &&
-			composition.Ignore == "" && !composition.Composed() {
-			candidate.provider, candidate.artifact = store.ProviderInput, view
-			return candidate, ctx.Err()
-		}
+	if view := a.fullCheckoutView(id, &candidate, request); view != nil {
+		candidate.provider, candidate.artifact = store.ProviderInput, view
+		return candidate, ctx.Err()
 	}
 	artifact, key, err := a.entrySourceView(ctx, &candidate)
 	candidate.artifact, candidate.viewKey = artifact, key
+	if isSourceDirectoryError(err) {
+		err = sourcePathError(id, candidate.directory, err)
+	}
 	return candidate, err
+}
+
+func isSourceDirectoryError(err error) bool {
+	_, ok := errors.AsType[*gittree.SourceDirectoryError](err)
+	return ok
+}
+
+func sourcePathError(id manifest.NamedResource, directory string, err error) error {
+	return manifest.NewError(manifest.ErrInput, err, fmt.Sprintf("%s: local source path %q: %v", id, directory, err))
+}
+
+func (r *entryResolution) checkoutSubdirectory() string {
+	if r.directory == "." {
+		return ""
+	}
+	return r.directory
 }
 
 func (r *entryResolution) usesFullGitCheckout() bool {
@@ -654,9 +675,13 @@ func (r *entryResolution) resolveGit(ctx context.Context, id manifest.NamedResou
 	if input, ok := inputprojection.Authored(r.input).FS.(*gittree.FS); ok {
 		location = input.Location()
 	}
+	subdirectory := r.checkoutSubdirectory()
 	artifacts, err := git.ResolveLocal(ctx, location, []*manifest.GitRepository{descriptor},
-		git.LocalOptions{Revision: r.input.Revision, Work: work})
+		git.LocalOptions{Revision: r.input.Revision, Work: work, Directory: subdirectory})
 	if err != nil {
+		if isSourceDirectoryError(err) {
+			return sourcePathError(id, r.directory, err)
+		}
 		return err
 	}
 	artifact := artifacts[id]
@@ -675,141 +700,12 @@ func (r *entryResolution) resolveGit(ctx context.Context, id manifest.NamedResou
 	}
 	if r.provider == store.ProviderCommit {
 		captured := *artifact
-		captured.Provider, captured.LocalRoot, captured.Extent = store.ProviderCommit, r.input.LocalPath, store.ExtentFiltered
+		if subdirectory == "" {
+			captured.LocalRoot = r.input.LocalPath
+		}
 		r.artifact, r.warnings = &captured, artifact.Warnings
 	}
 	return nil
-}
-
-type sourceViewKey struct {
-	mount string
-	input *store.SourceArtifact
-	mode  gittree.ViewMode
-}
-
-type sourceView struct {
-	artifact *store.SourceArtifact
-	input    *store.SourceArtifact
-	mode     gittree.ViewMode
-}
-
-type sourceViews map[string]sourceView
-
-func (v sourceViews) remember(key sourceViewKey, artifact *store.SourceArtifact) {
-	v[key.mount] = sourceView{artifact: artifact, input: key.input, mode: key.mode}
-}
-
-func (v sourceView) reusable(input *store.SourceArtifact, mode gittree.ViewMode) *store.SourceArtifact {
-	if v.input == input && v.mode == mode {
-		return v.artifact
-	}
-	return nil
-}
-
-func (a *Admission) entrySourceView(
-	ctx context.Context,
-	candidate *entryResolution,
-) (*store.SourceArtifact, sourceViewKey, error) {
-	bootstrap := candidate.input
-	repoRoot := bootstrap.LocalPath
-	id := candidate.object.Named()
-	composition := candidate.object.Composition()
-	ignore := composition.Ignore
-	var sparse []string
-	recurse := false
-	if repo := candidate.git; repo != nil {
-		sparse, recurse = repo.SparseCheckout, repo.RecurseSubmodules
-	}
-	mode := gittree.Source
-	if composition.Composed() {
-		mode, ignore = gittree.Checkout, ""
-	}
-	provider, otherProvider := store.ProviderAlias, store.ProviderInput
-	if candidate.provider == store.ProviderInput {
-		provider, otherProvider = otherProvider, provider
-	}
-	content := struct {
-		Root, Origin, Key, Content, Digest string
-		Ignore                             string
-		Sparse                             []string `json:",omitempty"`
-		Recurse                            bool
-		Provider                           store.SourceProvider
-	}{repoRoot, bootstrap.LocalRoot, bootstrap.Key, bootstrap.Content, bootstrap.Digest, ignore, sparse, recurse, provider}
-	label, mount := gittree.Label(gittree.LabelOptions{Root: repoRoot, Mode: mode, Source: id, Content: content})
-	key := sourceViewKey{mount: mount, input: bootstrap, mode: mode}
-	if artifact := a.aliasViews[mount].reusable(bootstrap, mode); artifact != nil {
-		label = a.checkoutMount(candidate, artifact.FS, label)
-		if artifact.LocalPath != label {
-			artifact = artifact.WithReads(artifact.Reads)
-			artifact.LocalPath, artifact.Kind = label, id.Kind
-		}
-		return artifact, key, ctx.Err()
-	}
-	var input fs.FS
-	var identity string
-	content.Provider = otherProvider
-	if other := a.aliasViews[manifest.Fingerprint(content)].reusable(bootstrap, mode); other != nil {
-		input, identity = other.FS, other.Content
-	} else {
-		current, observed := a.loader.ProvisionalFS(bootstrap)
-		view, fingerprint, err := gittree.New(
-			ctx, nil, plumbing.ZeroHash,
-			gittree.ViewOptions{
-				Mode: mode, Current: current, CurrentObserved: observed,
-				CurrentContent: bootstrap.Content, Ignore: ignore, Sparse: sparse,
-			},
-		)
-		if err != nil {
-			return nil, sourceViewKey{}, err
-		}
-		input, identity = view, fingerprint
-	}
-	label = a.checkoutMount(candidate, input, label)
-	var artifact *store.SourceArtifact
-	if label == repoRoot {
-		artifact = bootstrap.WithSourceView(input)
-	} else {
-		artifact = bootstrap.WithReads(bootstrap.Reads)
-		artifact.Key = ""
-	}
-	artifact.Kind, artifact.URL, artifact.FS = id.Kind, "file://"+repoRoot, input
-	artifact.ContentFingerprint = gittree.ContentFingerprint
-	artifact.Provider, artifact.Content = provider, identity
-	artifact.Warnings = nil
-	artifact.LocalPath, artifact.LocalRoot = label, bootstrap.OriginPath(repoRoot)
-	if label == repoRoot && provider == store.ProviderInput {
-		artifact.LocalRoot = bootstrap.LocalRoot
-	}
-	_, sourceIgnoreErr := fs.Stat(bootstrap.FS, ".sourceignore")
-	declaredMembership := ignore != "" || len(sparse) != 0 || recurse
-	if mode != gittree.Source || declaredMembership || !errors.Is(sourceIgnoreErr, fs.ErrNotExist) {
-		artifact.Extent = store.ExtentFiltered
-	}
-	return artifact, key, ctx.Err()
-}
-
-func (a *Admission) checkoutMount(candidate *entryResolution, input fs.FS, alias string) string {
-	id := candidate.object.Named()
-	if id != manifest.BootstrapSourceID || candidate.projected {
-		return alias
-	}
-	root := candidate.input.LocalPath
-	// A view must retain the entry and its authored source declaration to replace the checkout mount.
-	if path := a.entryPath(); filepath.IsLocal(path) {
-		entry, err := fs.Stat(input, path)
-		if err != nil || !entry.IsDir() {
-			return alias
-		}
-	}
-	if a.loader != nil {
-		if record, _ := a.loader.Index.Lookup(id); record.File != "" {
-			file, _ := candidate.input.SourcePath(root, record.File)
-			if _, statErr := fs.Stat(input, file); statErr != nil {
-				return alias
-			}
-		}
-	}
-	return root
 }
 
 func (p *entrySourcePublisher) aliasWarning() *manifest.Warning {

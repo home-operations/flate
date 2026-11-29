@@ -74,6 +74,8 @@ type Invocation struct {
 
 	trees          []Tree
 	results        []Rendered
+	sourceRoots    map[manifest.TreeID]*discovery.PreparedSourceRoots
+	sourceEvidence []discovery.SourceRootEvidence
 	stores         []*store.Store
 	byID           map[manifest.TreeID]int
 	budget         *task.Service
@@ -188,7 +190,11 @@ func (r *Invocation) Render(ctx context.Context, trees []Tree) (err error) {
 		return qualificationErr
 	}
 	r.installAdmission(ctx)
+	if len(r.Config.SourceRoots) != 0 {
+		r.sourceEvidence = make([]discovery.SourceRootEvidence, len(r.results))
+	}
 	r.renderTrees(ctx)
+	r.validateSourceRoots()
 	clusterAdvisories(r.results, r.stores)
 	for _, result := range r.results {
 		err = errors.Join(err, result.Err)
@@ -287,6 +293,7 @@ func (r *Invocation) discoverTrees(ctx context.Context) {
 			}
 			r.stores[i] = o.store
 			r.results[i].Orchestrator = o
+			o.cfg.sourceRoots = r.sourceRoots[tree.ID]
 			if failure := o.discover(ctx); failure != nil {
 				result := o.failureResult()
 				if !o.selection.Snapshot().Output(manifest.NamedResource{}) && o.session == nil {
@@ -298,6 +305,7 @@ func (r *Invocation) discoverTrees(ctx context.Context) {
 		})
 	}
 	r.wg.Wait()
+	r.sourceRoots = nil
 }
 
 func (r *Invocation) stopFailedDiscovery() error {
@@ -832,22 +840,3 @@ func (tr *Tree) prepareInput(ctx context.Context, admitted map[string]*store.Sou
 	}
 	return nil
 }
-
-type treeError struct {
-	id         manifest.TreeID
-	err        error
-	attributed bool
-}
-
-func (e *treeError) Error() string {
-	if !e.attributed {
-		return e.err.Error()
-	}
-	side := "orig"
-	if e.id.Side == manifest.TreeHead {
-		side = "current"
-	}
-	return fmt.Sprintf("cluster %s %s snapshot: %s", e.id.Cluster, side, e.err)
-}
-
-func (e *treeError) Unwrap() error { return e.err }

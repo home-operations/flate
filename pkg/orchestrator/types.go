@@ -28,6 +28,7 @@ type Config struct {
 	HelmOptions         HelmOptions
 	AllowMissingKinds   []string
 	Supply              []SuppliedDocument
+	SourceRoots         []string
 	StrictSubstitutions bool
 	RestrictEgress      bool
 	RegistryConfig      string

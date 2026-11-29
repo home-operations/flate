@@ -3,10 +3,14 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 // envPrefix is prepended to every flag name to form its env-var key.
@@ -16,7 +20,20 @@ const envPrefix = "FLATE_"
 // envKey returns the env-var name corresponding to a cobra flag.
 // Identity transform: kebab → snake, uppercase, FLATE_ prefix.
 func envKey(flagName string) string {
-	return envPrefix + strings.ReplaceAll(strings.ToUpper(flagName), "-", "_")
+	var key strings.Builder
+	key.Grow(len(envPrefix) + len(flagName))
+	writeEnvKey(&key, flagName)
+	return key.String()
+}
+
+func writeEnvKey(dst *strings.Builder, flagName string) {
+	dst.WriteString(envPrefix)
+	for _, r := range flagName {
+		if r == '-' {
+			r = '_'
+		}
+		dst.WriteRune(unicode.ToUpper(r))
+	}
 }
 
 // applyEnvVars fills any flag on cmd that wasn't explicitly set on
@@ -26,7 +43,7 @@ func envKey(flagName string) string {
 // `k=v,k=v` for maps, `true/false/1/0` for bools, `30m` for durations).
 // An invalid value fails loud with the offending env key named.
 //
-//nolint:errcheck // Cobra binds supply to StringArray, which implements pflag.SliceValue.
+//nolint:errcheck // Both path-list flags use StringArray, which implements pflag.SliceValue.
 func applyEnvVars(cmd *cobra.Command) error {
 	var firstErr error
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
@@ -38,15 +55,13 @@ func applyEnvVars(cmd *cobra.Command) error {
 		if !ok {
 			return
 		}
-		if f.Name == "supply" {
-			entries, err := supplyEnv(v)
+		if f.Name == "supply" || f.Name == "source-root" {
+			entries, err := pathListEnv(key, v)
 			if err != nil {
 				firstErr = err
 				return
 			}
-			firstErr = f.Value.(pflag.SliceValue).Replace(
-				entries,
-			)
+			firstErr = f.Value.(pflag.SliceValue).Replace(entries)
 			f.Changed = firstErr == nil
 			return
 		}
@@ -57,6 +72,19 @@ func applyEnvVars(cmd *cobra.Command) error {
 		f.Changed = true
 	})
 	return firstErr
+}
+
+func pathListEnv(key, input string) ([]string, error) {
+	if input == "" {
+		return nil, nil
+	}
+	paths := filepath.SplitList(input)
+	for i, path := range paths {
+		if path == "" {
+			return nil, manifest.NewError(manifest.ErrInput, nil, fmt.Sprintf("%s path %d is empty", key, i+1))
+		}
+	}
+	return paths, nil
 }
 
 // annotateEnvUsage appends `[env: FLATE_X]` to every flag's Usage in
@@ -80,7 +108,14 @@ func annotateEnvUsage(root *cobra.Command) {
 			if f.Name == "help" || f.Name == versionFlag {
 				return
 			}
-			f.Usage = strings.TrimRight(f.Usage, " ") + " [env: " + envKey(f.Name) + "]"
+			usage := strings.TrimRight(f.Usage, " ")
+			var text strings.Builder
+			text.Grow(len(usage) + len(" [env: ]") + len(envPrefix) + len(f.Name))
+			text.WriteString(usage)
+			text.WriteString(" [env: ")
+			writeEnvKey(&text, f.Name)
+			text.WriteByte(']')
+			f.Usage = text.String()
 		})
 		for _, sub := range cmd.Commands() {
 			walk(sub)

@@ -39,6 +39,7 @@ func RenderTrees(
 		HelmOptions:         helm.Options(cfg.HelmOptions),
 		AllowMissingKinds:   cfg.AllowMissingKinds,
 		Supply:              supply,
+		SourceRoots:         cfg.SourceRoots,
 		StrictSubstitutions: cfg.StrictSubstitutions,
 		RestrictEgress:      cfg.RestrictEgress,
 		RegistryConfig:      cfg.RegistryConfig,

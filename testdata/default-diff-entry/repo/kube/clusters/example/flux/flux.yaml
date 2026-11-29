@@ -1,0 +1,65 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system}
+spec:
+  interval: 1m
+  url: https://checkout.fixture.invalid/site
+  ref: {branch: main}
+  ignore: |
+    /*
+    !/kube
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: entry, namespace: flux-system}
+spec:
+  interval: 1m
+  path: ./kube/clusters/example/flux
+  prune: true
+  sourceRef: {kind: GitRepository, name: flux-system}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: workload, namespace: flux-system}
+spec:
+  interval: 1m
+  path: ./kube/workload
+  prune: true
+  sourceRef: {kind: GitRepository, name: flux-system}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: upstream, namespace: flux-system}
+spec:
+  interval: 1m
+  url: https://upstream.fixture.invalid/site
+  ref: {branch: main}
+  ignore: |
+    /*
+    !/kube
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: external-git, namespace: flux-system}
+spec:
+  interval: 1m
+  path: ./kube/clusters/example/flux
+  prune: true
+  sourceRef: {kind: GitRepository, name: upstream}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: bundle, namespace: flux-system}
+spec:
+  interval: 1m
+  url: oci://registry.fixture.invalid/bundle
+  ref: {tag: current}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: external-oci, namespace: flux-system}
+spec:
+  interval: 1m
+  path: ./bundle
+  prune: true
+  sourceRef: {kind: OCIRepository, name: bundle}

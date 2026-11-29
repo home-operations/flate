@@ -654,7 +654,7 @@ func TestBindEntry_BuilderView(t *testing.T) {
 	assert.Equal(t, aggregate.SameMaterial(authored, store.ArtifactContent), false)
 
 	session := &Session{cfg: Config{Input: aggregate, Path: requested}}
-	assert.Equal(t, session.hasEntryBuilder(), true)
+	assert.Equal(t, session.hasEntryBuilder(session.cfg.Input), true)
 	for _, tc := range []struct {
 		name                  string
 		entryDemand, hasEntry bool
@@ -680,18 +680,18 @@ func TestSession_EntryBuilderCache(t *testing.T) {
 		"entry/kustomization.yml": {Data: []byte("resources: []\n")},
 	}}
 	d := Session{}
-	assert.Equal(t, d.hasEntryBuilder(), false)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
 	d.cfg.Input, d.cfg.Path = input, filepath.Join(root, "entry")
-	assert.Equal(t, d.hasEntryBuilder(), false)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
 	replace.Content = "same"
 	d.cfg.Input = replace
-	assert.Equal(t, d.hasEntryBuilder(), true)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), true)
 	remounted := *replace
 	remounted.LocalPath = d.cfg.Path
 	d.cfg.Input = &remounted
-	assert.Equal(t, d.hasEntryBuilder(), false)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
 	d.cfg.Input = replace
-	assert.Equal(t, d.hasEntryBuilder(), true)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), true)
 	d.cfg.Path = root
-	assert.Equal(t, d.hasEntryBuilder(), false)
+	assert.Equal(t, d.hasEntryBuilder(d.cfg.Input), false)
 }

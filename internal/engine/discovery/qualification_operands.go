@@ -400,12 +400,12 @@ func (p *entryPlanner) followReference(
 	return err
 }
 
-func (s *rootScope) checkoutTargets(admission *Admission) iter.Seq[*scopedEntryTarget] {
-	return func(yield func(*scopedEntryTarget) bool) {
+func (s *rootScope) checkoutTargets(admission *Admission) iter.Seq2[*rootScope, *scopedEntryTarget] {
+	return func(yield func(*rootScope, *scopedEntryTarget) bool) {
 		for scope := s; scope != nil; scope = scope.parent {
 			scope.prepareCheckoutTargets(admission)
 			for i := range scope.targets {
-				if !yield(&scope.targets[i]) {
+				if !yield(scope, &scope.targets[i]) {
 					return
 				}
 			}
@@ -414,13 +414,32 @@ func (s *rootScope) checkoutTargets(admission *Admission) iter.Seq[*scopedEntryT
 }
 
 func (s *rootScope) prepareCheckoutTargets(admission *Admission) {
+	if s.targets == nil {
+		s.targets = []scopedEntryTarget{}
+		for i := range s.occurrences {
+			occurrence := &s.occurrences[i]
+			object := occurrence.EffectiveObject()
+			application, runnable := runnableApplication(object, occurrence)
+			if !runnable || application.Source == (manifest.NamedResource{}) ||
+				!checkoutNamespaceMatches(occurrence, object) {
+				continue
+			}
+			s.targets = append(s.targets, scopedEntryTarget{
+				occurrence: occurrence, application: application,
+				explicit: admission.sourceRoots.directory(application.Source) != "",
+			})
+		}
+	}
 	if s.targetInput == admission.input {
 		return
 	}
-	s.targets = s.targets[:0]
-	for i := range s.occurrences {
-		if target, valid := admission.scopedCheckoutTarget(&s.occurrences[i]); valid {
-			s.targets = append(s.targets, target)
+	for i := range s.targets {
+		target := &s.targets[i]
+		if !target.explicit {
+			occurrence := target.occurrence
+			target.checkoutPath = admission.checkoutTarget(
+				&target.application, occurrence, occurrence.EffectiveObject(), nil,
+			)
 		}
 	}
 	s.targetInput = admission.input

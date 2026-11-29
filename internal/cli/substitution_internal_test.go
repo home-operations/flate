@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -382,16 +381,6 @@ func TestRun_SubstitutionEnvironment(t *testing.T) {
 				assert.FatalIf(t, got != tc.want, "got %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestSupplyEnv_EmptyPath(t *testing.T) {
-	t.Parallel()
-	for _, input := range []string{":", "file:", ":file"} {
-		{
-			_, err := supplyEnv(input)
-			assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "empty file component accepted: %v", err)
-		}
 	}
 }
 

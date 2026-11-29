@@ -261,6 +261,9 @@ func (r *Invocation) workOnlyBase(i int) bool {
 
 func (r *Invocation) collectTree(ctx context.Context, i int, runErr error) {
 	rendered := &r.results[i]
+	if r.sourceEvidence != nil {
+		r.sourceEvidence[i] = rendered.admission.SourceRootEvidence()
+	}
 	if r.workOnlyBase(i) {
 		rendered.stop()
 		rendered.Result = &Result{Work: rendered.freezeWork()}
@@ -277,3 +280,22 @@ func (r *Invocation) collectTree(ctx context.Context, i int, runErr error) {
 		rendered.Err = &treeError{id: rendered.ID, err: failure, attributed: len(r.results) > 1}
 	}
 }
+
+type treeError struct {
+	id         manifest.TreeID
+	err        error
+	attributed bool
+}
+
+func (e *treeError) Error() string {
+	if !e.attributed {
+		return e.err.Error()
+	}
+	side := "orig"
+	if e.id.Side == manifest.TreeHead {
+		side = "current"
+	}
+	return fmt.Sprintf("cluster %s %s snapshot: %s", e.id.Cluster, side, e.err)
+}
+
+func (e *treeError) Unwrap() error { return e.err }

@@ -19,6 +19,59 @@ import (
 // DefaultSourcePolicyKey lets discovery reuse a view without reapplying the default exclusions.
 const DefaultSourcePolicyKey = "default"
 
+func (g *FS) finishGitView(
+	ctx context.Context,
+	commit plumbing.Hash,
+	opts *ViewOptions,
+	identity string,
+) (*FS, string, error) {
+	v := g.view.(*gitView) //nolint:errcheck // New constructs *gitView before finishGitView selects its nodes; corruption MUST panic.
+	if opts.Directory != "" {
+		if err := v.selectDirectory(opts.Directory); err != nil {
+			return warningOnly(g), "", err
+		}
+	}
+	if prepare := opts.PrepareBlobs; prepare != nil {
+		opts.PrepareBlobs = nil
+		if err := g.prepareBlobs(ctx, opts, prepare); err != nil {
+			return warningOnly(g), "", err
+		}
+	}
+	if commit != plumbing.ZeroHash {
+		identity = ""
+	}
+	if committed := commit != plumbing.ZeroHash &&
+		(opts.Worktree == nil || opts.Content != nil); committed ||
+		identity != "" {
+		v.identity = manifest.Fingerprint(struct {
+			Content         any
+			Commit, Current string
+			Mode            ViewMode
+			Sparse          []string `json:",omitempty"`
+			Ignore          string
+			Directory       string   `json:",omitempty"`
+			Excluded        string   `json:",omitempty"`
+			ExcludedPaths   []string `json:",omitempty"`
+		}{
+			opts.Content, commit.String(), identity, opts.Mode, opts.Sparse, opts.Ignore, opts.Directory,
+			opts.membership.excluded.primary(), opts.membership.excluded.tail(),
+		})
+		if v.identity == "" {
+			return warningOnly(
+					g,
+				), "", manifest.NewError(
+					manifest.ErrInput,
+					nil,
+					"git view content cannot be fingerprinted",
+				)
+		}
+	}
+	if err := v.shape(ctx, new(*opts), g); err != nil {
+		return warningOnly(g), "", err
+	}
+	return g, v.identity, nil
+}
+
 func (g *FS) prepareBlobs(
 	ctx context.Context, opts *ViewOptions, prepare func(context.Context, []plumbing.Hash) error,
 ) error {

@@ -47,6 +47,10 @@ type Config struct {
 	Projections *manifest.ProducerProjections
 	// Declarations contains immutable invocation references admitted before discovery.
 	Declarations []store.Declaration
+	// SourceRoots names checkout directories as [namespace/]name=dir.
+	SourceRoots []string
+	// PreparedSourceRoots retains coordinates prepared before the comparison sides split.
+	PreparedSourceRoots *PreparedSourceRoots
 	// Selection controls restricted declaration construction.
 	Selection selection.Request
 	Changes   *change.Set
@@ -227,6 +231,9 @@ func (d *Session) finishDiscovery(
 	if len(d.PendingSources()) != 0 {
 		return nil, errPendingSources
 	}
+	if err := d.unresolvedEntry(); err != nil {
+		return nil, err
+	}
 	admission := d.finishAdmission(ctx)
 	result := &Result{
 		prepared: d.prepared, loader: l, ownsLoader: d.ownsLoader,
@@ -359,7 +366,9 @@ func newDiscoverer(config *Config) *Session {
 	d.aliasViews = maps.Clone(prepared.aliasViews)
 	d.entryPackagesToQualify = prepared.packagesToQualify
 	d.generatorPackages = prepared.generatorPackages
-	d.entryCoordinates = &entryCoordinates{partitioned: cfg.Entry.partitioned}
+	d.entryCoordinates = &entryCoordinates{
+		bootstrap: prepared.bootstrap, requestedPath: cfg.Path, partitioned: cfg.Entry.partitioned,
+	}
 	if cfg.Entry.packagePath != "" {
 		d.entryCoordinates.packagePath = filepath.Join(input.LocalPath, cfg.Entry.packagePath)
 	}
@@ -538,7 +547,7 @@ func (d *Session) bindEntry(ctx context.Context, _ string) (*manifest.Kustomizat
 	defer func() { d.entryState.changed = progressed }()
 	admission := d.admission()
 	if q := admission.qualification; q != nil && q.previous.Receipt == nil && d.cfg.Trees != nil {
-		needsHistory := d.hasEntryOperands() || d.entryReceiptRequest != nil || !d.hasEntryBuilder()
+		needsHistory := d.hasEntryOperands() || d.entryReceiptRequest != nil || !d.hasEntryBuilder(d.cfg.Input)
 		if needsHistory {
 			d.entryReceipt(ctx, admission, admission.Input())
 		}

@@ -423,7 +423,7 @@ func TestDiscovery_ComposedBootstrapWaitsForInputs(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, matched, true)
 		assert.Equal(t, evidence.source.artifact, completed)
-		assert.Equal(t, a.reachesEntry(&evidence.application, nil), true)
+		assert.Equal(t, a.reachesEntry(&evidence.application), true)
 		if value == "before" {
 			binding := completed.Input(store.ArtifactContent | store.ArtifactRevision)
 			binding.LocalPath, binding.LocalRoot = "", ""

@@ -58,6 +58,7 @@ type commonFlags struct {
 	base                string
 	namespace           string
 	supply              []string
+	sourceRoots         []string
 	strictSubstitutions bool
 	suppliedObjects     []store.Declaration
 	allowMissingKinds   []string
@@ -91,6 +92,12 @@ func bindCommon(fs *pflag.FlagSet, f *commonFlags) {
 		"supply",
 		nil,
 		"Read reference-only YAML objects (repeatable flag)",
+	)
+	fs.StringArrayVar(
+		&f.sourceRoots,
+		"source-root",
+		nil,
+		"Resolve a source's paths from this directory, as [namespace/]name=dir (repeatable flag)",
 	)
 	fs.BoolVar(
 		&f.strictSubstitutions,
@@ -282,6 +289,7 @@ func buildOrchCfg(c *commonFlags) orchestrator.Config {
 		},
 		GitDepth:            c.gitDepth,
 		Supply:              c.suppliedObjects,
+		SourceRoots:         c.sourceRoots,
 		StrictSubstitutions: c.strictSubstitutions,
 		AllowMissingKinds:   c.allowMissingKinds,
 		RestrictEgress:      c.restrictEgress,

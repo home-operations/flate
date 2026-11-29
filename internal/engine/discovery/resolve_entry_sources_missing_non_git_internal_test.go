@@ -133,17 +133,17 @@ func TestResolveEntrySources_Content(t *testing.T) {
 			assert.Equal(t, got.object == nil, true)
 			assert.Equal(t, got.artifact == nil, true)
 			assert.Equal(t, got.viewKey, sourceViewKey{})
-			assert.Equal(t, d.sourceMaterial(id, got.artifact) == observed, true)
+			assert.Equal(t, d.sourceMaterial(id, &got) == observed, true)
 
 			mismatch := *observed
 			mismatch.Provider = store.ProviderFetch
 			st.SetArtifact(id, &mismatch)
-			assert.Equal(t, d.sourceMaterial(id, got.artifact) == nil, true)
+			assert.Equal(t, d.sourceMaterial(id, &got) == nil, true)
 
 			st.SetArtifact(id, observed)
 			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{Content: "new checkout"})
 			assert.Equal(t, reads.Valid(), false)
-			assert.Equal(t, d.sourceMaterial(id, got.artifact) == nil, true)
+			assert.Equal(t, d.sourceMaterial(id, &got) == nil, true)
 		})
 	}
 	t.Run("shallow unavailable pin", func(t *testing.T) {

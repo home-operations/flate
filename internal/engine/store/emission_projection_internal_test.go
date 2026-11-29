@@ -542,6 +542,7 @@ func projectionApplicationChild(t *testing.T, source manifest.NamedResource, mod
 
 func TestStore_UnpublishedDeclarationProduction(t *testing.T) {
 	t.Parallel()
+	t.Run("pending projection", testPendingProjectionVisibility)
 	for _, terminal := range []string{"pending", "raw owner", "self declaration", "owner output", "ancestor withdrawal", "owner deleted"} {
 		t.Run(terminal, func(t *testing.T) {
 			t.Parallel()
@@ -642,4 +643,70 @@ func TestStore_UnpublishedDeclarationProduction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testPendingProjectionVisibility(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"direct output", "producer edge", "ordinary edge", "unbound edge"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			testPendingProjectionVisibilityCase(t, mode)
+		})
+	}
+}
+
+func testPendingProjectionVisibilityCase(t *testing.T, mode string) {
+	t.Helper()
+	s := New()
+	source := projectionSource(t, s, "source")
+	owner := projectionOwner(s, "owner", source)
+	anchor := projectionOwner(s, "anchor", source)
+	target := ownerID("target")
+	production := manifest.Production{Owner: owner.Named(), Declaration: owner.Named(), Source: source}
+	index := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{}}
+	switch mode {
+	case "producer edge":
+		output := ownerID("output")
+		index.Records[output] = manifest.DiscoveryRecord{Productions: []manifest.Production{{
+			Owner: target, Declaration: target, Source: source,
+		}}}
+		production.Declaration = manifest.NamedResource{}
+	case "ordinary edge":
+		production.Declaration = manifest.NamedResource{}
+	case "unbound edge":
+		production.Source.Name = "unbound"
+	}
+	index.Records[target] = manifest.DiscoveryRecord{Productions: []manifest.Production{
+		production, {Owner: anchor.Named(), Source: source},
+	}}
+	s.SetDiscoveryIndex(index)
+	s.RecordEmitted(anchor.Named(), &Emission{
+		Complete: true,
+		Children: []Child{{Obj: &manifest.Kustomization{Name: target.Name, Namespace: target.Namespace}}},
+	}, nil)
+	_, _, withdrawal := s.GetEmission(anchor.Named())
+	defer withdrawal.Finish()
+	withdrawal.Children, withdrawal.Complete = nil, true
+	s.RecordEmitted(anchor.Named(), &withdrawal, nil)
+	assert.Equal(t, s.GetObject(target), nil)
+	assert.Equal(t, s.shardFor(target).cells[target].hidden, true)
+
+	want := []manifest.Production{}
+	if mode == "direct output" || mode == "producer edge" {
+		want = append(want, production)
+	}
+	var reads ReadSet
+	reads.Init(s, ownerID("consumer"), nil)
+	defer reads.Close()
+	assert.Diff(t, reads.Productions(target, nil), want)
+	assert.Equal(t, reads.Valid(), true)
+
+	_, _, output := s.GetEmission(owner.Named())
+	defer output.Finish()
+	output.Complete = true
+	s.RecordEmitted(owner.Named(), &output, nil)
+	if len(want) != 0 {
+		assert.Equal(t, reads.Valid(), false)
+	}
+	assert.Equal(t, len(s.Productions(target, nil)), 0)
 }

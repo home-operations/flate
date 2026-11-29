@@ -292,7 +292,7 @@ func (c *admissionClosure) historyOwnerRequired(id manifest.NamedResource) bool 
 	if c.replace[id] {
 		return false
 	}
-	if !c.declarationLocated(id, c.objects) {
+	if !c.declarationLocated(id) {
 		return false
 	}
 	record := c.record(id)

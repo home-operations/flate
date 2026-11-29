@@ -49,9 +49,12 @@ func (s *EntryScopes) Scope(owner manifest.NamedResource) *EntryScope {
 }
 
 func (s *EntryScopes) allowsProduction(production *manifest.Production, child manifest.NamedResource) bool {
-	scope := s.Scope(production.Owner)
-	return scope.Allows(child) &&
-		(production.Declaration == (manifest.NamedResource{}) || scope.Allows(production.Declaration))
+	return s.Scope(production.Owner).allowsProduction(production, child)
+}
+
+func (s *EntryScope) allowsProduction(production *manifest.Production, child manifest.NamedResource) bool {
+	return s.Allows(child) &&
+		(production.Declaration == (manifest.NamedResource{}) || s.Allows(production.Declaration))
 }
 
 func (s *EntryScopes) lookupAllowsCandidate(

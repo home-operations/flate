@@ -118,10 +118,10 @@ func (l *Loader) Occurrence(id manifest.NamedResource) (selection.OccurrenceFact
 	} else {
 		facts.Identity = id
 	}
-	facts.Mounted = l.documents.artifacts[occurrence.Declaration.Source]
+	view := l.physicalView()
+	facts.Mounted = view.authoredMount(facts.Declaration)
 	facts.Traversed = l.documents.cache[record.Path].traversed
 	if facts.Catalog == nil {
-		view := l.physicalView()
 		facts.Catalog = view.object(id, &record, l)
 		if facts.Catalog != nil && occurrence.facts == nil {
 			resolved := objectPath(facts.Catalog)

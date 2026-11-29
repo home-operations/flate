@@ -347,7 +347,7 @@ func (l *Loader) resetDerivedProductions() {
 	if l.documents.compact && l.indexDerived {
 		//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
 		for id, record := range l.Index.Records {
-			if record.Path == "" && record.Builder == "" && record.Origin.Policy(id, nil).Root {
+			if !selection.HasPhysicalDeclaration(record.Path, record.Builder) && record.Origin.Policy(id, nil).Root {
 				delete(l.Index.Records, id)
 				delete(l.locations, id)
 				continue

@@ -1,0 +1,6 @@
+NAMESPACE      NAME                      PATH
+default        Kustomization/demo-app    ./apps
+flux-system    Kustomization/sync        ./cluster
+
+NAMESPACE    NAME                CHART                                    VERSION    SOURCE
+default      HelmRelease/demo    flux-system-flux-system/./charts/demo    *          flux-system

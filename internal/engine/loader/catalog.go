@@ -24,6 +24,7 @@ type physicalView struct {
 	locations   map[manifest.NamedResource]authoredOccurrence
 	roots       *rootInventory
 	files       map[string]document
+	mounts      map[string]*store.SourceArtifact
 	candidates  map[manifest.NamedResource]store.Child
 	projections *[64]*map[manifest.BaseManifest]*producerFact
 	nativeEntry *manifest.Kustomization
@@ -86,10 +87,15 @@ func (l *Loader) physicalView() physicalView {
 		inventory = l.entryPath
 	}
 	return physicalView{
-		index: l.Index, locations: l.locations, roots: &l.roots, files: l.documents.cache,
+		index: l.Index, locations: l.locations, roots: &l.roots,
+		files: l.documents.cache, mounts: l.documents.artifacts,
 		candidates: l.candidates, nativeEntry: l.nativeEntry, inventory: inventory,
 		sourceRoot: l.SourceRoot, entry: l.entry, compact: l.documents.compact, eager: l.documents.eager,
 	}
+}
+
+func (v *physicalView) authoredMount(declaration selection.OccurrenceID) *store.SourceArtifact {
+	return v.mounts[declaration.Source]
 }
 
 func (v *physicalView) object(
@@ -168,6 +174,7 @@ func (v *physicalView) evidence(
 	live *Loader,
 ) selection.RootEvidence {
 	evidence := v.rootFacts(id, live, nil)
+	evidence.Occurrence.Mounted = v.authoredMount(evidence.Occurrence.Declaration)
 	var objects sourceStore = reads
 	if reads == nil {
 		objects = nil

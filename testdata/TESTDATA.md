@@ -43,6 +43,23 @@ The expectations retain the handwritten regression assertions and never derive f
 | `rootless-aggregate/ancestor-bootstrap-indexed-producer` | Retain the indexed producer and its reader when the enclosing application is blocked. The diff allows the missing input and shows the reader value change. |
 
 
+`resourceset-transitive-reach/` covers a ResourceSet applied by the Kustomization in `seed/sync.yaml`.
+Issue #1716 edits `apps/demo/base/cm.yaml`, which the generated overlay imports.
+Issue #1717 lists, tests, and builds the HelmRelease at the generated application's path.
+The controls use a plain Kustomization, a top-level ResourceSet, or an edit inside the generated path.
+Each run compares complete output and exit status at concurrency two.
+
+| Case | Behavior |
+| --- | --- |
+| `resourceset-transitive-reach/generated-base` | Follow the generated Kustomization to the changed imported base. |
+| `resourceset-transitive-reach/plain-base` | Report the same base edit through an authored Kustomization. |
+| `resourceset-transitive-reach/top-base` | Report the same base edit when the ResourceSet starts at the entry. |
+| `resourceset-transitive-reach/in-path` | Report an edit inside the generated Kustomization package. |
+| `resourceset-transitive-reach/selector-sibling` | Report the base edit and omit the unchanged ConfigMap that uses two selected providers. |
+| `resourceset-transitive-reach/generated-helm` | Find, build, and test the HelmRelease through the generated Kustomization. |
+| `resourceset-transitive-reach/plain-helm` | Perform the same HelmRelease commands through an authored Kustomization. |
+| `resourceset-transitive-reach/top-helm` | Perform the same HelmRelease commands when the ResourceSet starts at the entry. |
+
 `flux-source-membership/` reproduces the source file audit through `cli.Run`.
 Each case compares stdout, stderr, and exit status with two workers.
 The second run reuses the private cache from the first run.

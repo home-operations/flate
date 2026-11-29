@@ -168,7 +168,7 @@ func (c *admissionClosure) bootstrapPrerequisite(
 	id manifest.NamedResource,
 ) bool {
 	record := c.record(id)
-	if record.Path == "" && record.Builder == "" || !c.directBootstrap(id) {
+	if !HasPhysicalDeclaration(record.Path, record.Builder) || !c.directBootstrap(id) {
 		return false
 	}
 	required := func(object manifest.BaseManifest) bool {
@@ -508,7 +508,7 @@ func (c *admissionClosure) extendProductionInput(
 			production := productionValues[productionIndex]
 			owner := production.Owner
 			if scope.record.File != "" && scope.record.File != production.File ||
-				!c.declarationLocated(owner, c.objects) || !c.readerEmissionAllowed(target, owner) {
+				!c.declarationLocated(owner) || !c.readerEmissionAllowed(target, owner) {
 				continue
 			}
 			if !c.materializerOutputMatches(owner, target).include {
@@ -701,6 +701,7 @@ type declarationEvidence struct {
 	accepted            bool
 	awaitingPublication bool
 	qualification       bool
+	selectorPending     bool
 	independent         bool
 }
 

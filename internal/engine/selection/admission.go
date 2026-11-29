@@ -20,6 +20,7 @@ type (
 		consumer, generation, restoration, claim  int
 		changed, seed, direct, rescan, requested  bool
 		walkedOnce, productionsKnown, listed      bool
+		selectorInput                             bool
 		eligible, declarationChanged, staticOwner bool
 		comparingDeclaration                      bool
 		initialKnown, directKnown                 bool
@@ -460,7 +461,7 @@ func (c *admissionClosure) resetDemand() {
 		state.role, state.walked = admissionRole{}, admissionRole{}
 		state.consumer, state.restoration, state.claim, state.incoming = 0, 0, 0, 0
 		state.incomingProductions, state.readinessAffected = nil, false
-		state.materializationChecked = false
+		state.materializationChecked, state.selectorInput = false, false
 		state.changed, state.rescan, state.requested, state.walkedOnce, state.listed = false, false, false, false, false
 		c.states[id] = state
 	}
@@ -624,7 +625,7 @@ func (c *admissionClosure) assignRole(id manifest.NamedResource, role admissionR
 	root := record.Origin.Policy(id, nil).Root
 	if c.incoming(id).Obj != nil {
 		root = c.incoming(id).Policy(id).Root
-	} else if record.Path == "" && record.Builder == "" {
+	} else if !HasPhysicalDeclaration(record.Path, record.Builder) {
 		_, policy := c.objects.Lookup(id)
 		root = policy.Root && c.objects.GetDeclaration(id) != nil
 	}

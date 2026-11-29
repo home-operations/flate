@@ -266,7 +266,7 @@ func (l *Loader) PathObjects() []selection.OccurrenceFacts {
 
 func (l *Loader) appendIndexedPathObjects(objects []authoredOccurrence) []authoredOccurrence {
 	for id := range l.Index.Files() {
-		if l.Store.GetObject(id) != nil || l.inactiveKustomization(id) || !l.declarationLocated(id, l.Store) {
+		if l.Store.GetObject(id) != nil || l.inactiveKustomization(id) || !l.declarationLocated(id) {
 			continue
 		}
 		object := l.CatalogObject(id)
@@ -544,7 +544,8 @@ func (l *Loader) OccurrenceObject(
 		return store.Child{}, nil
 	}
 	reader := l.documents
-	mounted := reader.artifacts[occurrence.Declaration.Source]
+	view := l.physicalView()
+	mounted := view.authoredMount(occurrence.Declaration)
 	matching := input == nil || mounted != nil &&
 		new(parsedBindingFor(input)).matches(new(parsedBindingFor(mounted)), true)
 	cached := !reader.compact && matching

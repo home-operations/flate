@@ -596,6 +596,7 @@ func (s *Store) addDiscoveryCoverage(
 				c.bindings[p.Source] = new(s.discoveryBinding(index, p.Owner, p.Source))
 			}
 			c.declaredOutputs = c.declaredOutputs || p.Declaration != (manifest.NamedResource{}) && p.Declaration != id
+			c.directOutputs = c.directOutputs || directOutput(&p)
 			// Each identity is visited once, so repeated owner evidence can only match the tail.
 			if len(c.records) == 0 || c.records[len(c.records)-1].id != id {
 				c.records = append(c.records, *record)
@@ -724,7 +725,7 @@ func (r *productionResult) addVisibleProduction(
 	p *manifest.Production,
 	reads *ReadSet,
 ) {
-	var omitted bool
+	var omitted, pendingProduction bool
 	if c := s.coverage[p.Owner]; c != nil {
 		accepted, binding := c.slot.current.Load(), c.binding(p.Source)
 		if reads != nil {
@@ -739,9 +740,12 @@ func (r *productionResult) addVisibleProduction(
 		if c.slot.hidden.Load() || omitted && (!r.retainOmitted || otherDeclaration) {
 			return
 		}
+		pendingProduction = r.hideEvidence && !omitted && binding.bound() &&
+			s.projectionNeedsProducer(id, p)
 	}
 	externalOwner := p.Owner != (manifest.NamedResource{}) && p.Owner != id
-	if omitted || !r.hideEvidence && (!r.retiredStatic || externalOwner) {
+	visible := !r.hideEvidence || pendingProduction
+	if omitted || visible && (!r.retiredStatic || externalOwner) {
 		r.add(p)
 	}
 }

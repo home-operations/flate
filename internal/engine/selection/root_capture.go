@@ -62,7 +62,7 @@ func CaptureRoot(facts RootEvidence, objects rootReader, index *manifest.Discove
 		facts.Productions = objects.Productions(id, index)
 		facts.LiveProductions = objects.Productions(id, &currentRootIndex)
 	}
-	if facts.Record.Path == "" && facts.Record.Builder == "" {
+	if !HasPhysicalDeclaration(facts.Record.Path, facts.Record.Builder) {
 		facts.Scope.Candidate = facts.Scope.Candidate || rootDeclaration != nil
 		facts.Scope.NamespaceEligible = facts.Scope.NamespaceEligible ||
 			rootDeclaration != nil && manifest.AdmitsRoot(rootDeclaration)

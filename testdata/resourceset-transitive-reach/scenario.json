@@ -1,0 +1,1342 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "21664c89cf894970dda586cedab32b47680fb4a8",
+    "paths": [
+      "internal/engine/loader/loader.go",
+      "internal/engine/selection/admission_facts.go"
+    ],
+    "reductions": "Preserve the producer chain for issues #1716 and #1717 and compare narrower runs with full builds."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "selector-sibling",
+      "directory": "variants/selector-sibling"
+    },
+    {
+      "name": "in-path",
+      "directory": "variants/in-path"
+    },
+    {
+      "name": "plain-base",
+      "directory": "variants/plain-base"
+    },
+    {
+      "name": "plain-helm",
+      "directory": "variants/plain-helm"
+    },
+    {
+      "name": "top-base",
+      "directory": "variants/top-base",
+      "operations": [
+        {
+          "delete": "repo/seed/sync.yaml"
+        },
+        {
+          "delete": "repo/cluster/child.yaml"
+        }
+      ]
+    },
+    {
+      "name": "top-helm",
+      "directory": "variants/top-helm",
+      "operations": [
+        {
+          "delete": "repo/seed/sync.yaml"
+        },
+        {
+          "delete": "repo/cluster/child.yaml"
+        }
+      ]
+    },
+    {
+      "name": "helm",
+      "directory": "variants/helm"
+    },
+    {
+      "name": "edit-external",
+      "directory": "edits/external"
+    },
+    {
+      "name": "edit-in-path",
+      "directory": "edits/in-path"
+    }
+  ],
+  "commits": [
+    {
+      "name": "generated-base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z"
+    },
+    {
+      "name": "selector-sibling",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "selector-sibling",
+      "parents": [
+        "generated-base"
+      ]
+    },
+    {
+      "name": "in-path",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "in-path",
+      "parents": [
+        "generated-base"
+      ]
+    },
+    {
+      "name": "plain-base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "plain-base",
+      "parents": [
+        "generated-base"
+      ]
+    },
+    {
+      "name": "top-base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "top-base",
+      "parents": [
+        "generated-base"
+      ]
+    },
+    {
+      "name": "generated-helm",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "helm",
+      "parents": [
+        "generated-base"
+      ]
+    },
+    {
+      "name": "plain-helm",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "plain-helm",
+      "parents": [
+        "generated-helm"
+      ]
+    },
+    {
+      "name": "top-helm",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "overlay": "top-helm",
+      "parents": [
+        "generated-helm"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "selector-sibling",
+      "description": "Report only the imported base edit beside the unchanged selector-fed ConfigMap.",
+      "setup": [
+        {
+          "commit": "selector-sibling"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "edit-external"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--output",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "generated-base",
+      "description": "Edit one file and compare the narrow diff with the full build.",
+      "setup": [
+        {
+          "commit": "generated-base"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "before",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-base-before.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "edit-external"
+          }
+        },
+        {
+          "id": "after",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-base-after.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--output",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "plain-base",
+      "description": "Edit one file and compare the narrow diff with the full build.",
+      "setup": [
+        {
+          "commit": "plain-base"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "before",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/plain-base-before.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "edit-external"
+          }
+        },
+        {
+          "id": "after",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/plain-base-after.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--output",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "top-base",
+      "description": "Edit one file and compare the narrow diff with the full build.",
+      "setup": [
+        {
+          "commit": "top-base"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "before",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/top-base-before.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "edit-external"
+          }
+        },
+        {
+          "id": "after",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/top-base-after.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--output",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "in-path",
+      "description": "Edit one file and compare the narrow diff with the full build.",
+      "setup": [
+        {
+          "commit": "in-path"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "before",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-base-before.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "edit-in-path"
+          }
+        },
+        {
+          "id": "after",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-base-after.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--output",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "generated-helm",
+      "description": "Compare HelmRelease lookup, readiness and render with the full commands.",
+      "setup": [
+        {
+          "commit": "generated-helm"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "get-all",
+          "invoke": {
+            "argv": [
+              "get",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-helm-get-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "get-hr",
+          "invoke": {
+            "argv": [
+              "get",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/get-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-helm-test-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-hr",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/generated-helm-build-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-hr",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-n",
+              "default",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "plain-helm",
+      "description": "Compare HelmRelease lookup, readiness and render with the full commands.",
+      "setup": [
+        {
+          "commit": "plain-helm"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "get-all",
+          "invoke": {
+            "argv": [
+              "get",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/plain-helm-get-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "get-hr",
+          "invoke": {
+            "argv": [
+              "get",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/get-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/plain-helm-test-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-hr",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/plain-helm-build-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-hr",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-n",
+              "default",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "top-helm",
+      "description": "Compare HelmRelease lookup, readiness and render with the full commands.",
+      "setup": [
+        {
+          "commit": "top-helm"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "get-all",
+          "invoke": {
+            "argv": [
+              "get",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/top-helm-get-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "get-hr",
+          "invoke": {
+            "argv": [
+              "get",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/get-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/top-helm-test-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test-hr",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/top-helm-build-all.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-hr",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-n",
+              "default",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build-hr.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "edits/external/repo/apps/demo/base/cm.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base"
+      ],
+      "purpose": "Edit the ConfigMap that the overlay imports from outside its package."
+    },
+    {
+      "path": "edits/in-path/repo/apps/demo/overlays/dev/cm.yaml",
+      "cases": [
+        "in-path"
+      ],
+      "purpose": "Edit the ConfigMap inside the generated Kustomization package."
+    },
+    {
+      "path": "expect/build-hr.stdout",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/generated-base-after.stdout",
+      "cases": [
+        "generated-base",
+        "in-path"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/generated-base-before.stdout",
+      "cases": [
+        "generated-base",
+        "in-path"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/generated-helm-build-all.stdout",
+      "cases": [
+        "generated-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/generated-helm-get-all.stdout",
+      "cases": [
+        "generated-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/generated-helm-test-all.stdout",
+      "cases": [
+        "generated-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/get-hr.stdout",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/plain-base-after.stdout",
+      "cases": [
+        "plain-base"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/plain-base-before.stdout",
+      "cases": [
+        "plain-base"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/plain-helm-build-all.stdout",
+      "cases": [
+        "plain-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/plain-helm-get-all.stdout",
+      "cases": [
+        "plain-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/plain-helm-test-all.stdout",
+      "cases": [
+        "plain-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/quiet.stderr",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "in-path",
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/settings-diff.stdout",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "in-path"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/test-hr.stdout",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/top-base-after.stdout",
+      "cases": [
+        "top-base"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/top-base-before.stdout",
+      "cases": [
+        "top-base"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/top-helm-build-all.stdout",
+      "cases": [
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/top-helm-get-all.stdout",
+      "cases": [
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "expect/top-helm-test-all.stdout",
+      "cases": [
+        "top-helm"
+      ],
+      "purpose": "Compare the complete reviewed command output."
+    },
+    {
+      "path": "repo/apps/demo/base/cm.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "in-path",
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Supply the ConfigMap that the application overlay imports."
+    },
+    {
+      "path": "repo/apps/demo/base/kustomization.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "in-path",
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Build the imported ConfigMap base."
+    },
+    {
+      "path": "repo/apps/demo/overlays/dev/kustomization.yaml",
+      "cases": [
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Import the base into the generated application package."
+    },
+    {
+      "path": "repo/cluster/child.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "in-path"
+      ],
+      "purpose": "Generate the Kustomization that reads the application overlay."
+    },
+    {
+      "path": "repo/cluster/kustomization.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "top-base",
+        "in-path",
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Build the nested producer. Top-level cases move the child into the entry and leave this package outside the render.",
+      "package": "excluded"
+    },
+    {
+      "path": "repo/seed/sync.yaml",
+      "cases": [
+        "selector-sibling",
+        "generated-base",
+        "plain-base",
+        "in-path",
+        "generated-helm",
+        "plain-helm"
+      ],
+      "purpose": "Apply the cluster package from the entry path."
+    },
+    {
+      "path": "variants/helm/repo/apps/kustomization.yaml",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Build the generated application package that contains the HelmRelease."
+    },
+    {
+      "path": "variants/helm/repo/apps/release.yaml",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Declare the release that the scoped commands select."
+    },
+    {
+      "path": "variants/helm/repo/charts/demo/Chart.yaml",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Provide the local chart for the HelmRelease."
+    },
+    {
+      "path": "variants/helm/repo/charts/demo/templates/cm.yaml",
+      "cases": [
+        "generated-helm",
+        "plain-helm",
+        "top-helm"
+      ],
+      "purpose": "Render the ConfigMap selected by the HelmRelease build."
+    },
+    {
+      "path": "variants/helm/repo/cluster/child.yaml",
+      "cases": [
+        "generated-helm"
+      ],
+      "purpose": "Generate the Kustomization that reads the HelmRelease package."
+    },
+    {
+      "path": "variants/in-path/repo/apps/demo/overlays/dev/cm.yaml",
+      "cases": [
+        "in-path"
+      ],
+      "purpose": "Keep the starting ConfigMap inside the generated Kustomization package."
+    },
+    {
+      "path": "variants/in-path/repo/apps/demo/overlays/dev/kustomization.yaml",
+      "cases": [
+        "in-path"
+      ],
+      "purpose": "Build the ConfigMap directly from the generated application package."
+    },
+    {
+      "path": "variants/plain-base/repo/cluster/child.yaml",
+      "cases": [
+        "plain-base"
+      ],
+      "purpose": "Declare the equivalent Kustomization directly for the external-base control."
+    },
+    {
+      "path": "variants/plain-helm/repo/cluster/child.yaml",
+      "cases": [
+        "plain-helm"
+      ],
+      "purpose": "Declare the equivalent Kustomization directly for the HelmRelease control."
+    },
+    {
+      "path": "variants/top-base/repo/seed/child.yaml",
+      "cases": [
+        "top-base"
+      ],
+      "purpose": "Place the ResourceSet at the entry for the external-base control."
+    },
+    {
+      "path": "variants/top-helm/repo/seed/child.yaml",
+      "cases": [
+        "top-helm"
+      ],
+      "purpose": "Place the ResourceSet at the entry for the HelmRelease control."
+    },
+    {
+      "path": "variants/selector-sibling/repo/apps/demo/overlays/dev/inputs.yaml",
+      "cases": [
+        "selector-sibling"
+      ],
+      "purpose": "Generate a ConfigMap from two unchanged providers that match the selector."
+    },
+    {
+      "path": "variants/selector-sibling/repo/apps/demo/overlays/dev/kustomization.yaml",
+      "cases": [
+        "selector-sibling"
+      ],
+      "purpose": "Include the selector inputs next to the imported ConfigMap."
+    }
+  ]
+}

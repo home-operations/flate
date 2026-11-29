@@ -66,9 +66,14 @@ func TestAdmission_AvailableInputDoesNotDemandMaterializers(t *testing.T) {
 func TestAdmission_MaterializersSkipAvailableData(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		available bool
-	}{{name: "missing"}, {name: "available", available: true}} {
+		name         string
+		available    bool
+		pendingOwner bool
+	}{
+		{name: "missing"},
+		{name: "available", available: true},
+		{name: "pending consumer owner", pendingOwner: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
@@ -96,12 +101,23 @@ func TestAdmission_MaterializersSkipAvailableData(t *testing.T) {
 				Identity: producer.Named(), Scope: RootScopeFacts{Candidate: true, NamespaceEligible: true},
 			}}
 			c := solverClosure(t, st, facts)
+			counted := &countedProductions{Store: st, id: producer.Named()}
+			c.objects = counted
+			if tc.pendingOwner {
+				owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+				st.AddObject(owner)
+				facts.index.Records[consumer] = manifest.DiscoveryRecord{Parent: owner.Named()}
+				c.add(owner.Named(), admissionRole{needed: true})
+			}
 			pending := c.materializers(
 				materializerDemand{target: input.Named(), required: true},
 				consumer,
 			)
 			assert.Equal(t, pending, !tc.available)
-			assert.Equal(t, c.role(producer.Named()).needed, !tc.available)
+			assert.Equal(t, c.role(producer.Named()).needed, !tc.available && !tc.pendingOwner)
+			if tc.pendingOwner {
+				assert.Equal(t, counted.stored, 0)
+			}
 		})
 	}
 }
@@ -263,6 +279,57 @@ func TestAdmission_PreparedOrdinaryDeclaration(t *testing.T) {
 				tc.admit,
 			)
 			assert.Equal(t, st.GetDeclaration(id), manifest.BaseManifest(nil))
+		})
+	}
+}
+
+//nolint:paralleltest,tparallel // Subtests MUST share one sequence of producer publications.
+func TestAdmission_IndexedMaterializerTargetWithdrawal(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	owner := &manifest.Kustomization{Name: "builder", Namespace: "apps", Path: "./apps"}
+	child := &manifest.Kustomization{Name: "child", Namespace: "apps"}
+	st.AddObject(owner)
+	id := child.Named()
+	index := manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		id: {Productions: []manifest.Production{{Owner: owner.Named()}}},
+	}}
+	st.SetDiscoveryIndex(&index)
+	source := manifest.BootstrapSourceID
+	st.SetArtifact(source, &store.SourceArtifact{Content: "before"})
+	facts := &solverFacts{store: st, index: index}
+	demand := materializerDemand{target: id, ordering: true}
+	occurrence := OccurrenceFacts{Catalog: owner}
+	for _, tc := range []struct {
+		name   string
+		output *store.Emission
+		want   bool
+		stale  bool
+	}{
+		{name: "indexed claim", want: true},
+		{name: "incomplete inventory", output: &store.Emission{}, want: true},
+		{name: "complete inventory", output: &store.Emission{Complete: true, Children: []store.Child{{Obj: child}}}, want: true},
+		{name: "authoritative omission", output: &store.Emission{Complete: true}},
+		{name: "retired omission", output: &store.Emission{Complete: true}, stale: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.output != nil {
+				var reads store.ReadSet
+				reads.Init(st, owner.Named(), nil)
+				t.Cleanup(reads.Retire)
+				reads.GetArtifact(source, store.ArtifactContent)
+				reads.Bind(tc.output)
+				st.RecordEmitted(owner.Named(), tc.output, nil)
+				st.UpdateStatus(owner.Named(), store.StatusInfo{Status: store.StatusReady})
+				if tc.stale {
+					st.SetArtifact(source, &store.SourceArtifact{Content: "after"})
+					assert.Equal(t, reads.Valid(), false)
+				}
+			}
+			closure := solverClosure(t, st, facts)
+			closure.session.request.Changed = true
+			assert.Equal(t, closure.materializerTargetsMatch(owner.Named(), &occurrence, &demand), tc.want)
+			assert.Equal(t, closure.materializerOutputMatches(owner.Named(), id).include, tc.want)
 		})
 	}
 }

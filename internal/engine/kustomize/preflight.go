@@ -42,34 +42,22 @@ type inputWalk struct {
 	fs      *treeFS
 	visited map[controlLocation]controlObservation
 	local   *localObservation
-	parsed  map[string]parsedControl
-}
-
-// LocalInputs borrows one accepted source and the effective builder declaration.
-type LocalInputs struct {
-	Files, Roots []string
-	Complete     bool
-
-	source             *store.SourceArtifact
-	spec               *manifest.Kustomization
-	root, dir, subPath string
-	generated          generatedManifest
-	controls           map[string]parsedControl
+	parsed  map[string]kustomizeinput.Control
 }
 
 type localObservation struct {
+	roots      []string
 	files      map[string]struct{}
 	incomplete bool
+	remote     bool
 }
 
-type parsedControl struct {
-	doc  *yaml.RNode
-	refs []kustomizeinput.Reference
-}
-
-// ObserveLocalInputs uses the local walk without acquiring or rewriting remote inputs.
-func ObserveLocalInputs(ctx context.Context, req *RenderRequest) *LocalInputs {
-	result := &LocalInputs{source: req.Source, spec: req.Spec}
+// CaptureInputs records the local operands of the same recipe used by render.
+func CaptureInputs(
+	ctx context.Context, source *store.SourceArtifact, spec *manifest.Kustomization, subPath string,
+) *kustomizeinput.LocalInputs {
+	req := &RenderRequest{Source: source, Spec: spec, SubPath: subPath}
+	result := &kustomizeinput.LocalInputs{Source: source, Spec: spec}
 	if req.Source == nil || req.Source.FS == nil || !req.Source.Reads.Valid() || ctx.Err() != nil {
 		return result
 	}
@@ -79,22 +67,30 @@ func ObserveLocalInputs(ctx context.Context, req *RenderRequest) *LocalInputs {
 	}
 	memFS := newTreeFS(req.Source.FS, root, nil)
 	local := localObservation{files: make(map[string]struct{})}
-	w := inputWalk{fs: memFS, local: &local, parsed: make(map[string]parsedControl)}
-	dir, err := buildDirectory(memFS, req.SubPath)
-	if err != nil {
-		return result
-	}
-	result.Roots = w.declaredRoots(req, dir)
-	generated, err := generateFiles(req, memFS, dir)
-	if err != nil {
-		return result
-	}
-	err = w.preflight(ctx, dir)
+	w := inputWalk{fs: memFS, local: &local, parsed: make(map[string]kustomizeinput.Control)}
+	files, generated, err := w.prepare(ctx, req)
+	result.Roots = local.roots
 	result.Files = slices.Sorted(maps.Keys(local.files))
-	result.Complete = err == nil && ctx.Err() == nil && !local.incomplete && req.Source.Reads.Valid()
-	result.root, result.dir, result.subPath = root, dir, req.SubPath
-	result.generated, result.controls = generated, w.parsed
+	result.Usable = err == nil && ctx.Err() == nil && !local.incomplete && req.Source.Reads.Valid()
+	result.Complete = result.Usable && !local.remote
+	result.Root, result.Dir, result.SubPath = root, files.dir, req.SubPath
+	result.GeneratedPath, result.Generated, result.Controls = generated.path, generated.data, w.parsed
 	return result
+}
+
+func (w *inputWalk) prepare(ctx context.Context, req *RenderRequest) (buildFiles, generatedManifest, error) {
+	dir, err := buildDirectory(w.fs, req.SubPath)
+	if err != nil {
+		return buildFiles{}, generatedManifest{}, err
+	}
+	if w.local != nil {
+		w.local.roots = w.declaredRoots(req, dir)
+	}
+	generated, err := generateFiles(req, w.fs, dir)
+	if err != nil {
+		return buildFiles{}, generatedManifest{}, err
+	}
+	return buildFiles{control: generated.path, dir: dir}, generated, w.preflight(ctx, dir)
 }
 
 func (w *inputWalk) declaredRoots(req *RenderRequest, dir string) []string {
@@ -114,25 +110,6 @@ func (w *inputWalk) declaredRoots(req *RenderRequest, dir string) []string {
 	}
 	slices.Sort(roots)
 	return slices.Compact(roots)
-}
-
-// Captures binds selection evidence to the declaration and accepted source.
-func (p *LocalInputs) Captures(spec *manifest.Kustomization, source *store.SourceArtifact) bool {
-	if p == nil || !p.Complete {
-		return false
-	}
-	if source == nil || p.source != source || !source.Reads.Valid() {
-		return false
-	}
-	if p.spec == spec {
-		return true
-	}
-	return p.spec != nil && spec != nil && manifest.Equal(p.spec, spec)
-}
-
-func (p *LocalInputs) matches(req *RenderRequest, root string) bool {
-	return p.Captures(req.Spec, req.Source) && p.root == root && p.subPath == req.SubPath &&
-		req.Source.Content != ""
 }
 
 func (w *inputWalk) observePath(name string, directory bool) (string, bool) {
@@ -221,10 +198,10 @@ func (w *inputWalk) directory(ctx context.Context, dir string, incoming *walkSco
 		return inputResult{}, nil // Preserve the graph so Build still rejects cycles.
 	}
 	parsed, err := w.control(file, loc.pluginRoot == "")
-	if err != nil || parsed.doc == nil {
+	if err != nil || parsed.Doc == nil {
 		return inputResult{}, err
 	}
-	refs, doc := parsed.refs, parsed.doc
+	refs, doc := parsed.Refs, parsed.Doc
 	if w.parsed != nil {
 		refs = slices.Clone(refs)
 		if w.local == nil {
@@ -254,13 +231,16 @@ func (w *inputWalk) directory(ctx context.Context, dir string, incoming *walkSco
 	return result, w.fs.WriteFile(file, out)
 }
 
-func (w *inputWalk) control(file string, resourceControl bool) (parsedControl, error) {
+func (w *inputWalk) control(file string, resourceControl bool) (kustomizeinput.Control, error) {
 	if parsed, ok := w.parsed[file]; ok {
+		if resourceControl && w.fs.contributors != nil {
+			w.fs.contributors.recipe(parsed.Recipe, parsed.Doc)
+		}
 		return parsed, nil
 	}
 	body, err := w.fs.ReadFile(file)
 	if err != nil {
-		return parsedControl{}, err
+		return kustomizeinput.Control{}, err
 	}
 	if w.local != nil {
 		w.observePath(file, false)
@@ -275,12 +255,16 @@ func (w *inputWalk) control(file string, resourceControl bool) (parsedControl, e
 		if resourceControl && w.fs.contributors != nil {
 			w.fs.contributors.incomplete = true
 		}
-		return parsedControl{}, nil // Build owns local control-file diagnostics.
+		return kustomizeinput.Control{}, nil // Build owns local control-file diagnostics.
 	}
 	if resourceControl && w.fs.contributors != nil {
 		w.fs.contributors.recipe(&k, yaml.NewRNode(&doc))
 	}
-	parsed := parsedControl{doc: yaml.NewRNode(&doc), refs: slices.Collect(kustomizeinput.Kustomization(&k))}
+	parsed := kustomizeinput.Control{
+		Doc:    yaml.NewRNode(&doc),
+		Recipe: &k,
+		Refs:   slices.Collect(kustomizeinput.Kustomization(&k)),
+	}
 	if w.local != nil {
 		w.parsed[file] = parsed
 	}
@@ -572,6 +556,7 @@ func (w *inputWalk) filePath(ctx context.Context, incoming *walkScope, raw strin
 		return inputPath{file: file}, nil
 	}
 	if w.local != nil {
+		w.local.remote = true
 		return inputPath{}, nil
 	}
 	descriptor := remoteInput{Operation: remoteHTTP, URL: raw}
@@ -598,6 +583,7 @@ func (w *inputWalk) resourcePath(
 	spec, git := kustomizeinput.ParseGitBase(raw)
 	_, http := kustomizeinput.CutHTTPScheme(raw)
 	if w.local != nil && (git || http) {
+		w.local.remote = true
 		return inputPath{}, nil
 	}
 	var file inputPath

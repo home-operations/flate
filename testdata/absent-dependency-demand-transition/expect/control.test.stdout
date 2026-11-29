@@ -1,0 +1,5 @@
+
+  ✓  GitRepository  apps/entry
+  ⊘  Kustomization  apps/dependent  blocked by apps/absent-demand-target (not found)
+
+  ✗ 1 passed · 1 blocked   <DUR>

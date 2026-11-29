@@ -26,7 +26,7 @@ func (e *Execution) RequireRefresh[T manifest.BaseManifest](
 	}
 	var deps []manifest.DependencyRef
 	if stage != manifest.GateParents {
-		deps = depwait.SelectGates(
+		deps = store.SelectGates(
 			manifest.References(effective, manifest.ReferenceAll), stage,
 			effective.ReferenceCapacity().References, &e.Reads,
 		)
@@ -145,7 +145,10 @@ func (e *Execution) DataInputs(
 		e.SetPendingUnlessReady(e.Reads.ID(), "resolving values inputs")
 	}
 	var inputs []depwait.DataDependency
-	for ref := range depwait.DataReferences(manifest.References(obj, manifest.ReferenceRelations)) {
+	for ref := range manifest.References(obj, manifest.ReferenceRelations) {
+		if _, included := values.DataReference(&ref); !included {
+			continue
+		}
 		input, err := e.readDataInput(ctx, ref.NamedResource, provider)
 		if err != nil {
 			return nil, err
@@ -231,7 +234,7 @@ func (e *Execution) readDataInput(
 		if _, err := e.KeepEmitted(
 			ctx,
 			manifest.NamedResource{},
-			selection.PrepareRequest{Generation: nil, Reads: &proof, Preparation: &e.AdmissionPreparation},
+			selection.PrepareRequest{Reads: &proof, Preparation: &e.AdmissionPreparation},
 		); err != nil {
 			return store.ReferenceFacts{}, err
 		}

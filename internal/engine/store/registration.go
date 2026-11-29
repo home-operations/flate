@@ -45,6 +45,18 @@ type registrationHead struct {
 	watch          *registration
 }
 
+func (sh *shard) installObjectHeadLocked(cell *objectCell) {
+	if cell.links == nil {
+		cell.links = sh.newHeadLocked(cell.generation)
+		cell.links.demand.Store(uint32(cell.demand()))
+	}
+}
+
+func (sh *shard) advanceObjectLocked(cell *objectCell) {
+	sh.installObjectHeadLocked(cell)
+	cell.authority = sh.enqueueLocked(cell.current().nextGeneration())
+}
+
 func (h *registrationHead) stamp() uint64 {
 	if h.result != nil {
 		if accepted := h.result.assessments[0].Load(); accepted != nil {
@@ -65,10 +77,31 @@ func (h *registrationHead) stamp() uint64 {
 }
 
 const (
-	demandCaptured uint32 = 1 << iota
-	demandOrdinary
-	demandReadiness
+	demandCaptured uint32 = 1 << 8
+	demandMask            = demandCaptured - 1
 )
+
+// Demand describes controller authority in a captured generation.
+type Demand uint8
+
+// Readiness demand grants controller authority only when selection publishes that role.
+const (
+	DemandOrdinary Demand = 1 << iota
+	DemandReadiness
+	demandUnrestricted
+)
+
+// AuthorizesController includes implicit demand from an unrestricted store capture.
+func (d Demand) AuthorizesController() bool {
+	return d&(DemandOrdinary|DemandReadiness|demandUnrestricted) != 0
+}
+
+func (d Demand) comparable() Demand {
+	if d&demandUnrestricted != 0 {
+		return d&^demandUnrestricted | DemandOrdinary
+	}
+	return d
+}
 
 type registration struct {
 	consumed   atomic.Bool
@@ -80,14 +113,18 @@ type registration struct {
 	absent     *Input
 }
 
+func (sh *shard) hasAbsenceReadersLocked(first *registration) bool {
+	return first != nil || sh.absence.watch != nil
+}
+
 func (sh *shard) canAdmit(count uint64) bool {
-	return sh.absence.first.Load() == nil && sh.absence.watch == nil || ^uint64(0)-sh.absence.generation.Load() >= count
+	return !sh.hasAbsenceReadersLocked(sh.absence.first.Load()) || ^uint64(0)-sh.absence.generation.Load() >= count
 }
 
 func (sh *shard) admitAbsenceLocked(id manifest.NamedResource, kind facet, admission *ReadSet) {
 	head := &sh.absence
 	first := head.first.Load()
-	if first == nil && head.watch == nil {
+	if !sh.hasAbsenceReadersLocked(first) {
 		return
 	}
 	generation := head.stamp()
@@ -208,7 +245,8 @@ func (r *ReadSet) activate(input *Input, kind facet, generation uint64) {
 	if cell.head == nil {
 		cell.head, cell.absent = &sh.absence, input
 		cell.generation.Store(0)
-	} else if cell.head.result == nil && cell.head.first.Load() == nil && !cell.head.detached.Load() {
+	} else if cell.head.result == nil && cell.head.first.Load() == nil &&
+		!cell.head.detached.Load() {
 		cell.head.generation.Store(head.generation)
 	}
 	cell.link()
@@ -256,7 +294,12 @@ func (c *registration) current() bool {
 
 func (c *registration) demandCurrent() bool {
 	demand := c.demand.Load()
-	return demand == 0 || c.absent != nil || demand&^demandCaptured == c.head.demand.Load()
+	if demand&demandCaptured == 0 || c.absent != nil {
+		return true
+	}
+	captured := Demand(demand & demandMask)
+	current := Demand(c.head.demand.Load() & demandMask)
+	return captured.comparable() == current.comparable()
 }
 
 func (in *Input) objectCurrent() bool {
@@ -444,15 +487,17 @@ func sweepRegistrations(
 	requeue := false
 	for cell := first; cell != nil; {
 		next := cell.next.Load()
-		changed := cell.generation.Load() != cutoff || !cell.demandCurrent()
-		if cell.absent != nil {
-			generation := cell.generation.Load()
-			changed = generation != 0 && generation <= cutoff
+		generation := cell.generation.Load()
+		consumed := cell.consumed.Load()
+		changed := !cell.demandCurrent()
+		if cell.absent == nil {
+			changed = changed || !consumed && generation != cutoff
+		} else {
+			changed = changed || generation != 0 && generation <= cutoff
 		}
-		if !cell.owner.retired.Load() && !cell.consumed.Load() {
-			if deliverRegistrationChange(cell, changed, deliver, yield) {
-				requeue = true
-			}
+		// Consumption MUST keep the demand observation live after releasing the declaration stamp.
+		if !cell.owner.retired.Load() && (!consumed || cell.absent == nil && cell.demand.Load() != 0) {
+			requeue = deliverRegistrationChange(cell, changed, deliver, yield) || requeue
 			if live == nil {
 				live = cell
 			} else {

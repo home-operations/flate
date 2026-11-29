@@ -25,7 +25,7 @@ func (c *admissionClosure) captureIncoming() {
 		}
 		id := child.Obj.Named()
 		state := c.states[id]
-		state.incoming, state.incomingProductions = i+1, c.incomingProductions(child, c.owner, guard)
+		state.incoming = i + 1
 		c.states[id] = state
 		if guard == nil {
 			continue
@@ -38,33 +38,12 @@ func (c *admissionClosure) captureIncoming() {
 	}
 }
 
-func (c *admissionClosure) incomingProductions(
-	child *store.Child,
-	owner manifest.NamedResource,
-	guard *store.ReadSet,
-) []manifest.Production {
-	id := child.Obj.Named()
-	productions := child.Productions
-	if len(productions) == 0 && owner == (manifest.NamedResource{}) {
-		if guard != nil {
-			productions = guard.Promotions(id, nil)
-		} else {
-			productions = c.objects.Productions(id, nil)
-		}
-	}
-	if owner != (manifest.NamedResource{}) && owner != id {
-		productions = append(slices.Clone(productions), manifest.Production{Owner: owner})
-	}
-	return productions
-}
-
 func (c *admissionClosure) incoming(id manifest.NamedResource) store.Child {
 	state := c.states[id]
 	index := state.incoming - 1
 	if index >= 0 && index < len(c.generation) {
 		child := c.generation[index]
 		if child.Obj != nil && child.Obj.Named() == id {
-			child.Productions = state.incomingProductions
 			return child
 		}
 	}
@@ -175,7 +154,7 @@ func (c *admissionClosure) reverseInputChanged(id, input manifest.NamedResource,
 	if ref.Ordering {
 		state := c.states[input]
 		if c.role(input).dirty || state.changed || state.readinessAffected ||
-			c.orderingDeclarationChanged(input) {
+			c.declarationChanged(input, c.object(input), true).Changed {
 			c.reachReadinessReader(id)
 		}
 		return false
@@ -191,8 +170,8 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 	if !applies || role.needed {
 		return role
 	}
-	if output, ok := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission); ok && output.Complete &&
-		output.OutputReads.Valid() {
+	output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
+	if output.HasCurrentInventory() {
 		return role
 	}
 	if c.incoming(id).Entry != nil {
@@ -205,7 +184,7 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 	for target, record := range c.coveredDeclarations(source, path) {
 		c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{FileEntries: 1})
 		targetRole := c.role(target)
-		needed := targetRole.needed && (!targetRole.readiness || targetRole.ordinary || !c.session.request.Changed)
+		needed := targetRole.needed && !targetRole.evaluationOnly(c.decision.changedOnly)
 		if !needed || record.BuilderOwner != (manifest.NamedResource{}) ||
 			!c.coversDeclaration(new(rootOwnerFact(c.incoming(id).Obj, c.rootReader())), target, targetedClaimScope) {
 			continue
@@ -289,7 +268,10 @@ func (c *admissionClosure) selectInputReader(id, reader manifest.NamedResource, 
 		if !c.reverseChanged(reader, object, new(ref)) {
 			continue
 		}
-		c.add(reader, admissionRole{needed: true, selected: true, dirty: true})
+		role := admissionRole{needed: true, selected: true, dirty: true}
+		if c.mergeRole(reader, &role) && c.canPromoteReader(reader) {
+			c.assignRole(reader, role)
+		}
 	}
 	return nil
 }

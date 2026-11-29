@@ -98,7 +98,7 @@ func TestClusterEntries_BootstrapPackage(t *testing.T) {
 
 const bootstrapLayoutBuilder = "resources: [cm.yaml, other.yaml]\n"
 
-func TestCompareEntryApplications_BootstrapLayouts(t *testing.T) {
+func TestBindEntryApplications_BootstrapLayouts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, builder, value string
@@ -126,7 +126,7 @@ func TestCompareEntryApplications_BootstrapLayouts(t *testing.T) {
 				if reverse {
 					first, second = right, left
 				}
-				assert.NoError(t, first.CompareEntryApplications(t.Context(), second, new(change.Set), true))
+				assert.NoError(t, first.BindEntryApplications(t.Context(), second, new(change.Set), true))
 				assertBootstrapLayoutBinding(t, left, "inventory", bindingExpectation{bound: tc.wantBound})
 				assertBootstrapLayoutBinding(t, right, tc.wantFirst, bindingExpectation{
 					bound: tc.wantBound, failed: tc.wantError,
@@ -185,7 +185,7 @@ func testCanceledBootstrapCapture(t *testing.T) {
 			cancel()
 			prepare(owner, docs)
 		}
-		err := first.CompareEntryApplications(ctx, second, new(change.Set), true)
+		err := first.BindEntryApplications(ctx, second, new(change.Set), true)
 		assert.Equal(t, errors.Is(err, context.Canceled), true)
 		assert.FatalIf(t, captured == nil, "the first capture must finish before cancellation")
 		assert.Equal(t, captured.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent), nil)
@@ -221,7 +221,7 @@ func TestSameEntryInventory_DuplicateIdentity(t *testing.T) {
 	}
 }
 
-func TestCompareEntryApplications_QualifiedBootstrapOwner(t *testing.T) {
+func TestBindEntryApplications_QualifiedBootstrapOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -244,7 +244,7 @@ func TestCompareEntryApplications_QualifiedBootstrapOwner(t *testing.T) {
 			if tc.reverse {
 				first, second = right, left
 			}
-			assert.NoError(t, first.CompareEntryApplications(t.Context(), second, new(change.Set), true))
+			assert.NoError(t, first.BindEntryApplications(t.Context(), second, new(change.Set), true))
 			assert.Equal(t, left.binding, Binding{})
 			assert.Equal(t, right.binding, Binding{})
 			frame := left.prepared[app.Named()]
@@ -253,7 +253,7 @@ func TestCompareEntryApplications_QualifiedBootstrapOwner(t *testing.T) {
 			left.cfg.Store.AddObject(&manifest.ConfigMap{
 				Name: "values", Namespace: "apps", Data: map[string]any{"version": "qualified"},
 			})
-			assert.NoError(t, first.CompareEntryApplications(t.Context(), second, new(change.Set), true))
+			assert.NoError(t, first.BindEntryApplications(t.Context(), second, new(change.Set), true))
 			assert.Equal(t, left.binding.Producer, app.Named())
 			frame = left.prepared[app.Named()]
 			assert.FatalIf(

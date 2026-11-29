@@ -135,6 +135,6 @@ func (*publicationFacts) DeclarationContents() func(map[string]any) store.Declar
 	return new(solverFacts).DeclarationContents()
 }
 
-func (*publicationFacts) ChartReadPaths(context.Context, *store.SourceArtifact, string) SourceReadPaths {
+func (*publicationFacts) ReadReference(context.Context, *SourceReadRequest) SourceReadPaths {
 	return SourceReadPaths{}
 }

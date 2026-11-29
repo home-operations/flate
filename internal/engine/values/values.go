@@ -159,11 +159,17 @@ func ExpandValueReferences(hr *manifest.HelmRelease, inputs []Result, cache *Cac
 	return nil
 }
 
+// DataReference selects named data inputs, including optional references.
+func DataReference(ref *manifest.Reference) (keyed, included bool) { //nolint:nonamedreturns // Distinguish booleans.
+	keyed, data := ref.DataInput()
+	return keyed, data && ref.Name != ""
+}
+
 func validateResults(obj manifest.BaseManifest, inputs []Result) error {
 	position := 0
 	for ref := range manifest.References(obj, manifest.ReferenceRelations) {
-		keyed, data := ref.DataInput()
-		if !data || ref.Name == "" {
+		keyed, included := DataReference(&ref)
+		if !included {
 			continue
 		}
 		if position == len(inputs) {

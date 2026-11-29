@@ -48,7 +48,7 @@ func TestKeepEmitted_ConcurrentAdmissionRefiresOnce(t *testing.T) {
 	} {
 		s.AddObject(object)
 	}
-	s.SetIncluded(source.Named(), false, false, false)
+	s.SetIncluded(source.Named(), false, 0)
 	child := &manifest.HelmRelease{
 		ChartRef:  &helmv2.CrossNamespaceSourceReference{Kind: manifest.KindOCIRepository, Name: source.Name},
 		Name:      "consumer",
@@ -143,7 +143,7 @@ func TestRequire_PromotesPresentRuntimeInput(t *testing.T) {
 					},
 				)
 				admissiontest.Commit(t, l.Options.Session, nil)
-				st.SetIncluded(input.Named(), false, false, false)
+				st.SetIncluded(input.Named(), false, 0)
 				c := New(st, task.NewBounded(2))
 				c.Configure(Options{Loader: l, Session: l.Options.Session, Index: l.Index})
 				var execution Execution
@@ -220,7 +220,7 @@ func TestKeepEmitted_RequiredDeclarationSurvivesAdmissionRetry(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
 	input := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "input"}
-	st.SetIncluded(input, true, true, false)
+	st.SetIncluded(input, true, store.DemandOrdinary)
 	c := New(st, task.NewBounded(2))
 	c.Configure(Options{Loader: l, Session: l.Options.Session, Index: l.Index})
 	var reads store.ReadSet
@@ -419,6 +419,48 @@ func TestDispatch_AssessesAcceptedOrderingWithoutReadmission(t *testing.T) {
 	assert.Equal(t, len(execution.dispatchGeneration), 0)
 }
 
+func TestCaptureRequirements_WithdrawsOrdering(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	reader := &manifest.Kustomization{Name: "reader", Namespace: "apps", Path: "reader"}
+	target := &manifest.Kustomization{Name: "target", Namespace: "apps", Path: "target"}
+	st.AddObject(reader)
+	st.AddObject(target)
+	const edited = "reader.yaml"
+	l, session := admissiontest.New(t, admissiontest.Config{
+		Inventory: st, Changes: detectChanges(t, []string{edited}, []string{edited}),
+		Index: &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			reader.Named(): {File: edited},
+		}},
+	})
+	admissiontest.Commit(t, session, nil)
+	c := New(st, nil)
+	c.Configure(Options{Loader: l, Session: session, Index: l.Index})
+	var first, next Execution
+	first.Init(c, reader.Named())
+	t.Cleanup(first.Close)
+	first.Reads.RequireOrdering(&store.OrderingEdge{Target: target.Named()})
+	assert.NoError(t, first.captureRequirements(t.Context(), nil))
+
+	var unchanged Execution
+	unchanged.Init(c, reader.Named())
+	t.Cleanup(unchanged.Close)
+	unchanged.Reads.RequireOrdering(&store.OrderingEdge{Target: target.Named()})
+	assert.NoError(t, unchanged.captureRequirements(t.Context(), nil))
+	assert.ErrorIf(t, unchanged.AdmissionPreparation != nil, "matching ordering edges prepared an admission")
+
+	next.Init(c, reader.Named())
+	t.Cleanup(next.Close)
+	next.Reads.AssessOrdering()
+	before := session.Snapshot()
+	assert.Equal(t, before.HasOrderingFor(reader.Named()), true)
+	assert.Equal(t, before.ReadinessDemand(target.Named()), true)
+	assert.NoError(t, next.captureRequirements(t.Context(), nil))
+	after := session.Snapshot()
+	assert.Equal(t, after.HasOrderingFor(reader.Named()), false)
+	assert.Equal(t, after.ReadinessDemand(target.Named()), false)
+}
+
 func testKeepEmittedLatePromotionConvergesCase(
 	t *testing.T,
 	testCaseInput *bool,
@@ -604,12 +646,12 @@ func testFingerprintDedupIncomingSelectionEvidenceCase(
 	switch *testCaseInput {
 	case "matching":
 		s.AddObject(child.Obj)
-		s.SetIncluded(child.Obj.Named(), false, false, false)
+		s.SetIncluded(child.Obj.Named(), false, 0)
 	case "replacing":
 		s.AddObject(
 			&manifest.ConfigMap{Name: "settings", Namespace: "apps", Data: map[string]any{"VALUE": "provisional"}},
 		)
-		s.SetIncluded(child.Obj.Named(), false, false, false)
+		s.SetIncluded(child.Obj.Named(), false, 0)
 	}
 	if (*testCaseInput) == "cached" {
 		s.RecordEmitted(parent.Named(), attempt, nil)

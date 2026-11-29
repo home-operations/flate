@@ -100,10 +100,10 @@ func TestUpdateFailure_Transitions(t *testing.T) {
 			StatusPending, metav1.ConditionUnknown, ReasonReconciling, "retrying", false,
 		},
 		{"Ready condition", func(st *Store) {
-			st.setCondition(id, new(readyCondition(StatusFailed, "", "primary")), 0, nil)
+			st.setCondition(id, new(readyCondition(StatusFailed, "", "primary")), 0, nil, nil)
 		}, StatusFailed, metav1.ConditionFalse, ReasonFailed, "primary", false},
 		{"Healthy condition", func(st *Store) {
-			st.setCondition(id, new(Condition{Type: "Healthy", Status: metav1.ConditionTrue}), 0, nil)
+			st.setCondition(id, new(Condition{Type: "Healthy", Status: metav1.ConditionTrue}), 0, nil, nil)
 		}, StatusFailed, metav1.ConditionFalse, ReasonFailed, failure.Error(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

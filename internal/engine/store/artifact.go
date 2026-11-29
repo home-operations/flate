@@ -468,6 +468,7 @@ func (sh *shard) clearFacetsLocked(id manifest.NamedResource) {
 	if record := sh.conditions[id]; len(record.conditions) > 0 || record.failure != nil {
 		record.advanceLocked(sh)
 		record.conditions, record.failure = record.conditions[:0], nil
+		record.state.projectedReady = false
 		sh.conditions[id] = record
 	}
 	if record := sh.artifacts[id]; record.value != nil || record.inventoryVisible {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -23,6 +24,20 @@ type countedRootOwner struct {
 func (o *countedRootOwner) SourcePath() (manifest.NamedResource, string, bool) {
 	o.paths++
 	return o.Kustomization.SourcePath()
+}
+
+type countedBootstrapReads struct {
+	admissionReader
+
+	id         manifest.NamedResource
+	admissions int
+}
+
+func (r *countedBootstrapReads) SourceAdmission(id, source manifest.NamedResource) bool {
+	if id == r.id {
+		r.admissions++
+	}
+	return r.admissionReader.SourceAdmission(id, source)
 }
 
 func TestAdmission_CoverageReusesOwnerCoordinates(t *testing.T) {
@@ -68,8 +83,8 @@ func TestAdmission_CoverageReusesOwnerCoordinates(t *testing.T) {
 	defer reads.Close()
 	c.objects, c.proposal.reads = &reads, &reads
 	concreteOwner := rootOwnerFact(owner.Kustomization, c.rootReader())
-	unrelated := facts.index.Records[inputs[0]]
-	assert.Equal(t, c.bootstrapInputRequired(&concreteOwner, inputs[0], &unrelated, targetedClaimScope), false)
+	unrelated := bootstrapInputTarget{id: inputs[0], parent: facts.index.Records[inputs[0]].Parent}
+	assert.Equal(t, c.bootstrapInputRequired(&concreteOwner, &unrelated), false)
 	assert.Equal(t, len(c.ownerClaims), 0)
 
 	coordinates := rootOwnerFact(owner, c.rootReader())
@@ -82,11 +97,7 @@ func TestAdmission_CoverageReusesOwnerCoordinates(t *testing.T) {
 		&materializerDemand{target: inputs[0]},
 	), true)
 	assert.Equal(t, len(c.ownerClaims), 0)
-	assert.Equal(
-		t,
-		c.bootstrapInputRequired(&coordinates, inputs[0], new(facts.index.Records[inputs[0]]), targetedClaimScope),
-		false,
-	)
+	assert.Equal(t, c.bootstrapInputRequired(&coordinates, &unrelated), false)
 	assert.Equal(t, len(c.ownerClaims), 0)
 	for _, id := range inputs {
 		assert.Equal(t, c.coversDeclaration(&coordinates, id, targetedClaimScope), true)
@@ -157,6 +168,10 @@ func TestAdmission_OwnerClaimsReuse(t *testing.T) {
 	physical := declaration("physical", "app/physical.yaml")
 	unrelated := declaration("unrelated", "app/unrelated.yaml")
 	outside := declaration("outside", "../outside.yaml")
+	external := declaration("external", "external.yaml")
+	externalOccurrence := facts.occurrences[external]
+	externalOccurrence.Declaration.Source = t.TempDir()
+	facts.occurrences[external] = externalOccurrence
 	generator := declaration("generator", "app/kustomization.yaml")
 	omitted := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "omitted"}
 	facts.index.Records[omitted] = manifest.DiscoveryRecord{
@@ -171,6 +186,15 @@ func TestAdmission_OwnerClaimsReuse(t *testing.T) {
 	c.context.Root = root
 	assert.Equal(t, c.bootstrapPrerequisite(unrelated), false)
 	assert.Equal(t, len(c.ownerCandidates), 1)
+	var reads store.ReadSet
+	reads.Init(st, owner.Named(), nil)
+	defer reads.Retire()
+	counted := &countedBootstrapReads{admissionReader: &reads, id: external}
+	c.objects = counted
+	assert.Equal(t, c.bootstrapPrerequisite(external), false)
+	assert.Equal(t, counted.admissions, 0)
+	assert.Equal(t, slices.Contains(slices.Collect(reads.Inputs()), manifest.BootstrapSourceID), true)
+	c.objects = st
 	assert.Equal(t, c.bootstrapPrerequisite(outside), false)
 	assert.Equal(t, c.bootstrapPrerequisite(generator), false)
 	assert.Equal(t, c.ownerCandidates[0].claims, nil)

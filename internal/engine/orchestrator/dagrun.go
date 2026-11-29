@@ -118,7 +118,8 @@ func (o *Orchestrator) advanceEntry(ctx context.Context) (bool, error) {
 }
 
 func (o *Orchestrator) seedNodes() ([]manifest.NamedResource, error) {
-	if inputs := o.admission.PrivateEntryOperands(); len(inputs) != 0 {
+	inputs := o.admission.PrivateEntryOperands()
+	if len(inputs) != 0 {
 		return o.seedPrivateOperands(inputs), nil
 	}
 	var ids []manifest.NamedResource
@@ -135,6 +136,11 @@ func (o *Orchestrator) seedNodes() ([]manifest.NamedResource, error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	for id := range o.selection.Snapshot().IndexedAssessments() {
+		if o.store.GetDeclaration(id) == nil && o.controllers.Owns(id) {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
@@ -227,7 +233,9 @@ func (o *Orchestrator) watchDAG(sched *schedule.Scheduler) func() {
 	unsubAdd := o.store.AddListener(store.EventObjectAdded, func(id manifest.NamedResource, payload any) {
 		obj, _ := payload.(manifest.BaseManifest)
 		if obj == nil {
-			sched.OnArrival(id, false)
+			runnable := len(o.admission.PrivateEntryOperands()) == 0 &&
+				o.selection.Snapshot().IndexedAssessment(id) && o.controllers.Owns(id)
+			sched.OnArrival(id, runnable)
 			return
 		}
 		o.admission.AddApplication(o.store, obj)

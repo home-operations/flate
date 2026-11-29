@@ -1,11 +1,44 @@
 package store
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestReadSet_AdmissionPreservesAbsentDemand(t *testing.T) {
+	t.Parallel()
+	st := New()
+	source := manifest.BootstrapSourceID
+	st.SetArtifact(source, &SourceArtifact{Provider: ProviderInput, Content: "source"})
+	child := emissionChild("target", "content")
+	child.SourceSupport = source
+	id := child.Obj.Named()
+	var proposal, observer ReadSet
+	st.SetIncluded(id, true, DemandReadiness)
+	proposal.Init(st, id, nil)
+	observer.Init(st, ownerID("observer"), nil)
+	t.Cleanup(proposal.Close)
+	t.Cleanup(observer.Close)
+	assert.Equal(t, proposal.GetDeclaration(id), nil)
+	assert.Equal(t, proposal.ControllerDemand(id), true)
+	assert.Equal(t, observer.GetDeclaration(id), nil)
+
+	proposal.Admit(child, source, manifest.NamedResource{})
+	assert.Equal(t, st.GetDeclaration(id), child.Obj)
+	assert.Equal(t, proposal.input(id).object.consumed.Load(), true)
+	assert.Equal(t, proposal.input(id).object.current(), true)
+	assert.Equal(t, proposal.Valid(), true)
+	assert.Equal(t, observer.Valid(), false)
+	assert.Diff(t, slices.Collect(st.Sweep()), []manifest.NamedResource{observer.ID()})
+
+	st.SetIncluded(id, true, 0)
+	assert.Equal(t, proposal.Valid(), false)
+	assert.Diff(t, slices.Collect(st.Sweep()), []manifest.NamedResource{proposal.ID()})
+	assert.Equal(t, st.GetDeclaration(id), child.Obj)
+}
 
 func TestReadSet_AdmissionTarget(t *testing.T) {
 	t.Parallel()

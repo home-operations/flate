@@ -101,7 +101,7 @@ func (s *Store) commitReplacement(
 	s.admitEntryHeadsLocked(proposal)
 	slot.authority = ps.advanceLocked(slot.authority)
 	slot.current.Store(proposal)
-	s.hideProducerLocked(ps, id, slot, independent)
+	ps.hideProducerLocked(slot, independent, &region)
 	s.publishMembersLocked(slot, proposal)
 	publications := s.reachabilityLocked(region)
 	publications = s.appendReplacementArtifactLocked(id, ps, slot, publications)
@@ -405,9 +405,7 @@ func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectR
 		physical := region.states[position].supportsProducer && cell.bound()
 		if physical &&
 			reconcileEqual(Child{Obj: cell.static, Doc: cell.document, Warnings: cell.warnings}, entry.child) {
-			if cell.links == nil {
-				cell.links = sh.newHeadLocked(cell.generation)
-			}
+			sh.installObjectHeadLocked(&cell)
 			cell.links.retained.Store(true)
 			sh.cells[target] = cell
 			continue
@@ -448,30 +446,45 @@ func (s *Store) admitEntryHeadsLocked(proposal *Emission) {
 		if entry.objectHead != nil {
 			continue
 		}
-		target := s.shardFor(entry.child.Obj.Named())
-		cell := target.cells[entry.child.Obj.Named()]
+		id := entry.child.Obj.Named()
+		target := s.shardFor(id)
+		cell := target.cells[id]
 		if cell.links == nil {
-			cell.links = target.newHeadLocked(cell.generation)
-			target.cells[entry.child.Obj.Named()] = cell
+			target.installObjectHeadLocked(&cell)
+			target.cells[id] = cell
 		}
 		entry.objectHead = cell.links
 	}
 }
 
-func (s *Store) hideProducerLocked(ps *shard, id manifest.NamedResource, slot *producerSlot, independent bool) {
-	if !slot.visible.Load() {
-		cell := ps.cells[id]
-		if !cell.hidden {
-			ps.derived = true
-			if cell.generation == 0 {
-				ps.admitAbsenceLocked(id, objectFacet, nil)
-			}
-			cell.authority = ps.advanceLocked(cell.current())
-			cell.hidden, cell.independent = true, independent
-			ps.cells[id] = cell
-		}
-		slot.hidden.Store(true)
+func (sh *shard) hideProducerLocked(slot *producerSlot, independent bool, region *objectRegion) {
+	if slot.visible.Load() {
+		return
 	}
+	id := slot.id
+	cell := sh.cells[id]
+	if cell.hidden {
+		slot.hidden.Store(true)
+		return
+	}
+	position, inRegion := region.position(id)
+	var presence objectPresence
+	if inRegion {
+		presence = region.states[position].presence
+	} else {
+		presence = sh.capturePresenceLocked(id, &cell)
+	}
+	sh.derived = true
+	cell.hidden, cell.independent = true, independent
+	if published := sh.capturePresenceLocked(id, &cell); published > presence {
+		sh.admitAbsenceLocked(id, objectFacet, nil)
+		if inRegion {
+			region.states[position].presence = published
+		}
+	}
+	sh.advanceObjectLocked(&cell)
+	sh.cells[id] = cell
+	slot.hidden.Store(true)
 }
 
 func (s *Store) publishMembersLocked(slot *producerSlot, proposal *Emission) {
@@ -517,10 +530,9 @@ func (s *Store) appendReplacementArtifactLocked(
 func (s *Store) commitObjectUpdate(
 	sh *shard,
 	id manifest.NamedResource,
-	update *objectUpdate,
+	u *objectUpdate,
 	index *manifest.DiscoveryIndex,
 ) publicationResult {
-	u := *update
 	u.composed = u.obj.Composition().Composed()
 	sh.mu.Lock()
 	if !u.reads.Valid() || u.binding != nil && !u.binding.sourceCurrent() ||
@@ -535,13 +547,13 @@ func (s *Store) commitObjectUpdate(
 	}
 	if u.cell.hidden || !u.cell.rooted && (len(sh.members[id]) > 0 || sh.slots[id] != nil) {
 		sh.mu.Unlock()
-		if s.addAnchor(new(u), index) {
+		if s.addAnchor(u, index) {
 			return publicationAccepted
 		}
 		return publicationRetry
 	}
 	u.cell.authority = current.authority
-	dispatch := s.admitLocked(sh, id, &u)
+	dispatch := s.admitLocked(sh, id, u)
 	sh.mu.Unlock()
 	dispatch.run()
 	return publicationAccepted

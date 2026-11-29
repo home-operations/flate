@@ -33,8 +33,7 @@ type Set struct {
 	declarations map[comparisonKey]declarationComparison
 	paired       bool
 	// Paired absence evidence MUST survive discovery narrowing within the same admitted source pair.
-	removedDeclarations [2]map[manifest.NamedResource]bool
-	effectiveRemovals   map[manifest.NamedResource]effectiveInventoryPair
+	removals map[manifest.NamedResource]declarationRemovals
 }
 
 type filePresence uint8
@@ -54,12 +53,13 @@ type InputChange struct {
 }
 
 type sourceDelta struct {
-	changes      *Set
-	artifacts    [2]*store.SourceArtifact
-	declarations [2]manifest.BaseManifest
-	pendingOwner *manifest.NamedResource
-	absent       [2]bool
-	generated    bool
+	changes       *Set
+	artifacts     [2]*store.SourceArtifact
+	declarations  [2]manifest.BaseManifest
+	pendingOwner  [2]manifest.NamedResource
+	materializers [2][]manifest.NamedResource
+	absent        [2]bool
+	generated     bool
 }
 
 type sourceGroup struct {
@@ -102,7 +102,7 @@ func Qualify(ctx context.Context, changes *Set, pair SourcePair, work manifest.W
 	if pair.Stores[1] == nil {
 		return changes.qualifyLocalCommits(ctx, pair.Stores[0], 0, work)
 	}
-	ids := sourceIDs(pair.Stores)
+	ids := sourceIDs(pair)
 	out := &Set{sources: make(map[manifest.NamedResource]sourceDelta, len(ids)), paired: true}
 	unchanged := changes != nil && changes.paired && len(changes.sources) != 0
 	compared := map[readerPair]*Set{}
@@ -114,24 +114,27 @@ func Qualify(ctx context.Context, changes *Set, pair SourcePair, work manifest.W
 			return nil, manifest.NewError(manifest.ErrInput, nil, "both admitted inputs required")
 		case evidence.generated:
 			out.sources[id] = evidence
-			unchanged = unchanged && evidence == changes.sources[id]
+			if unchanged {
+				previous := changes.sources[id]
+				unchanged = evidence.equal(&previous)
+			}
 			continue
 		default:
 			continue
 		}
-		delta := changes.qualifyDelta(id, &evidence)
-		var err error
-		if delta == nil {
-			delta, err = changes.qualifySource(ctx, &evidence, id, work)
-			if delta == nil && err == nil {
-				delta, err = evidence.compare(ctx, id, compared, work)
-			}
+		delta, err := changes.qualifySource(ctx, &evidence, id, work)
+		if delta == nil && err == nil {
+			delta, err = evidence.compare(ctx, id, compared, work)
 		}
 		if err != nil {
 			return nil, err
 		}
 		out.recordQualifiedSource(id, &evidence, delta, changes)
-		unchanged = unchanged && out.sources[id] == changes.sources[id]
+		out.retainDeclarationRemovals(id, &evidence, changes)
+		if unchanged {
+			previous := changes.sources[id]
+			unchanged = evidence.equal(&previous)
+		}
 	}
 	if unchanged && len(out.sources) == len(changes.sources) {
 		return changes, ctx.Err()
@@ -252,6 +255,9 @@ func (s *Set) qualifySource(
 	id manifest.NamedResource,
 	work manifest.WorkScope,
 ) (*Set, error) {
+	if delta := s.qualifyDelta(id, evidence); delta != nil {
+		return delta, nil
+	}
 	if s == nil || id != manifest.BootstrapSourceID || s.sources[id].changes != nil {
 		return nil, nil //nolint:nilnil // Existing qualified sources use their admitted comparison.
 	}
@@ -302,19 +308,26 @@ func (s *Set) qualifySource(
 }
 
 func (s *Set) sourceLocalChanges() *Set {
-	if len(s.sources) != 0 || len(s.groups) != 0 || len(s.declarations) != 0 {
+	if len(s.sources) != 0 || len(s.groups) != 0 || len(s.declarations) != 0 || len(s.removals) != 0 {
 		local := *s
-		local.sources, local.groups, local.declarations = nil, nil, nil
+		local.sources, local.groups, local.declarations, local.removals = nil, nil, nil, nil
 		return &local
 	}
 	return s
 }
 
-func sourceIDs(stores [2]*store.Store) map[manifest.NamedResource]struct{} {
+func sourceIDs(pair SourcePair) map[manifest.NamedResource]struct{} {
 	ids := map[manifest.NamedResource]struct{}{manifest.BootstrapSourceID: {}}
-	for _, st := range stores {
+	for side, st := range pair.Stores {
 		for _, id := range st.SourceArtifactIDs() {
 			ids[id] = struct{}{}
+		}
+		if index := pair.Indexes[side]; index != nil {
+			for id := range index.Records {
+				if len(index.Records[id].Productions) != 0 && id.KindInfo().SourceArtifact {
+					ids[id] = struct{}{}
+				}
+			}
 		}
 	}
 	return ids
@@ -329,18 +342,44 @@ func sourceEvidence(pair SourcePair, id manifest.NamedResource) sourceDelta {
 		}
 		evidence.declarations[i] = st.GetObject(id)
 	}
+	if id == manifest.BootstrapSourceID {
+		return evidence
+	}
 	for i, st := range pair.Stores {
 		owner := pair.Stores[1-i].EmissionOwner(id)
-		evidence.generated = evidence.generated || owner != (manifest.NamedResource{})
+		productions := st.Productions(id, pair.Indexes[i])
+		for j := range productions {
+			candidate := productions[j].Materializer(id)
+			if GeneratedMaterializer(candidate, id) &&
+				!slices.Contains(evidence.materializers[i], candidate) {
+				evidence.materializers[i] = append(evidence.materializers[i], candidate)
+			}
+		}
+		slices.SortFunc(evidence.materializers[i], manifest.NamedResource.Compare)
+		evidence.generated = evidence.generated || owner.Name != "" || len(evidence.materializers[i]) != 0
 		if owner.Name != "" && evidence.artifacts[i] == nil && evidence.artifacts[1-i] != nil {
 			absent, pending := outputAbsence(st, pair.Indexes[i], owner, id)
 			evidence.absent[i] = absent
-			if pending.Name != "" {
-				evidence.pendingOwner = new(pending)
-			}
+			evidence.pendingOwner[i] = pending
 		}
 	}
 	return evidence
+}
+
+// GeneratedMaterializer reports whether owner can supply a generated source.
+func GeneratedMaterializer(owner, target manifest.NamedResource) bool {
+	return owner.Name != "" && owner != target && !owner.KindInfo().Structural
+}
+
+func (e *sourceDelta) equal(other *sourceDelta) bool {
+	sameSource := e.changes == other.changes && e.artifacts == other.artifacts &&
+		e.declarations == other.declarations && e.absent == other.absent
+	if !sameSource {
+		return false
+	}
+	return e.pendingOwner == other.pendingOwner && e.generated == other.generated &&
+		slices.Equal(e.materializers[0], other.materializers[0]) &&
+		slices.Equal(e.materializers[1], other.materializers[1])
 }
 
 func outputAbsence(
@@ -362,18 +401,11 @@ func outputAbsence(
 			continue
 		}
 		emission, _ := st.GetArtifact(producer, store.ArtifactContent).(*store.Emission)
-		if !inventoryOmits(emission, output) {
+		if !emission.Omits(output) {
 			return false, producer
 		}
 	}
 	return true, manifest.NamedResource{}
-}
-
-func inventoryOmits(emission *store.Emission, output manifest.NamedResource) bool {
-	if emission == nil || !emission.Complete || !emission.OutputReads.Valid() {
-		return false
-	}
-	return !slices.ContainsFunc(emission.Children, func(child store.Child) bool { return child.Obj.Named() == output })
 }
 
 func (e *sourceDelta) readable() bool {
@@ -715,67 +747,6 @@ func (j *hashJob) compare(ctx context.Context, inputs [2]*store.SourceArtifact) 
 	}
 	j.changed = j.changed || identities[0] != identities[1]
 	return nil
-}
-
-// WithReaders derives affected inputs from raw facts and current discovery observations.
-// The receiver and both discovery indexes remain immutable.
-func (s *Set) WithReaders(
-	ctx context.Context,
-	indexes [2]*manifest.DiscoveryIndex,
-	inputs [2]map[manifest.NamedResource]inputprojection.Projection,
-	scope manifest.WorkScope,
-) (*Set, error) {
-	if s == nil {
-		return nil, nil //nolint:nilnil // A nil result denotes successful absence.
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("context: %w", err)
-	}
-	bindings := *s
-	bindings.declarations = maps.Clone(s.declarations)
-	origins := s.origins
-	if bootstrap, ok := s.sources[manifest.BootstrapSourceID]; ok {
-		origins = bootstrap.artifacts
-	}
-	if len(s.sources) == 0 {
-		out := s.withReaders(
-			indexes,
-			&bindings,
-			&readerComparison{artifacts: origins, source: manifest.BootstrapSourceID, inputs: inputs},
-			scope.Source(manifest.BootstrapSourceID).Record(manifest.WorkPreparation, "readers"),
-		)
-		out.declarations = bindings.declarations
-		return out, nil
-	}
-	out := *s
-	out.paired = indexes[0] != nil && indexes[1] != nil
-	out.sources = maps.Clone(s.sources)
-	out.inputs = nil
-	for ref, evidence := range s.sources {
-		if evidence.changes == nil {
-			continue
-		}
-		qualified := evidence.changes.withReaders(
-			indexes,
-			&bindings,
-			&readerComparison{artifacts: evidence.artifacts, source: ref, inputs: inputs},
-			scope.Source(ref).Record(manifest.WorkPreparation, "readers"),
-		)
-		evidence.changes = qualified
-		out.sources[ref] = evidence
-		if ref == manifest.BootstrapSourceID {
-			out.inputs = evidence.changes.inputs
-		}
-	}
-	out.declarations = bindings.declarations
-	out.groupSources()
-	return &out, nil
-}
-
-type readerComparison struct {
-	inputs    [2]map[manifest.NamedResource]inputprojection.Projection
-	source    manifest.NamedResource
-	artifacts [2]*store.SourceArtifact
 }
 
 type fileComparison struct {

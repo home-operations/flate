@@ -34,22 +34,32 @@ func (w *Waiter) Assess(
 }
 
 func (w *Waiter) assessGates(ctx context.Context, reads *store.ReadSet, level manifest.DrainLevel) error {
-	reads.ClearToleratedCRDs()
-	var result gateResult
 	ordering := orderingAssessment{reads: reads}
-	for dep := range reads.Gates() {
+	return ordering.assessGates(ctx, w, level, true)
+}
+
+func (a *orderingAssessment) assessGates(
+	ctx context.Context, w *Waiter, level manifest.DrainLevel, captured bool,
+) error {
+	if captured {
+		a.reads.ClearToleratedCRDs()
+	}
+	var result gateResult
+	for dep := range func(yield func(store.Gate) bool) {
+		if captured {
+			a.reads.Gates()(yield)
+			return
+		}
+		for _, dep := range store.OrderingGates(w.parentObject, nil) {
+			if !yield(store.Gate{DependencyRef: dep}) {
+				return
+			}
+		}
+	} {
 		w.Materializer = dep.Materializer
-		var evaluation *orderingAssessment
-		if dep.RequiresDeclaration && reads.RequiresOrdering(dep.NamedResource) &&
-			w.Decision.EvaluationOnly(dep.NamedResource) {
-			evaluation = &ordering
-		}
-		cl, pending := w.classifyCaptured(ctx, &dep.DependencyRef, level, evaluation)
-		if cl.ToleratedCRD && !dep.Materializer {
-			reads.RecordToleratedCRD(dep.NamedResource)
-		}
-		if cl.Kind == schedule.Blocked && evaluation == nil {
-			pending = unsettledDeclarationProducers(reads, &dep)
+		cl, pending := w.classifyCaptured(ctx, &dep.DependencyRef, level, a)
+		if captured && cl.ToleratedCRD && !dep.Materializer {
+			a.reads.RecordToleratedCRD(dep.NamedResource)
 		}
 		result.add(w, dep.NamedResource, &cl, pending)
 	}
@@ -72,7 +82,7 @@ func (r *gateResult) add(w *Waiter, id manifest.NamedResource, cl *Classificatio
 		}
 	case cl.Kind == schedule.DependencyFailed:
 		if r.failed == nil {
-			obj := w.orderingParent
+			obj := w.parentObject
 			if obj == nil {
 				obj = w.Store.GetObject(w.Parent)
 			}
@@ -109,13 +119,6 @@ func (r *gateResult) err() error {
 	return nil
 }
 
-func unsettledDeclarationProducers(reads *store.ReadSet, gate *store.Gate) []manifest.NamedResource {
-	if !gate.RequiresDeclaration || reads.GetDeclaration(gate.NamedResource) != nil {
-		return nil
-	}
-	return reads.UnsettledProducers(gate.NamedResource)
-}
-
 // ErrDeclarationAbsent identifies a dispatch subject that did not materialize.
 var ErrDeclarationAbsent = errors.New("object not in store at reconcile time")
 
@@ -136,22 +139,38 @@ func (w *Waiter) assessDeclaration(
 		return nil
 	}
 	owners := reads.DeclarationProducers(id)
+	if prediction := w.prediction; prediction != nil {
+		if prediction.ParentOptional || prediction.Parent == (manifest.NamedResource{}) {
+			return nil
+		}
+		owners = []manifest.NamedResource{prediction.Parent}
+	}
 	for _, owner := range owners {
 		reads.RequireMaterializer(owner)
 	}
-	var failed *manifest.DependencyFailedError
-	var pending []manifest.NamedResource
+	var err error
 	if len(owners) != 0 {
-		err := w.assessGates(ctx, reads, level)
-		failed, _ = errors.AsType[*manifest.DependencyFailedError](err)
-		if blocked, ok := errors.AsType[*BlockedError](err); ok {
-			pending = blocked.Deps
-		} else if err != nil && failed == nil {
-			return err
-		}
+		err = w.assessGates(ctx, reads, level)
+	}
+	if w.prediction != nil {
+		return err
+	}
+	return w.finishDeclaration(reads, level, owners, err)
+}
+
+func (w *Waiter) finishDeclaration(
+	reads *store.ReadSet, level manifest.DrainLevel, owners []manifest.NamedResource, err error,
+) error {
+	id := w.Parent
+	failed, _ := errors.AsType[*manifest.DependencyFailedError](err)
+	var pending []manifest.NamedResource
+	if blocked, ok := errors.AsType[*BlockedError](err); ok {
+		pending = blocked.Deps
+	} else if err != nil && failed == nil {
+		return err
 	}
 	if level == manifest.DrainCascade && len(pending) == 0 && failed == nil {
-		pending = reads.UnsettledProducers(id)
+		pending = w.pendingDeclarationProducers(id, level, nil)
 	}
 	if len(pending) != 0 || len(owners) == 0 && level < manifest.DrainCascade {
 		pending = append(pending, id)

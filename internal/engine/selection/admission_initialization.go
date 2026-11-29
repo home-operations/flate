@@ -3,7 +3,6 @@ package selection
 import (
 	"context"
 	"maps"
-	"path/filepath"
 	"slices"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -130,6 +129,7 @@ func (c *admissionClosure) seedReadDemand(reads *store.ReadSet) {
 }
 
 func (c *admissionClosure) admitChangedRoots() {
+	var evidence *entryChange
 	for _, root := range c.roots {
 		if c.session.comparisonOnly {
 			if c.rootRequired(root) {
@@ -137,29 +137,43 @@ func (c *admissionClosure) admitChangedRoots() {
 			}
 			continue
 		}
-		entry := filepath.Join(c.context.Root, filepath.FromSlash(root)) == c.context.EntryPath &&
-			c.session.request.Matches(manifest.NamedResource{})
-		if !c.rootMatches(root) && !entry {
+		entry := c.nativeEntryCoordinate()
+		entryRoot := root == entry.path && c.session.request.Matches(manifest.NamedResource{})
+		if !c.rootMatches(root) && !entryRoot {
 			continue
 		}
-		id := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
-		if c.rootRequired(root) || !c.session.request.Changed || c.proposal.Request.Changes == nil ||
-			c.affected(id, c.object(id)) || entry && c.literalEntryChanged() {
+		if c.rootRequired(root) || !c.session.request.Changed || c.proposal.Request.Changes == nil {
+			c.proposal.Blocked = append(c.proposal.Blocked, root)
+			continue
+		}
+		id := entry.owner
+		if !entryRoot {
+			id = manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
+		} else {
+			evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
+		}
+		if c.affected(id, c.object(id)) || entryRoot && evidence.literal {
 			c.proposal.Blocked = append(c.proposal.Blocked, root)
 		}
 	}
+	c.admitUnboundEntry(evidence)
+}
+
+func (c *admissionClosure) admitUnboundEntry(evidence *entryChange) {
 	route := c.proposal.entry
 	unbound := route != nil && !route.Bound
 	if c.context.Frozen || c.session.comparisonOnly || !c.session.request.Changed || !unbound {
 		return
 	}
-	relative, _ := filepath.Rel(c.context.Root, c.context.EntryPath)
-	entry := filepath.ToSlash(relative)
-	if slices.ContainsFunc(c.context.Roots, func(root NativeRootFacts) bool { return root.Path == entry }) {
+	entryPath := c.nativeEntryCoordinate().path
+	if slices.ContainsFunc(c.context.Roots, func(root NativeRootFacts) bool { return root.Path == entryPath }) {
 		return
 	}
-	if c.indexedEntryChanged() {
-		c.proposal.Blocked = append(c.proposal.Blocked, entry)
+	if evidence == nil {
+		evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
+	}
+	if evidence.indexed {
+		c.proposal.Blocked = append(c.proposal.Blocked, entryPath)
 	}
 }
 
@@ -189,7 +203,7 @@ func (c *admissionClosure) finishStart(
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) {
 	if c.context.NativeEntry && c.session.request.Matches(manifest.NamedResource{}) {
-		owner := c.nativeEntryID()
+		owner := c.nativeEntryCoordinate().owner
 		if object := c.object(owner); object != nil && c.affected(owner, object) {
 			c.add(owner, admissionRole{needed: true, ordinary: true})
 		}
@@ -265,20 +279,19 @@ func (c *admissionClosure) prepareEntryStart() {
 	if route == nil {
 		return
 	}
-	literalChanged := c.session.request.Changed && c.literalEntryChanged()
+	evidence := c.compareEntry(manifest.NamedResource{}, nil)
 	if route.Application != nil {
-		c.prepareApplicationDemand(route, literalChanged)
+		c.prepareApplicationDemand(route, evidence)
 	}
 	if route.Selected {
 		return
 	}
 	if c.proposal.entrySupported() {
-		indexedChanged := c.indexedEntryChanged()
-		pathNeeded := !c.session.request.Changed || literalChanged || route.Changed || indexedChanged
+		pathNeeded := !c.session.request.Changed || evidence.literal || evidence.projected || evidence.indexed
 		if route.generatedPath(c.proposal.reads) && pathNeeded {
-			c.add(route.Producer, admissionRole{needed: true, ordinary: true, dirty: true, selected: indexedChanged})
+			c.add(route.Producer, admissionRole{needed: true, ordinary: true, dirty: true, selected: evidence.indexed})
 		}
-	} else if route.Application != nil && c.context.PlainEntry && literalChanged {
+	} else if route.Application != nil && c.context.PlainEntry && evidence.literal {
 		c.acquireEntryPath()
 	}
 }
@@ -378,9 +391,8 @@ func (c *admissionClosure) retireIdentities() {
 		// First-attempt presence MUST survive inventory pruning within one admission call.
 		if state.incoming != 0 || state.publication != 0 && state.publication == c.publication {
 			c.states[identity.id] = admissionState{
-				incoming:            state.incoming,
-				incomingProductions: state.incomingProductions,
-				publication:         state.publication,
+				incoming: state.incoming, publication: state.publication,
+				productionObservation: state.productionObservation, observedProductions: state.observedProductions,
 			}
 		} else {
 			delete(c.states, identity.id)
@@ -439,7 +451,7 @@ func (s *admissionSeeds) scanReferences(
 		}
 		for _, input := range inputs {
 			if !ref.Ordering && c.changedInput(id, input) ||
-				ref.Ordering && c.orderingDeclarationChanged(input) {
+				ref.Ordering && c.declarationChanged(input, c.object(input), true).Changed {
 				*s = append(
 					*s,
 					admissionStartSeed{target: input, origin: id, generation: c.states[id].generation},
@@ -785,6 +797,9 @@ func (c *admissionClosure) prepareInitialIdentity(
 	changed := c.affected(id, obj) || c.changedInput(id, id)
 	state = c.states[id]
 	state.initialKnown = c.proposal.Request.Changes == nil || state.affectedKnown
+	if state.initialKnown {
+		c.queuePrerequisites(id, &state)
+	}
 	c.states[id] = state
 	return obj, record, changed
 }
@@ -816,7 +831,7 @@ func (c *admissionClosure) admitTransformedOrdering() {
 	}
 	for source := range c.proposal.Request.Changes.Sources() {
 		facts := c.boundSource(source)
-		for target := range c.proposal.Request.Changes.RemovedDeclarations(c.context.Side, source, facts.Input, facts.Paired) {
+		for target := range c.proposal.Request.Changes.DeclarationRemovals(c.context.Side, source, facts.Input, facts.Paired) {
 			kind := manifest.NamedResource{Group: target.Group, Kind: target.Kind}
 			if !kind.KindInfo().Render || !c.session.request.MatchesScope(kind) ||
 				c.objects.GetDeclaration(target) != nil {

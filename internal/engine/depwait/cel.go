@@ -61,7 +61,8 @@ func (w *Waiter) evaluateReadyExpr(
 		return false, &celCompileError{err}
 	}
 	var dependency, self func() any
-	parent, parentObject, st := w.Parent, w.orderingParent, w.Store
+	parent, st := w.Parent, w.Store
+	parentObject, hasParentCapture := w.celParent, w.parentObject != nil
 	switch {
 	case parent == dep:
 		var projected any
@@ -75,7 +76,7 @@ func (w *Waiter) evaluateReadyExpr(
 	case compiled.selfStatus:
 		self = func() any {
 			selfObject, info := st.Snapshot(parent, true)
-			if parentObject != nil {
+			if hasParentCapture {
 				selfObject = parentObject
 			}
 			return projectObject(parent, selfObject, info.Conditions)
@@ -83,7 +84,7 @@ func (w *Waiter) evaluateReadyExpr(
 	default:
 		self = func() any {
 			selfObject := parentObject
-			if selfObject == nil {
+			if !hasParentCapture {
 				selfObject = st.GetObject(parent)
 			}
 			return projectObject(parent, selfObject, nil)

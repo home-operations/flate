@@ -407,18 +407,11 @@ func TestAdmit_OrderingComparisonAcquiresResolvedRoots(t *testing.T) {
 			if tc.settled {
 				request.Preparation = &preparation
 				defer func() { preparation.Retire() }()
-				facts.inspect = func() {
-					c := &preparation.closure
-					if invalidated || calls != 1 || c.evaluationContext != nil || !c.states[id].affectedKnown {
-						return
+				ctx = &orderingPublicationContext{Context: ctx, beforeCommit: func() {
+					if !invalidated && calls == 1 {
+						invalidated = invalidateSettledOrdering(t, preparation, id, replaceInput)
 					}
-					assert.Equal(t, len(c.proposal.demands), 0)
-					assert.Equal(t, c.states[id].changed, false)
-					assert.Equal(t, c.proposal.reads.Valid(), true)
-					replaceInput()
-					assert.Equal(t, c.proposal.reads.Valid(), false)
-					invalidated = true
-				}
+				}}
 			}
 			result, accepted, err := session.Admit(ctx, AdmissionOptions{Request: request, Stage: Execution})
 			assert.Equal(t, invalidated, tc.settled)
@@ -436,18 +429,40 @@ func TestAdmit_OrderingComparisonAcquiresResolvedRoots(t *testing.T) {
 	}
 }
 
+func invalidateSettledOrdering(
+	t *testing.T, preparation *Preparation, id manifest.NamedResource, replaceInput func(),
+) bool {
+	t.Helper()
+	if preparation == nil {
+		return false
+	}
+	c := &preparation.closure
+	if c.evaluationContext != nil || !c.states[id].affectedKnown {
+		return false
+	}
+	assert.Equal(t, len(c.proposal.demands), 0)
+	assert.Equal(t, c.states[id].changed, false)
+	assert.Equal(t, c.proposal.reads.Valid(), true)
+	replaceInput()
+	assert.Equal(t, c.proposal.reads.Valid(), false)
+	return true
+}
+
 type orderingRootFacts struct {
 	*solverFacts
 
 	resolve func(context.Context, *store.ReadSet, manifest.NamedResource, string) (string, bool, error)
-	inspect func()
 }
 
-func (f *orderingRootFacts) SelectionIndex() *manifest.DiscoveryIndex {
-	if f.inspect != nil {
-		f.inspect()
-	}
-	return f.solverFacts.SelectionIndex()
+type orderingPublicationContext struct {
+	context.Context //nolint:containedctx // The fixture borrows the test context through synchronous admission.
+
+	beforeCommit func()
+}
+
+func (c *orderingPublicationContext) Err() error {
+	c.beforeCommit()
+	return c.Context.Err()
 }
 
 //nolint:gocritic // The fixture implements the census result signature.

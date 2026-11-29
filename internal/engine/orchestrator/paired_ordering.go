@@ -127,14 +127,8 @@ func (r *Invocation) renderPair(
 	}
 	tasks.Wait()
 
-	if entry {
-		comparePairEntries(ctx, trees, &branches)
-	}
-	var enriched *change.Set
-	if branches[0].err == nil && branches[1].err == nil && len(candidates) != 0 {
-		enriched, branches[0].err = compareOrderingRemovals(ctx, trees, candidates, workOnly)
-		branches[1].err = branches[0].err
-	}
+	comparison := pairedDeclarationComparison{trees: trees, branches: &branches, entry: entry, workOnly: workOnly}
+	comparison.compare(ctx, candidates)
 	var comparisonErr error
 	for side, tree := range trees {
 		branch := &branches[side]
@@ -147,9 +141,6 @@ func (r *Invocation) renderPair(
 		}
 		tasks.Go(func() {
 			if branch.done != nil {
-				if enriched != nil {
-					branch.err = errors.Join(branch.err, tree.admitEffectiveOrdering(ctx, enriched))
-				}
 				branch.err = tree.finishRun(ctx, branch.err)
 				branch.done()
 			}
@@ -191,58 +182,129 @@ func (o *Orchestrator) finishOrderingComparison(ctx context.Context, branch *pai
 	return nil
 }
 
-func compareOrderingRemovals(
-	ctx context.Context, trees [2]*Orchestrator, candidates [][2]manifest.NamedResource, comparisonOnly bool,
-) (*change.Set, error) {
-	base, head := trees[0], trees[1]
-	settled, err := pairedOrderingOwners(ctx, trees, [2][]manifest.NamedResource{orderingIDs(candidates, 0)}, true)
+type pairedDeclarationEvidence struct {
+	entries                 [2]change.DeclarationInventory
+	inventories             [][2]change.DeclarationInventory
+	healthy                 [2]bool
+	entryCompared, compared bool
+}
+
+func (e *pairedDeclarationEvidence) bothDrained() bool {
+	return e.healthy[0] && e.healthy[1]
+}
+
+type pairedDeclarationComparison struct {
+	trees    [2]*Orchestrator
+	branches *[2]pairedDAG
+	entry    bool
+	workOnly bool
+}
+
+func (p *pairedDeclarationComparison) compare(ctx context.Context, candidates [][2]manifest.NamedResource) {
+	var previous pairedDeclarationEvidence
+	for settleEntry := p.entry; ; settleEntry = false {
+		current, err := p.evidence(ctx, candidates)
+		newInventories := !slices.Equal(previous.inventories, current.inventories)
+		newEntry := settleEntry || current.entries != previous.entries
+		if err == nil && !newEntry && !newInventories {
+			return
+		}
+		entryChanged := current.entryCompared && newEntry
+		if err == nil && current.bothDrained() && (entryChanged || newInventories) {
+			base := p.trees[0]
+			before := base.cfg.ExternalChanges
+			err = base.qualifyDeclarationPair(ctx, p.trees[1], current.inventories, !current.entryCompared)
+			current.compared = entryChanged || base.cfg.ExternalChanges != before
+		}
+		if err != nil {
+			for side, tree := range p.trees {
+				tree.selection.ResolveEntryComparison(false)
+				p.branches[side].err = errors.Join(p.branches[side].err, err)
+			}
+			return
+		}
+		p.admit(ctx, &current, &previous.entries)
+		previous = current
+	}
+}
+
+func (p *pairedDeclarationComparison) evidence(
+	ctx context.Context, candidates [][2]manifest.NamedResource,
+) (pairedDeclarationEvidence, error) {
+	var evidence pairedDeclarationEvidence
+	for side, tree := range p.trees {
+		evidence.healthy[side] = p.branches[side].err == nil && tree.entryFailure == nil
+		if !p.entry || !evidence.healthy[side] {
+			continue
+		}
+		owner := tree.entryBinding.Producer
+		if output := tree.currentInventory(owner); output != nil {
+			evidence.entries[side] = change.DeclarationInventory{Owner: owner, Output: output}
+		}
+	}
+	if !evidence.bothDrained() {
+		return evidence, nil
+	}
+	evidence.entryCompared = evidence.entries[0].Output != nil && evidence.entries[1].Output != nil
+	var err error
+	if len(candidates) != 0 {
+		evidence.inventories, err = orderingInventories(ctx, p.trees, candidates, p.workOnly)
+	}
+	return evidence, err
+}
+
+func (p *pairedDeclarationComparison) admit(
+	ctx context.Context, e *pairedDeclarationEvidence, previous *[2]change.DeclarationInventory,
+) {
+	var tasks sync.WaitGroup
+	for side, tree := range p.trees {
+		if p.entry {
+			tree.selection.ResolveEntryComparison(e.entryCompared)
+		}
+		receipt := e.entries[side]
+		entryAdmitted := receipt.Output != nil && (e.compared || receipt != previous[side])
+		orderingAdmitted := e.compared && (!p.workOnly || side != 0)
+		if e.healthy[side] && (entryAdmitted || orderingAdmitted) {
+			tasks.Go(func() { p.branches[side].err = tree.admitPairedDeclarations(ctx, receipt) })
+		}
+	}
+	tasks.Wait()
+}
+
+func orderingInventories(
+	ctx context.Context, trees [2]*Orchestrator, candidates [][2]manifest.NamedResource, workOnly bool,
+) ([][2]change.DeclarationInventory, error) {
+	owners, err := pairedOrderingOwners(ctx, trees, [2][]manifest.NamedResource{orderingIDs(candidates, 0)}, true)
 	if err != nil {
 		return nil, err
 	}
-	before, after := base.selection.Snapshot(), head.selection.Snapshot()
-	owners := slices.DeleteFunc(settled, func(pair [2]manifest.NamedResource) bool {
-		if !slices.Contains(candidates, pair) || !before.Reconcile(pair[0]) || !after.Reconcile(pair[1]) {
-			return true
+	before, after := trees[0].selection.Snapshot(), trees[1].selection.Snapshot()
+	var inventories [][2]change.DeclarationInventory
+	for i := range owners {
+		pair := &owners[i]
+		admitted := before.Reconcile(pair[0]) && after.Reconcile(pair[1])
+		if !slices.Contains(candidates, *pair) || !admitted {
+			continue
 		}
-		return !comparisonOnly && !before.Changed(pair[0]) && !after.Changed(pair[1])
-	})
-	changes := base.cfg.ExternalChanges
-	enriched := changes.WithEffectiveRemovals(
-		[2]*store.Store{base.store, head.store}, owners,
-		func(side int, id manifest.NamedResource) string { return trees[side].loader.IndexedDeclarationFile(id) },
-	)
-	if enriched == changes {
-		return nil, nil //nolint:nilnil // No effective removal leaves the admission input unchanged.
+		if !workOnly && !before.Changed(pair[0]) && !after.Changed(pair[1]) {
+			continue
+		}
+		left, right := trees[0].currentInventory(pair[0]), trees[1].currentInventory(pair[1])
+		if left != nil && right != nil {
+			inventories = append(inventories, [2]change.DeclarationInventory{
+				{Owner: pair[0], Output: left}, {Owner: pair[1], Output: right},
+			})
+		}
 	}
-	return enriched, nil
+	return inventories, nil
 }
 
-func comparePairEntries(ctx context.Context, trees [2]*Orchestrator, branches *[2]pairedDAG) {
-	var outputs [2]*store.Emission
-	for side, tree := range trees {
-		output, _ := tree.store.GetArtifact(tree.entryBinding.Producer, store.ArtifactContent).(*store.Emission)
-		if output != nil && output.Complete && output.OutputReads.Valid() {
-			outputs[side] = output
-		}
+func (o *Orchestrator) currentInventory(owner manifest.NamedResource) *store.Emission {
+	output, _ := o.store.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
+	if output.HasCurrentInventory() {
+		return output
 	}
-	var changes *change.Set
-	var compareErr error
-	if outputs[0] != nil && outputs[1] != nil {
-		changes, compareErr = compareEntryDeclarations(ctx, trees)
-	}
-	var tasks sync.WaitGroup
-	for side, tree := range trees {
-		tasks.Go(func() {
-			branch := &branches[side]
-			branch.err = errors.Join(branch.err, compareErr)
-			if branch.err != nil {
-				tree.selection.ResolveEntryComparison(false)
-				return
-			}
-			branch.err = tree.admitEntryComparison(ctx, outputs[side], changes)
-		})
-	}
-	tasks.Wait()
+	return nil
 }
 
 func pairedOrderingOwners(
@@ -380,19 +442,22 @@ func (o *Orchestrator) drainPairedDAG(ctx context.Context, branch *pairedDAG) {
 	branch.err = o.scheduler.Drain(ctx)
 }
 
-func (o *Orchestrator) admitEffectiveOrdering(ctx context.Context, enriched *change.Set) error {
-	o.cfg.ExternalChanges = enriched
-	_, accepted, err := o.prepareAdmission(ctx, selection.AdmissionOptions{
-		Request: selection.PrepareRequest{Invocation: true},
+func (o *Orchestrator) admitPairedDeclarations(ctx context.Context, entry change.DeclarationInventory) error {
+	options := selection.AdmissionOptions{
+		Request: selection.PrepareRequest{Invocation: true, Owner: entry.Owner},
 		Stage:   selection.Execution,
-	})
+	}
+	if entry.Output != nil {
+		options.Request.Generation = entry.Output.Children
+		options.Authority = entry.Output.OutputReads
+	}
+	result, accepted, err := o.prepareAdmission(ctx, options)
 	if err != nil || !accepted {
 		return err
 	}
-	return o.seedAndDrain(ctx)
-}
-
-func (o *Orchestrator) seedAndDrain(ctx context.Context) error {
+	if entry.Output != nil {
+		o.recordAdmission(&result)
+	}
 	seeds, err := o.seedNodes()
 	if err != nil {
 		return err

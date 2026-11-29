@@ -271,6 +271,8 @@ func (l *Loader) Close() {
 	l.Options.ConfiguredInput = nil
 	l.Options.Cache, l.inputCaches = nil, nil
 	l.facts, l.scopes, l.admitted, l.snapshot = nil, nil, nil, nil
+	l.referencePair.Store(nil)
+	l.readFootprints.Store(nil)
 	l.inputReaders, l.inputObjects, l.templateProjections, l.transformingProducers = nil, nil, nil, nil
 	for i := range l.bindings {
 		l.bindings[i].Store(nil)

@@ -407,8 +407,8 @@ func (w *qualificationWalk) projectedRootReaches(root manifest.BaseManifest, sou
 	}, false)
 }
 
-// CompareEntryApplications captures possible application changes from both declarations.
-func (d *Session) CompareEntryApplications(
+// BindEntryApplications publishes the two discovery snapshots before dispatch.
+func (d *Session) BindEntryApplications(
 	ctx context.Context, other *Session, changes *change.Set, renderPair bool,
 ) error {
 	if d == nil || other == nil || changes == nil {
@@ -423,22 +423,20 @@ func (d *Session) CompareEntryApplications(
 			return err
 		}
 	}
-	local, peer := d.changedEntryApplications(changes), other.changedEntryApplications(changes)
-	applications := slices.Concat(local, peer)
-	if !named {
-		patched := slices.ContainsFunc(applications, func(object manifest.BaseManifest) bool {
-			return projectedPatch(object).patches
-		})
-		if len(local) != 0 && len(peer) != 0 && patched {
-			d.loader.Options.Session.DeferEntryComparison()
-			other.loader.Options.Session.DeferEntryComparison()
-		}
-		return nil
+	pair := selection.CompareEntryApplications(changes, [2]selection.EntryApplicationProjections{
+		d.entryApplicationProjections(!named), other.entryApplicationProjections(!named),
+	})
+	var evidence *selection.EntryApplicationPair
+	if len(pair[0])+len(pair[1]) != 0 {
+		evidence = &pair
 	}
 	for _, side := range []*Session{d, other} {
-		if a := side.entryAdmission; a != nil && len(applications)+len(a.changedApplications) != 0 {
-			a.changedApplications = applications
+		if a := side.entryAdmission; a != nil && named && (evidence != nil || a.entryApplications != nil) {
+			a.entryApplications = evidence
 			a.publishEntry(nil, manifest.NamedResource{})
+		}
+		if !named {
+			side.loader.Options.Session.DeferEntryComparison(evidence)
 		}
 	}
 	return nil
@@ -568,28 +566,17 @@ func (d *Session) installEntryInventory(ctx context.Context, proposal *entryInve
 	return err
 }
 
-func (d *Session) changedEntryApplications(changes *change.Set) []manifest.BaseManifest {
+func (d *Session) entryApplicationProjections(patches bool) selection.EntryApplicationProjections {
 	projections := d.loader.SourceFacts(manifest.BootstrapSourceID, nil).Context.TemplateProjections
-	if len(projections) == 0 {
-		return nil
-	}
-	affected := make(map[manifest.NamedResource]bool)
-	for _, file := range changes.Paths() {
-		for reader := range d.loader.Index.ReadersOfFile(file) {
-			affected[reader.Reader] = true
-		}
-	}
-	var applications []manifest.BaseManifest
+	evidence := selection.EntryApplicationProjections{Index: d.loader.Index}
 	for _, id := range slices.SortedFunc(maps.Keys(projections), manifest.NamedResource.Compare) {
-		record, _ := d.loader.Index.Lookup(id)
-		if !affected[id] && !changes.Contains(record.File) {
-			continue
-		}
 		for _, object := range projections[id].Objects {
 			if _, application := manifest.ApplicationFor(object); application && !manifest.KindOf(object).Runnable {
-				applications = append(applications, object)
+				evidence.Applications = append(evidence.Applications, selection.ProjectedEntryApplication{
+					Owner: id, Object: object, Patched: patches && projectedPatch(object).patches,
+				})
 			}
 		}
 	}
-	return applications
+	return evidence
 }

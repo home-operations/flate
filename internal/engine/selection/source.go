@@ -2,7 +2,9 @@ package selection
 
 import (
 	"context"
+	"io/fs"
 	"iter"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -29,8 +31,41 @@ type SourceContext struct {
 
 // SourceReadPaths distinguishes exact files from subtrees.
 type SourceReadPaths struct {
-	Files []string
-	Roots []string
+	Files    []string
+	Roots    []string
+	Complete bool
+	Handled  bool
+}
+
+// SourceReadRequest binds an effective reference to the accepted input on one side.
+type SourceReadRequest struct {
+	Reader      manifest.NamedResource
+	Declaration manifest.BaseManifest
+	Reference   *manifest.Reference
+	Input       *store.SourceArtifact
+	Peer        bool
+}
+
+// AddExplicit adds the reference's declared files without mutating borrowed paths.
+func (p *SourceReadPaths) AddExplicit(ref *manifest.Reference) {
+	if len(ref.Files) == 0 {
+		return
+	}
+	paths := &p.Files
+	if ref.Subtree {
+		paths = &p.Roots
+	}
+	*paths = slices.Clip(*paths)
+	for _, file := range ref.Files {
+		name := path.Clean(file)
+		if !fs.ValidPath(name) || name == "." || strings.IndexByte(name, 0) >= 0 {
+			continue
+		}
+		if !p.Handled {
+			p.Handled, p.Complete = true, true
+		}
+		*paths = append(*paths, name)
+	}
 }
 
 func (p *SourceReadPaths) all() iter.Seq2[string, bool] {
@@ -109,7 +144,7 @@ type ProducerFacts struct {
 }
 
 type census interface {
-	ChartReadPaths(context.Context, *store.SourceArtifact, string) SourceReadPaths
+	ReadReference(context.Context, *SourceReadRequest) SourceReadPaths
 	DeclarationContents() func(map[string]any) store.DeclarationContent
 	ResolveRoot(context.Context, *store.ReadSet, manifest.NamedResource, string) (string, bool, error)
 	OccurrenceObject(context.Context, *OccurrenceFacts, *store.SourceArtifact) (store.Child, error)

@@ -2,9 +2,10 @@ package depwait
 
 import (
 	"context"
+	"maps"
 	"slices"
 
-	"github.com/home-operations/flate/internal/engine/schedule"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -15,8 +16,9 @@ type orderingResult struct {
 }
 
 type orderingAssessment struct {
-	reads *store.ReadSet
-	nodes map[manifest.NamedResource]orderingResult
+	reads    *store.ReadSet
+	nodes    map[manifest.NamedResource]orderingResult
+	dispatch bool
 }
 
 func (a *orderingAssessment) projectReadiness(
@@ -37,6 +39,14 @@ func (a *orderingAssessment) projectReadiness(
 	return nil
 }
 
+// AssessOrdering assesses a dispatch subject with the same rules as a nested prerequisite.
+func (w *Waiter) AssessOrdering(
+	ctx context.Context, reads *store.ReadSet, obj manifest.BaseManifest, level manifest.DrainLevel,
+) error {
+	assessment := orderingAssessment{reads: reads, dispatch: true}
+	return assessment.assess(ctx, w, obj, level)
+}
+
 func (a *orderingAssessment) assess(
 	ctx context.Context, waiter *Waiter, obj manifest.BaseManifest, level manifest.DrainLevel,
 ) error {
@@ -45,7 +55,10 @@ func (a *orderingAssessment) assess(
 		return nil
 	}
 	if a.nodes == nil {
-		a.nodes = map[manifest.NamedResource]orderingResult{waiter.Parent: {active: true}}
+		a.nodes = make(map[manifest.NamedResource]orderingResult)
+		if waiter.Parent != id {
+			a.nodes[waiter.Parent] = orderingResult{active: true}
+		}
 	}
 	if prior, known := a.nodes[id]; known {
 		if prior.active {
@@ -58,29 +71,10 @@ func (a *orderingAssessment) assess(
 	}
 
 	a.nodes[id] = orderingResult{active: true}
-	parent, materializer, parentObject := waiter.Parent, waiter.Materializer, waiter.orderingParent
-	waiter.Parent, waiter.orderingParent = id, obj
-	waiter.Materializer = false
-	gates := OrderingGates(obj, nil)
-	if slices.ContainsFunc(gates, func(dep manifest.DependencyRef) bool {
-		return dep.ReadyExpr != nil && *dep.ReadyExpr != ""
-	}) {
-		waiter.orderingParent = waiter.Decision.OrderingDeclaration(a.reads, id, true)
-	}
-	var result gateResult
-	for _, dep := range gates {
-		var evaluation *orderingAssessment
-		if waiter.Decision.EvaluationOnly(dep.NamedResource) {
-			evaluation = a
-		}
-		cl, pending := waiter.classifyCaptured(ctx, &dep, level, evaluation)
-		if cl.Kind == schedule.Blocked && evaluation == nil && a.reads.GetDeclaration(dep.NamedResource) == nil {
-			pending = a.reads.UnsettledProducers(dep.NamedResource)
-		}
-		result.add(waiter, dep.NamedResource, &cl, pending)
-	}
-	waiter.Parent, waiter.Materializer, waiter.orderingParent = parent, materializer, parentObject
-	err := result.err()
+	assessment := *waiter
+	assessment.Parent, assessment.parentObject = id, obj
+	assessment.celParent, assessment.celParentCaptured = nil, false
+	err := a.assessGates(ctx, &assessment, level, a.dispatch && id == a.reads.ID())
 	a.nodes[id] = orderingResult{err: err}
 	return err
 }
@@ -100,18 +94,63 @@ func orderingReadyConditions(conditions []store.Condition) []store.Condition {
 	return append(projected, ready)
 }
 
-func (w *Waiter) orderingProducers(reads *store.ReadSet, id manifest.NamedResource) []manifest.NamedResource {
-	unsettled := reads.UnsettledProducers(id)
+func (w *Waiter) pendingDeclarationProducers(
+	id manifest.NamedResource, level manifest.DrainLevel, ordering *orderingAssessment,
+) []manifest.NamedResource {
+	if level >= manifest.DrainForce {
+		return nil
+	}
+	if ordering == nil {
+		return w.Store.UnsettledProducers(id)
+	}
+
 	var pending []manifest.NamedResource
+	reads := ordering.reads
 	for _, owner := range reads.DeclarationProducers(id) {
-		reads.ControllerDemand(owner)
-		if w.Decision.EvaluationOnly(owner) {
+		if w.Decision.ProjectsOrdering(owner) {
 			continue
 		}
 		status, _ := reads.GetStatus(owner)
-		if status.Status == store.StatusPending || slices.Contains(unsettled, owner) {
+		if status.Status == store.StatusPending || !reads.ProducerSettled(owner) {
 			pending = append(pending, owner)
 		}
 	}
 	return pending
+}
+
+// AddOrderingCauses retains the captured intermediate failures of unelected prerequisites.
+func AddOrderingCauses(d *selection.Decision, failed map[manifest.NamedResource]store.StatusInfo) {
+	if d == nil || len(failed) == 0 {
+		return
+	}
+	var visit func(*manifest.DiagnosticReason)
+	visit = func(reason *manifest.DiagnosticReason) {
+		id := reason.Subject.ID
+		if !d.EvaluationOnly(id) || len(reason.Causes) == 0 {
+			return
+		}
+		if _, known := failed[id]; known {
+			return
+		}
+		err := &manifest.DependencyFailedError{
+			Parent: id, Subject: reason.Subject,
+			Reasons: make(map[manifest.NamedResource]manifest.DiagnosticReason, len(reason.Causes)),
+		}
+		for i := range reason.Causes {
+			cause := &reason.Causes[i]
+			err.Failed = append(err.Failed, cause.Subject.ID)
+			err.Reasons[cause.Subject.ID] = *cause
+		}
+		slices.SortFunc(err.Failed, manifest.NamedResource.Compare)
+		failed[id] = store.FailureStatus(err)
+		for i := range reason.Causes {
+			visit(&reason.Causes[i])
+		}
+	}
+	for _, id := range slices.SortedFunc(maps.Keys(failed), manifest.NamedResource.Compare) {
+		reasons := failed[id].DependencyReason(manifest.DiagnosticFor(id, nil)).Causes
+		for i := range reasons {
+			visit(&reasons[i])
+		}
+	}
 }

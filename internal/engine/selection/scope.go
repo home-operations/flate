@@ -11,43 +11,6 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// ProjectOrderingFailures retains the captured intermediate failures of unelected prerequisites.
-func (d *Decision) ProjectOrderingFailures(failed map[manifest.NamedResource]store.StatusInfo) {
-	if d == nil || !d.changedOnly || len(failed) == 0 {
-		return
-	}
-	var visit func(*manifest.DiagnosticReason)
-	visit = func(reason *manifest.DiagnosticReason) {
-		id := reason.Subject.ID
-		if !d.EvaluationOnly(id) || len(reason.Causes) == 0 {
-			return
-		}
-		if _, known := failed[id]; known {
-			return
-		}
-		err := &manifest.DependencyFailedError{
-			Parent: id, Subject: reason.Subject,
-			Reasons: make(map[manifest.NamedResource]manifest.DiagnosticReason, len(reason.Causes)),
-		}
-		for i := range reason.Causes {
-			cause := &reason.Causes[i]
-			err.Failed = append(err.Failed, cause.Subject.ID)
-			err.Reasons[cause.Subject.ID] = *cause
-		}
-		slices.SortFunc(err.Failed, manifest.NamedResource.Compare)
-		failed[id] = store.FailureStatus(err)
-		for i := range reason.Causes {
-			visit(&reason.Causes[i])
-		}
-	}
-	for _, id := range slices.SortedFunc(maps.Keys(failed), manifest.NamedResource.Compare) {
-		reasons := failed[id].DependencyReason(manifest.DiagnosticFor(id, nil)).Causes
-		for i := range reasons {
-			visit(&reasons[i])
-		}
-	}
-}
-
 func (s *selectionSide) prepareFailures(roots []manifest.NamedResource, other *selectionSide) {
 	if len(s.run.Failed) == 0 && len(s.lookupFailures) == 0 {
 		return

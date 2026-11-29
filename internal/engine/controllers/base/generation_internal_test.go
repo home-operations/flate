@@ -182,7 +182,7 @@ func TestGeneratedObjects_AdmissionWithdrawsPartialRule(t *testing.T) {
 				next.Suspend = true
 				s.AddObject(&next)
 			case "excluded":
-				s.SetIncluded(object.Named(), false, false, false)
+				s.SetIncluded(object.Named(), false, 0)
 			case "preflight":
 				s.SetPreflight(object.Named(), store.PreflightFailure{Message: "cycle", DependencyCycle: true})
 			}
@@ -569,12 +569,12 @@ func testGeneratedObjectsReplayReadinessAndReceiptCase(
 		},
 	)
 	if testCaseInput.readmitted {
-		s.SetIncluded(object.Named(), false, false, false)
+		s.SetIncluded(object.Named(), false, 0)
 		s.UpdateStatus(
 			object.Named(),
 			store.StatusInfo{Status: store.StatusReady, Reason: store.ReasonUnchanged},
 		)
-		s.SetIncluded(object.Named(), true, true, false)
+		s.SetIncluded(object.Named(), true, store.DemandOrdinary)
 
 		{
 			info, _ := s.GetStatus(object.Named())

@@ -76,7 +76,7 @@ func TestAdmission_UnreadableSubstitutionInput(t *testing.T) {
 	assert.NoError(t, err)
 	changes, err = changes.WithReaders(t.Context(), indexes, projections, manifest.WorkScope{})
 	assert.NoError(t, err)
-	changes, err = changes.WithDeclarations(t.Context(), change.DeclarationInputs{Stores: stores})
+	changes, err = changes.WithDeclarations(t.Context(), &change.DeclarationInputs{Stores: stores})
 	assert.NoError(t, err)
 	for side, l := range loaders {
 		l.side, l.sideKnown = manifest.TreeSide(side), true
@@ -199,12 +199,7 @@ func testAdmissionInputVisibilityCaseCompletion(
 			)
 			stable := testutil.KustomizationID("apps", "stable")
 			assert.Equal(t, slices.Contains(proposal.Needed, stable), false)
-			for _, name := range []string{"ordering", "ready"} {
-				id := testutil.KustomizationID("apps", name)
-				if slices.Contains(proposal.Needed, id) {
-					assert.Equal(t, *hide && slices.Contains(proposal.Readiness, id), true)
-				}
-			}
+
 			assert.Equal(
 				t,
 				slices.Contains(
@@ -218,6 +213,15 @@ func testAdmissionInputVisibilityCaseCompletion(
 				),
 				false,
 			)
+			_, committed, commitErr := l.commitSelection(t.Context(), t, proposal, selection.Execution)
+			assert.NoError(t, commitErr)
+			assert.Equal(t, committed, true)
+			for _, name := range []string{"ordering", "ready"} {
+				id := testutil.KustomizationID("apps", name)
+				if slices.Contains(proposal.Needed, id) {
+					assert.Equal(t, *hide && l.Options.Session.Snapshot().ReadinessDemand(id), true)
+				}
+			}
 		}
 	}
 }

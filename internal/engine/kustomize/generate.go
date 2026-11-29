@@ -50,6 +50,50 @@ type generatedManifest struct {
 	path string
 }
 
+type generatedInputError struct {
+	error
+
+	scanPath, configKind string
+}
+
+func (e *generatedInputError) Error() string { return e.message(e.scanPath) }
+
+func (e *generatedInputError) Unwrap() error {
+	if e.configKind != "" {
+		return nil
+	}
+	return e.error
+}
+
+func (e *generatedInputError) message(path string) string {
+	switch {
+	case e.scanPath == "":
+		return e.error.Error()
+	case e.configKind != "":
+		return fmt.Sprintf(
+			"%s: looks like a misnamed kustomization file (kind %s); rename it to %s or remove it",
+			path, e.configKind, konfig.DefaultKustomizationFileName(),
+		)
+	default:
+		return fmt.Sprintf("failed to decode Kubernetes YAML from %s: %v", path, e.error)
+	}
+}
+
+type diagnosedInputError struct {
+	decode *generatedInputError
+	path   string
+}
+
+func (e *diagnosedInputError) Error() string { return e.decode.message(e.path) }
+func (e *diagnosedInputError) Unwrap() error { return e.decode }
+
+func (p renderPaths) generationError(err error) error {
+	if decode, ok := errors.AsType[*generatedInputError](err); ok && decode.scanPath != "" {
+		err = &diagnosedInputError{decode: decode, path: p.file(decode.scanPath)}
+	}
+	return fmt.Errorf("flux kustomize generator: %w", err)
+}
+
 func generateFiles(req *RenderRequest, memFS *treeFS, dir string) (generatedManifest, error) {
 	if req.Spec == nil {
 		file, _ := kustomizationFileIn(memFS, dir)
@@ -59,10 +103,9 @@ func generateFiles(req *RenderRequest, memFS *treeFS, dir string) (generatedMani
 	if err != nil {
 		return generatedManifest{}, err
 	}
-	paths := req.diagnosticPaths(memFS.root)
-	generated, err := generateManifest(memFS, dir, document, paths)
+	generated, err := generateManifest(memFS, dir, document)
 	if err != nil {
-		return generatedManifest{}, fmt.Errorf("flux kustomize generator: %w", err)
+		return generatedManifest{}, req.diagnosticPaths(memFS.root).generationError(err)
 	}
 	err = writeGeneratedManifest(memFS, &generated)
 	return generated, err
@@ -88,12 +131,11 @@ func writeGeneratedManifest(memFS *treeFS, generated *generatedManifest) error {
 // already applies source-controller's file exclusions before the scan.
 // CleanedAbs supplies the mounted base path used by the resource scan.
 func generateManifest(
-	fsys filesys.FileSystem, dirPath string, obj map[string]any, diagnostic renderPaths,
+	fsys filesys.FileSystem, dirPath string, obj map[string]any,
 ) (generatedManifest, error) {
 	findOrGenerateKustomizationResult1, findOrGenerateKustomizationResult1Err := findOrGenerateKustomization(
 		fsys,
 		dirPath,
-		diagnostic,
 	)
 	data, kfile, foundExisting, err := findOrGenerateKustomizationResult1.data, findOrGenerateKustomizationResult1.path, findOrGenerateKustomizationResult1.existing, findOrGenerateKustomizationResult1Err
 	if err != nil {
@@ -105,8 +147,7 @@ func generateManifest(
 		Kind:       kustypes.KustomizationKind,
 	}
 	if unmarshalErr := yaml.Unmarshal(data, &kus); unmarshalErr != nil {
-		//nolint:wrapcheck // Flux returns this YAML diagnostic and its cause unchanged.
-		return generatedManifest{data: nil, path: ""}, unmarshalErr
+		return generatedManifest{}, &generatedInputError{error: unmarshalErr}
 	}
 
 	// An existing kustomization with no resources would fail krusty's
@@ -217,7 +258,6 @@ type kustomizationFile struct {
 func findOrGenerateKustomization(
 	fsys filesys.FileSystem,
 	dirPath string,
-	diagnostic renderPaths,
 ) (kustomizationFile, error) {
 	if kpath, ok := kustomizationFileIn(fsys, dirPath); ok {
 		b, rerr := fsys.ReadFile(kpath)
@@ -232,7 +272,7 @@ func findOrGenerateKustomization(
 		//nolint:wrapcheck // Preserve Flux's filesystem diagnostic, including its path and cause.
 		return kustomizationFile{data: nil, path: "", existing: false}, err
 	}
-	files, err := scanManifests(fsys, base.String(), diagnostic)
+	files, err := scanManifests(fsys, base.String())
 	if err != nil {
 		return kustomizationFile{data: nil, path: "", existing: false}, err
 	}
@@ -271,23 +311,23 @@ func findOrGenerateKustomization(
 // once it parses as Kubernetes YAML. Mirrors the like-named flux function
 // (filter==false: no sourceignore consulted — that filtering happens at the
 // filesystem, see ignorefs.go).
-func scanManifests(fsys filesys.FileSystem, base string, diagnostic renderPaths) ([]string, error) {
+func scanManifests(fsys filesys.FileSystem, base string) ([]string, error) {
 	var paths []string
 	rf := provider.NewDefaultDepProvider().GetResourceFactory()
+	local, _ := fsys.(*treeFS)
 
 	err := fsys.Walk(base, func(path string, info os.FileInfo, err error) (walkErr error) {
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
-		}
-		if path == base {
+		case path == base:
 			return nil
-		}
-		if info.IsDir() {
-			if _, ok := kustomizationFileIn(fsys, path); ok {
-				paths = append(paths, path)
-				return filepath.SkipDir
+		case info.IsDir():
+			if _, ok := kustomizationFileIn(fsys, path); !ok {
+				return nil
 			}
-			return nil
+			paths = append(paths, path)
+			return filepath.SkipDir
 		}
 		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
 			return nil
@@ -296,6 +336,12 @@ func scanManifests(fsys filesys.FileSystem, base string, diagnostic renderPaths)
 		if err != nil {
 			//nolint:wrapcheck // The scan retains Flux's filesystem diagnostic and cause.
 			return err
+		}
+		if parsed, parseErr := local.scannedManifest(path); parsed {
+			if parseErr == nil {
+				paths = append(paths, path)
+			}
+			return parseErr
 		}
 		// The kustomize YAML parser can panic on (accidentally) invalid object
 		// data; recover so one bad file fails its own scan rather than the run.
@@ -309,13 +355,32 @@ func scanManifests(fsys filesys.FileSystem, base string, diagnostic renderPaths)
 			// without metadata.name and fails cryptically. The usual cause is a
 			// misnamed kustomization file (e.g. "kustomzation.yaml"), which the
 			// scan then treats as a resource — say so plainly instead.
-			return resourceDecodeError(contents, diagnostic.file(path), err)
+			return &generatedInputError{
+				error: err, scanPath: path, configKind: kustomizeConfigKind(contents),
+			}
 		}
 		paths = append(paths, path)
 		return nil
 	})
 	//nolint:wrapcheck // Preserve upstream walker errors and callback recovery errors unchanged.
 	return paths, err
+}
+
+// A failed walk only proves parsing for files whose bytes it already read.
+func (t *treeFS) scannedManifest(file string) (bool, error) {
+	if t == nil || t.generationFailure == nil {
+		return false, nil
+	}
+	relative, ok := t.rec.rel(file)
+	prior := t.generationFailure
+	hash := t.rec.files[relative]
+	if !ok || hash == "" || hash != prior.files[relative] {
+		return false, nil
+	}
+	if file == prior.decode.scanPath {
+		return true, new(*prior.decode)
+	}
+	return true, nil
 }
 
 // kustomizeConfigKind reports the kustomize config kind (Kustomization or
@@ -432,18 +497,6 @@ func applyGeneratedImages(kus *kustypes.Kustomization, obj map[string]any) error
 	}
 
 	return nil
-}
-
-func resourceDecodeError(contents []byte, path string, err error) error {
-	if kind := kustomizeConfigKind(contents); kind != "" {
-		return fmt.Errorf(
-			"%s: looks like a misnamed kustomization file (kind %s); rename it to %s or remove it",
-			path,
-			kind,
-			konfig.DefaultKustomizationFileName(),
-		)
-	}
-	return fmt.Errorf("failed to decode Kubernetes YAML from %s: %w", path, err)
 }
 
 func appendGeneratedComponents(

@@ -338,7 +338,7 @@ func TestClassify_AdmittedDependencyRejectsExcludedReadiness(t *testing.T) {
 			s := store.New()
 			upstream := &manifest.Kustomization{Name: "upstream", Namespace: "apps"}
 			s.AddObject(upstream)
-			s.SetIncluded(upstream.Named(), false, false, false)
+			s.SetIncluded(upstream.Named(), false, 0)
 			s.UpdateStatus(upstream.Named(), store.StatusInfo{Status: store.StatusReady, Reason: store.ReasonUnchanged})
 			classify := func() schedule.Kind {
 				t.Helper()
@@ -359,7 +359,7 @@ func TestClassify_AdmittedDependencyRejectsExcludedReadiness(t *testing.T) {
 				got := classify()
 				assert.FatalIf(t, got != schedule.Terminal, "excluded dependency: got %v", got)
 			}
-			s.SetIncluded(upstream.Named(), true, true, false)
+			s.SetIncluded(upstream.Named(), true, store.DemandOrdinary)
 			{
 				got := classify()
 				assert.FatalIf(

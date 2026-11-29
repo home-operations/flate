@@ -153,6 +153,35 @@ func TestDocumentReader_BuilderReadOrder(t *testing.T) {
 	assert.Diff(t, input.reads, []string{"kustomization.yml"})
 }
 
+func TestDocumentReader_ClassifiesBuilderFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want recipeClass
+	}{
+		{name: "resources", yaml: "resources: [object.yaml]\n", want: recipeResourceOnly},
+		{
+			name: "data generators",
+			yaml: "configMapGenerator: [{name: settings, literals: [key=value]}]\n",
+			want: recipeDataGeneratorsOnly,
+		},
+		{name: "explicit empty namespace", yaml: "resources: [object.yaml]\nnamespace: ''\n"},
+		{name: "duplicate field", yaml: "resources: [first.yaml]\nresources: [second.yaml]\n"},
+		{name: "duplicate nested field", yaml: "configMapGenerator: [{name: first, name: second}]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			testutil.WriteFile(t, root, "kustomization.yaml", tc.yaml)
+			reader := readerForTest(root)
+			builder := reader.read(root)
+			assert.FatalIf(t, builder.body == nil, "builder did not decode")
+			assert.Equal(t, builder.recipe, tc.want)
+		})
+	}
+}
+
 type builderReadFS struct {
 	fs.FS
 

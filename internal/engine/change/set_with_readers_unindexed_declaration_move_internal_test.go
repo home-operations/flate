@@ -184,7 +184,7 @@ func TestSet_WithReadersPreservesDeclarationOwners(t *testing.T) {
 		assert.Equal(t, named, false)
 		set, err = set.WithDeclarations(
 			t.Context(),
-			DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
+			&DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
 		)
 		assert.NoError(t, err)
 		set, err = set.WithReaders(

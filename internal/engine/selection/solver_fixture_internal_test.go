@@ -333,7 +333,7 @@ func (*solverFacts) DeclarationContents() func(map[string]any) store.Declaration
 	}
 }
 
-func (*solverFacts) ChartReadPaths(context.Context, *store.SourceArtifact, string) SourceReadPaths {
+func (*solverFacts) ReadReference(context.Context, *SourceReadRequest) SourceReadPaths {
 	return SourceReadPaths{}
 }
 

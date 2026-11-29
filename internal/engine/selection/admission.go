@@ -15,7 +15,7 @@ type (
 	admissionRole  struct{ needed, selected, dirty, ordinary, readiness, fatal bool }
 	admissionState struct {
 		ordinal, incoming                         int
-		productions, incomingProductions          []manifest.Production
+		productions, observedProductions          []manifest.Production
 		role, walked                              admissionRole
 		consumer, generation, restoration, claim  int
 		changed, seed, direct, rescan, requested  bool
@@ -24,7 +24,8 @@ type (
 		eligible, declarationChanged, staticOwner bool
 		comparingDeclaration                      bool
 		initialKnown, directKnown                 bool
-		captured                                  bool
+		captured, pendingPrerequisites            bool
+		productionObservation                     uint64
 		publication                               uint64
 		affected, affectedKnown                   bool
 		readinessAffected, materializationChecked bool
@@ -37,16 +38,22 @@ type admissionIdentity struct {
 	stableObject manifest.BaseManifest
 }
 
-func (r admissionRole) axes() [6]bool {
-	return [6]bool{r.needed, r.selected, r.dirty, r.ordinary, r.readiness, r.fatal}
+func (r admissionRole) evaluationOnly(changedOnly bool) bool {
+	return evaluationOnly(changedOnly, r.ordinary, r.readiness)
+}
+
+func (r admissionRole) axes() [5]bool {
+	return [5]bool{r.needed, r.selected, r.dirty, r.ordinary, r.fatal}
 }
 
 //nolint:containedctx // The input read context is borrowed only during synchronous evaluation.
 type admissionClosure struct {
 	evaluationContext   context.Context
-	kustomizeReads      map[kustomizeReadKey]kustomizeReadPaths
-	chartReads          map[chartReadKey][]chartReadPaths
 	declarationContents func(map[string]any) store.DeclarationContent
+
+	productionObservation                       uint64
+	prerequisitesMatched, prerequisitesComplete bool
+	pendingPrerequisites                        []manifest.NamedResource
 
 	changes            *change.Set
 	configuredInput    *store.SourceArtifact
@@ -71,15 +78,17 @@ type admissionClosure struct {
 	missing            missingPolicy
 	objects            admissionReader
 	rootReads          admissionRootReader
+	orderingReads      *store.ReadSet
 	nextGeneration     map[manifest.NamedResource]int
 	generation         []store.Child
 	owner              manifest.NamedResource
 	proposal           *Admission
 	states             map[manifest.NamedResource]admissionState
-	counts             [6]int
+	counts             [5]int
 	collecting         bool
 	ownerCandidates    []RootCoveringOwner
 	ownersKnown        bool
+	bootstrapOwners    map[manifest.NamedResource][]bootstrapOwnerInput
 	capturedRoots      map[manifest.NamedResource]*capturedRootEvidence
 	ownerClaims        ownerClaimCache
 	children           map[manifest.NamedResource]store.Child
@@ -122,7 +131,10 @@ func (l *Session) Prepare(
 		closure.catalog = l.catalogSnapshot(closure.context.Roots)
 	}
 	proposal := &Admission{
-		Request: request, preparation: preparation, entry: entry, producerOwner: preparation.producerOwner,
+		Request:       request,
+		preparation:   preparation,
+		entry:         entry,
+		producerOwner: preparation.producerOwner,
 	}
 	proposal.scopes.capture(currentSource.EntryScopes)
 	if request.Preparation == nil {
@@ -133,12 +145,11 @@ func (l *Session) Prepare(
 	}
 	preparation.completed = nil
 	closure.captureEntryScopes(&proposal.scopes)
-	proposal.captureReads(l)
-	proposal.reads.SetWork(request.Reads.Work())
+	proposal.captureReads(l, request.Reads.Work())
 	closure.proposal, closure.objects, closure.deriving, closure.decision = proposal, proposal.reads, false, l.Snapshot()
 	defer func() {
 		closure.capturedRoots, closure.ownerCandidates, closure.candidates = nil, nil, [2][2][]*OccurrenceFacts{}
-		closure.ownerClaims = nil
+		closure.ownerClaims, closure.bootstrapOwners = nil, nil
 	}()
 	if !l.guardCurrent(proposal) {
 		proposal.stale = true
@@ -148,6 +159,7 @@ func (l *Session) Prepare(
 	closure.captureGeneration(&request)
 	preparation.acceptAcquired(request.Acquired)
 	if err := closure.refreshPrerequisites(ctx, preparation.evidence, &request); err != nil {
+		closure.nextGeneration = nil
 		proposal.Retire()
 		return nil, err
 	}
@@ -188,13 +200,14 @@ func (r *PrepareRequest) preparation(s *Session) *Preparation {
 	return preparation
 }
 
-func (a *Admission) captureReads(s *Session) {
+func (a *Admission) captureReads(s *Session, work *manifest.WorkRecorder) {
 	a.reads = &a.owned
 	owner := manifest.NamedResource{}
 	if a.Request.Reads != nil {
 		owner = a.Request.Reads.ID()
 	}
 	a.reads.Init(s.store, owner, a.inputStorage[:])
+	a.reads.SetWork(work)
 }
 
 // Full reuse requires a completed execution result and valid retained authority, unlike prerequisite recapture.
@@ -211,8 +224,7 @@ func (p *Preparation) reuse(request *PrepareRequest, proposal *Admission, config
 		request.CompleteGeneration != previous.Request.CompleteGeneration,
 		request.AwaitEmission != previous.Request.AwaitEmission:
 		return false
-	case len(request.Generation) != len(c.generation),
-		len(c.generation) != 0 && &request.Generation[0] != &c.generation[0]:
+	case !c.sameGeneration(request.Generation):
 		return false
 	case request.Owner != c.owner, c.frozen != c.context.Frozen,
 		c.sideKnown != c.context.SideKnown, c.side != c.context.Side:
@@ -223,7 +235,7 @@ func (p *Preparation) reuse(request *PrepareRequest, proposal *Admission, config
 		return false
 	}
 	decision := c.session.Snapshot()
-	if !decision.MatchesOrdering(request.Reads) {
+	if p.decision.PublishesOrdering(request.Reads, nil) {
 		return false
 	}
 	if previous.Revision != decision.version() && !c.sameDecisionRoles(p.decision, decision) {
@@ -232,18 +244,18 @@ func (p *Preparation) reuse(request *PrepareRequest, proposal *Admission, config
 	owner := manifest.NamedResource{}
 	if request.Reads != nil {
 		owner = request.Reads.ID()
-		for id := range request.Reads.Required() {
-			if !slices.Contains(previous.Ordinary, id) && !slices.Contains(previous.Readiness, id) {
-				return false
-			}
-		}
 	}
 	if owner != p.evidence.ID() {
 		return false
 	}
+	for id := range request.Reads.Required() {
+		if !decision.OrdinaryDemand(id) && !decision.ReadinessDemand(id) && !slices.Contains(previous.Needed, id) {
+			return false
+		}
+	}
 	proposal.Needed, proposal.Selected, proposal.Dirty = previous.Needed, previous.Selected, previous.Dirty
 	proposal.Ordinary, proposal.Blocked, proposal.Namespaces = previous.Ordinary, previous.Blocked, previous.Namespaces
-	proposal.Readiness, proposal.Fatal = previous.Readiness, previous.Fatal
+	proposal.Fatal, proposal.ordering = previous.Fatal, previous.ordering
 	proposal.EntryReceipt = previous.EntryReceipt
 	proposal.producers, proposal.producerOwner = previous.producers, previous.producerOwner
 	proposal.Revision, proposal.reads, proposal.reused = decision.version(), p.evidence, true
@@ -258,7 +270,9 @@ func (c *admissionClosure) sameDecisionRoles(previous, current *Decision) bool {
 		return false
 	}
 	for id := range c.states {
-		if previous.roles(id) != current.roles(id) {
+		if previous.roles(id) != current.roles(id) ||
+			previous.orderingDeclarations[id] != current.orderingDeclarations[id] ||
+			!slices.Equal(previous.ordering[id], current.ordering[id]) {
 			return false
 		}
 	}
@@ -278,23 +292,17 @@ func (c *admissionClosure) refreshPrerequisites(
 	request *PrepareRequest,
 ) error {
 	c.ownerCandidates, c.ownersKnown = c.ownerCandidates[:0], false
+	c.bootstrapOwners = nil
 	clear(c.capturedRoots)
 	clear(c.ownerClaims)
-	if previous == nil {
-		//nolint:gocritic // Map values MUST remain independent snapshots until publication.
-		for id, state := range c.states {
-			state.captured = false
-			c.states[id] = state
-		}
-		return nil
-	}
+	c.productionObservation++
+	c.pendingPrerequisites = c.pendingPrerequisites[:0]
 	interpretation := c.frozen == c.context.Frozen && c.sideKnown == c.context.SideKnown && c.side == c.context.Side
-	if c.matchesPreparation(previous, request, interpretation) {
-		//nolint:gocritic // Map values MUST remain independent snapshots until publication.
-		for id, state := range c.states {
-			state.captured = true
-			c.states[id] = state
-		}
+	// Production reads in matchesPreparation MUST observe this preparation before observations can be reused.
+	c.prerequisitesMatched = false
+	c.prerequisitesMatched = c.prerequisitesComplete && c.matchesPreparation(previous, request, interpretation)
+	c.prerequisitesComplete = false
+	if c.prerequisitesMatched {
 		return nil
 	}
 	//nolint:gocritic // Map values MUST remain independent snapshots until publication.
@@ -302,7 +310,7 @@ func (c *admissionClosure) refreshPrerequisites(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !state.initialKnown && !state.productionsKnown {
+		if previous == nil || !state.initialKnown && !state.productionsKnown {
 			state.captured = false
 			c.states[id] = state
 			continue
@@ -331,15 +339,19 @@ func (c *admissionClosure) matchesPrerequisites(
 	previous *store.ReadSet,
 	request *PrepareRequest,
 ) bool {
-	matched := c.matchesDeclarationContent(id, state, previous, request)
-	object := c.objects.GetObject(id)
+	object, matched := c.matchesDeclarationContent(id, state, previous, request)
 
 	for source := range c.sources(id) {
 		c.boundSource(source)
-		before, beforeInputs, beforeDeclarations := c.changes.ForSource(source)
-		current, currentInputs, currentDeclarations := c.proposal.Request.Changes.ForSource(source)
-		matched = before == current && beforeInputs == currentInputs && beforeDeclarations == currentDeclarations &&
-			c.proposal.reads.MatchesContent(previous, source) && matched
+		if !matched {
+			continue
+		}
+		if currentChanges := request.Changes; c.changes != currentChanges {
+			before, beforeInputs, beforeDeclarations := c.changes.ForSource(source)
+			current, currentInputs, currentDeclarations := currentChanges.ForSource(source)
+			matched = before == current && beforeInputs == currentInputs && beforeDeclarations == currentDeclarations
+		}
+		matched = matched && c.proposal.reads.MatchesContent(previous, source)
 	}
 	for ref := range c.references(id, object) {
 		if ref.Selector != nil {
@@ -347,7 +359,7 @@ func (c *admissionClosure) matchesPrerequisites(
 		}
 		if ref.Name != "" {
 			c.objects.GetObject(ref.NamedResource)
-			matched = c.proposal.reads.MatchesContent(previous, ref.NamedResource) && matched
+			matched = matched && c.proposal.reads.MatchesContent(previous, ref.NamedResource)
 		}
 	}
 	return matched
@@ -358,9 +370,13 @@ func (c *admissionClosure) matchesDeclarationContent(
 	state *admissionState,
 	previous *store.ReadSet,
 	request *PrepareRequest,
-) bool {
-	productions := c.currentProductions(id)
-	c.objects.GetObject(id)
+) (manifest.BaseManifest, bool) {
+	var incoming store.Child
+	if index := c.nextGeneration[id]; index != 0 {
+		incoming = request.Generation[index-1]
+	}
+	productions := c.observeProductions(id, state, &incoming, request)
+	object := c.objects.GetObject(id)
 	matched := c.proposal.reads.MatchesContent(previous, id)
 	record, _ := c.facts.SelectionIndex().Lookup(id)
 	if child := c.children[id]; child.Obj != nil {
@@ -384,19 +400,11 @@ func (c *admissionClosure) matchesDeclarationContent(
 			slices.Equal(hydrated.child.Productions, productions)
 		matched = matched && producerMatches && c.matchesOccurrence(id, &hydrated.key)
 	}
-	index := c.nextGeneration[id]
-	if index == 0 {
-		return matched
+	if incoming.Obj == nil {
+		return object, matched
 	}
-	incoming := request.Generation[index-1]
 	if previousChild := c.incoming(id); previousChild.Obj != nil {
-		usesPromotions := request.Owner == (manifest.NamedResource{}) && len(incoming.Productions) == 0
-		if usesPromotions || request.Owner != c.owner ||
-			!slices.Equal(c.generation[state.incoming-1].Productions, incoming.Productions) {
-			incoming.Productions = c.incomingProductions(&incoming, request.Owner, request.Reads)
-			productions = c.objects.IncomingProductions(incoming, c.facts.SelectionIndex())
-		}
-		return manifest.Equal(previousChild.Obj, incoming.Obj) &&
+		return object, manifest.Equal(previousChild.Obj, incoming.Obj) &&
 			manifest.ValueEqual(previousChild.Doc, incoming.Doc) && slices.Equal(state.productions, productions)
 	}
 	current, document, output := c.objects.GetEmission(id)
@@ -404,50 +412,11 @@ func (c *admissionClosure) matchesDeclarationContent(
 		incoming.Doc = document
 	}
 	output.Finish()
-	return matched && manifest.Equal(current, incoming.Obj) && manifest.ValueEqual(document, incoming.Doc)
-}
-
-func (c *admissionClosure) finishPreparation(ctx context.Context, err error) error {
-	defer func() {
-		if c.deriving {
-			c.objects.WorkScope().Admission().Finish(err)
-		}
-	}()
-	if err != nil {
-		return err
-	}
-	//nolint:gocritic // Map values MUST remain independent snapshots until publication.
-	for id, state := range c.states {
-		err = ctx.Err()
-		switch {
-		case err != nil:
-			return err
-		case !state.initialKnown && !state.productionsKnown:
-			continue
-		}
-		c.objects.Productions(id, c.facts.SelectionIndex())
-		if state.captured {
-			continue
-		}
-		c.currentProductions(id)
-		object := c.objects.GetObject(id)
-		for source := range c.sources(id) {
-			c.boundSource(source)
-		}
-		for ref := range c.references(id, object) {
-			if ref.Selector != nil {
-				c.objects.ListObjects(ref.Group, ref.Kind)
-			}
-			if ref.Name != "" {
-				c.objects.GetObject(ref.NamedResource)
-			}
-		}
-	}
-	return nil
+	return object, matched && manifest.Equal(current, incoming.Obj) && manifest.ValueEqual(document, incoming.Doc)
 }
 
 func (c *admissionClosure) resetDemand() {
-	c.counts = [6]int{}
+	c.counts = [5]int{}
 	c.collecting = false
 	c.candidatesKnown = [2]bool{}
 	c.queue, c.roots = c.queue[:0], c.roots[:0]
@@ -460,7 +429,7 @@ func (c *admissionClosure) resetDemand() {
 	for id, state := range c.states {
 		state.role, state.walked = admissionRole{}, admissionRole{}
 		state.consumer, state.restoration, state.claim, state.incoming = 0, 0, 0, 0
-		state.incomingProductions, state.readinessAffected = nil, false
+		state.pendingPrerequisites, state.readinessAffected = false, false
 		state.materializationChecked, state.selectorInput = false, false
 		state.changed, state.rescan, state.requested, state.walkedOnce, state.listed = false, false, false, false, false
 		c.states[id] = state
@@ -521,25 +490,16 @@ func (c *admissionClosure) selectsChild(owner, id manifest.NamedResource) bool {
 		selection.Roots[0].Namespace == ""
 }
 
-func (c *admissionClosure) evaluate(ctx context.Context, request *PrepareRequest) (*Admission, error) {
+func (c *admissionClosure) evaluate(
+	ctx context.Context, request *PrepareRequest,
+) (*Admission, error) {
 	if request.Changes != nil {
 		c.evaluationContext = ctx
-		defer func() {
-			c.evaluationContext = nil
-			clear(c.kustomizeReads)
-			clear(c.chartReads)
-		}()
+		defer func() { c.evaluationContext = nil }()
 	}
 	c.captureIncoming()
-	if request.CompleteGeneration && c.decision.HasOrdering() {
-		_, _, previous := c.objects.GetEmission(request.Owner)
-		for i := range previous.Children {
-			id := previous.Children[i].Obj.Named()
-			if c.incoming(id).Obj == nil && len(c.decision.ordering[id]) != 0 {
-				c.setOrdering(id, nil)
-			}
-		}
-		previous.Finish()
+	if request.CompleteGeneration {
+		c.withdrawOrdering(request.Owner)
 	}
 	if len(c.history) != 0 {
 		c.readHistory()
@@ -552,13 +512,6 @@ func (c *admissionClosure) evaluate(ctx context.Context, request *PrepareRequest
 		return nil, err
 	}
 	return c.finishAdmission(ctx, c.materializers)
-}
-
-func (c *admissionClosure) setOrdering(id manifest.NamedResource, targets []store.OrderingEdge) {
-	if c.proposal.ordering == nil {
-		c.proposal.ordering = make(map[manifest.NamedResource][]store.OrderingEdge)
-	}
-	c.proposal.ordering[id] = targets
 }
 
 func (c *admissionClosure) role(id manifest.NamedResource) admissionRole {
@@ -593,8 +546,14 @@ func (c *admissionClosure) decisionRoles(id manifest.NamedResource, known bool) 
 }
 
 func (c *admissionClosure) add(id manifest.NamedResource, role admissionRole) {
+	if c.mergeRole(id, &role) {
+		c.assignRole(id, role)
+	}
+}
+
+func (c *admissionClosure) mergeRole(id manifest.NamedResource, role *admissionRole) bool {
 	if id == (manifest.NamedResource{}) || !role.needed && !role.readiness {
-		return
+		return false
 	}
 	previous := c.role(id)
 	role.needed, role.selected, role.dirty = role.needed ||
@@ -604,20 +563,15 @@ func (c *admissionClosure) add(id manifest.NamedResource, role admissionRole) {
 	role.ordinary = role.ordinary || previous.ordinary || role.selected
 	role.readiness = role.readiness || previous.readiness
 	role.fatal = role.fatal || previous.fatal
-	if c.decision.execution && previous == role &&
-		(!c.proposal.Request.Invocation || len(c.generation) != 0) &&
-		(c.incoming(id).Obj == nil) {
+	initialInvocation := c.proposal.Request.Invocation && len(c.generation) == 0
+	if c.decision.execution && previous == *role && !initialInvocation && c.incoming(id).Obj == nil {
 		record := c.record(id)
 		if record.Path == "" && c.facts.AdmissionCandidate(id).Obj == nil &&
 			!Root(*c.capturedRoot(id)).InitialAdmitted || c.objects.GetObject(id) != nil {
-			return
+			return false
 		}
 	}
-	state := c.states[id]
-	if state.role == role {
-		return
-	}
-	c.assignRole(id, role)
+	return c.states[id].role != *role
 }
 
 func (c *admissionClosure) assignRole(id manifest.NamedResource, role admissionRole) {
@@ -716,13 +670,7 @@ func (c *admissionClosure) finishAdmission(
 		c.children[id] = child
 		delete(c.hydrated, id)
 	}
-	if reads := c.proposal.Request.Reads; reads.OrderingAssessed() {
-		targets := slices.Collect(reads.Ordering())
-		slices.SortFunc(targets, store.OrderingEdge.Compare)
-		if len(targets) != 0 || len(c.decision.ordering[reads.ID()]) != 0 {
-			c.setOrdering(reads.ID(), targets)
-		}
-	}
+	c.publishCapturedOrdering(c.proposal.Request.Reads)
 	c.collectRoles()
 	c.proposal.Objects = slices.Grow(c.proposal.Objects, len(c.children))
 	c.proposal.Objects = slices.AppendSeq(c.proposal.Objects, maps.Values(c.children))
@@ -730,7 +678,6 @@ func (c *admissionClosure) finishAdmission(
 	slices.SortFunc(c.proposal.Selected, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Dirty, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Ordinary, manifest.NamedResource.Compare)
-	slices.SortFunc(c.proposal.Readiness, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Fatal, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Objects, func(a, b store.Child) int { return a.Obj.Named().Compare(b.Obj.Named()) })
 	sortProducerObligations(c.proposal.producers)
@@ -777,12 +724,12 @@ func (c *admissionClosure) collectProducerObligations(id manifest.NamedResource)
 	}
 }
 
-func (c *admissionClosure) reserveAdmissionRoles() [6]*[]manifest.NamedResource {
-	roles := [6]*[]manifest.NamedResource{
+func (c *admissionClosure) reserveAdmissionRoles() [5]*[]manifest.NamedResource {
+	roles := [5]*[]manifest.NamedResource{
 		&c.proposal.Needed, &c.proposal.Selected, &c.proposal.Dirty,
-		&c.proposal.Ordinary, &c.proposal.Readiness, &c.proposal.Fatal,
+		&c.proposal.Ordinary, &c.proposal.Fatal,
 	}
-	total := c.counts[0] + c.counts[1] + c.counts[2] + c.counts[3] + c.counts[4] + c.counts[5]
+	total := c.counts[0] + c.counts[1] + c.counts[2] + c.counts[3] + c.counts[4]
 	if total != 0 {
 		storage := make([]manifest.NamedResource, total)
 		for axis, count := range c.counts {
@@ -794,8 +741,8 @@ func (c *admissionClosure) reserveAdmissionRoles() [6]*[]manifest.NamedResource 
 }
 
 func (c *admissionClosure) captureGeneration(request *PrepareRequest) {
-	if request.Owner != c.owner || len(request.Generation) != len(c.generation) ||
-		len(request.Generation) != 0 && &request.Generation[0] != &c.generation[0] {
+	missingIndex := len(request.Generation) != 0 && c.nextGeneration == nil
+	if request.Owner != c.owner || !c.sameGeneration(request.Generation) || missingIndex {
 		clear(c.nextGeneration)
 		if len(request.Generation) != 0 && c.nextGeneration == nil {
 			c.nextGeneration = make(map[manifest.NamedResource]int, len(request.Generation))
@@ -819,6 +766,10 @@ func (c *admissionClosure) captureGeneration(request *PrepareRequest) {
 	}
 }
 
+func (c *admissionClosure) sameGeneration(children []store.Child) bool {
+	return len(children) == len(c.generation) && (len(children) == 0 || &children[0] == &c.generation[0])
+}
+
 // Fixed occurrence acquisitions preserve the census before the loader freezes.
 func (c *admissionClosure) matchesPreparation(
 	previous *store.ReadSet,
@@ -828,17 +779,13 @@ func (c *admissionClosure) matchesPreparation(
 	if !interpretation || c.changes != request.Changes || request.Owner != c.owner {
 		return false
 	}
-	sameGeneration := len(request.Generation) == len(c.generation) &&
-		(len(c.generation) == 0 || &request.Generation[0] == &c.generation[0])
-	if !sameGeneration || !c.context.Frozen && len(request.Acquired) == 0 {
+	if !c.sameGeneration(request.Generation) || !c.context.Frozen && len(request.Acquired) == 0 {
 		return false
 	}
 	for i := range request.Acquired {
 		acquired := &request.Acquired[i]
-		if acquired.fixedOccurrence() {
-			continue
-		}
-		if !c.context.Frozen || !acquired.Demand.History || acquired.Demand.Root == "" {
+		if !acquired.fixedOccurrence() &&
+			(!c.context.Frozen || !acquired.Demand.History || acquired.Demand.Root == "") {
 			return false
 		}
 	}
@@ -847,5 +794,20 @@ func (c *admissionClosure) matchesPreparation(
 			return false
 		}
 	}
-	return c.proposal.reads.Matches(previous)
+	if !c.proposal.reads.Matches(previous) {
+		return false
+	}
+	matched := true
+	for id, index := range c.nextGeneration {
+		child := &request.Generation[index-1]
+		state := c.states[id]
+		if !state.captured {
+			continue
+		}
+		before := state.observedProductions
+		current := c.observeProductions(id, &state, child, request)
+		c.states[id] = state
+		matched = slices.Equal(before, current) && matched
+	}
+	return matched
 }

@@ -88,7 +88,7 @@ func testGetDeclarationIndependenceLifecycleCase(
 		st.AddObject(raw, map[string]any{"apiVersion": manifest.SourceDomain + "/v1"})
 	case "included", "preflight":
 		if (*testCaseInput.route) == "included" {
-			st.SetIncluded(raw.Named(), false, false, false)
+			st.SetIncluded(raw.Named(), false, 0)
 		} else {
 			st.SetPreflight(raw.Named(), PreflightFailure{Message: "preflight"})
 		}
@@ -168,7 +168,7 @@ func testRecordEmittedIndependencePublicationCase(
 	sh.mu.RUnlock()
 	assert.FatalIf(t, present, "%s", "index manufactured an absent object cell")
 	if (*testCaseInput.route) == "metadata" {
-		st.SetIncluded(id, false, false, false)
+		st.SetIncluded(id, false, 0)
 		st.SetPreflight(id, PreflightFailure{Message: "preflight"})
 	}
 	var absent ReadSet

@@ -765,7 +765,8 @@ func testCollectDepsOrderingParityCase(t *testing.T, testCaseInput *struct {
 		},
 	)
 	decision := filter.Snapshot()
-	deps := gateExecution(c, consumer.Named()).authoredDependenciesForTest(consumer)
+	execution := gateExecution(c, consumer.Named())
+	deps := execution.authoredDependenciesForTest(consumer)
 	want := []manifest.DependencyRef{
 		{NamedResource: target.Named(), ReadyExpr: new("dep.spec.suspend == false"), RequiresDeclaration: true},
 		{NamedResource: target.Named(), ReadyExpr: new("true"), RequiresDeclaration: true},
@@ -777,6 +778,11 @@ func testCollectDepsOrderingParityCase(t *testing.T, testCaseInput *struct {
 		},
 	}
 	assert.Diff(t, deps, want)
+	inputGates := collectGates(execution, consumer, manifest.GateInputs)
+	ordering := slices.DeleteFunc(inputGates, func(dep manifest.DependencyRef) bool {
+		return dep.NamedResource != target.Named()
+	})
+	assert.Diff(t, store.OrderingGates(consumer, nil), ordering)
 
 	assert.ErrorIf(
 		t,

@@ -261,6 +261,7 @@ func (a *Admission) retireQualification() {
 		q.close()
 		a.qualification = nil
 	}
+	a.privateOperands.Store(nil)
 	a.applications.Store(nil)
 }
 

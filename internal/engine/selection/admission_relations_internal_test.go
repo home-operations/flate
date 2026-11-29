@@ -44,6 +44,82 @@ func TestFilter_SharedInputRelationLookupBounded(t *testing.T) {
 	assert.Equal(t, counted.stored, 1)
 }
 
+type countedProductionChild struct {
+	*manifest.ConfigMap
+
+	names int
+}
+
+func (c *countedProductionChild) Named() manifest.NamedResource {
+	c.names++
+	return c.ConfigMap.Named()
+}
+
+type finishProductionReads struct {
+	countedProductions
+
+	child       *countedProductionChild
+	resolutions int
+}
+
+func (r *finishProductionReads) GetObject(id manifest.NamedResource) manifest.BaseManifest {
+	if id == r.id && r.resolutions == 0 {
+		r.resolutions = r.child.names
+	}
+	return r.Store.GetObject(id)
+}
+
+//nolint:gocritic // The reader accepts immutable child snapshots by value.
+func (r *finishProductionReads) IncomingProductions(
+	child store.Child,
+	index *manifest.DiscoveryIndex,
+) []manifest.Production {
+	child.Obj = r.child.ConfigMap
+	return r.countedProductions.IncomingProductions(child, index)
+}
+
+func TestFinishPreparation_CapturesStoredAndIncomingProductions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		incomingReads int
+		used          bool
+	}{
+		{name: "stored"},
+		{name: "incoming", incomingReads: 1},
+		{name: "incoming already used", incomingReads: 1, used: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			object := &manifest.ConfigMap{Name: "child", Namespace: "apps"}
+			id := object.Named()
+			child := &countedProductionChild{ConfigMap: object}
+			counted := &finishProductionReads{Store: st, id: id, child: child}
+			c := solverClosure(t, st, &solverFacts{store: st})
+			c.objects = counted
+			c.states[id] = admissionState{initialKnown: true}
+			if tc.incomingReads != 0 {
+				c.generation = []store.Child{{
+					Obj:         child,
+					Productions: []manifest.Production{{Owner: testutil.KustomizationID("apps", "parent")}},
+				}}
+				c.captureIncoming()
+			}
+			child.names = 0
+			if tc.used {
+				want := c.generation[0].Productions
+				assert.Diff(t, c.productions(id), want)
+				assert.Diff(t, c.currentProductions(id), want)
+			}
+			assert.NoError(t, c.finishPreparation(t.Context(), nil))
+			assert.Equal(t, counted.stored, 1)
+			assert.Equal(t, counted.reads, tc.incomingReads)
+			assert.Equal(t, counted.resolutions, tc.incomingReads)
+		})
+	}
+}
+
 func TestAddEmitted_PrimaryAdmissionReadsRelationOnce(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"primary_parent", "primary_child", "primary_input"} {

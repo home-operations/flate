@@ -28,10 +28,20 @@ func (s *Session) refreshHistory(
 		request.Changes = currentSource.Comparison
 	}
 	proposal := &Admission{
-		Needed: previous.Needed, Selected: previous.Selected, Dirty: previous.Dirty, Ordinary: previous.Ordinary,
-		Blocked: previous.Blocked, Namespaces: previous.Namespaces,
-		EntryReceipt: previous.EntryReceipt, producers: previous.producers, producerOwner: previous.producerOwner,
-		Revision: s.Snapshot().version(), Request: request, preparation: preparation, entry: s.entry.Load(),
+		Needed:        previous.Needed,
+		Selected:      previous.Selected,
+		Dirty:         previous.Dirty,
+		Ordinary:      previous.Ordinary,
+		Blocked:       previous.Blocked,
+		Namespaces:    previous.Namespaces,
+		EntryReceipt:  previous.EntryReceipt,
+		producers:     previous.producers,
+		producerOwner: previous.producerOwner,
+		Revision: s.Snapshot().
+			version(),
+		Request:     request,
+		preparation: preparation,
+		entry:       s.entry.Load(),
 	}
 	if request.Preparation == nil {
 		proposal.local = preparation
@@ -40,7 +50,7 @@ func (s *Session) refreshHistory(
 		proposal.EntryReceipt = nil
 	}
 	proposal.scopes.capture(currentSource.EntryScopes)
-	proposal.captureReads(s)
+	proposal.captureReads(s, nil)
 	scopeChanged := previous.scopes.scopes != proposal.scopes.scopes || !previous.scopes.current()
 	if scopeChanged || previous.entry != proposal.entry || previous.entryReads != nil && !proposal.entrySupported() {
 		proposal.Retire()

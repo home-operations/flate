@@ -10,6 +10,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/depwait"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -117,7 +118,7 @@ func (e *Execution) authoredDependenciesForTest(obj manifest.BaseManifest) []man
 }
 
 func collectGates(_ *Execution, obj manifest.BaseManifest, stage manifest.GateStage) []manifest.DependencyRef {
-	return depwait.SelectGates(
+	return store.SelectGates(
 		manifest.References(obj, manifest.ReferenceAll),
 		stage,
 		obj.ReferenceCapacity().References,

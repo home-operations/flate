@@ -102,6 +102,9 @@ func (r *ReadSet) ToleratedCRDs() iter.Seq[manifest.NamedResource] {
 // Required enumerates the required inputs of the accepted execution.
 func (r *ReadSet) Required() iter.Seq2[manifest.NamedResource, bool] {
 	return func(yield func(manifest.NamedResource, bool) bool) {
+		if r == nil {
+			return
+		}
 		for input := r.inputs; input != nil; input = input.next {
 			if input.required && !yield(input.Ref.NamedResource, input.qualification) {
 				return
@@ -141,8 +144,51 @@ func (e OrderingEdge) Compare(other OrderingEdge) int {
 	return strings.Compare(e.ReadyExpr, other.ReadyExpr)
 }
 
+// OrderingGates captures the gates of the effective declaration.
+func OrderingGates(obj manifest.BaseManifest, reads *ReadSet) []manifest.DependencyRef {
+	references := func(yield func(manifest.Reference) bool) {
+		if obj.Suspended() {
+			return
+		}
+		for ref := range manifest.References(obj, manifest.ReferenceAll) {
+			if ref.Ordering && !yield(ref) {
+				return
+			}
+		}
+	}
+	return SelectGates(references, manifest.GateInputs, 0, reads)
+}
+
+// SelectGates retains the authored order and applies the checkpoint's content mask.
+func SelectGates(
+	references iter.Seq[manifest.Reference], stage manifest.GateStage, capacity int, reads *ReadSet,
+) []manifest.DependencyRef {
+	if reads != nil && stage == manifest.GateInputs {
+		reads.AssessOrdering()
+	}
+	var deps []manifest.DependencyRef
+	for ref := range references {
+		if ref.Optional || ref.Gate&stage == 0 {
+			continue
+		}
+		if deps == nil {
+			deps = make([]manifest.DependencyRef, 0, capacity)
+		}
+		if reads != nil && ref.Ordering && stage == manifest.GateInputs {
+			edge := OrderingEdgeFor(&ref.DependencyRef)
+			reads.RequireOrdering(&edge)
+		}
+		dep := ref.DependencyRef
+		dep.RequiresDeclaration = dep.RequiresDeclaration || ref.Ordering
+		dep.Artifact = dep.Artifact && ref.ArtifactStages&stage != 0
+		deps = append(deps, dep)
+	}
+	return deps
+}
+
 // RequireOrdering retains readiness demand from the effective declaration.
 func (r *ReadSet) RequireOrdering(edge *OrderingEdge) {
+	r.orderingAssessed, r.hasOrdering = true, true
 	input := r.input(edge.Target)
 	input.required, input.qualification, input.ordering = true, false, true
 	if edge.ReadyExpr == "" {
@@ -157,6 +203,9 @@ func (r *ReadSet) RequireOrdering(edge *OrderingEdge) {
 
 // AssessOrdering records that an empty ordering footprint is authoritative.
 func (r *ReadSet) AssessOrdering() { r.orderingAssessed = true }
+
+// HasOrdering reports whether the capture contains any ordering edges.
+func (r *ReadSet) HasOrdering() bool { return r != nil && r.hasOrdering }
 
 // OrderingAssessed distinguishes an empty assessment from one still in preparation.
 func (r *ReadSet) OrderingAssessed() bool { return r != nil && r.orderingAssessed }
@@ -235,6 +284,12 @@ func (r *ReadSet) AddWarning(warning manifest.Warning) {
 func (r *ReadSet) ProducerPublished(id manifest.NamedResource) bool {
 	input := r.findInput(id)
 	return input != nil && input.producer != 0
+}
+
+// ProducerSettled follows the publication captured by the current assessment.
+func (r *ReadSet) ProducerSettled(id manifest.NamedResource) bool {
+	input := r.findInput(id)
+	return input != nil && input.settled
 }
 
 // DeclarationProducers retains observed omission without authorizing indexed bytes.

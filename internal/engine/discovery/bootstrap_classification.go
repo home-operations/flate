@@ -651,7 +651,7 @@ func (a *Admission) sourceOutput(owner manifest.NamedResource, reads *store.Read
 		observed = reads.GetArtifact(owner, store.ArtifactContent)
 	}
 	output, _ := observed.(*store.Emission)
-	if output == nil || !output.Complete || !output.OutputReads.Valid() {
+	if !output.HasCurrentInventory() {
 		return nil
 	}
 	return output

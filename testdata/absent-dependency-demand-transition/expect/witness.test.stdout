@@ -1,0 +1,6 @@
+
+  ✓  GitRepository  apps/entry
+  ⊘  Kustomization  apps/dependent  blocked by apps/absent-demand-target (not found)
+  ⊘  ResourceSet    apps/role-reader  blocked by apps/absent-demand-target (not found)
+
+  ✗ 1 passed · 2 blocked   <DUR>

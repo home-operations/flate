@@ -469,7 +469,7 @@ patches:
 					input, _ := run.store.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
 					return input
 				}
-				assert.Equal(t, run.cfg.ExternalChanges.EffectiveDeclarationChanged(side, target, inputFor), false)
+				assert.Equal(t, run.cfg.ExternalChanges.DeclarationRemoved(side, target, inputFor), false)
 				if side == tc.affected {
 					record, _ := run.index.Lookup(target)
 					assert.Equal(t, record.File, "alternate/release.yaml")
@@ -480,5 +480,136 @@ patches:
 			}
 			assert.NoError(t, err)
 		})
+	}
+}
+
+func TestRenderTrees_EntryAdmissionSettlesOrderingInventories(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		baseCanceled bool
+	}{
+		{name: "paired drains"},
+		{name: "canceled base", baseCanceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testEntryAdmissionSettlesOrderingInventories(t, tc.baseCanceled)
+		})
+	}
+}
+
+func testEntryAdmissionSettlesOrderingInventories(t *testing.T, baseCanceled bool) {
+	t.Helper()
+	const entryPath = "kubernetes/apps"
+	const chart = "charts/bootstrap/templates/instance.yaml"
+	var pair [2]Tree
+	for side, name := range [2]string{"before", "after"} {
+		fixture := testfixture.Materialize(t, "flux-instance-root", "descendant")
+		original, err := os.ReadFile(filepath.Join(fixture.Repo, chart))
+		assert.NoError(t, err)
+		template := string(original)
+		before, _, ok := strings.Cut(template, "                        patch: |")
+		assert.FatalIf(t, !ok, "entry fixture lacks the workload patch")
+		testutil.WriteFile(t, fixture.Repo, chart, before+
+			"                        patch: |\n"+
+			"                          - {op: replace, path: /metadata/name, value: "+name+"}\n")
+		testutil.WriteFile(t, fixture.Repo, "plex/kustomization.yaml", `resources: [release.yaml]
+patches:
+- target: {kind: HelmRelease, name: plex}
+  patch: |-
+    - {op: add, path: /metadata/labels, value: {fixture: plex}}
+`)
+		pair[side] = Tree{
+			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
+			RepoRoot: fixture.Repo, Path: filepath.Join(fixture.Repo, entryPath),
+			Input:           testDirectoryInput(t, fixture.Repo),
+			SelfURLs:        []string{"https://example.invalid/fixture"},
+			ExternalChanges: detectChanges(t, []string{chart}, []string{chart}),
+		}
+	}
+	pair[0].BaseInput, pair[1].BaseInput = pair[1].Input, pair[0].Input
+	ctx := t.Context()
+	r, err := NewInvocation(ctx, Config{
+		Concurrency: 2, Selection: selection.Request{Changed: true}, RecordWork: true,
+		Cache: cachetest.New(t, "", sourcecache.New), Network: networktest.New(t),
+	})
+	assert.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, r.Close()) })
+	inputs := enginesource.NewHTTPInputs(r.Config.Cache, r.Config.Network, r.budget)
+	t.Cleanup(inputs.Close)
+	r.trees, err = r.prepareTrees(ctx, pair[:], &inputs)
+	assert.NoError(t, err)
+	r.results, r.stores, r.byID = make([]Rendered, 2), make([]*store.Store, 2), make(map[manifest.TreeID]int, 2)
+	t.Cleanup(r.stopRemaining)
+	r.discoverTrees(ctx)
+	r.Config.projections.Clear()
+	assert.NoError(t, r.stopFailedDiscovery())
+	assert.NoError(t, r.constructTrees(ctx))
+	r.completeDiscovery(ctx)
+	assert.NoError(t, r.qualifyDeclarations(ctx))
+	r.installAdmission(ctx)
+
+	owner := testutil.KustomizationID("media", "plex")
+	trees := [2]*Orchestrator{r.results[0].Orchestrator, r.results[1].Orchestrator}
+	assert.FatalIf(t, trees[0] == nil || trees[1] == nil, "expected two prepared trees")
+	assert.Diff(t, trees[0].orderingPairs, [][2]manifest.NamedResource{{owner, owner}})
+	var branches [2]pairedDAG
+	defer func() {
+		for side, tree := range trees {
+			branch := &branches[side]
+			if branch.done == nil {
+				continue
+			}
+			err := tree.finishDAG(ctx, branch.err)
+			wantCanceled := baseCanceled && side == 0
+			assert.Equal(t, err != nil, wantCanceled)
+			assert.Equal(t, errors.Is(err, context.Canceled), wantCanceled)
+			branch.done()
+		}
+	}()
+	for side, tree := range trees {
+		assert.Equal(t, tree.selection.EntryComparisonPending(), true)
+		branch := &branches[side]
+		tree.drainPairedDAG(ctx, branch)
+		assert.NoError(t, branch.err)
+		assert.FatalIf(t, branch.done == nil, "side %d did not start a DAG", side)
+
+		producer := tree.entryBinding.Producer
+		assert.FatalIf(t, tree.currentInventory(producer) == nil, "side %d lacks entry output for %v", side, producer)
+		if side == int(manifest.TreeHead) {
+			declaration := tree.store.GetDeclaration(owner)
+			source, _, _ := declaration.SourcePath()
+			input, _ := tree.store.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
+			assert.FatalIf(t, input == nil, "missing ordering source %v", source)
+			next := *input
+			next.Content += "-updated"
+			tree.store.SetArtifact(source, &next)
+			assert.FatalIf(t, tree.currentInventory(owner) != nil, "ordering inventory survived source replacement")
+			assert.FatalIf(t, tree.currentInventory(producer) == nil, "entry inventory lost independent source")
+		}
+	}
+	if baseCanceled {
+		branches[0].err = context.Canceled
+	}
+	comparison := pairedDeclarationComparison{trees: trees, branches: &branches, entry: true}
+	comparison.compare(ctx, trees[0].orderingPairs)
+	for side, tree := range trees {
+		assert.Equal(t, errors.Is(branches[side].err, context.Canceled), baseCanceled && side == 0)
+		if !baseCanceled || side != 0 {
+			assert.NoError(t, branches[side].err)
+		}
+		assert.Equal(t, tree.selection.EntryComparisonPending(), false)
+		assert.FatalIf(t, tree.currentInventory(owner) == nil, "side %d lacks late ordering output", side)
+		inputFor := func(source manifest.NamedResource) *store.SourceArtifact {
+			input, _ := tree.store.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
+			return input
+		}
+		target := testutil.HelmReleaseID("media", "before")
+		assert.Equal(
+			t,
+			tree.cfg.ExternalChanges.DeclarationRemoved(manifest.TreeSide(side), target, inputFor),
+			!baseCanceled,
+		)
 	}
 }

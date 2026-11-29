@@ -14,15 +14,28 @@ import (
 
 // WithDeclarations freezes observed authoritative declaration and reference comparisons before dispatch.
 // Only completed producer output is prepared comparison authority; raw producer-owned input is excluded.
-// Missing preparation is unknown; the returned set retains no Store or captured read set.
+// Missing preparation is unknown. Inventory removals require the same source generation at consumption.
 func (s *Set) WithDeclarations(
 	ctx context.Context,
-	input DeclarationInputs,
+	input *DeclarationInputs,
 ) (*Set, error) {
 	if s == nil {
 		return nil, nil //nolint:nilnil // A nil result denotes successful absence.
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context: %w", err)
+	}
 	out := *s
+	d := declarationScope{changes: s, stores: input.Stores, out: &out, work: input.Work}
+	if input.ReuseAuthored {
+		d.compareInventories(input)
+		if maps.EqualFunc(s.removals, out.removals, func(before, after declarationRemovals) bool {
+			return before.inputs == after.inputs && maps.Equal(before.records, after.records)
+		}) {
+			return s, nil
+		}
+		return &out, nil
+	}
 	out.declarations = maps.Clone(s.declarations)
 	if out.declarations == nil {
 		out.declarations = map[comparisonKey]declarationComparison{}
@@ -31,19 +44,15 @@ func (s *Set) WithDeclarations(
 		comparison.objects, comparison.references, comparison.changed = [2]manifest.BaseManifest{}, [2]manifest.Reference{}, false
 		out.declarations[key] = comparison
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("context: %w", err)
-	}
 	if input.Stores[0] == nil || input.Stores[1] == nil {
 		return out.freezeSources(), nil
 	}
-	d := declarationScope{changes: s, stores: input.Stores, out: &out, work: input.Work}
 	for side := range d.stores {
 		if err := d.capture(ctx, side, input.Prepared[side]); err != nil {
 			return nil, err
 		}
 	}
-	d.markOneSided()
+	d.markOneSided(input)
 	d.applyCopied()
 	for id := range d.objects[0] {
 		left := d.objects[0][id]
@@ -128,7 +137,8 @@ func (d *declarationScope) declarationSource(side int, child *store.Child) (mani
 	return source, snapshots[side] != nil && snapshots[side] == st.GetArtifact(source, store.ArtifactContent)
 }
 
-func (d *declarationScope) markOneSided() {
+func (d *declarationScope) markOneSided(input *DeclarationInputs) {
+	d.compareInventories(input)
 	for side, declarations := range d.objects {
 		for id := range declarations {
 			if _, present := d.objects[1-side][id]; present {
@@ -180,7 +190,8 @@ func (d *declarationScope) applyCopied() {
 		return
 	}
 	d.out.sources = maps.Clone(d.changes.sources)
-	for source, evidence := range d.out.sources {
+	for source := range d.out.sources {
+		evidence := d.out.sources[source]
 		if local := d.copied[evidence.changes]; local != nil {
 			evidence.changes = local
 			d.out.sources[source] = evidence
@@ -346,7 +357,8 @@ func (s *Set) freezeSources() *Set {
 	s.origins = freezeArtifacts(s.origins, snapshots)
 	s.sources = maps.Clone(s.sources)
 	locals := map[*Set]*Set{}
-	for source, evidence := range s.sources {
+	for source := range s.sources {
+		evidence := s.sources[source]
 		evidence.artifacts = freezeArtifacts(evidence.artifacts, snapshots)
 		if evidence.changes != nil {
 			original := evidence.changes
@@ -354,7 +366,7 @@ func (s *Set) freezeSources() *Set {
 			if local == nil {
 				copied := *original
 				copied.origins = freezeArtifacts(copied.origins, snapshots)
-				copied.sources, copied.groups, copied.declarations = nil, nil, nil
+				copied.sources, copied.groups, copied.declarations, copied.removals = nil, nil, nil, nil
 				local = &copied
 				locals[original] = local
 			}

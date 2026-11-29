@@ -1,0 +1,31 @@
+---
+apiVersion: v1
+data:
+  publication: late
+kind: ConfigMap
+metadata:
+  labels:
+    resourceset.fluxcd.controlplane.io/name: publisher
+    resourceset.fluxcd.controlplane.io/namespace: apps
+  name: publisher-ran
+  namespace: apps
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  labels:
+    resourceset.fluxcd.controlplane.io/name: publisher
+    resourceset.fluxcd.controlplane.io/namespace: apps
+  name: role-reader
+  namespace: apps
+spec:
+  dependsOn:
+  - apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    name: absent-demand-target
+  resources:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: blocked-by-missing
+      namespace: apps

@@ -1,0 +1,551 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "d21e3e128591cdff9f92cbefe3c5aed4a926508c",
+    "paths": [
+      "testdata/rendered-declaration-path",
+      "testdata/declaration-readiness-frontier"
+    ],
+    "reductions": "Use a local bootstrap source and a ResourceSet gated on the dependent's failed Ready condition."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.invalid/entry"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "changed",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "change"
+    },
+    {
+      "repository": "repo",
+      "name": "published",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "changed"
+      ],
+      "overlay": "publish"
+    },
+    {
+      "repository": "repo",
+      "name": "readiness-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "readiness-reader"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "change",
+      "directory": "overlays/change"
+    },
+    {
+      "name": "publish",
+      "directory": "overlays/publish"
+    },
+    {
+      "name": "readiness-reader",
+      "directory": "overlays/readiness-reader"
+    },
+    {
+      "name": "readiness-change",
+      "directory": "overlays/readiness-change",
+      "operations": [
+        {
+          "delete": "repo/declarations/removed-target.yaml"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "witness",
+      "description": "The dependent fails before the publisher emits a second reader of its absent target.",
+      "setup": [
+        {
+          "commit": "published"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full-test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error"
+            ],
+            "cache": {
+              "name": "full-test"
+            },
+            "expect": {
+              "stdout": "expect/witness.test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "full-build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error"
+            ],
+            "cache": {
+              "name": "full-build"
+            },
+            "expect": {
+              "stdout": "expect/witness.build.stdout",
+              "stderr": "expect/witness.build.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "changed-test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--base",
+              "@@commit:base@@"
+            ],
+            "cache": {
+              "name": "changed-test"
+            },
+            "expect": {
+              "stdout": "expect/witness.test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "changed-build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--base",
+              "@@commit:base@@"
+            ],
+            "cache": {
+              "name": "changed-build"
+            },
+            "expect": {
+              "stdout": "expect/witness.build.stdout",
+              "stderr": "expect/witness.build.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "control",
+      "description": "The dependent keeps its ordering edge without a later ordinary reader.",
+      "setup": [
+        {
+          "commit": "changed"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full-test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error"
+            ],
+            "cache": {
+              "name": "full-test"
+            },
+            "expect": {
+              "stdout": "expect/control.test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "full-build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error"
+            ],
+            "cache": {
+              "name": "full-build"
+            },
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/control.build.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "changed-test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--base",
+              "@@commit:base@@"
+            ],
+            "cache": {
+              "name": "changed-test"
+            },
+            "expect": {
+              "stdout": "expect/control.test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "changed-build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--base",
+              "@@commit:base@@"
+            ],
+            "cache": {
+              "name": "changed-build"
+            },
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/control.build.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "readiness-condition",
+      "description": "A changed Kustomization renders only when its unchanged ordering dependency reports Ready=False.",
+      "setup": [
+        {
+          "commit": "readiness-base"
+        },
+        {
+          "overlay": "readiness-change"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "changed-build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--base",
+              "HEAD"
+            ],
+            "expect": {
+              "stdout": "expect/readiness.build.stdout",
+              "stderr": "expect/readiness.build.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/flux/entry.yaml",
+      "cases": [
+        "witness",
+        "control",
+        "readiness-condition"
+      ],
+      "purpose": "Materialize the absent dependency fixture."
+    },
+    {
+      "path": "repo/payload/kustomization.yaml",
+      "cases": [
+        "witness",
+        "control",
+        "readiness-condition"
+      ],
+      "purpose": "Materialize the absent dependency fixture."
+    },
+    {
+      "path": "repo/payload/output.yaml",
+      "cases": [
+        "witness",
+        "control",
+        "readiness-condition"
+      ],
+      "purpose": "Materialize the absent dependency fixture."
+    },
+    {
+      "path": "overlays/change/repo/payload/output.yaml",
+      "cases": [
+        "witness",
+        "control"
+      ],
+      "purpose": "Materialize the absent dependency fixture."
+    },
+    {
+      "path": "overlays/publish/repo/flux/publisher.yaml",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "Publish an ordinary reader after the dependent fails."
+    },
+    {
+      "path": "expect/witness.test.stdout",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/control.test.stdout",
+      "cases": [
+        "control"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/witness.build.stdout",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/witness.build.stderr",
+      "cases": [
+        "witness"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/control.build.stderr",
+      "cases": [
+        "control"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/empty.stdout",
+      "cases": [
+        "control"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/test.stderr",
+      "cases": [
+        "witness",
+        "control"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/flux/readiness-reader.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Read the failed Ready condition through an ordering edge."
+    },
+    {
+      "path": "expect/readiness.build.stdout",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "expect/readiness.build.stderr",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Reviewed expected CLI stream."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/reader/kustomization.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Build the reader's separate payload."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/reader/output.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Declare the reader's baseline output."
+    },
+    {
+      "path": "overlays/readiness-change/repo/reader/output.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Change only the reader's payload."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/declarations/removed-target.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Remove the dependent's prerequisite on the changed side."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/flux/entry.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Declare the parent that publishes the unchanged dependency."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/declarations/kustomization.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Publish both baseline prerequisites."
+    },
+    {
+      "path": "overlays/readiness-change/repo/declarations/kustomization.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Remove the leaf dependency from the parent."
+    },
+    {
+      "path": "overlays/readiness-reader/repo/declarations/marker.yaml",
+      "cases": [
+        "readiness-condition"
+      ],
+      "purpose": "Keep one object in the parent package after the leaf is removed."
+    }
+  ]
+}

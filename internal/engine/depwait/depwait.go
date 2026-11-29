@@ -34,9 +34,12 @@ type Waiter struct {
 	Parent                  manifest.NamedResource
 	Missing                 *MissingPolicy
 	IncompatibleDeclaration bool
+	prediction              *selection.Prediction
 	// Materializer requires readiness even for existence-only dependency kinds.
-	Materializer   bool
-	orderingParent manifest.BaseManifest
+	Materializer      bool
+	parentObject      manifest.BaseManifest
+	celParent         manifest.BaseManifest
+	celParentCaptured bool
 
 	// Existence, when non-nil, lets Classify lazy-promote a missing dep
 	// from the loader's discovery records before deciding it is

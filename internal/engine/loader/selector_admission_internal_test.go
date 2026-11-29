@@ -288,7 +288,7 @@ func selectorAdmissionPair(t *testing.T, selectedSide manifest.TreeSide) (
 	assert.NoError(t, err)
 	changes, err = changes.WithDeclarations(
 		t.Context(),
-		change.DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
+		&change.DeclarationInputs{Stores: [2]*store.Store{stores[0], stores[1]}, Prepared: prepared},
 	)
 	assert.NoError(t, err)
 	return loaders, providers, consumers, changes
@@ -604,7 +604,7 @@ func testSelectorVisibilityCase(t *testing.T, incoming bool, visibleSide manifes
 	assert.NoError(t, err)
 	changes, err = changes.WithDeclarations(
 		t.Context(),
-		change.DeclarationInputs{Stores: stores, Prepared: prepared},
+		&change.DeclarationInputs{Stores: stores, Prepared: prepared},
 	)
 	assert.NoError(t, err)
 	for side, l := range loaders {

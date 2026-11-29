@@ -106,6 +106,7 @@ func (s *Store) addReference(child *Declaration) {
 	sh := s.shardFor(id)
 	sh.mu.Lock()
 	cell := sh.cells[id]
+	var prior, after capture
 	before := cell.reference
 	if before != nil && before.Obj == child.Obj {
 		sameLocation := before.InputPath == child.InputPath && before.Ordinal == child.Ordinal
@@ -116,27 +117,32 @@ func (s *Store) addReference(child *Declaration) {
 			return
 		}
 	}
+	sh.captureLocked(id, &cell, &prior)
+	cell.reference = child
+	obj, policy := sh.captureLocked(id, &cell, &after)
+	published := after.presence() > prior.presence()
 	bucket := sh.byName[kindID{id.Group, id.Kind}]
 	sh.requireCapacityLocked(cell.authority, bucket.authority)
-	const declarationFacets = 2
-	if !sh.canAdmit(declarationFacets) {
+	admissions := uint64(1)
+	if published {
+		admissions++
+	}
+	if !sh.canAdmit(admissions) {
 		sh.mu.Unlock()
 		panic("store: authority generation exhausted")
 	}
-	if cell.generation == 0 {
+	if published {
 		sh.admitAbsenceLocked(id, objectFacet, nil)
-		cell.links = sh.newHeadLocked(0)
 	}
 	if bucket.links == nil {
 		bucket.links = sh.newHeadLocked(bucket.generation)
 	}
 	if before != nil && cell.policy.reference() && before.Obj != child.Obj {
 		sh.clearFacetsLocked(id)
+		obj, policy = sh.captureLocked(id, &cell, nil)
 	}
-	cell.reference = child
 	cell.publication++
-	cell.authority = sh.advanceLocked(cell.current())
-	obj, policy := sh.captureLocked(id, new(cell), nil)
+	sh.advanceObjectLocked(&cell)
 	cell.policy = policy
 	sh.cells[id] = cell
 	if bucket.update(nameID{id.Namespace, id.Name}, true, true, bucket.generation) {

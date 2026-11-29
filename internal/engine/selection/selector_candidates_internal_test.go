@@ -468,10 +468,17 @@ func testSelectorProjectedOwners(t *testing.T, side manifest.TreeSide) {
 	unindexed.Name = "unindexed"
 	production := facts.index.Records[unindexed].Productions[0]
 	production.File = "unindexed.yaml"
-	closure.generation = []store.Child{{
-		Obj: &manifest.ResourceSetInputProvider{Name: unindexed.Name, Namespace: unindexed.Namespace, Labels: labels},
-	}}
-	closure.states[unindexed] = admissionState{incoming: 1, incomingProductions: []manifest.Production{production}}
+	closure.generation = []store.Child{
+		{
+			Obj: &manifest.ResourceSetInputProvider{
+				Name:      unindexed.Name,
+				Namespace: unindexed.Namespace,
+				Labels:    labels,
+			},
+			Productions: []manifest.Production{production},
+		},
+	}
+	closure.captureIncoming()
 	ref := manifest.Reference{
 		Group: consumer.Group, Kind: manifest.KindResourceSetInputProvider, Namespace: consumer.Namespace,
 		Selector: selector,

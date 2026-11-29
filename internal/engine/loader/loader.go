@@ -74,7 +74,6 @@ type Loader struct {
 	snapshot              *ParsedInputs
 	inputCaches           map[string]*inputCache
 	scopes                *scopeConstruction
-	entry                 entryKind
 	nativeEntry           *manifest.Kustomization
 	entryPath             string
 	candidates            map[manifest.NamedResource]store.Child
@@ -87,6 +86,8 @@ type Loader struct {
 	catalog               *Catalog
 	locations             map[manifest.NamedResource]authoredOccurrence
 	bindings              [64]atomic.Pointer[sourceBinding]
+	readFootprints        atomic.Pointer[referenceFootprints]
+	referencePair         atomic.Pointer[referencePair]
 	inputReaders          map[manifest.NamedResource][]manifest.NamedResource
 	transformingProducers []manifest.NamedResource
 	inputObjects          map[manifest.NamedResource][]manifest.NamedResource
@@ -96,6 +97,7 @@ type Loader struct {
 	construction, derived uint64
 	indexDerived          bool
 	frozen                bool
+	entry                 entryKind
 	side                  manifest.TreeSide
 	sideKnown             bool
 

@@ -457,48 +457,116 @@ func TestKustomizeInputPair_RetiresReplacedDeclarations(t *testing.T) {
 		"inputs/next.yaml":            {},
 	}}
 	id := before.Named()
-	var pair kustomizeInputPair
-	for side, ks := range []*manifest.Kustomization{before, after} {
-		pair[side] = &kustomizeInputSide{
-			store:   store.New(),
-			indexed: map[manifest.NamedResource]kustomizeInputDeclaration{id: {object: ks}},
-			prepared: map[manifest.NamedResource]*kustomize.LocalInputs{
-				id: kustomize.ObserveLocalInputs(t.Context(), &kustomize.RenderRequest{
-					Source: facts.Snapshots[side], Spec: ks, SubPath: ks.Path,
-				}),
-			},
-		}
+	generator := &manifest.RawObject{
+		APIVersion: manifest.SourceExtensionsDomain + "/v1beta1",
+		Kind:       manifest.KindArtifactGenerator, Name: "generator", Namespace: "apps",
 	}
-	paths, complete := pair.read(t.Context(), id, nil, &facts)
+	output := &manifest.ExternalArtifact{Name: "generated", Namespace: "apps"}
+	var pair [2]*loader.Loader
+	var sources change.SourcePair
+	for side, ks := range []*manifest.Kustomization{before, after} {
+		st := store.New()
+		st.AddObject(generator)
+		st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{FS: fstest.MapFS{}})
+		st.RecordEmitted(generator.Named(), &store.Emission{
+			Complete: true, Children: []store.Child{{Obj: output}},
+		}, map[manifest.NamedResource]*store.SourceArtifact{artifact: facts.Snapshots[side]})
+		pair[side] = loader.New(st)
+		pair[side].Index.Records[id] = manifest.DiscoveryRecord{Declaration: ks}
+		sources.Stores[side], sources.Indexes[side] = st, pair[side].Index
+	}
+	unresolved, otherSource, fragment := id, id, id
+	unresolved.Name, otherSource.Name, fragment.Name = "unresolved", "other-source", "fragment"
+	other := before.Clone()
+	other.Name, other.SourceRef.Name = otherSource.Name, "other"
+	pair[0].Index.Records[unresolved] = manifest.DiscoveryRecord{}
+	pair[0].Index.Records[otherSource] = manifest.DiscoveryRecord{Declaration: other}
+	pair[0].Index.Records[fragment] = manifest.DiscoveryRecord{
+		Declaration: &manifest.Kustomization{Name: fragment.Name, Namespace: fragment.Namespace},
+	}
+
+	comparison, err := change.Qualify(t.Context(), nil, sources, manifest.WorkScope{})
+	assert.NoError(t, err)
+	_, facts.Snapshots, _ = comparison.ForSource(artifact)
+	loader.BindReferenceReads(t.Context(), pair, comparison, kustomize.CaptureInputs)
+	for ref := range manifest.References(after, manifest.ReferenceRelations) {
+		request := selection.SourceReadRequest{Reference: &ref, Input: facts.Snapshots[0], Peer: true}
+		request.Reader = unresolved
+		assert.Diff(t, pair[1].ReadReference(t.Context(), &request), selection.SourceReadPaths{Handled: true})
+		request.Reader = otherSource
+		empty := selection.SourceReadPaths{Handled: true, Complete: true}
+		assert.Diff(t, pair[1].ReadReference(t.Context(), &request), empty)
+		request.Reader = fragment
+		assert.Diff(t, pair[1].ReadReference(t.Context(), &request), empty)
+		request.Reader.Name = "absent"
+		assert.Diff(t, pair[1].ReadReference(t.Context(), &request), empty)
+	}
+	read := func(object manifest.BaseManifest) ([2]selection.SourceReadPaths, bool) {
+		var paths [2]selection.SourceReadPaths
+		for ref := range manifest.References(after, manifest.ReferenceRelations) {
+			for side, input := range facts.Snapshots {
+				paths[side] = pair[1].ReadReference(t.Context(), &selection.SourceReadRequest{
+					Reader: id, Declaration: object, Reference: &ref, Input: input, Peer: side == 0,
+				})
+			}
+		}
+		return paths, paths[0].Complete && paths[1].Complete
+	}
+	paths, complete := read(nil)
 	assert.Equal(t, complete, true)
 	assert.Diff(t, paths[0].Files, []string{"app/kustomization.yaml", "inputs/removed.yaml"})
 	assert.Diff(t, paths[1].Files, []string{"inputs/previous.yaml", "previous/kustomization.yaml"})
 
 	replacement := after.Clone()
 	replacement.Path = "missing"
-	paths, complete = pair.read(t.Context(), id, replacement, &facts)
+	paths, complete = read(replacement)
 	assert.Equal(t, complete, false)
 	assert.Diff(t, paths[0].Files, []string{"app/kustomization.yaml", "inputs/removed.yaml"})
 	assert.Equal(t, len(paths[1].Files), 0)
 
 	successor := replacement.Clone()
 	successor.Path = "next"
-	paths, complete = pair.read(t.Context(), id, successor, &facts)
+	paths, complete = read(successor)
 	assert.Equal(t, complete, true)
 	assert.Diff(t, paths[1].Files, []string{"inputs/next.yaml", "next/kustomization.yaml"})
 
 	guard := &manifest.ConfigMap{Name: "input", Namespace: "apps"}
-	pair[0].store.AddObject(guard)
+	pair[0].Store.AddObject(guard)
 	var reads store.ReadSet
-	reads.Init(pair[0].store, artifact, nil)
-	defer reads.Retire()
+	reads.Init(pair[0].Store, artifact, nil)
+	t.Cleanup(reads.Retire)
 	reads.GetObject(guard.Named())
 	facts.Snapshots[0] = facts.Snapshots[0].WithReads(&reads)
-	pair[0].store.AddObject(&manifest.ConfigMap{
+	pair[0].Store.AddObject(&manifest.ConfigMap{
 		Name: "input", Namespace: "apps", Data: map[string]any{"value": "new"},
 	})
-	paths, complete = pair.read(t.Context(), id, successor, &facts)
+	paths, complete = read(successor)
 	assert.Equal(t, complete, false)
 	assert.Equal(t, len(paths[0].Files), 0)
 	assert.Diff(t, paths[1].Files, []string{"inputs/next.yaml", "next/kustomization.yaml"})
+
+	pair[0].Store.AddObject(before)
+	facts.Snapshots[0] = &store.SourceArtifact{Content: "base-republished", FS: fstest.MapFS{
+		"app/kustomization.yaml":  {Data: []byte("resources: [../inputs/replacement.yaml]")},
+		"inputs/replacement.yaml": {},
+	}}
+	paths, complete = read(successor)
+	assert.Equal(t, complete, true)
+	wantBase := []string{"app/kustomization.yaml", "inputs/replacement.yaml"}
+	assert.Diff(t, paths[0].Files, wantBase)
+	assert.Diff(t, paths[1].Files, []string{"inputs/next.yaml", "next/kustomization.yaml"})
+
+	peerClosed := make(chan struct{})
+	t.Run("peer closes", func(t *testing.T) {
+		t.Parallel()
+		pair[0].Close()
+		close(peerClosed)
+	})
+	t.Run("read after peer closes", func(t *testing.T) {
+		t.Parallel()
+		<-peerClosed
+		observed, known := read(successor)
+		assert.Equal(t, known, true)
+		assert.Diff(t, observed[0].Files, wantBase)
+	})
 }

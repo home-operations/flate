@@ -10,7 +10,6 @@ import (
 	"github.com/home-operations/flate/internal/engine/controllers/kustomization"
 	sourcectrl "github.com/home-operations/flate/internal/engine/controllers/source"
 	"github.com/home-operations/flate/internal/engine/depwait"
-	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -218,12 +217,7 @@ func (o *Orchestrator) configureControllerStage(construction bool) {
 	if o.admission != nil {
 		common.PreparedGeneration = o.admission.PreparedGeneration
 	}
-	var localInputs map[manifest.NamedResource]*kustomize.LocalInputs
-	if o.kustomizeInputs != nil {
-		localInputs = o.kustomizeInputs.prepared
-	}
 	o.ksc.Configure(kustomization.Options{
-		LocalInputs:         localInputs,
 		Discovery:           o.discoveryResult,
 		Options:             common,
 		StrictSubstitutions: o.cfg.StrictSubstitutions,
@@ -250,7 +244,8 @@ func (o *Orchestrator) collectResult(ctx context.Context, runErr error) (*Result
 		res.lookupEvidence = o.discoveryResult.LookupEvidence
 	}
 	// Completed inventory survives a failed successor; diagnostics remain attached to its input.
-	failed := o.store.FailedResources()
+	decision := o.selection.Snapshot()
+	failed := o.resourceFailures(decision)
 	res.Manifests, res.emissions = o.collectCompletedManifests(assessment.GeneratedOverlaps)
 	res.catalog = o.loader.DetachCatalog()
 	if res.catalog.EntryScopes != nil {
@@ -270,29 +265,23 @@ func (o *Orchestrator) collectResult(ctx context.Context, runErr error) (*Result
 		Store:    o.store,
 		Index:    o.index,
 		Facts:    res.catalog,
-		Decision: o.selection.Snapshot(),
+		Decision: decision,
 		Failed:   failed,
 		Entry:    o.entryBinding.Projection(),
 	}
-	predictedOrderingFailure := false
-	for id, references := range snapshot.Predictions() {
+	for id, prediction := range snapshot.Predictions() {
 		var reads store.ReadSet
 		reads.Init(o.store, id, nil)
 		waiter := depwait.Waiter{
 			Store: &reads, Parent: id, Missing: o.cfg.missing, Decision: snapshot.Decision,
 		}
-		if err := waiter.Prediction(ctx, &reads, references, discovered); err != nil {
+		if err := waiter.Prediction(ctx, &reads, &prediction, discovered); err != nil {
 			res.Failed[id] = store.FailureStatus(err)
-			decision := snapshot.Decision
-			predictedOrderingFailure = predictedOrderingFailure ||
-				decision.ReadinessDemand(id) && decision.EvaluationOnly(id) && decision.Assess(id)
 		}
 		reads.Retire()
 	}
-	if runErr == nil && predictedOrderingFailure {
-		runErr = o.aggregateFailures(res.Failed)
-	}
-	snapshot.Decision.ProjectOrderingFailures(res.Failed)
+	depwait.AddOrderingCauses(snapshot.Decision, res.Failed)
+
 	maps.Copy(res.Orphans, o.orphans)
 	for id, info := range res.Failed {
 		if info.IsDependencyFailure() {

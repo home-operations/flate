@@ -249,7 +249,9 @@ func testControllerCollectHRDepsOrderingParityCase(
 	want := []manifest.DependencyRef{{
 		NamedResource: target.Named(), ReadyExpr: new("dep.spec.suspend == false"), RequiresDeclaration: true,
 	}}
-	assert.Diff(t, sortedDependencies(collectGates(c, hr, manifest.GateInputs)), sortedDependencies(want))
+	inputGates := sortedDependencies(collectGates(c, hr, manifest.GateInputs))
+	assert.Diff(t, inputGates, sortedDependencies(want))
+	assert.Diff(t, sortedDependencies(store.OrderingGates(hr, nil)), inputGates)
 	assert.ErrorIf(
 		t,
 		filter.Snapshot() != decision || len(hr.DependsOn) != 1,

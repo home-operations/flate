@@ -464,11 +464,8 @@ func (s *Store) addObject(update *objectUpdate) {
 		}
 		u := *update
 		u.cell, u.needsRoot, u.previousGenerated = cell, needsRoot, generated
-		u.effective.child.Obj, u.effective.child.Doc = cell.static, cell.document
-		u.effective.child.Warnings = cell.warnings
-		if sh.derived {
-			sh.captureLocked(id, new(cell), &u.effective)
-		}
+		u.effective.short = true
+		sh.captureLocked(id, &u.cell, &u.effective)
 		sh.mu.RUnlock()
 		record, _ := index.Lookup(id)
 		u.classified = update.classified &&
@@ -497,8 +494,18 @@ func (s *Store) admitLocked(sh *shard, id manifest.NamedResource, u *objectUpdat
 		sh.cells[id] = cell
 		return eventDispatch{}
 	}
+	if !u.staticEqual {
+		cell.static, cell.binding, cell.support = u.obj, u.binding, u.support
+		cell.composed = u.composed
+		cell.reconcile, cell.report = u.policy.Reconcile, u.policy.Report
+	}
+	cell.document, cell.warnings = u.document, u.warnings
+	cell.retired, cell.independent, cell.policy, cell.classified = false, u.independent, u.policy, u.classified
+	presence := u.effective.presence()
+	hasAbsenceReaders := sh.hasAbsenceReadersLocked(sh.absence.first.Load())
+	published := hasAbsenceReaders && presence < declarationAvailable && sh.capturePresenceLocked(id, &cell) > presence
 	var admissions uint64
-	if cell.generation == 0 {
+	if published {
 		admissions++
 	}
 	var bucket objectBucket
@@ -519,23 +526,14 @@ func (s *Store) admitLocked(sh *shard, id manifest.NamedResource, u *objectUpdat
 		sh.requireCapacityLocked(cell.authority, bucket.authority)
 	}
 	u.consumeTarget()
-	if cell.generation == 0 {
+	if published {
 		sh.admitAbsenceLocked(id, objectFacet, u.reads)
-		cell.links = sh.newHeadLocked(0)
 	}
-	cell.authority = cell.current().nextGeneration()
-	if cell.links != nil {
-		cell.authority = sh.enqueueLocked(cell.authority)
-	}
+	sh.advanceObjectLocked(&cell)
 	if !u.staticEqual {
 		u.retainSupport()
-		cell.static, cell.binding, cell.support = u.obj, u.binding, u.support
 		sh.retainGeneratedDeclaration(id, u.generated)
-		cell.composed = u.composed
-		cell.reconcile, cell.report = u.policy.Reconcile, u.policy.Report
 	}
-	cell.document, cell.warnings = u.document, u.warnings
-	cell.retired, cell.independent, cell.policy, cell.classified = false, u.independent, u.policy, u.classified
 	sh.cells[id] = cell
 	if !u.membershipEqual && bucket.update(nameID{id.Namespace, id.Name}, cell.static != nil, true, bucket.generation) {
 		sh.admitAbsenceLocked(manifest.NamedResource{Group: id.Group, Kind: id.Kind}, bucketFacet, u.reads)

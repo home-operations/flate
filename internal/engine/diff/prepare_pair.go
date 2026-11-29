@@ -68,7 +68,7 @@ func prepare(left, right []Doc, opts *Options) prepared {
 					From: producerSubject(&from, opts.subjects[0]),
 					To:   producerSubject(&to, opts.subjects[1]),
 				}
-				p.Old, p.New = withoutOwnerLabels(p.Old), withoutOwnerLabels(p.New)
+				p.Old, p.New = WithoutOwnerLabels(p.Old), WithoutOwnerLabels(p.New)
 			}
 		}
 		out = append(out, *p)
@@ -153,34 +153,18 @@ func producerSubject(
 	return *actual
 }
 
-func withoutOwnerLabels(doc map[string]any) map[string]any {
+// WithoutOwnerLabels removes producer stamps and empty label maps for comparison.
+func WithoutOwnerLabels(doc map[string]any) map[string]any {
 	meta, _ := doc["metadata"].(map[string]any)
 	labels, ok := meta["labels"].(map[string]any)
 	if !ok {
 		return doc
 	}
-	var retained map[string]any
-	for _, key := range [...]string{
-		"kustomize.toolkit.fluxcd.io/name", "kustomize.toolkit.fluxcd.io/namespace",
-		"resourceset.fluxcd.controlplane.io/name", "resourceset.fluxcd.controlplane.io/namespace",
-		"helm.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/namespace",
-	} {
-		if _, found := labels[key]; found {
-			if retained == nil {
-				retained = maps.Clone(labels)
-			}
-			delete(retained, key)
-		}
-	}
-	if retained == nil && len(labels) != 0 {
-		return doc
+	if len(labels) != 0 {
+		return manifest.WithoutOwnershipLabels(doc)
 	}
 	doc, meta = maps.Clone(doc), maps.Clone(meta)
+	delete(meta, "labels")
 	doc["metadata"] = meta
-	if len(retained) == 0 {
-		delete(meta, "labels")
-	} else {
-		meta["labels"] = retained
-	}
 	return doc
 }

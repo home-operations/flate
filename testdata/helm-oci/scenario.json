@@ -17,6 +17,10 @@
           "url": "https://example.test/cluster.git"
         }
       ]
+    },
+    {
+      "name": "inline",
+      "directory": "inline"
     }
   ],
   "commits": [
@@ -31,6 +35,26 @@
         "refs/heads/main",
         "refs/heads/base"
       ]
+    },
+    {
+      "repository": "inline",
+      "name": "inline-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "overlay": "inline-base"
+    },
+    {
+      "repository": "inline",
+      "name": "inline-head",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "inline-base"
+      ],
+      "overlay": "inline-edit"
     }
   ],
   "overlays": [
@@ -46,6 +70,35 @@
         },
         {
           "delete": "repo/cluster/apps.yaml"
+        }
+      ]
+    },
+    {
+      "name": "inline-base",
+      "operations": [
+        {
+          "registry": {
+            "chart": "chart/binary",
+            "files": [
+              "inline/release.yaml"
+            ],
+            "sentinel": "oci://registry.invalid/demo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "inline-edit",
+      "directory": "overlays/inline-edit",
+      "operations": [
+        {
+          "registry": {
+            "chart": "chart/binary",
+            "files": [
+              "inline/release.yaml"
+            ],
+            "sentinel": "oci://registry.invalid/demo"
+          }
         }
       ]
     }
@@ -88,6 +141,142 @@
               "stdout": "expect/missing-oci.stdout",
               "stderr": "expect/missing-oci.stderr",
               "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "inline-oci-chart",
+      "description": "Render a local inline OCI chart and report an equal-length ConfigMap binary edit.",
+      "setup": [
+        {
+          "commit": "inline-head"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-o",
+              "json",
+              "--path",
+              "@@repo@@/../inline",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/inline-build.stdout",
+              "stderr": "expect/inline-empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "demo",
+              "--path",
+              "@@repo@@/../inline",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/inline-test.stdout",
+              "stderr": "expect/inline-empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "committed-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "hr",
+              "demo",
+              "--base",
+              "@@commit:inline-base@@",
+              "-o",
+              "json",
+              "--path",
+              "@@repo@@/../inline",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/inline-diff.stdout",
+              "stderr": "expect/inline-empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-base",
+          "edit": {
+            "commit": "inline-base"
+          }
+        },
+        {
+          "id": "dirty",
+          "edit": {
+            "overlay": "inline-edit"
+          }
+        },
+        {
+          "id": "dirty-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "hr",
+              "demo",
+              "--base",
+              "HEAD",
+              "-o",
+              "json",
+              "--path",
+              "@@repo@@/../inline",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/inline-diff.stdout",
+              "stderr": "expect/inline-empty.stderr",
+              "code": 0
             }
           }
         }
@@ -248,6 +437,62 @@
         "helm-missingoci-source"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
+    },
+    {
+      "path": "inline/release.yaml",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Inline OCI chart declaration with the original binary value."
+    },
+    {
+      "path": "overlays/inline-edit/inline/release.yaml",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Same chart and a different binary value of the same length."
+    },
+    {
+      "path": "chart/binary/Chart.yaml",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Chart served by the loopback OCI registry."
+    },
+    {
+      "path": "chart/binary/templates/configmap.yaml",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Chart output with a binary value and stable object identity."
+    },
+    {
+      "path": "expect/inline-build.stdout",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Complete rendered ConfigMap with the current binary data."
+    },
+    {
+      "path": "expect/inline-test.stdout",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Complete successful HelmRelease status."
+    },
+    {
+      "path": "expect/inline-diff.stdout",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Complete committed-base and dirty diff with distinct binary content summaries."
+    },
+    {
+      "path": "expect/inline-empty.stderr",
+      "cases": [
+        "inline-oci-chart"
+      ],
+      "purpose": "Both builds and both diff modes complete without diagnostics."
     }
   ]
 }

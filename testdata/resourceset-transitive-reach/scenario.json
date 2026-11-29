@@ -66,6 +66,14 @@
     {
       "name": "edit-in-path",
       "directory": "edits/in-path"
+    },
+    {
+      "name": "external-secret",
+      "directory": "variants/external-secret"
+    },
+    {
+      "name": "edit-external-secret",
+      "directory": "edits/external-secret"
     }
   ],
   "commits": [
@@ -152,6 +160,28 @@
       "parents": [
         "generated-helm"
       ]
+    },
+    {
+      "name": "external-secret",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "generated-base"
+      ],
+      "overlay": "external-secret"
+    },
+    {
+      "name": "changed-workload",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "external-secret"
+      ],
+      "overlay": "edit-external-secret"
     }
   ],
   "cases": [
@@ -177,6 +207,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -984,6 +1018,155 @@
           }
         }
       ]
+    },
+    {
+      "name": "unchanged-external-secret",
+      "description": "Leave an ExternalSecret unchanged when its generated consumer updates a sibling workload.",
+      "setup": [
+        {
+          "commit": "external-secret"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build-base",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap,ExternalSecret",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/external-secret-before.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-changed",
+          "edit": {
+            "commit": "changed-workload"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap,ExternalSecret",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/external-secret-after.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/external-secret-test.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "committed-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:external-secret@@",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-base",
+          "edit": {
+            "commit": "external-secret"
+          }
+        },
+        {
+          "id": "dirty",
+          "edit": {
+            "overlay": "edit-external-secret"
+          }
+        },
+        {
+          "id": "dirty-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/settings-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -1104,7 +1287,8 @@
         "in-path",
         "generated-helm",
         "plain-helm",
-        "top-helm"
+        "top-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Compare the complete reviewed command output."
     },
@@ -1115,7 +1299,8 @@
         "generated-base",
         "plain-base",
         "top-base",
-        "in-path"
+        "in-path",
+        "unchanged-external-secret"
       ],
       "purpose": "Compare the complete reviewed command output."
     },
@@ -1173,7 +1358,8 @@
         "in-path",
         "generated-helm",
         "plain-helm",
-        "top-helm"
+        "top-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Supply the ConfigMap that the application overlay imports."
     },
@@ -1187,7 +1373,8 @@
         "in-path",
         "generated-helm",
         "plain-helm",
-        "top-helm"
+        "top-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Build the imported ConfigMap base."
     },
@@ -1199,7 +1386,8 @@
         "top-base",
         "generated-helm",
         "plain-helm",
-        "top-helm"
+        "top-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Import the base into the generated application package."
     },
@@ -1208,7 +1396,8 @@
       "cases": [
         "selector-sibling",
         "generated-base",
-        "in-path"
+        "in-path",
+        "unchanged-external-secret"
       ],
       "purpose": "Generate the Kustomization that reads the application overlay."
     },
@@ -1222,7 +1411,8 @@
         "in-path",
         "generated-helm",
         "plain-helm",
-        "top-helm"
+        "top-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Build the nested producer. Top-level cases move the child into the entry and leave this package outside the render.",
       "package": "excluded"
@@ -1235,7 +1425,8 @@
         "plain-base",
         "in-path",
         "generated-helm",
-        "plain-helm"
+        "plain-helm",
+        "unchanged-external-secret"
       ],
       "purpose": "Apply the cluster package from the entry path."
     },
@@ -1337,6 +1528,41 @@
         "selector-sibling"
       ],
       "purpose": "Include the selector inputs next to the imported ConfigMap."
+    },
+    {
+      "path": "variants/external-secret/repo/apps/demo/base/cm.yaml",
+      "cases": [
+        "unchanged-external-secret"
+      ],
+      "purpose": "Stable ExternalSecret alongside the base workload."
+    },
+    {
+      "path": "edits/external-secret/repo/apps/demo/base/cm.yaml",
+      "cases": [
+        "unchanged-external-secret"
+      ],
+      "purpose": "Change only the workload in the shared render input."
+    },
+    {
+      "path": "expect/external-secret-before.stdout",
+      "cases": [
+        "unchanged-external-secret"
+      ],
+      "purpose": "Complete base workload and ExternalSecret output."
+    },
+    {
+      "path": "expect/external-secret-after.stdout",
+      "cases": [
+        "unchanged-external-secret"
+      ],
+      "purpose": "Complete head workload and unchanged ExternalSecret output."
+    },
+    {
+      "path": "expect/external-secret-test.stdout",
+      "cases": [
+        "unchanged-external-secret"
+      ],
+      "purpose": "Both producers pass."
     }
   ]
 }

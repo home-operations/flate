@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shared-settings, namespace: apps}
+data: {value: old}

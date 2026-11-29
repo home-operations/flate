@@ -194,6 +194,10 @@
         {
           "id": "failed-current",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -233,6 +237,10 @@
         {
           "id": "failed-orig",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",

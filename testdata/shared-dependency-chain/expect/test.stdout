@@ -1,0 +1,11 @@
+
+  ✓  Kustomization  apps/alpha
+  ✓  Kustomization  apps/apps
+  ✓  Kustomization  apps/beta
+  ✓  Kustomization  apps/crds
+  ✓  Kustomization  apps/gamma
+  ✓  Kustomization  apps/settings
+  ✓  Kustomization  apps/unrelated
+  ✓  GitRepository  apps/local
+
+  ✓ 8 passed   <DUR>

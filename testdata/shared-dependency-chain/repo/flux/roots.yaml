@@ -1,0 +1,40 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: settings, namespace: apps}
+spec:
+  interval: 1m
+  path: ./settings
+  prune: true
+  sourceRef: {kind: GitRepository, name: local}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: crds, namespace: apps}
+spec:
+  interval: 1m
+  path: ./crds
+  prune: true
+  sourceRef: {kind: GitRepository, name: local}
+  dependsOn:
+    - name: settings
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: apps, namespace: apps}
+spec:
+  interval: 1m
+  path: ./apps
+  prune: true
+  sourceRef: {kind: GitRepository, name: local}
+  dependsOn:
+    - name: settings
+    - name: crds
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: unrelated, namespace: apps}
+spec:
+  interval: 1m
+  path: ./unrelated
+  prune: true
+  sourceRef: {kind: GitRepository, name: local}

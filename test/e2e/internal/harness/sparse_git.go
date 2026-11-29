@@ -23,7 +23,8 @@ func (c *Case) UseSparseGit(t *testing.T, endpoint string, witnesses map[string]
 	t.Helper()
 	address, err := url.Parse(endpoint)
 	assert.NoError(t, err)
-	route := c.transport.git[address.Scheme]
+	declaredRoute := c.transport.git[address.Scheme]
+	probeRoute := c.transport.probeGit[address.Scheme]
 	var mu sync.Mutex
 	var packs []testutil.SparsePack
 	t.Cleanup(func() {
@@ -61,7 +62,7 @@ func (c *Case) UseSparseGit(t *testing.T, endpoint string, witnesses map[string]
 			}), "missing exact request for %s", name)
 		}
 	})
-	c.transport.git[address.Scheme] = func(ctx context.Context, req sourcegit.TransportRequest) (sourcegit.Connection, error) {
+	connect := func(ctx context.Context, req sourcegit.TransportRequest, route sourcegit.Transport, observe func(*testutil.SparsePack)) (sourcegit.Connection, error) {
 		if req.URL.String() != endpoint {
 			return route(ctx, req)
 		}
@@ -74,11 +75,7 @@ func (c *Case) UseSparseGit(t *testing.T, endpoint string, witnesses map[string]
 		}
 		peer := &testutil.SparsePeer{
 			Store: st, Version: protocol.Version(req.Protocol), Filter: true,
-			Observe: func(pack *testutil.SparsePack) {
-				mu.Lock()
-				defer mu.Unlock()
-				packs = append(packs, *pack)
-			},
+			Observe: observe,
 		}
 		conn := peer.Connect()
 		t.Cleanup(func() {
@@ -86,5 +83,15 @@ func (c *Case) UseSparseGit(t *testing.T, endpoint string, witnesses map[string]
 			assert.NoError(t, <-conn.Result)
 		})
 		return conn, nil
+	}
+	c.transport.git[address.Scheme] = func(ctx context.Context, req sourcegit.TransportRequest) (sourcegit.Connection, error) {
+		return connect(ctx, req, declaredRoute, func(pack *testutil.SparsePack) {
+			mu.Lock()
+			defer mu.Unlock()
+			packs = append(packs, *pack)
+		})
+	}
+	c.transport.probeGit[address.Scheme] = func(ctx context.Context, req sourcegit.TransportRequest) (sourcegit.Connection, error) {
+		return connect(ctx, req, probeRoute, nil)
 	}
 }

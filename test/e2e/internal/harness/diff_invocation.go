@@ -1,0 +1,302 @@
+package harness
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/home-operations/flate/internal/cli"
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/pkg/manifest"
+)
+
+const (
+	diffVerb   = "diff"
+	buildVerb  = "build"
+	imagesVerb = "images"
+	baseSide   = "base"
+	headSide   = "head"
+)
+
+type diffInvocation struct {
+	fixture     *testfixture.Fixture
+	step        *testfixture.Step
+	config      cli.RunConfig
+	expectCache string
+	original    []string
+	full        []string
+	renderFlags []string
+	paths       [2]string
+	cache       string
+	output      string
+	helmOutput  bool
+	images      bool
+	removed     bool
+	attrs       []string
+	fields      []string
+	rejected    bool
+	inputErr    error
+	name        string
+	kind        string
+}
+
+func (c *Case) prepareDiff(t *testing.T, args []string, step *testfixture.Step, cache string) *diffInvocation {
+	t.Helper()
+	restore := restoreLogging()
+	defer restore()
+	comparison := &diffInvocation{
+		fixture: c.fixture, step: step, config: cli.RunConfig{GitTransports: c.transport.probeGit},
+		expectCache: cache,
+	}
+	root := cli.New("dev", comparison.config)
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs(args)
+	cmd, _, err := root.Find(args)
+	if err != nil || cmd.RunE == nil {
+		comparison.rejected = true
+		return comparison
+	}
+	var positional []string
+	var called bool
+	cmd.RunE = func(_ *cobra.Command, argv []string) error {
+		called = true
+		positional = argv
+		return nil
+	}
+	if parseErr := root.ExecuteContext(t.Context()); parseErr != nil || !called {
+		comparison.rejected = true
+		return comparison
+	}
+
+	comparison.resolveInputs(t, cmd, args)
+	if comparison.inputErr == nil {
+		comparison.prepareCommands(t, cmd, positional)
+	}
+	return comparison
+}
+
+func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []string) {
+	t.Helper()
+	fs := cmd.Flags()
+	path, _ := fs.GetString("path")
+	orig, _ := fs.GetString("path-orig")
+	revision, _ := fs.GetString(baseSide)
+	d.output, _ = fs.GetString("output")
+	cache, _ := fs.GetString("cache-dir")
+	d.paths, d.inputErr = d.fixture.DiffSnapshots(t, testfixture.DiffInput{
+		Entry: path, Original: orig, Revision: revision, Implicit: d.step.Invoke.ImplicitBase,
+	})
+	if d.inputErr == nil {
+		d.cache = testfixture.CopyCache(t, cache)
+		d.original = args
+	}
+}
+
+func (d *diffInvocation) prepareCommands(t *testing.T, cmd *cobra.Command, positional []string) {
+	t.Helper()
+	fs := cmd.Flags()
+	d.images = cmd.Name() == imagesVerb
+	switch {
+	case d.images:
+		d.full = []string{"get", imagesVerb}
+		d.removed, _ = fs.GetBool("include-removed")
+	case cmd.Name() == "hr" && len(positional) == 0:
+		d.full = []string{buildVerb, "all"}
+		d.helmOutput = true
+	case cmd.Name() == diffVerb:
+		d.full = []string{buildVerb}
+	default:
+		d.full = append([]string{buildVerb, cmd.Name()}, positional...)
+	}
+	fs.Visit(func(flag *pflag.Flag) {
+		switch flag.Name {
+		case "path", "path-orig", baseSide, "output", "cache-dir", "strip-attr", "strip-field", "include-removed":
+			return
+		}
+		switch flag.Value.Type() {
+		case "stringArray":
+			values, flagErr := fs.GetStringArray(flag.Name)
+			assert.NoError(t, flagErr)
+			for _, value := range values {
+				d.renderFlags = append(d.renderFlags, "--"+flag.Name+"="+value)
+			}
+		case "stringSlice":
+			value := strings.TrimSuffix(strings.TrimPrefix(flag.Value.String(), "["), "]")
+			d.renderFlags = append(d.renderFlags, "--"+flag.Name+"="+value)
+		default:
+			d.renderFlags = append(d.renderFlags, "--"+flag.Name+"="+flag.Value.String())
+		}
+	})
+	d.full = append(d.full, d.renderFlags...)
+	if len(positional) != 0 {
+		d.name = positional[0]
+		switch cmd.Name() {
+		case "ks":
+			d.kind = manifest.KindKustomization
+		case "hr":
+			d.kind = manifest.KindHelmRelease
+		}
+	}
+	d.attrs, _ = fs.GetStringArray("strip-attr")
+	d.fields, _ = fs.GetStringArray("strip-field")
+}
+
+func (d *diffInvocation) compare(t *testing.T, original Result) {
+	t.Helper()
+
+	if d.rejected || d.inputErr != nil {
+		if !d.matchesFailure(t, original) || !emptyRejectedDiff(original.Stdout) {
+			t.Errorf(
+				"diff input could not be prepared: %v (exit %d)\n%s",
+				d.inputErr,
+				original.Code,
+				original.Stderr,
+			)
+		}
+		return
+	}
+
+	report := original
+	if d.output != "json" {
+		args := slices.Clone(d.original)
+		at := slices.Index(args, "--")
+		if at < 0 {
+			at = len(args)
+		}
+		args = slices.Insert(args, at, "--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache))
+		report = guardedCLI(t, args, d.config)
+	}
+	snapshots := d.renderSnapshots(t)
+	if snapshots.absent[0] && snapshots.absent[1] && emptyRejectedDiff(report.Stdout) && d.matchesFailure(t, original) {
+		return
+	}
+	if report.Code != original.Code {
+		t.Errorf("JSON diff exited %d, declared diff exited %d:\n%s", report.Code, original.Code, report.Stderr)
+	}
+	if d.images {
+		assert.NoError(t, d.compareImages(t, &snapshots.full, report))
+		return
+	}
+	err := d.compareManifestDiff(t, &snapshots.full, report)
+	if err != nil {
+		t.Error(fmt.Errorf("diff comparison (%s -> %s): %w", d.paths[0], d.paths[1], err))
+	}
+}
+
+type renderedSnapshots struct {
+	full   [2]Result
+	absent [2]bool
+}
+
+func (d *diffInvocation) renderSnapshots(t *testing.T) renderedSnapshots {
+	t.Helper()
+	var snapshots renderedSnapshots
+	for side, path := range d.paths {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			snapshots.absent[side] = true
+		} else {
+			snapshots.full[side] = d.render(t, d.full, path)
+			snapshots.absent[side] = missingNamedProducer(snapshots.full[side], d.kind, d.name)
+		}
+		if snapshots.absent[side] {
+			snapshots.full[side] = Result{Stdout: "[]"}
+		}
+	}
+	return snapshots
+}
+
+func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, report Result) error {
+	t.Helper()
+	renders, reports, err := manifestSnapshots(full, report, d.step.Invoke.ProbeExits)
+	if err != nil {
+		return err
+	}
+
+	if slices.ContainsFunc(reports, func(group changeGroup) bool { return group.Cluster != "" }) {
+		if err := labelSingletons(renders[:], d.step.Invoke.ProbeClusters); err != nil {
+			return err
+		}
+	}
+	if d.helmOutput {
+		for _, groups := range renders {
+			for i := range groups {
+				groups[i].Payload = slices.DeleteFunc(groups[i].Payload, func(doc document) bool {
+					return renderedOwner(doc).Kind != manifest.KindHelmRelease
+				})
+			}
+		}
+	}
+	excludeOutOfScope(t, renders, d.step.Invoke.OutOfScope)
+	stderr := readExpectation(t, d.fixture, d.step.Invoke.Expect.Stderr, d.expectCache)
+	retainLastShadowedDocument(stderr, renders)
+	evidence := diffEvidence{
+		suppressed: d.suppressionEvidence(t, stderr, renders),
+		moves:      d.producerEvidence(t, renders),
+		generators: d.generatorWitness(t),
+	}
+	d.excludeBlockedProducers(t, &blockedSelection{stderr, full, renders, evidence.suppressed})
+	return compareInventories(renders, reports, d, evidence)
+}
+
+func (d *diffInvocation) render(t *testing.T, command []string, path string) Result {
+	t.Helper()
+	args := append(slices.Clone(command), "--path="+path, "--path-orig=", "--base=",
+		"--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache))
+	if d.step.Invoke.ProbeNamespaceIndependent {
+		args = append(args, "--namespace=")
+	}
+	if root := d.step.Invoke.ProbeSourceRoot; root != "" {
+		name, relative, ok := strings.Cut(root, "=")
+		if !ok || name == "" || relative == "" {
+			t.Fatalf("invalid full probe source root %q", root)
+		}
+		args = append(args, "--source-root="+name+"="+filepath.Join(path, relative))
+	}
+	return guardedCLI(t, args, d.config)
+}
+
+func (d *diffInvocation) matchesFailure(t *testing.T, result Result) bool {
+	t.Helper()
+	expect := d.step.Invoke.Expect
+	return result.Code == 1 && *expect.Code == 1 &&
+		result.Stdout == readExpectation(t, d.fixture, expect.Stdout, d.expectCache) &&
+		result.Stderr == readExpectation(t, d.fixture, expect.Stderr, d.expectCache)
+}
+
+func emptyRejectedDiff(stdout string) bool {
+	if strings.TrimSpace(stdout) == "" {
+		return true
+	}
+	groups, err := reportedGroups(stdout)
+	if err != nil || len(groups) > 1 {
+		return false
+	}
+	if len(groups) == 0 {
+		return true
+	}
+	group := &groups[0]
+	return group.Cluster == "" && len(group.Changes) == 0 && len(group.Suppressed) == 0
+}
+
+func missingNamedProducer(result Result, kind, name string) bool {
+	if name == "" || kind == "" || result.Code != 1 || strings.TrimSpace(result.Stdout) != "" {
+		return false
+	}
+	expected := fmt.Sprintf("flate error: no %s named %q in --path", kind, name)
+	for line := range strings.Lines(result.Stderr) {
+		if strings.TrimSpace(line) == expected {
+			return true
+		}
+	}
+	return false
+}

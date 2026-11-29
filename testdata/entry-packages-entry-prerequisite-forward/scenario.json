@@ -90,6 +90,7 @@
         {
           "id": "diff",
           "invoke": {
+            "outOfScope": [{"side": "head", "apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "namespace": "apps", "name": "owner", "ownerless": true, "reason": "The full build emits the raw prerequisite declaration as well as the copy rendered by the entry owner."}],
             "argv": [
               "diff",
               "all",

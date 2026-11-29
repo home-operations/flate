@@ -26,6 +26,7 @@ import (
 
 type fixtureTransport struct {
 	git       sourcegit.Transports
+	probeGit  sourcegit.Transports
 	fixture   *testfixture.Fixture
 	responses atomic.Pointer[[]testfixture.Response]
 }
@@ -77,9 +78,10 @@ func serve(t *testing.T, f *testfixture.Fixture) *fixtureTransport {
 			&gittransport.Request{URL: req.URL, Command: req.Command, Protocol: protocol.Version(req.Protocol)},
 		)
 	}
-	fixture := &fixtureTransport{fixture: f, git: sourcegit.Transports{}}
+	fixture := &fixtureTransport{fixture: f, git: sourcegit.Transports{}, probeGit: sourcegit.Transports{}}
 	for _, scheme := range []string{"ssh", "git", "http", "https", "file"} {
 		fixture.git[scheme] = connect
+		fixture.probeGit[scheme] = connect
 	}
 	fixture.update(t, nil)
 	old := http.DefaultTransport
@@ -105,19 +107,17 @@ func serve(t *testing.T, f *testfixture.Fixture) *fixtureTransport {
 			return nil, fmt.Errorf("fixture forbids plain HTTP and live endpoints")
 		},
 	}
-	transport.DialTLSContext = func(_ context.Context, _, address string) (net.Conn, error) {
+	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if conn, bound, err := f.DialRegistry(ctx, network, address); bound {
+			return conn, err
+		}
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, fmt.Errorf("fixture host: %w", err)
 		}
-		allowed := false
-		for _, r := range *fixture.responses.Load() {
-			if r.Host == host {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !slices.ContainsFunc(*fixture.responses.Load(), func(r testfixture.Response) bool {
+			return r.Host == host
+		}) {
 			return nil, fmt.Errorf("undeclared fixture host %q", host)
 		}
 		pipe, server := net.Pipe()

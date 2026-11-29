@@ -245,6 +245,7 @@
         {
           "id": "diff",
           "invoke": {
+            "probeSourceRoot": "flux-system/flux-system=../..",
             "argv": [
               "diff",
               "all",
@@ -296,6 +297,7 @@
         {
           "id": "diff",
           "invoke": {
+            "probeSourceRoot": "flux-system/flux-system=../..",
             "argv": [
               "diff",
               "all",

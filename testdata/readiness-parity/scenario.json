@@ -1134,6 +1134,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1162,6 +1166,10 @@
         {
           "id": "named",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -1197,6 +1205,10 @@
         {
           "id": "named-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",
@@ -1271,6 +1283,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1299,6 +1315,10 @@
         {
           "id": "named",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "hr",
@@ -1334,6 +1354,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -1362,6 +1386,10 @@
         {
           "id": "named-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "hr",
@@ -1436,6 +1464,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1509,6 +1541,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1658,6 +1694,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1734,6 +1774,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1768,6 +1812,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -1813,6 +1861,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1847,6 +1899,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -1892,6 +1948,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1926,6 +1986,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -1971,6 +2035,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2005,6 +2073,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2050,6 +2122,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2084,6 +2160,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2129,6 +2209,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2163,6 +2247,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2208,6 +2296,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2242,6 +2334,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2287,6 +2383,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2321,6 +2421,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2366,6 +2470,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2400,6 +2508,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2445,6 +2557,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2479,6 +2595,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2524,6 +2644,11 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "outOfScope": [{"side": "base", "apiVersion": "v1", "kind": "ConfigMap", "namespace": "web", "name": "web", "reason": "The paired dependency patch changes the reader kind. The paired failure withholds the healthy reader output."}],
             "argv": [
               "diff",
               "all",
@@ -2558,6 +2683,11 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
+            "outOfScope": [{"side": "head", "apiVersion": "v1", "kind": "ConfigMap", "namespace": "web", "name": "web", "reason": "The paired dependency patch changes the reader kind. The paired failure withholds the healthy reader output."}],
             "argv": [
               "diff",
               "all",
@@ -2661,6 +2791,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2695,6 +2829,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2768,6 +2906,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2802,6 +2944,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2847,6 +2993,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2881,6 +3031,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -2926,6 +3080,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2960,6 +3118,10 @@
         {
           "id": "diff-reverse",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -3189,6 +3351,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3292,6 +3458,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3395,6 +3565,11 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "outOfScope": [{"side": "base", "apiVersion": "v1", "kind": "ConfigMap", "namespace": "web", "name": "web", "reason": "The paired values dependency changes the dependency patch. The blocked release withholds its healthy output."}],
             "argv": [
               "diff",
               "all",
@@ -3468,6 +3643,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3571,6 +3750,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3674,6 +3857,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3777,6 +3964,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3880,6 +4071,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -3983,6 +4178,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -4086,6 +4285,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -4258,6 +4461,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",

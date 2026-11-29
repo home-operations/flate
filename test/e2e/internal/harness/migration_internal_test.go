@@ -121,7 +121,7 @@ func migrationNodeViolation(node ast.Node, imports map[string]string) string {
 		imported := imports[base.Name]
 		if imported == harnessPath {
 			switch n.Sel.Name {
-			case "Open", "Prepare", "Case", "Result":
+			case "Open", "Prepare", "Case", "Result", "CheckResults":
 			default:
 				return "use Open or Prepare with Case.Run and Case.Want"
 			}

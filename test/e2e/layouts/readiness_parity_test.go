@@ -1,10 +1,10 @@
-package scope_test
+package layouts_test
 
 import "testing"
 
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_ReadinessParity(t *testing.T) {
-	testScopeCases(t, "readiness-parity", []string{
+	testLayoutCases(t, "readiness-parity", []string{
 		"source-republication",
 		"kustomization-rename",
 		"kustomization-rename-patch-reader",

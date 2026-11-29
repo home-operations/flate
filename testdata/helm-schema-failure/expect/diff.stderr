@@ -1,0 +1,10 @@
+
+  ✗  current snapshot: HelmRelease  apps/typed  helm template: values don't meet the specifications of the schema(s) in the following chart(s):
+         typed:
+         - at '/count': got string, want integer
+
+  ⚠ warnings (<PERSISTENCE:1|2>)
+<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>    [DiffSuppressed] HelmRelease apps/typed: 1 object not rendered on the current side; diff suppressed (helm template: values don't meet the specifications of the schema(s) in the following chart(s): typed: - at '/count': got string, want integer)
+
+  ✗ 1 failed

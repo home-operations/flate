@@ -1,0 +1,315 @@
+{
+  "source": {
+    "repository": "m00nwtchr/homelab-cluster",
+    "revision": "032c4a487a3cf1dbe877f2cef5fef5924bc29bd4",
+    "paths": [
+      "kubernetes/flux/cluster"
+    ],
+    "reductions": "Replace the chart and values with a synthetic local chart and an invalid integer value."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z"
+    },
+    {
+      "name": "changed",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "changed"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "changed",
+      "directory": "overlays/changed"
+    }
+  ],
+  "cases": [
+    {
+      "name": "helm-schema-failure",
+      "description": "Keep the error and healthy partial output when a local chart receives a value of the wrong type.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build-base",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/base.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-changed",
+          "edit": {
+            "commit": "changed"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/build.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "committed-diff",
+          "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "checkout-base",
+          "edit": {
+            "commit": "base"
+          }
+        },
+        {
+          "id": "dirty",
+          "edit": {
+            "overlay": "changed"
+          }
+        },
+        {
+          "id": "dirty-diff",
+          "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/flux/roots.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "An independent Kustomization and a valid local release."
+    },
+    {
+      "path": "repo/healthy/kustomization.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Healthy workload package."
+    },
+    {
+      "path": "repo/healthy/cm.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Base healthy workload output."
+    },
+    {
+      "path": "repo/chart/Chart.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Local chart, with no remote dependencies."
+    },
+    {
+      "path": "repo/chart/values.schema.json",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "The chart requires an integer value."
+    },
+    {
+      "path": "repo/chart/templates/output.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Output from the valid release."
+    },
+    {
+      "path": "overlays/changed/repo/flux/roots.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Set a string where the schema requires an integer."
+    },
+    {
+      "path": "overlays/changed/repo/healthy/cm.yaml",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Change the healthy output in both baseline modes."
+    },
+    {
+      "path": "expect/base.stdout",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Both outputs are present before the invalid edit."
+    },
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Keep the healthy output when the release fails."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "A passing Kustomization and a failing HelmRelease."
+    },
+    {
+      "path": "expect/test.stderr",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Only the environment-dependent persistence notice is permitted."
+    },
+    {
+      "path": "expect/build.stderr",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "The local chart rejects a string value."
+    },
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Report the healthy edit and suppress the unavailable chart output."
+    },
+    {
+      "path": "expect/diff.stderr",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Report the schema validation error in the changed snapshot."
+    },
+    {
+      "path": "expect/quiet.stderr",
+      "cases": [
+        "helm-schema-failure"
+      ],
+      "purpose": "Only the environment-dependent persistence notice is permitted."
+    }
+  ]
+}

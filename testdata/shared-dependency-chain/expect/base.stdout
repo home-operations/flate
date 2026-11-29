@@ -1,0 +1,66 @@
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: alpha
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: alpha
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: beta
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: beta
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: stable
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: crds
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: crd-marker
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: gamma
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: gamma
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: settings
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: shared-settings
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: stable
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: unrelated
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: unrelated
+  namespace: apps

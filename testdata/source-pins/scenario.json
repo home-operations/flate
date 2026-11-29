@@ -2505,6 +2505,10 @@
         {
           "id": "late-source-unpinned-no-ref-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2529,6 +2533,10 @@
         {
           "id": "late-source-unpinned-no-ref-diff-concurrency-8",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2618,6 +2626,10 @@
         {
           "id": "late-source-unpinned-non-matching-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2642,6 +2654,10 @@
         {
           "id": "late-source-unpinned-non-matching-diff-concurrency-8",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",

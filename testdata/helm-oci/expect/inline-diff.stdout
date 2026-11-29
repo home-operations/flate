@@ -1,0 +1,51 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "group": "helm.toolkit.fluxcd.io",
+        "kind": "HelmRelease",
+        "namespace": "apps",
+        "name": "demo",
+        "path": ""
+      },
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "apps",
+      "name": "chart-output",
+      "status": "changed",
+      "old": {
+        "apiVersion": "v1",
+        "binaryData": {
+          "payload": "\u003credacted binary data: 3 bytes sha256:ba7816bf8f01cfea\u003e"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "labels": {
+            "helm.toolkit.fluxcd.io/name": "demo",
+            "helm.toolkit.fluxcd.io/namespace": "apps"
+          },
+          "name": "chart-output",
+          "namespace": "apps"
+        }
+      },
+      "new": {
+        "apiVersion": "v1",
+        "binaryData": {
+          "payload": "\u003credacted binary data: 3 bytes sha256:3608bca1e44ea6c4\u003e"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "labels": {
+            "helm.toolkit.fluxcd.io/name": "demo",
+            "helm.toolkit.fluxcd.io/namespace": "apps"
+          },
+          "name": "chart-output",
+          "namespace": "apps"
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

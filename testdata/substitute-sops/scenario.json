@@ -2645,6 +2645,10 @@
         {
           "id": "partial",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",

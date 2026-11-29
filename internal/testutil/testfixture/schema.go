@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v6/plumbing"
+
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 type scenario struct {
@@ -92,6 +94,7 @@ func (op *operation) overlayEligible() bool {
 	remaining.Chmod = nil
 	remaining.Symlink = nil
 	remaining.CacheFailure = nil
+	remaining.Registry = nil
 	return remaining == (operation{})
 }
 
@@ -145,13 +148,34 @@ type fileUse struct {
 
 // Case requires an explicit cache policy and ordered edits or invocations.
 type Case struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Setup       []operation       `json:"setup"`
-	Directory   string            `json:"directory,omitempty"`
-	Env         map[string]string `json:"env"`
-	Cache       replayCache       `json:"cache"`
-	Steps       []Step            `json:"steps"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	Setup         []operation       `json:"setup"`
+	Directory     string            `json:"directory,omitempty"`
+	Env           map[string]string `json:"env"`
+	Cache         replayCache       `json:"cache"`
+	Steps         []Step            `json:"steps"`
+	ProducerMoves []ProducerMove    `json:"producerMoves,omitempty"`
+}
+
+// ProducerMove identifies the fixture declarations that own a moved object.
+type ProducerMove struct {
+	Suppressed bool     `json:"suppressed,omitempty"`
+	Steps      []string `json:"steps,omitempty"`
+	Cluster    string   `json:"cluster,omitempty"`
+	APIVersion string   `json:"apiVersion"`
+	Kind       string   `json:"kind"`
+	Namespace  string   `json:"namespace,omitempty"`
+	Name       string   `json:"name"`
+	From       Producer `json:"from"`
+	To         Producer `json:"to"`
+}
+
+// Producer identifies a named declaration or an entry with no Flux owner.
+type Producer struct {
+	manifest.NamedResource
+
+	Path string `json:"path,omitempty"`
 }
 
 type replayCache struct {
@@ -167,11 +191,32 @@ type Step struct {
 
 // Invocation requires complete output and exit-code expectations.
 type Invocation struct {
-	Argv      []string          `json:"argv"`
-	Transport []Response        `json:"transport,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	Cache     cacheSelection    `json:"cache"`
-	Expect    expectation       `json:"expect"`
+	ProbeGeneratorPath        string               `json:"probeGeneratorPath,omitempty"`
+	ProbeExits                [2]int               `json:"probeExits,omitempty"`
+	ProbeClusters             [2]string            `json:"probeClusters,omitempty"`
+	ProbeNamespaceIndependent bool                 `json:"probeNamespaceIndependent,omitempty"`
+	ProbeSourceRoot           string               `json:"probeSourceRoot,omitempty"`
+	OutOfScope                []OutOfScopeDocument `json:"outOfScope,omitempty"`
+	ImplicitBase              string               `json:"implicitBase,omitempty"`
+	Argv                      []string             `json:"argv"`
+	Transport                 []Response           `json:"transport,omitempty"`
+	Env                       map[string]string    `json:"env,omitempty"`
+	Cache                     cacheSelection       `json:"cache"`
+	Expect                    expectation          `json:"expect"`
+}
+
+const baseSnapshot = "base"
+
+// OutOfScopeDocument names a full-build document outside the diff's paired scope.
+type OutOfScopeDocument struct {
+	Side       string `json:"side"`
+	Cluster    string `json:"cluster,omitempty"`
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+	Reason     string `json:"reason"`
+	Ownerless  bool   `json:"ownerless,omitempty"`
 }
 
 type cacheSelection struct {
@@ -368,7 +413,7 @@ func (s *scenario) validateOverlayOperations(
 		for i := range o.Operations {
 			op := &o.Operations[i]
 			if !op.overlayEligible() {
-				return fmt.Errorf("overlay operations require delete, rename, chmod, symlink or cacheFailure")
+				return fmt.Errorf("overlay operations require delete, rename, chmod, symlink, cacheFailure or registry")
 			}
 			if err := validateOperation(op, overlays, commitRepos, repos); err != nil {
 				return err
@@ -385,7 +430,8 @@ func (s *scenario) validateCases(
 	repos map[string]bool,
 ) (map[string]bool, error) {
 	names := map[string]bool{}
-	for _, c := range s.Cases {
+	for i := range s.Cases {
+		c := &s.Cases[i]
 		if c.Name == "" || names[c.Name] || c.Description == "" {
 			return nil, fmt.Errorf("invalid case %q", c.Name)
 		}
@@ -431,7 +477,29 @@ func (c *Case) validateSteps(
 	return nil
 }
 
+func validateProbeEvidence(inv *Invocation) error {
+	for _, code := range inv.ProbeExits {
+		if code != 0 && code != 1 {
+			return fmt.Errorf("invalid probe exit %d", code)
+		}
+	}
+	for _, doc := range inv.OutOfScope {
+		if doc.Side != baseSnapshot && doc.Side != "head" {
+			return fmt.Errorf("invalid out-of-scope side %q", doc.Side)
+		}
+		if doc.APIVersion == "" || doc.Kind == "" || doc.Name == "" || doc.Reason == "" {
+			return fmt.Errorf("invalid out-of-scope document %s/%s", doc.Kind, doc.Name)
+		}
+	}
+
+	return nil
+}
+
 func validateInvocation(dir string, inv *Invocation) error {
+	if err := validateProbeEvidence(inv); err != nil {
+		return err
+	}
+
 	if err := validateResponses(inv.Transport); err != nil {
 		return err
 	}

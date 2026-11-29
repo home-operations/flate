@@ -1332,6 +1332,10 @@
         {
           "id": "diff-strict",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1377,6 +1381,10 @@
         {
           "id": "diff-strict-4",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",

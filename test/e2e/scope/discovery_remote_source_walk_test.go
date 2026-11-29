@@ -18,9 +18,9 @@ func TestE2E_DiscoveryRemoteSourceWalk(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				fixture := open(t, name)
 				want := fixture.Want(t)
-				assertScopeResults(t, want, fixture.Run(t))
+				harness.CheckResults(t, want, fixture.Run(t))
 				fixture.UseSparseGit(t, "git://sparse.fixture.invalid/remote", nil)
-				assertScopeResults(t, want, fixture.Run(t))
+				harness.CheckResults(t, want, fixture.Run(t))
 			})
 		}
 	})

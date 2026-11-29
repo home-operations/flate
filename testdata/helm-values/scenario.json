@@ -208,6 +208,10 @@
         {
           "id": "required-diff-current",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -258,6 +262,10 @@
         {
           "id": "required-diff-orig",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",

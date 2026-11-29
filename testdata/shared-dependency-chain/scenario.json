@@ -1,0 +1,328 @@
+{
+  "source": {
+    "repository": "tyzbit/fleet-infra",
+    "revision": "bac04a660f1eded369215ae6574a5c4c02329c9c",
+    "paths": [
+      "clusters/corpus/flux"
+    ],
+    "reductions": "Recreate the shared dependency graph with local ConfigMaps and three consumers."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z"
+    },
+    {
+      "name": "changed",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "changed"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "changed",
+      "directory": "overlays/changed"
+    }
+  ],
+  "cases": [
+    {
+      "name": "shared-dependency-chain",
+      "description": "Finish changed-only rendering when three consumers share a two-level dependency with two worker slots.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build-base",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/base.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-changed",
+          "edit": {
+            "commit": "changed"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds",
+              "ConfigMap",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "committed-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-base",
+          "edit": {
+            "commit": "base"
+          }
+        },
+        {
+          "id": "dirty",
+          "edit": {
+            "overlay": "changed"
+          }
+        },
+        {
+          "id": "dirty-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/flux/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The entry declares the shared dependency and its parent."
+    },
+    {
+      "path": "repo/flux/roots.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The apps parent depends on settings and CRDs."
+    },
+    {
+      "path": "repo/settings/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The shared input package."
+    },
+    {
+      "path": "repo/settings/input.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "All child consumers read this ConfigMap."
+    },
+    {
+      "path": "repo/crds/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The intermediate prerequisite package."
+    },
+    {
+      "path": "repo/crds/marker.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The intermediate prerequisite leaves its output unchanged."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The parent emits three consumers."
+    },
+    {
+      "path": "repo/apps/children.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Three consumers share both prerequisites and a substitution input."
+    },
+    {
+      "path": "repo/consumer/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "All three consumers use one native package."
+    },
+    {
+      "path": "repo/consumer/output.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Each consumer renders a distinct object using the shared value."
+    },
+    {
+      "path": "repo/unrelated/kustomization.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Independent workload package."
+    },
+    {
+      "path": "repo/unrelated/output.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "This workload must stay out of both diffs."
+    },
+    {
+      "path": "overlays/changed/repo/settings/input.yaml",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Change the shared input once for both baseline modes."
+    },
+    {
+      "path": "expect/base.stdout",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "All base terminal ConfigMaps."
+    },
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "All head terminal ConfigMaps."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "The two prerequisites, parent, consumers, and unrelated producer pass."
+    },
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Only the shared input and its three consumers change."
+    },
+    {
+      "path": "expect/quiet.stderr",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Only the environment-dependent persistence notice is permitted."
+    },
+    {
+      "path": "expect/diff.stderr",
+      "cases": [
+        "shared-dependency-chain"
+      ],
+      "purpose": "Only the environment-dependent persistence notice is permitted."
+    }
+  ]
+}

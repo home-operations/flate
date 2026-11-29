@@ -254,6 +254,37 @@ func TestFixture_CaseLocalRemote(t *testing.T) {
 	}
 }
 
+func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
+	t.Parallel()
+	dir := fixtureSource(t, "reset")
+	s, err := load(dir)
+	assert.NoError(t, err)
+	s.Repositories[1].Remotes = s.Repositories[0].Remotes
+	s.Repositories[0], s.Repositories[1] = s.Repositories[1], s.Repositories[0]
+	ref := "refs/heads/remote-only"
+	s.Commits[2].Refs = []string{ref}
+	data, err := json.Marshal(s)
+	assert.NoError(t, err)
+	testutil.WriteFile(t, dir, "scenario.json", string(data))
+
+	fixture := prepare(t, dir).Materialize(t, "sequence")
+	fixture.StartReplay(t)
+	_, err = fixture.repositories["repo"].ResolveRevision(plumbing.Revision(ref))
+	if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		t.Fatalf("local lookup error = %v, want reference not found", err)
+	}
+	fixture.Edit(t, fixture.Plan.Steps[0])
+	paths, err := fixture.DiffSnapshots(t, DiffInput{
+		Entry: filepath.Join(fixture.root, "repo"), Revision: ref,
+	})
+	assert.NoError(t, err)
+	for side, want := range [2]string{"independent", "after"} {
+		body, err := os.ReadFile(filepath.Join(paths[side], "value"))
+		assert.NoError(t, err)
+		assert.Equal(t, string(body), want)
+	}
+}
+
 func TestFixture_CacheOwnership(t *testing.T) {
 	t.Parallel()
 	for _, repeat := range []string{"reset", "reuse"} {
@@ -385,7 +416,7 @@ func TestScenario_RejectsInvalidDeclarations(t *testing.T) {
 	for _, name := range []string{
 		"unknown field", "unknown overlay", "unknown edit commit", "overlay and commit", "escape",
 		"duplicate id", "both operations", "missing expectation", "cache policy", "submodule escape",
-		"submodule commit", "submodule overlay", "registry overlay", "registry chart escape",
+		"submodule commit", "submodule overlay", "registry overlay missing sentinel", "registry chart escape",
 		"registry missing files", "registry missing sentinel", "registry source escape",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -424,11 +455,11 @@ func TestScenario_RejectsInvalidDeclarations(t *testing.T) {
 				s.Overlays[0].Operations = []operation{{Submodule: &blob{Commit: "base", Path: "module"}}}
 			case "cache policy":
 				s.Cases[0].Cache.Repeat = ""
-			case "registry overlay":
+			case "registry overlay missing sentinel":
 				s.Overlays[0].Operations = []operation{{Registry: &registry{
-					Chart: "charts/reach", Files: []string{"repo/value"}, Sentinel: "before",
+					Chart: "charts/reach", Files: []string{"repo/value"},
 				}}}
-				diagnostic = "overlay operations require delete, rename, chmod, symlink or cacheFailure"
+				diagnostic = "registry requires a local chart, source files and a sentinel"
 			case "registry chart escape", "registry missing files",
 				"registry missing sentinel", "registry source escape":
 				declaration := &registry{Chart: "charts/reach", Files: []string{"repo/value"}, Sentinel: "before"}

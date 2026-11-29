@@ -28,7 +28,7 @@ func normalizeManifest(m map[string]any, attrs, fields []string, hook func(map[s
 	c := manifest.DeepCopyMap(m)
 	manifest.StripResourceAttributes(c, attrs)
 	manifest.StripResourceFields(c, fields)
-	redactBinaryData(c)
+	RedactBinaryData(c)
 	if hook != nil {
 		hook(c)
 	}
@@ -45,7 +45,8 @@ func docsContainBinaryData(docs []Doc) bool {
 	return false
 }
 
-func redactBinaryData(doc map[string]any) {
+// RedactBinaryData replaces ConfigMap binary values with their report summaries.
+func RedactBinaryData(doc map[string]any) {
 	binaryData, ok := configMapBinaryData(doc)
 	if !ok {
 		return

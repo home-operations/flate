@@ -1683,6 +1683,10 @@
         {
           "id": "siblings-symlink-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "hr",

@@ -1,0 +1,43 @@
+--- ConfigMap apps/alpha (consumer)
++++ ConfigMap apps/alpha (consumer)
+@@ -1,6 +1,6 @@
+ apiVersion: v1
+ data:
+-  value: old
++  value: new
+ kind: ConfigMap
+ metadata:
+   labels:
+
+--- ConfigMap apps/beta (consumer)
++++ ConfigMap apps/beta (consumer)
+@@ -1,6 +1,6 @@
+ apiVersion: v1
+ data:
+-  value: old
++  value: new
+ kind: ConfigMap
+ metadata:
+   labels:
+
+--- ConfigMap apps/gamma (consumer)
++++ ConfigMap apps/gamma (consumer)
+@@ -1,6 +1,6 @@
+ apiVersion: v1
+ data:
+-  value: old
++  value: new
+ kind: ConfigMap
+ metadata:
+   labels:
+
+--- ConfigMap apps/shared-settings (settings)
++++ ConfigMap apps/shared-settings (settings)
+@@ -1,6 +1,6 @@
+ apiVersion: v1
+ data:
+-  value: old
++  value: new
+ kind: ConfigMap
+ metadata:
+   labels:

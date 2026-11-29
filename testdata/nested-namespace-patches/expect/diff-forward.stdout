@@ -1,0 +1,66 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "demo",
+        "path": "clusters/demo"
+      },
+      "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+      "kind": "Kustomization",
+      "namespace": "flux-system",
+      "name": "demo",
+      "status": "changed",
+      "old": {
+        "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+        "kind": "Kustomization",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "demo",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "1m",
+          "path": "clusters/demo",
+          "prune": true,
+          "sourceRef": {
+            "kind": "GitRepository",
+            "name": "repo"
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+        "kind": "Kustomization",
+        "metadata": {
+          "annotations": {
+            "example.com/patched": "true"
+          },
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "demo",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "1m",
+          "path": "clusters/demo",
+          "prune": true,
+          "sourceRef": {
+            "kind": "GitRepository",
+            "name": "repo"
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

@@ -89,6 +89,19 @@ Both scenarios run twice through `cli.Run` with two workers and a private cache.
 | `bootstrap-local-artifact/local-generator` | Omit external source warnings before any change. Show the generated ConfigMap diff after an input change. |
 
 
+`nested-namespace-patches/` covers issue #1721.
+The committed repository uses origin `https://example.com/demo.git` and branch `main`.
+Each case compares complete output and exit codes for `test all` and `build all` with two workers.
+The witness and matching-patch commits also serve as each other's base for `diff all`.
+
+| Case | Behavior |
+| --- | --- |
+| `nested-namespace-patches/witness` | Render two declarations whose namespace comes from the nested builder, despite an unmatched parent patch. Also run `test ks`. |
+| `nested-namespace-patches/direct-namespace` | Render the same two declarations with explicit namespaces. |
+| `nested-namespace-patches/no-parent-patch` | Render the same two declarations with the parent patch removed. |
+| `nested-namespace-patches/matching-patch` | Render both declarations and keep the annotation on the Kustomization. |
+
+
 `discovery-entry-reuse-nil-source/` covers issue #1588 through `cli.Run`.
 Two committed cluster trees use origin `https://github.com/example/cluster.git`.
 The offline external repository contains tags `6.5.0` and `6.5.1` with different Deployment images.

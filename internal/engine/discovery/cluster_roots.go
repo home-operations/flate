@@ -646,24 +646,24 @@ func (p *entryPlanner) prepareRoot(ctx context.Context, root *clusterRoot) error
 			continue
 		}
 		_, generated := generatedEntryPath(&facts)
-		if !rootPreparationProducer(facts.Identity.KindInfo(), generated) {
+		switch {
+		case !rootPreparationProducer(facts.Identity.KindInfo(), generated):
 			continue
+		case original == nil, original.RequiresBuild && original.Authored != facts.Identity:
+			register = true
+		default:
+			raw, err := p.object(ctx, original)
+			application, applies := manifest.ApplicationFor(child.Obj)
+			// A downstream application still needs its built declaration to expand.
+			register = err != nil || !manifest.Equal(raw.Obj, child.Obj)
+			if !register && original.RequiresBuild && applies {
+				register = !safepath.Contains(
+					filepath.Join(input.LocalPath, manifest.NormalizeClaimBase(application.Path)),
+					filepath.Join(input.LocalPath, root.Path),
+				)
+			}
 		}
 		remaining--
-		if original == nil {
-			register = true
-			continue
-		}
-		raw, err := p.object(ctx, original)
-		application, applies := manifest.ApplicationFor(child.Obj)
-		// A downstream application still needs its built declaration to expand.
-		register = err != nil || !manifest.Equal(raw.Obj, child.Obj)
-		if !register && original.RequiresBuild && applies {
-			register = !safepath.Contains(
-				filepath.Join(input.LocalPath, manifest.NormalizeClaimBase(application.Path)),
-				filepath.Join(input.LocalPath, root.Path),
-			)
-		}
 	}
 	root.seeds = result
 	root.packageBuild = &plannedPackage{render: prepared.declarationRender, register: register || remaining != 0}

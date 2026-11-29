@@ -32,6 +32,13 @@ func TestE2E_ParentRenderedDeclaration(t *testing.T) {
 }
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
+func TestE2E_NestedNamespacePatches(t *testing.T) {
+	testScopeCases(t, "nested-namespace-patches", []string{
+		"witness", "direct-namespace", "no-parent-patch", "matching-patch",
+	})
+}
+
+//nolint:paralleltest // cli.Run changes process-global logging and environment.
 func TestE2E_ParentRenderedDeclarationHelm(t *testing.T) {
 	fixture := harness.Open(t, "rendered-declaration-helm", "witness")
 	want := fixture.Want(t)

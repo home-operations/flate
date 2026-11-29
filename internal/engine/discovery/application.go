@@ -548,6 +548,7 @@ func (w *qualificationWalk) reuseEntry(
 		record, indexed := a.qualification.loader.Index.Lookup(candidate.Named())
 		direct := record.Builder == "" && record.Authored != candidate.Named() ||
 			record.Builder != "" && record.File == record.Builder
+		unpublished := selected.builtRoot != "" && record.Authored != candidate.Named()
 		if indexed && !reads.Policy(candidate.Named()).Supplied() &&
 			!selection.Root(
 				selection.CaptureRoot(
@@ -556,7 +557,7 @@ func (w *qualificationWalk) reuseEntry(
 					a.qualification.loader.Index,
 				),
 			).InitialEntry &&
-			direct {
+			(direct || unpublished) {
 			return false
 		}
 	}

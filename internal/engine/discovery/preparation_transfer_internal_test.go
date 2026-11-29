@@ -189,6 +189,7 @@ func testAggregatePreparationTransfer(t *testing.T, value string, builds uint64)
 
 func TestResult_PlannedBootstrapPreparationTransfer(t *testing.T) {
 	t.Parallel()
+	t.Run("transformed bootstrap declarations", testTransformedBootstrapPreparationTransfer)
 	for _, tc := range []struct {
 		name, target string
 		register     bool
@@ -275,6 +276,91 @@ func TestResult_PlannedBootstrapPreparationTransfer(t *testing.T) {
 				}
 			}
 			assert.Equal(t, counts.Attempts, uint64(1))
+		})
+	}
+}
+
+func testTransformedBootstrapPreparationTransfer(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	const jsonPatch = "- op: add\n  path: /data/key\n  value: value\n"
+	const sourceURL = "https://fixture.invalid/repo"
+	for _, tc := range []struct {
+		name, patches string
+	}{
+		{
+			name: "inline JSON",
+			patches: "patches:\n- target: {kind: ConfigMap, name: absent}\n  patch: |\n" +
+				"    - op: add\n      path: /data/key\n      value: value\n",
+		},
+		{
+			name:    "file JSON",
+			patches: "patches:\n- target: {kind: ConfigMap, name: absent}\n  path: patch.yaml\n",
+		},
+		{
+			name: "strategic merge without target",
+			patches: "patches:\n- patch: |\n    apiVersion: kustomize.toolkit.fluxcd.io/v1\n" +
+				"    kind: Kustomization\n    metadata: {name: demo, namespace: flux-system}\n" +
+				"    spec: {prune: false}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
+				"entry/kustomization.yaml":      {Data: []byte("resources: [sync]\n" + tc.patches)},
+				"entry/patch.yaml":              {Data: []byte(jsonPatch)},
+				"entry/sync/kustomization.yaml": {Data: []byte("namespace: flux-system\nresources: [sync.yaml]\n")},
+				"entry/sync/sync.yaml": {Data: []byte(
+					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
+						"metadata: {name: repo}\nspec: {url: " + sourceURL + "}\n---\n" +
+						testutil.KustomizationYAML("demo", "",
+							"  path: ./entry\n  prune: false\n  sourceRef: {kind: GitRepository, name: repo}\n"),
+				)},
+			}}
+			cfg := testConfig(t, Config{
+				Input: input, Path: filepath.Join(root, "entry"), SelfURLs: []string{sourceURL},
+			})
+			entries, err := Plan(t.Context(), cfg)
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(entries) != 1, "entries = %+v", entries)
+			packages := entries[0].prepared.packages
+			assert.FatalIf(t, len(packages) != 1 || !packages[0].register, "no package to register")
+			pkg := packages[0]
+			cfg.Input, cfg.Entry, cfg.Store = entries[0].Input, &entries[0], store.New()
+			session, err := Begin(t.Context(), cfg)
+			assert.NoError(t, err)
+			t.Cleanup(session.Close)
+			_, err = session.resolveTestSources(t.Context(), false)
+			assert.NoError(t, err)
+			session.loader.SourceRoot = root
+			var count int
+			registered, err := session.loadEntryPreparation(t.Context(), &count)
+			assert.NoError(t, err)
+			assert.Equal(t, registered, true)
+			frame := session.prepared[pkg.render.owner.Named()]
+			assert.FatalIf(t, frame == nil, "construction discarded the planned build")
+			assert.Equal(t, frame.publication, loader.BuiltRegistered)
+			assert.Equal(t, frame.receipt == pkg.render.receipt, true)
+
+			source := manifest.NamedResource{
+				Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "repo",
+			}
+			app := testutil.KustomizationID("flux-system", "demo")
+			for _, id := range []manifest.NamedResource{source, app} {
+				record, found := session.loader.Index.Lookup(id)
+				assert.FatalIf(t, !found || record.Declaration == nil, "no built declaration for %s", id)
+				assert.Equal(t, record.Declaration.Named(), id)
+				assert.Equal(t, record.Builder, "entry/kustomization.yaml")
+				assert.Equal(t, record.File, "entry/sync/sync.yaml")
+			}
+			assert.Equal(t, cfg.Store.GetDeclaration(app) == nil, true)
+			record, _ := session.loader.Index.Lookup(app)
+			assert.Equal(t, record.Declaration.(*manifest.Kustomization).EffectiveSourceID(), source)
+			binding := session.resolvedSources.snapshot()[source]
+			assert.FatalIf(t, binding.artifact == nil, "no artifact for %s", source)
+			assert.Equal(t, binding.artifact.WorkingTree(), true)
+			assert.Equal(t, binding.artifact.OriginPath(binding.artifact.LocalPath), root)
 		})
 	}
 }

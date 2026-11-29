@@ -187,11 +187,12 @@ spec:
 func TestAcceptEntry_UsesSupportOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		retain bool
+		name           string
+		direct, retain bool
 	}{
-		{"current support descends from previous entry", true},
-		{"only the receipt owner descends from previous entry", false},
+		{name: "previous entry supplies current support", direct: true, retain: true},
+		{name: "current support descends from previous entry", retain: true},
+		{name: "only the receipt owner descends from previous entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +226,11 @@ func TestAcceptEntry_UsesSupportOwner(t *testing.T) {
 			defer o.store.Retire(binding.Reads)
 			binding.Entry = &kustomize.EntryEvidence{Owner: receipt.Named()}
 			binding.SupportOwner = support.Named()
+			if tc.direct {
+				binding.SupportOwner = previous.Named()
+				_, found := o.store.Parent(previous.Named(), o.index)
+				assert.Equal(t, found, false)
+			}
 			o.entryBinding.Producer = previous.Named()
 
 			accepted, err := o.acceptEntry(t.Context(), &binding)

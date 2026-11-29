@@ -36,7 +36,7 @@ func randomSerial(t *testing.T) *big.Int {
 }
 
 // ecKey generates an ephemeral ECDSA P-256 key. P-256 is accepted by
-// tls.X509KeyPair and [x509.NewCertPool]; it is ~20x faster to generate
+// [tls.X509KeyPair] and [x509.NewCertPool]; it is ~20x faster to generate
 // than RSA-2048 at equivalent security, which matters in tests that
 // call these helpers in tight loops.
 func ecKey(t *testing.T) *ecdsa.PrivateKey {

@@ -1,0 +1,22 @@
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: healthy
+    kustomize.toolkit.fluxcd.io/namespace: apps
+  name: healthy-output
+  namespace: apps
+---
+apiVersion: v1
+data:
+  value: "7"
+kind: ConfigMap
+metadata:
+  labels:
+    helm.toolkit.fluxcd.io/name: typed
+    helm.toolkit.fluxcd.io/namespace: apps
+  name: typed-output
+  namespace: apps

@@ -65,37 +65,13 @@ func (c *Case) Run(t *testing.T, flags ...string) []Result {
 		}
 		t.Run(step.ID, func(t *testing.T) {
 			inv := step.Invoke
-			if len(inv.Transport) > 0 {
-				c.transport.update(t, inv.Transport)
+			inputs := c.invocationArgs(t, inv, flags)
+			args := inputs.args
+			var comparison *diffInvocation
+			if args[0] == diffVerb {
+				comparison = c.prepareDiff(t, args, &step, inputs.cache)
 			}
-			cache := f.Cache(t, inv)
-			if f.Plan.Directory != "" {
-				t.Chdir(f.Resolve(t, f.Plan.Directory, cache))
-			}
-			for _, env := range []map[string]string{f.Plan.Env, inv.Env} {
-				for key, value := range env {
-					t.Setenv(key, f.Resolve(t, value, cache))
-				}
-			}
-			args := make([]string, len(inv.Argv), len(inv.Argv)+len(flags))
-			for i, arg := range inv.Argv {
-				args[i] = f.Resolve(t, arg, cache)
-			}
-			previous, writer := slog.Default(), log.Writer()
-			defer func() { slog.SetDefault(previous); log.SetOutput(writer) }()
-			result, canceled := runCLI(
-				t.Context(),
-				t,
-				append(args, flags...),
-				cli.RunConfig{GitTransports: c.transport.git},
-			)
-			assert.FatalIf(
-				t,
-				canceled,
-				"CLI did not finish before the test guard: code=%d stderr=%s",
-				result.Code,
-				result.Stderr,
-			)
+			result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git})
 			results = append(
 				results,
 				Result{
@@ -105,9 +81,59 @@ func (c *Case) Run(t *testing.T, flags ...string) []Result {
 					Code:   result.Code,
 				},
 			)
+			if comparison != nil {
+				comparison.compare(t, result)
+			}
 		})
 	}
 	return results
+}
+
+type invocationInputs struct {
+	args  []string
+	cache string
+}
+
+func (c *Case) invocationArgs(t *testing.T, inv *testfixture.Invocation, flags []string) invocationInputs {
+	t.Helper()
+	if len(inv.Transport) > 0 {
+		c.transport.update(t, inv.Transport)
+	}
+	cache := c.fixture.Cache(t, inv)
+	if c.fixture.Plan.Directory != "" {
+		t.Chdir(c.fixture.Resolve(t, c.fixture.Plan.Directory, cache))
+	}
+	for _, env := range []map[string]string{c.fixture.Plan.Env, inv.Env} {
+		for key, value := range env {
+			t.Setenv(key, c.fixture.Resolve(t, value, cache))
+		}
+	}
+	args := make([]string, len(inv.Argv), len(inv.Argv)+len(flags))
+	for i, arg := range inv.Argv {
+		args[i] = c.fixture.Resolve(t, arg, cache)
+	}
+	args = append(args, flags...)
+	return invocationInputs{args: args, cache: cache}
+}
+
+func guardedCLI(t *testing.T, args []string, config cli.RunConfig) Result {
+	t.Helper()
+	restore := restoreLogging()
+	defer restore()
+	result, canceled := runCLI(t.Context(), t, args, config)
+	assert.FatalIf(
+		t,
+		canceled,
+		"CLI did not finish before the test guard: code=%d stderr=%s",
+		result.Code,
+		result.Stderr,
+	)
+	return result
+}
+
+func restoreLogging() func() {
+	previous, writer := slog.Default(), log.Writer()
+	return func() { slog.SetDefault(previous); log.SetOutput(writer) }
 }
 
 // Want must not reset caches or change the materialized case.

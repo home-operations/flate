@@ -28,8 +28,20 @@
       "email": "fixture@example.test",
       "time": "2000-01-01T00:00:00Z",
       "refs": [
-        "refs/heads/main"
+        "refs/heads/main",
+        "refs/remotes/origin/main"
       ]
+    },
+    {
+      "name": "changed",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "dirty"
     }
   ],
   "overlays": [
@@ -53,6 +65,92 @@
       },
       "steps": [
         {
+          "id": "checkout-changed",
+          "edit": {
+            "commit": "changed"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "workload",
+              "--only-kinds",
+              "ConfigMap",
+              "--path",
+              "kube/clusters/example/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "workload",
+              "--path",
+              "kube/clusters/example/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "committed-diff",
+          "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
+            "argv": [
+              "diff",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "diff",
+              "--path",
+              "kube/clusters/example/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "checkout-base",
+          "edit": {
+            "commit": "base"
+          }
+        },
+        {
           "id": "dirty",
           "edit": {
             "overlay": "dirty"
@@ -61,6 +159,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "--base",
@@ -80,6 +182,33 @@
               "stderr": "expect/diff.stderr",
               "code": 0
             }
+          }
+        },
+        {
+          "id": "implicit-diff",
+          "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
+            "argv": [
+              "diff",
+              "--path",
+              "kube/clusters/example/flux",
+              "-o",
+              "diff",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            },
+            "implicitBase": "base"
           }
         }
       ]
@@ -141,6 +270,27 @@
         "dirty-head"
       ],
       "purpose": "Set the filtered source apart from the full checkout."
+    },
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "The full build renders the edited workload."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "The reachable workload passes."
+    },
+    {
+      "path": "expect/quiet.stderr",
+      "cases": [
+        "dirty-head"
+      ],
+      "purpose": "Only the environment-dependent persistence notice is permitted."
     }
   ]
 }

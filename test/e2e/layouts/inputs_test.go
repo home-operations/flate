@@ -1,4 +1,4 @@
-package scope_test
+package layouts_test
 
 import "testing"
 
@@ -12,7 +12,7 @@ func TestE2E_DiffKustomizeEscapedInputs(t *testing.T) {
 		"escaped-patch-only",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testScopeCase(t, "scope-inputs-"+name, name)
+			testLayoutCase(t, "scope-inputs-"+name, name)
 		})
 	}
 }
@@ -25,7 +25,7 @@ func TestE2E_DiffKustomizeInputLifecycle(t *testing.T) {
 		"input-lifecycle-dangling",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testScopeCase(t, "scope-inputs-"+name, name)
+			testLayoutCase(t, "scope-inputs-"+name, name)
 		})
 	}
 }
@@ -38,7 +38,7 @@ func TestE2E_DiffSelectedKustomizeInputs(t *testing.T) {
 		"selected-input-unrelated",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testScopeCase(t, "scope-inputs-"+name, name)
+			testLayoutCase(t, "scope-inputs-"+name, name)
 		})
 	}
 }
@@ -64,7 +64,7 @@ func TestE2E_DiffLocalChartInputs(t *testing.T) {
 		"chart-input-remote-chart-excludes-local-payload",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testScopeCase(t, "scope-inputs-"+name, name)
+			testLayoutCase(t, "scope-inputs-"+name, name)
 		})
 	}
 }
@@ -78,7 +78,7 @@ func TestE2E_ChangedOnlyLocalChartInputs(t *testing.T) {
 		"chart-changed-committed-invalid",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testScopeCase(t, "scope-inputs-"+name, name)
+			testLayoutCase(t, "scope-inputs-"+name, name)
 		})
 	}
 }

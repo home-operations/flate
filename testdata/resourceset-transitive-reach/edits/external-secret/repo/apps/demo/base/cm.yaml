@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: default}
+data: {v: "2"}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: credentials, namespace: default}
+spec:
+  secretStoreRef: {name: credentials, kind: ClusterSecretStore}
+  target: {name: credentials}
+  data:
+    - secretKey: token
+      remoteRef: {key: token}

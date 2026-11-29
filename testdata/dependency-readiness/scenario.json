@@ -776,6 +776,10 @@
         {
           "id": "invoke-0",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",

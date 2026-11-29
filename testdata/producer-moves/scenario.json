@@ -122,6 +122,93 @@
   "cases": [
     {
       "name": "resourceset",
+      "producerMoves": [
+        {
+          "apiVersion": "cert-manager.io/v1",
+          "kind": "Certificate",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "ResourceSet",
+            "namespace": "default",
+            "name": "podinfo",
+            "path": "reporter/rs.yaml"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "podinfo"
+          }
+        },
+        {
+          "apiVersion": "gateway.networking.k8s.io/v1",
+          "kind": "HTTPRoute",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "ResourceSet",
+            "namespace": "default",
+            "name": "podinfo",
+            "path": "reporter/rs.yaml"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "podinfo"
+          }
+        },
+        {
+          "apiVersion": "helm.toolkit.fluxcd.io/v2",
+          "kind": "HelmRelease",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "ResourceSet",
+            "namespace": "default",
+            "name": "podinfo",
+            "path": "reporter/rs.yaml"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "podinfo"
+          }
+        },
+        {
+          "apiVersion": "gateway.networking.k8s.io/v1alpha1",
+          "kind": "ListenerSet",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "ResourceSet",
+            "namespace": "default",
+            "name": "podinfo",
+            "path": "reporter/rs.yaml"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "podinfo"
+          }
+        },
+        {
+          "apiVersion": "source.toolkit.fluxcd.io/v1",
+          "kind": "OCIRepository",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "ResourceSet",
+            "namespace": "default",
+            "name": "podinfo",
+            "path": "reporter/rs.yaml"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "podinfo"
+          }
+        }
+      ],
       "description": "Move five podinfo objects from a ResourceSet nested under a reporting Kustomization.",
       "setup": [
         {
@@ -164,6 +251,24 @@
     },
     {
       "name": "kustomizations",
+      "producerMoves": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          }
+        }
+      ],
       "description": "Show one producer move in every output format.",
       "setup": [
         {
@@ -407,6 +512,24 @@
     },
     {
       "name": "content-edits",
+      "producerMoves": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          }
+        }
+      ],
       "description": "Keep the replica count and label edits on a moved Deployment.",
       "setup": [
         {
@@ -478,6 +601,25 @@
     },
     {
       "name": "clusters",
+      "producerMoves": [
+        {
+          "cluster": "main",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          }
+        }
+      ],
       "description": "Compare the same identity inside two independent clusters.",
       "setup": [
         {
@@ -549,6 +691,24 @@
     },
     {
       "name": "partial",
+      "producerMoves": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          }
+        }
+      ],
       "description": "Keep the healthy move when a different Kustomization fails.",
       "setup": [
         {
@@ -569,6 +729,10 @@
         {
           "id": "full",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -595,6 +759,24 @@
     },
     {
       "name": "competing",
+      "producerMoves": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          }
+        }
+      ],
       "description": "Keep the winning producer and content with a conflict on either side.",
       "setup": [
         {
@@ -669,6 +851,24 @@
     },
     {
       "name": "competing-reverse",
+      "producerMoves": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "apps",
+          "name": "podinfo",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "replacement"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "flux-system",
+            "name": "original"
+          }
+        }
+      ],
       "description": "Keep the winning producer and content when the base side contains the conflict.",
       "setup": [
         {

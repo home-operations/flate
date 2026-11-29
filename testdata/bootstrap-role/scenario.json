@@ -572,6 +572,10 @@
         {
           "id": "forward-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -615,6 +619,10 @@
         {
           "id": "reverse-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -658,6 +666,10 @@
         {
           "id": "producer-added",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -701,6 +713,10 @@
         {
           "id": "producer-removed",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",
@@ -817,6 +833,10 @@
         {
           "id": "forward-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -860,6 +880,10 @@
         {
           "id": "reverse-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "ks",

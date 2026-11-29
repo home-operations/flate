@@ -1681,6 +1681,23 @@
     },
     {
       "name": "selected-diff-owner-added-forward",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "path": "app"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "owner"
+          }
+        }
+      ],
       "description": "selected diff owner added forward.",
       "setup": [
         {
@@ -1777,6 +1794,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1806,6 +1827,23 @@
     },
     {
       "name": "selected-diff-owner-added-reverse",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "owner"
+          },
+          "to": {
+            "path": "app"
+          }
+        }
+      ],
       "description": "selected diff owner added reverse.",
       "setup": [
         {
@@ -1905,6 +1943,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -1934,6 +1976,23 @@
     },
     {
       "name": "selected-diff-owner-removed-forward",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "owner"
+          },
+          "to": {
+            "path": "app"
+          }
+        }
+      ],
       "description": "selected diff owner removed forward.",
       "setup": [
         {
@@ -2033,6 +2092,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2062,6 +2125,23 @@
     },
     {
       "name": "selected-diff-owner-removed-reverse",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "path": "app"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "owner"
+          }
+        }
+      ],
       "description": "selected diff owner removed reverse.",
       "setup": [
         {
@@ -2161,6 +2241,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2190,6 +2274,25 @@
     },
     {
       "name": "selected-diff-owner-renamed-forward",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "old"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "new"
+          }
+        }
+      ],
       "description": "selected diff owner renamed forward.",
       "setup": [
         {
@@ -2289,6 +2392,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2318,6 +2425,25 @@
     },
     {
       "name": "selected-diff-owner-renamed-reverse",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "new"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "apps",
+            "name": "old"
+          }
+        }
+      ],
       "description": "selected diff owner renamed reverse.",
       "setup": [
         {
@@ -2417,6 +2543,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2545,6 +2675,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -2574,6 +2708,17 @@
     },
     {
       "name": "selected-diff-owner-winner-changed-reverse",
+      "producerMoves": [
+        {
+          "suppressed": true,
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "root-output",
+          "from": {"kind": "Kustomization", "namespace": "apps", "name": "b"},
+          "to": {"kind": "Kustomization", "namespace": "apps", "name": "a"}
+        }
+      ],
       "description": "selected diff owner winner changed reverse.",
       "setup": [
         {
@@ -2673,6 +2818,10 @@
         {
           "id": "failed-diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -5050,6 +5199,25 @@
     },
     {
       "name": "membership-namespace-namespace-forward",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "reachable-cm",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "media",
+            "name": "app"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "shifted",
+            "name": "app"
+          }
+        }
+      ],
       "description": "membership namespace namespace forward.",
       "setup": [
         {
@@ -5124,6 +5292,25 @@
     },
     {
       "name": "membership-namespace-namespace-reverse",
+      "producerMoves": [
+        {
+          "steps": ["diff"],
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "apps",
+          "name": "reachable-cm",
+          "from": {
+            "kind": "Kustomization",
+            "namespace": "shifted",
+            "name": "app"
+          },
+          "to": {
+            "kind": "Kustomization",
+            "namespace": "media",
+            "name": "app"
+          }
+        }
+      ],
       "description": "membership namespace namespace reverse.",
       "setup": [
         {

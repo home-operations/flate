@@ -166,6 +166,10 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",

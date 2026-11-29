@@ -1,8 +1,10 @@
 package testfixture
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,8 +29,8 @@ func (f *Fixture) bindRegistry(tb testing.TB, declaration *registry) {
 
 func (f *Fixture) registryURL(tb testing.TB, chartPath string) string {
 	tb.Helper()
-	if url := f.registries[chartPath]; url != "" {
-		return url
+	if registry := f.registries[chartPath]; registry != nil {
+		return registry.URL
 	}
 	t, ok := tb.(*testing.T)
 	if !ok {
@@ -54,10 +56,25 @@ func (f *Fixture) registryURL(tb testing.TB, chartPath string) string {
 		chart[filepath.ToSlash(relative)] = string(body)
 		return nil
 	}))
-	url := testutil.NewChartRegistry(t, []map[string]string{chart}, false).URL
+	registry := testutil.NewChartRegistry(t, []map[string]string{chart}, false)
 	if f.registries == nil {
-		f.registries = make(map[string]string)
+		f.registries = make(map[string]*testutil.ChartRegistry)
 	}
-	f.registries[chartPath] = url
-	return url
+	f.registries[chartPath] = registry
+	return registry.URL
+}
+
+// DialRegistry connects only to an OCI registry declared by the fixture.
+func (f *Fixture) DialRegistry(ctx context.Context, network, address string) (net.Conn, bool, error) {
+	for _, registry := range f.registries {
+		host, _, _ := strings.Cut(strings.TrimPrefix(registry.URL, "oci://"), "/")
+		if host == address {
+			conn, err := registry.TLS.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, true, fmt.Errorf("dial fixture registry: %w", err)
+			}
+			return conn, true, nil
+		}
+	}
+	return nil, false, nil
 }

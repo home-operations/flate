@@ -612,6 +612,7 @@
         {
           "id": "diff",
           "invoke": {
+            "probeNamespaceIndependent": true,
             "argv": [
               "diff",
               "all",
@@ -661,6 +662,7 @@
         {
           "id": "diff",
           "invoke": {
+            "probeNamespaceIndependent": true,
             "argv": [
               "diff",
               "all",
@@ -1412,6 +1414,11 @@
     }
   ],
   "files": [
+    {
+      "path": "overlays/chart-generated/repo/flux/kustomization.yaml",
+      "cases": ["chart-generated-source", "chart-unrelated-in-generated-source"],
+      "purpose": "Declare the generated chart inputs as one entry package."
+    },
     {
       "path": "expect/chart-error-build.stderr",
       "cases": [

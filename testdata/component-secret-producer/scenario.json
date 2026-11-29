@@ -1403,6 +1403,10 @@
         {
           "id": "unpermitted",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -1486,6 +1490,10 @@
         {
           "id": "unpermitted",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",
@@ -1569,6 +1577,10 @@
         {
           "id": "unpermitted",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -1652,6 +1664,10 @@
         {
           "id": "unpermitted",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",

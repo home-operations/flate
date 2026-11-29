@@ -5481,6 +5481,10 @@
         {
           "id": "failed-current-json",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "ks",
@@ -5520,6 +5524,10 @@
         {
           "id": "failed-orig-json",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "ks",

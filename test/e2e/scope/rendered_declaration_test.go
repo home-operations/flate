@@ -17,13 +17,13 @@ func TestE2E_ParentRenderedDeclaration(t *testing.T) {
 					fixture := harness.Open(t, "rendered-declaration-"+scenario, name)
 					want := fixture.Want(t)
 					first, second := fixture.Run(t), fixture.Run(t)
-					assertScopeResults(t, want, first)
-					assertScopeResults(t, want, second)
-					assertScopeResults(t, first, second)
+					harness.CheckResults(t, want, first)
+					harness.CheckResults(t, want, second)
+					harness.CheckResults(t, first, second)
 					if name == "witness" {
 						witness = first
 					} else {
-						assertScopeResults(t, witness, first)
+						harness.CheckResults(t, witness, first)
 					}
 				})
 			}
@@ -43,9 +43,9 @@ func TestE2E_ParentRenderedDeclarationHelm(t *testing.T) {
 	fixture := harness.Open(t, "rendered-declaration-helm", "witness")
 	want := fixture.Want(t)
 	first, second := fixture.Run(t), fixture.Run(t)
-	assertScopeResults(t, want, first)
-	assertScopeResults(t, want, second)
-	assertScopeResults(t, first, second)
+	harness.CheckResults(t, want, first)
+	harness.CheckResults(t, want, second)
+	harness.CheckResults(t, first, second)
 }
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
@@ -61,9 +61,9 @@ func TestE2E_DeclarationReadiness(t *testing.T) {
 			fixture := harness.Open(t, "declaration-readiness-"+scenario, name)
 			want := fixture.Want(t)
 			first, second := fixture.Run(t), fixture.Run(t)
-			assertScopeResults(t, want, first)
-			assertScopeResults(t, want, second)
-			assertScopeResults(t, first, second)
+			harness.CheckResults(t, want, first)
+			harness.CheckResults(t, want, second)
+			harness.CheckResults(t, first, second)
 		})
 	}
 }

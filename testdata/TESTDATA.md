@@ -51,8 +51,8 @@ The invalid registry reference keeps the default-root failure offline.
 | `source-root/oci-tag` | Render a ConfigMap from the selected source directory. Report fatal input errors for an unknown selector or a missing directory. |
 
 `default-diff-entry/dirty-head` covers a nested entry in a fork checkout with a filtered Git source.
-The case compares an uncommitted workload edit with HEAD on two runs with two workers.
-Both snapshots report the Git and OCI sources outside the checkout.
+The case builds and tests the workload by name. It compares the same edit against a committed base, explicit HEAD, and the implicit base.
+All three diffs report the Git and OCI sources outside the checkout.
 
 `resourceset-transitive-reach/` covers a ResourceSet applied by the Kustomization in `seed/sync.yaml`.
 Issue #1716 edits `apps/demo/base/cm.yaml`, which the generated overlay imports.
@@ -427,6 +427,51 @@ The `sync-overlap` case adds a nested cluster package that both the generated sy
 
 The `flux-instance-aggregate-values/` fixture requests a directory with one physical package. Its chart emits a sync root that patches the values of its own HelmRelease. The chart’s ConfigMap must contain the patched value. Both builds share one cache.
 
+## Corpus entrypoint coverage
+
+The corpus manifest lists 28 entrypoints across 13 repository records. Its header reports 11 repositories.
+Each row names local fixture cases that exercise the layout features reachable from the entrypoint.
+The fixture tests use local files and declared transport responses.
+
+| Repository | Entrypoint | Reachable layout and offline coverage |
+| --- | --- | --- |
+| `buroa/home-ops` | `.` | Root discovery of generated app artifacts (`external-artifact-reach/root-diff`)<br>Helm-installed FluxInstance and its sync target (`flux-instance-root/named-oci`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`) |
+| `buroa/home-ops` | `kubernetes/apps` | Local bootstrap for generated artifacts (`bootstrap-local-artifact/local-generator`)<br>Helm-installed FluxInstance (`flux-instance-root/named-oci`)<br>Generated app artifacts and their consumers (`external-artifact-reach/generator-app`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`) |
+| `tyzbit/fleet-infra` | `.` | Multiple classic Git sync targets (`multi-cluster/shared-classic`)<br>Shared prerequisites and child consumers (`shared-dependency-chain/shared-dependency-chain`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `tyzbit/fleet-infra` | `clusters/corpus/flux` | Classic Git bootstrap (`multi-cluster/classic-native`)<br>Shared prerequisites and child consumers (`shared-dependency-chain/shared-dependency-chain`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`) |
+| `tyzbit/fleet-infra` | `clusters/dragon` | Classic Git bootstrap (`multi-cluster/classic-native`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`) |
+| `tyzbit/fleet-infra` | `clusters/workbench/flux` | Classic Git bootstrap (`multi-cluster/classic-native`)<br>Shared prerequisites and child consumers (`shared-dependency-chain/shared-dependency-chain`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `angelnu/k8s-gitops` | `.` | Multiple FluxInstance sync roots (`multi-cluster/shared-instance`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `angelnu/k8s-gitops` | `clusters/prod` | Git-backed FluxInstance sync and descendant scope (`flux-instance-scoped-workloads/workloads`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `angelnu/k8s-gitops` | `clusters/test` | Git-backed FluxInstance sync and descendant scope (`flux-instance-scoped-workloads/workloads`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `xunholy/k8s-gitops` | `kubernetes/clusters/cluster-00` | ResourceSet projects an OCI-backed FluxInstance sync (`bootstrap-role/sync-oci`)<br>Checkout paths relative to an OCI artifact root (`source-root/oci-tag`)<br>Generated app artifacts and their consumers (`external-artifact-reach/generator-app`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `ionfury/homelab` | `.` | Mixed bootstrap sources and cluster partitions (`multi-cluster/root-partition`)<br>Checkout paths relative to an OCI artifact root (`source-root/oci-tag`)<br>ResourceSet emits a Kustomization that reads app files (`resourceset-transitive-reach/generated-base`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`) |
+| `ionfury/homelab` | `kubernetes/clusters/dev` | Classic Git bootstrap (`multi-cluster/classic-native`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>ResourceSet emits a Kustomization that reads app files (`resourceset-transitive-reach/generated-base`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`) |
+| `ionfury/homelab` | `kubernetes/clusters/integration` | Checkout paths relative to an OCI artifact root (`source-root/oci-tag`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`) |
+| `ionfury/homelab` | `kubernetes/clusters/live` | Checkout paths relative to an OCI artifact root (`source-root/oci-tag`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>ResourceSet emits a Kustomization that reads app files (`resourceset-transitive-reach/generated-base`)<br>ResourceSet emits a HelmRelease (`resourceset-transitive-reach/generated-helm`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`) |
+| `JJGadgets/Biohazard` | `kube/clusters/biohazard/flux` | Filtered self-applying Git source, dirty edit, and external Git and OCI diagnostics (`default-diff-entry/dirty-head`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `wrmilling/k3s-gitops` | `flux-system` | Classic Git sync to repository root (`source-bootstrap/source-ref--empty-path-matches-root-explicit`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `jahanson/theshire` | `kubernetes/flux` | Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>External OCI controller manifests (`default-diff-entry/dirty-head`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`) |
+| `m00nwtchr/homelab-cluster` | `kubernetes/flux/cluster` | ResourceSet emits a Kustomization that reads app files (`resourceset-transitive-reach/generated-base`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>Unchanged ExternalSecret beside an edited workload (`resourceset-transitive-reach/unchanged-external-secret`)<br>OCIRepository chartRef (`readiness-parity/source-republication`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`)<br>Helm values schema error with healthy partial output (`helm-schema-failure/helm-schema-failure`) |
+| `m00nwtchr/homelab-cluster` | `.` | ResourceSet emits a Kustomization that reads app files (`resourceset-transitive-reach/generated-base`)<br>ResourceSet input provider expands consumers (`external-artifact-reach/resourceset-provider-reach`)<br>Unchanged ExternalSecret beside an edited workload (`resourceset-transitive-reach/unchanged-external-secret`)<br>OCIRepository chartRef (`readiness-parity/source-republication`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>GitRepository chart (`helm-dependencies/source-siblings-build-diff`)<br>Helm values schema error with healthy partial output (`helm-schema-failure/helm-schema-failure`) |
+| `joryirving/home-ops` | `kubernetes/clusters/main` | Helm-installed FluxInstance and its sync target (`flux-instance-root/named-oci`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `joryirving/home-ops` | `kubernetes/clusters/test` | Helm-installed FluxInstance and its sync target (`flux-instance-root/named-oci`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `joryirving/home-ops` | `kubernetes/clusters/utility` | Helm-installed FluxInstance and its sync target (`flux-instance-root/named-oci`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `joryirving/home-ops` | `.` | Multiple chart-installed sync roots (`multi-cluster/chart-sync`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Separate Git source (`bootstrap-sibling-sources/ssh-origin`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `jfroy/flatops` | `kubernetes/cluster` | Helm-installed FluxInstance with values from a ConfigMap (`flux-instance-root/named-oci-valuesfrom`)<br>Workloads imported outside the entry (`external-artifact-reach/implicit-imported`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `onedr0p/home-ops` | `.` | Root discovery of generated app artifacts (`external-artifact-reach/root-diff`)<br>Helm-installed FluxInstance and its sync target (`flux-instance-root/named-oci`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`) |
+| `onedr0p/home-ops` | `kubernetes/apps` | Local bootstrap for generated artifacts (`bootstrap-local-artifact/local-generator`)<br>Helm-installed FluxInstance (`flux-instance-root/named-oci`)<br>Generated app artifacts and their consumers (`external-artifact-reach/generator-app`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>Inline OCIRepository chart (`helm-oci/inline-oci-chart`) |
+| `rcdailey/home-ops` | `.` | Git-backed FluxInstance sync and descendant scope (`flux-instance-scoped-workloads/workloads`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+| `rcdailey/home-ops` | `kubernetes/apps` | Git-backed FluxInstance sync and descendant scope (`flux-instance-scoped-workloads/workloads`)<br>Shared components (`component-reach/component-change-propagates-to-all-consumers`)<br>Missing substitution Secret permitted (`component-secret-producer/producer-absent-allowed`)<br>HelmRepository chart (`scope-orphans/namespace-terminal-replay`)<br>OCIRepository chartRef (`readiness-parity/source-republication`) |
+
+The corpus passes `--allow-missing-kinds Secret` to each diff.
+The `component-secret-producer/producer-absent-allowed` case covers a missing substitution Secret.
+The `artifact-composition/sops-required-secret` case covers a missing Secret in a composed Git artifact.
+
+The four regression cases run twice with two workers and a fresh cache at the start of each replay.
+They compare complete stdout, stderr, and exit status for build, test, and both diff baselines.
+The two baselines are a committed base revision and a dirty working tree against `HEAD`.
+
 ## Structural cluster partitioning
 
 `cluster-partition/` retains three plain cluster packages from `joryirving/home-ops` at `7548eb35aed27a000d9c8bfc4a6f8a73b14661cd`.
@@ -631,11 +676,16 @@ The end-to-end harness reads `scenario.json` and calls `cli.Run` for each invoca
 Tests use `harness.Open`, `Case.Want`, and two calls to `Case.Run`.
 They compare each complete ordered result, including stdout, stderr, and the exit code.
 
+The harness also compares each fixture diff with independent full builds of its two inputs.
+Each probe starts from its own copy of the invocation's cache.
+The JSON report must account for each changed document occurrence on the correct side and in the correct cluster.
+Image diffs use full image lists for both inputs.
+
 `scenario.json` rejects unknown fields.
 Its `source` records the repository, full revision, original paths, and reductions.
 `repositories` names independent Git stores and their relative disk directories.
 `commits` lists fixed authors, timestamps, parents, overlays, and refs in order.
-`overlays` supplies complete replacement files and declared delete, rename, or mode operations.
+`overlays` supplies complete replacement files and declared operations, including registry binding.
 `inputs` names supplied material outside the rendered repository.
 `tokens` declares exact file sentinels that need runtime references before commit creation.
 `files` assigns every file to named cases and states its purpose.
@@ -645,6 +695,15 @@ Each case declares initial `setup`, an optional working directory, environment v
 Each step has a unique `id` and exactly one `edit` or `invoke`.
 An edit names an overlay and never commits implicitly.
 An invocation declares `argv`, optional environment values, optional cache selection, both expectation paths, and an integer exit code.
+For an implicit diff baseline, `implicitBase` names the expected merge-base commit in the fixture.
+`producerMoves` identifies fixture declarations that produce the same object on different sides.
+`outOfScope` names a full-build occurrence outside the input pair's scope and gives its reason.
+`probeSourceRoot` gives a local source alias for full probes when the fixture has no Git remotes.
+`probeNamespaceIndependent` lets a full probe render a literal entry that the paired diff admits in any namespace.
+`probeExits` gives the expected exit codes for the base and head full probes.
+Both default to zero.
+`probeClusters` names the base and head clusters when a full probe omits the name from a single-cluster payload.
+`probeGeneratorPath` locates the Kustomize package before Flux substitutes values that affect the name hash.
 Priming commands have the same complete expectations as other invocations.
 A failed invocation still returns a result and does not suppress later steps.
 
@@ -839,6 +898,7 @@ Both sequence replays start with empty caches.
 | `helm-dependencies/changed-only-render-emitted-dependency` | changed only render emitted dependency. | Reuse within sequence; reset on replay. |
 | `helm-dependencies/ready-expr--helm-release` | ready expr  helm release. | Reuse within sequence; reset on replay. |
 | `helm-oci/helm-missingoci-source` | helm missingoci source. | Reuse within sequence; reset on replay. |
+| `helm-oci/inline-oci-chart` | Render an inline chart from a loopback OCI registry. Both diff modes report different binary values of the same length. | Disabled. |
 
 ### U6 ArtifactGenerator catalog
 

@@ -2,6 +2,8 @@ package testutil
 
 import (
 	"compress/gzip"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 // ChartRegistry serves chart layers from an in-process TLS registry.
 type ChartRegistry struct {
 	URL, Digest   string
+	TLS           tls.Dialer
 	Authenticated atomic.Int64
 	Digests       []string
 	TagGeneration atomic.Int64
@@ -89,6 +92,9 @@ func NewChartRegistry(t *testing.T, files []map[string]string, auth bool) *Chart
 		}
 	}))
 	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	registry.TLS.Config = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	registry.URL = "oci://" + strings.TrimPrefix(server.URL, "https://") + "/demo"
 	return registry
 }

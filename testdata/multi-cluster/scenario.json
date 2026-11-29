@@ -1969,6 +1969,17 @@
         {
           "id": "scoped",
           "invoke": {
+            "outOfScope": [
+              {
+                "side": "head",
+                "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+                "kind": "Kustomization",
+                "namespace": "flux-system",
+                "name": "flux-system",
+                "ownerless": true,
+                  "reason": "The selected sync builder also emits its raw declaration in the full build. The paired scope reports its rendered payload."
+              }
+            ],
             "argv": [
               "diff",
               "all",
@@ -2033,6 +2044,17 @@
         {
           "id": "scoped",
           "invoke": {
+            "outOfScope": [
+              {
+                "side": "base",
+                "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+                "kind": "Kustomization",
+                "namespace": "flux-system",
+                "name": "flux-system",
+                "ownerless": true,
+                  "reason": "The selected sync builder also emits its raw declaration in the full build. The paired scope reports its rendered payload."
+              }
+            ],
             "argv": [
               "diff",
               "all",

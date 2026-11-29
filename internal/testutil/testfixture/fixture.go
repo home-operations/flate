@@ -17,6 +17,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/testutil"
 )
 
 const inputsDirectory = "inputs"
@@ -36,7 +37,7 @@ type Fixture struct {
 	remoteRepositories map[string]string
 	origins            map[string]string
 	commitOrigins      map[string]map[string]string
-	registries         map[string]string
+	registries         map[string]*testutil.ChartRegistry
 	prepared           *Fixture
 	firstReady         bool
 	runs               int
@@ -110,9 +111,9 @@ func (s *scenario) canShareHistory() bool {
 		return false
 	}
 	for _, o := range s.Overlays {
-		// Cache seeds need the case cache, and chmod can make a tree impossible to copy.
+		// Cache seeds and registry addresses belong to the case. Chmod can prevent copying.
 		if slices.ContainsFunc(o.Operations, func(op operation) bool {
-			return op.CacheFailure != nil || op.Chmod != nil
+			return op.CacheFailure != nil || op.Chmod != nil || op.Registry != nil
 		}) && slices.ContainsFunc(s.Commits, func(c commit) bool { return c.Overlay == o.Name }) {
 			return false
 		}
@@ -123,12 +124,13 @@ func (s *scenario) canShareHistory() bool {
 // Materialize lends the immutable scenario data and gives the case its own writable files.
 func (s *Scenario) Materialize(tb testing.TB, variant string) *Fixture {
 	tb.Helper()
-	for _, plan := range s.schema.Cases {
+	for i := range s.schema.Cases {
+		plan := &s.schema.Cases[i]
 		if plan.Name != variant {
 			continue
 		}
 		f := s.newFixture(tb, s.schema)
-		f.Plan = plan
+		f.Plan = *plan
 		f.prepared = s.prepared
 		f.firstReady = true
 		f.restore(tb)

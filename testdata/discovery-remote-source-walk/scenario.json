@@ -832,6 +832,10 @@
         {
           "id": "full",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -863,6 +867,10 @@
         {
           "id": "changed-only",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "--base",
@@ -909,6 +917,10 @@
         {
           "id": "full",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -940,6 +952,10 @@
         {
           "id": "changed-only",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
             "argv": [
               "diff",
               "--base",
@@ -986,6 +1002,10 @@
         {
           "id": "full",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "all",
@@ -1017,6 +1037,10 @@
         {
           "id": "changed-only",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
             "argv": [
               "diff",
               "--base",

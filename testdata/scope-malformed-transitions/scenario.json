@@ -47,6 +47,11 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
+            "outOfScope": [{"side": "base", "apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease", "namespace": "flux-system", "name": "child", "reason": "The full build retains the malformed declaration in its entry output. The diff reports the failed HelmRelease and omits its unavailable output."}],
             "argv": [
               "diff",
               "all",
@@ -73,6 +78,11 @@
         {
           "id": "repeat",
           "invoke": {
+            "probeExits": [
+              1,
+              0
+            ],
+            "outOfScope": [{"side": "base", "apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease", "namespace": "flux-system", "name": "child", "reason": "The full build retains the malformed declaration in its entry output. The diff reports the failed HelmRelease and omits its unavailable output."}],
             "argv": [
               "diff",
               "all",
@@ -114,6 +124,11 @@
         {
           "id": "diff",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "outOfScope": [{"side": "head", "apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease", "namespace": "flux-system", "name": "child", "reason": "The full build retains the malformed declaration in its entry output. The diff reports the failed HelmRelease and omits its unavailable output."}],
             "argv": [
               "diff",
               "all",
@@ -140,6 +155,11 @@
         {
           "id": "repeat",
           "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "outOfScope": [{"side": "head", "apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease", "namespace": "flux-system", "name": "child", "reason": "The full build retains the malformed declaration in its entry output. The diff reports the failed HelmRelease and omits its unavailable output."}],
             "argv": [
               "diff",
               "all",

@@ -355,6 +355,10 @@
         {
           "id": "missing-OCIRepository-forward-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -419,6 +423,10 @@
         {
           "id": "missing-OCIRepository-reverse-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -501,6 +509,10 @@
         {
           "id": "missing-HelmRepository-forward-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",
@@ -565,6 +577,10 @@
         {
           "id": "missing-HelmRepository-reverse-diff",
           "invoke": {
+            "probeExits": [
+              1,
+              1
+            ],
             "argv": [
               "diff",
               "all",

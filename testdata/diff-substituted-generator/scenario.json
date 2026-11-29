@@ -90,6 +90,7 @@
         {
           "id": "full",
           "invoke": {
+            "probeGeneratorPath": "../apps",
             "argv": [
               "diff",
               "all",
@@ -120,6 +121,7 @@
         {
           "id": "changed-only",
           "invoke": {
+            "probeGeneratorPath": "../apps",
             "argv": [
               "diff",
               "all",

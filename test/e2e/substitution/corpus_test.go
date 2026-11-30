@@ -10,9 +10,10 @@ import (
 
 func runSubstitutionCases(t *testing.T, scenario string, names ...string) {
 	t.Helper()
+	open := harness.Prepare(t, scenario)
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			fixture := harness.Open(t, scenario, name)
+			fixture := open(t, name)
 			want := fixture.Want(t)
 			first, second := fixture.Run(t), fixture.Run(t)
 			if !slices.Equal(first, want) {

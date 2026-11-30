@@ -20,7 +20,11 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 )
 
-const inputsDirectory = "inputs"
+const (
+	inputsDirectory = "inputs"
+	gitDirectory    = ".git"
+	resetReplay     = "reset"
+)
 
 // Fixture isolates materialized state from the immutable disk scenario.
 type Fixture struct {
@@ -111,9 +115,9 @@ func (s *scenario) canShareHistory() bool {
 		return false
 	}
 	for _, o := range s.Overlays {
-		// Cache seeds and registry addresses belong to the case. Chmod can prevent copying.
+		// Chmod can prevent copying.
 		if slices.ContainsFunc(o.Operations, func(op operation) bool {
-			return op.CacheFailure != nil || op.Chmod != nil || op.Registry != nil
+			return op.usesCaseState() || op.Chmod != nil
 		}) && slices.ContainsFunc(s.Commits, func(c commit) bool { return c.Overlay == o.Name }) {
 			return false
 		}
@@ -142,7 +146,8 @@ func (s *Scenario) Materialize(tb testing.TB, variant string) *Fixture {
 
 func (s *Scenario) newFixture(tb testing.TB, schema *scenario) *Fixture {
 	tb.Helper()
-	root := tb.TempDir()
+	root, err := filepath.EvalSymlinks(tb.TempDir())
+	must(tb, err)
 	return &Fixture{
 		root:      root,
 		dir:       s.dir,
@@ -171,10 +176,22 @@ func (f *Fixture) Restore(tb testing.TB) {
 	f.restore(tb)
 }
 
+// RepeatableReferences reports whether a replay starts from the same fixture inputs.
+func (f *Fixture) RepeatableReferences() bool {
+	if f.Plan.Cache.Repeat != resetReplay {
+		return false
+	}
+	usesCaseState := func(op operation) bool { return op.usesCaseState() }
+	return !slices.ContainsFunc(f.Plan.Setup, usesCaseState) &&
+		!slices.ContainsFunc(f.schema.Overlays, func(o overlay) bool {
+			return slices.ContainsFunc(o.Operations, usesCaseState)
+		})
+}
+
 func (f *Fixture) beginReplay(tb testing.TB) {
 	tb.Helper()
 	f.firstReady = false
-	if f.runs == 0 || f.Plan.Cache.Repeat == "reset" {
+	if f.runs == 0 || f.Plan.Cache.Repeat == resetReplay {
 		for _, p := range []string{"caches", "home"} {
 			must(tb, os.RemoveAll(filepath.Join(f.root, p)))
 		}

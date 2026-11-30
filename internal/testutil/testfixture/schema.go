@@ -87,6 +87,10 @@ type operation struct {
 	Registry     *registry     `json:"registry,omitempty"`
 }
 
+func (op *operation) usesCaseState() bool {
+	return op.CacheFailure != nil || op.Registry != nil
+}
+
 func (op *operation) overlayEligible() bool {
 	remaining := *op
 	remaining.Delete = ""
@@ -342,7 +346,7 @@ func (s *scenario) validateFileUses(names, repos map[string]bool) error {
 func (s *scenario) validateRepositories() (map[string]bool, error) {
 	repos := map[string]bool{}
 	for _, r := range s.Repositories {
-		reserved := r.Name == inputsDirectory || r.Name == "home" || r.Name == "caches" || r.Name == ".git"
+		reserved := r.Name == inputsDirectory || r.Name == "home" || r.Name == "caches" || r.Name == gitDirectory
 		if !local(r.Name) || r.Name == "." || strings.ContainsAny(r.Name, "/\\") || reserved {
 			return nil, fmt.Errorf("invalid repository name %q", r.Name)
 		}
@@ -436,7 +440,7 @@ func (s *scenario) validateCases(
 			return nil, fmt.Errorf("invalid case %q", c.Name)
 		}
 		names[c.Name] = true
-		if c.Cache.Repeat != "reset" && c.Cache.Repeat != "reuse" {
+		if c.Cache.Repeat != resetReplay && c.Cache.Repeat != "reuse" {
 			return nil, fmt.Errorf("case %s requires cache repeat reset or reuse", c.Name)
 		}
 		for i := range c.Setup {
@@ -620,7 +624,7 @@ func treePath(path string, repos map[string]bool) bool {
 		return false
 	}
 	root, _, ok := strings.Cut(filepath.ToSlash(filepath.Clean(path)), "/")
-	return ok && (repos[root] || root == inputsDirectory) && !strings.Contains(path, ".git")
+	return ok && (repos[root] || root == inputsDirectory) && !strings.Contains(path, gitDirectory)
 }
 
 func validateResponses(responses []Response) error {

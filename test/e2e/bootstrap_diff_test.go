@@ -9,26 +9,34 @@ import (
 
 //nolint:paralleltest // The harness changes process-wide logging and environment.
 func TestE2E_BootstrapDiff(t *testing.T) {
-	for _, tc := range []struct{ scenario, name string }{
-		{"bootstrap-namespace-patch", "patched"},
-		{"bootstrap-namespace-patch", "unpatched"},
-		{"bootstrap-namespace-patch", "parent-patched"},
-		{"bootstrap-namespace-patch", "parent-unpatched"},
-		{"bootstrap-namespace-patch", "no-parent-cluster"},
-		{"bootstrap-namespace-patch", "ionfury-integration"},
-		{"bootstrap-local-artifact", "local-generator"},
-		{"bootstrap-source-declaration", "mirror-url"},
-		{"bootstrap-sibling-sources", "ssh-origin"},
-		{"diff-root-runaway", "diff-root-runaway"},
+	for _, scenario := range []struct {
+		name  string
+		cases []string
+	}{
+		{name: "bootstrap-namespace-patch", cases: []string{
+			"patched",
+			"unpatched",
+			"parent-patched",
+			"parent-unpatched",
+			"no-parent-cluster",
+			"ionfury-integration",
+		}},
+		{name: "bootstrap-local-artifact", cases: []string{"local-generator"}},
+		{name: "bootstrap-source-declaration", cases: []string{"mirror-url"}},
+		{name: "bootstrap-sibling-sources", cases: []string{"ssh-origin"}},
+		{name: "diff-root-runaway", cases: []string{"diff-root-runaway"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := harness.Open(t, tc.scenario, tc.name)
-			want := fixture.Want(t)
-			for range 2 {
-				if got := fixture.Run(t); !slices.Equal(got, want) {
-					t.Fatalf("want %#v\ngot  %#v", want, got)
+		open := harness.Prepare(t, scenario.name)
+		for _, name := range scenario.cases {
+			t.Run(name, func(t *testing.T) {
+				fixture := open(t, name)
+				want := fixture.Want(t)
+				for range 2 {
+					if got := fixture.Run(t); !slices.Equal(got, want) {
+						t.Fatalf("want %#v\ngot  %#v", want, got)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }

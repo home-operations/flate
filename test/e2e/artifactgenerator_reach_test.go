@@ -10,6 +10,7 @@ import (
 
 //nolint:paralleltest // The CLI fixture changes process-wide state.
 func TestE2E_ArtifactGeneratorChangedArtifactReach(t *testing.T) {
+	open := harness.Prepare(t, "external-artifact-reach")
 	for _, tc := range []struct {
 		name    string
 		reached []string
@@ -19,7 +20,7 @@ func TestE2E_ArtifactGeneratorChangedArtifactReach(t *testing.T) {
 		{name: "generator-excluded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := harness.Open(t, "external-artifact-reach", tc.name)
+			fixture := open(t, tc.name)
 			result := fixture.RunWithWork(t)[0]
 			work := result.ReconcileWork(t)
 			maps.DeleteFunc(work, func(key [3]string, _ [2]int) bool {
@@ -76,9 +77,10 @@ func TestE2E_GeneratedArtifactSiblingComponent(t *testing.T) {
 //nolint:paralleltest // The CLI fixture changes process-wide state.
 func TestE2E_ArtifactGeneratorChangedArtifactReach_ImportedShared(t *testing.T) {
 	const prefix = "Kustomization.kustomize.toolkit.fluxcd.io/flux-system/"
+	open := harness.Prepare(t, "external-artifact-reach")
 	for _, name := range []string{"imported-shared", "imported-shared-outside", "imported-shared-unread"} {
 		t.Run(name, func(t *testing.T) {
-			fixture := harness.Open(t, "external-artifact-reach", name)
+			fixture := open(t, name)
 			work := fixture.RunWithWork(t)[0].ReconcileWork(t)
 			maps.DeleteFunc(work, func(key [3]string, _ [2]int) bool {
 				return key[2] != "kustomize" || !strings.HasPrefix(key[1], prefix) || key[1] == prefix+"flux-system"

@@ -9,34 +9,36 @@ import (
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
 func TestE2E_GitRepositoryIncludeSOPSUnreadable(t *testing.T) {
+	open := harness.Prepare(t, "artifact-composition")
 	for _, name := range []string{"sops", "sops-required-secret"} {
 		t.Run(name, func(t *testing.T) {
-			testIncludeCase(t, name)
+			testIncludeCase(t, name, open(t, name))
 		})
 	}
 }
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
 func TestE2E_GitRepositoryIncludeDiff(t *testing.T) {
+	open := harness.Prepare(t, "artifact-composition")
 	for _, name := range []string{"independent-diff", "outside-copied-path", "include-added", "include-removed", "include-destination", "include-reordered", "shallow-authored-pin", "nested-includes", "filtered-input-change", "remote-branch-history", "missing-historical-input"} {
 		t.Run(name, func(t *testing.T) {
-			testIncludeCase(t, name)
+			testIncludeCase(t, name, open(t, name))
 		})
 	}
 }
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
 func TestE2E_GitRepositoryIncludeEntry(t *testing.T) {
+	open := harness.Prepare(t, "artifact-composition")
 	for _, name := range []string{"composed-entry", "directory-conflict"} {
 		t.Run(name, func(t *testing.T) {
-			testIncludeCase(t, name)
+			testIncludeCase(t, name, open(t, name))
 		})
 	}
 }
 
-func testIncludeCase(t *testing.T, name string) {
+func testIncludeCase(t *testing.T, name string, fixture *harness.Case) {
 	t.Helper()
-	fixture := harness.Open(t, "artifact-composition", name)
 	want := fixture.Want(t)
 	if name == "independent-diff" {
 		if ordinary := fixture.Run(t); !slices.Equal(ordinary, want) {

@@ -23,6 +23,7 @@ func (c *Case) UseSparseGit(t *testing.T, endpoint string, witnesses map[string]
 	t.Helper()
 	address, err := url.Parse(endpoint)
 	assert.NoError(t, err)
+	c.references = nil
 	declaredRoute := c.transport.git[address.Scheme]
 	probeRoute := c.transport.probeGit[address.Scheme]
 	var mu sync.Mutex

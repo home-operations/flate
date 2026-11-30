@@ -8,18 +8,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/format/index"
+
+	"github.com/home-operations/flate/internal/core/kustpath"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 // CopyCache gives one probe a writable copy of its starting cache state.
-func CopyCache(tb testing.TB, cache string) string {
+func CopyCache(tb testing.TB, cache, target string) string {
 	tb.Helper()
 	if cache == "" {
 		return ""
 	}
-	target := filepath.Join(tb.TempDir(), "cache")
+	if target == "" {
+		target = filepath.Join(tb.TempDir(), "cache")
+	}
+	must(tb, os.RemoveAll(target))
 	if _, err := os.Stat(cache); errors.Is(err, fs.ErrNotExist) {
 		return target
 	}
@@ -30,10 +38,11 @@ func CopyCache(tb testing.TB, cache string) string {
 // DiffInput records the independently resolved command inputs for a fixture.
 type DiffInput struct {
 	Entry, Original, Revision, Implicit string
+	BaseDir                             string
 }
 
 // DiffSnapshots resolves the full-build inputs without running baseline selection.
-func (f *Fixture) DiffSnapshots(tb testing.TB, input DiffInput) ([2]string, error) {
+func (f *Fixture) DiffSnapshots(tb testing.TB, input *DiffInput) ([2]string, error) {
 	tb.Helper()
 	head, err := filepath.Abs(input.Entry)
 	if err != nil {
@@ -46,36 +55,119 @@ func (f *Fixture) DiffSnapshots(tb testing.TB, input DiffInput) ([2]string, erro
 		return [2]string{}, errors.New("conflicting baseline arguments")
 	}
 	if input.Original != "" {
-		base, directoryErr := f.directorySnapshot(tb, input.Original, head)
+		base, directoryErr := f.directorySnapshot(tb, input.Original, head, input.BaseDir)
 		return [2]string{base, head}, directoryErr
 	}
-	base, err := f.historySnapshot(tb, head, input.Revision, input.Implicit)
+	base, err := f.historySnapshot(tb, head, input)
 	return [2]string{base, head}, err
 }
 
-func (f *Fixture) historySnapshot(tb testing.TB, head, revision, implicit string) (string, error) {
+// ReferenceInputs includes the working files, Git stores, and local inputs used by a probe.
+func (f *Fixture) ReferenceInputs(paths [2]string, baseDir, cache string) [2]string {
+	for _, path := range paths {
+		if !kustpath.RelateHost(f.root, path).Contains() && !kustpath.RelateHost(baseDir, path).Contains() {
+			return [2]string{}
+		}
+	}
+	if cache != "" && !kustpath.RelateHost(f.root, cache).Contains() {
+		return [2]string{}
+	}
+	type file struct {
+		Path  string
+		Mode  fs.FileMode
+		Body  string
+		Index *index.Index
+	}
+	var files []file
+	collect := func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("walk reference inputs: %w", walkErr)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("stat reference input: %w", err)
+		}
+		input := file{Path: path, Mode: info.Mode()}
+		switch {
+		case info.IsDir():
+		case !info.Mode().IsRegular():
+			return fs.ErrInvalid
+		case entry.Name() == "index" && filepath.Base(filepath.Dir(path)) == gitDirectory:
+			input.Index, err = referenceIndex(filepath.Dir(filepath.Dir(path)))
+		default:
+			var data []byte
+			data, err = os.ReadFile(path)
+			input.Body = manifest.SHA256Hex(data)
+		}
+		if err != nil {
+			return fmt.Errorf("read reference input: %w", err)
+		}
+		files = append(files, input)
+		return nil
+	}
+	if filepath.WalkDir(f.root, collect) != nil {
+		return [2]string{}
+	}
+	// The temporary checkout belongs only to the base probe. The head still sees all fixture inputs.
+	worktree := manifest.Fingerprint(files)
+	if !kustpath.RelateHost(baseDir, paths[0]).Contains() {
+		return [2]string{worktree, worktree}
+	}
+	if filepath.WalkDir(baseDir, collect) != nil {
+		return [2]string{"", worktree}
+	}
+	return [2]string{manifest.Fingerprint(files), worktree}
+}
+
+func referenceIndex(root string) (*index.Index, error) {
+	repo, err := git.PlainOpen(root)
+	if err != nil {
+		return nil, fmt.Errorf("open reference repository: %w", err)
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, fmt.Errorf("read reference index: %w", err)
+	}
+	// The stat cache changes when checkout writes the same bytes again.
+	idx.ModTime = time.Time{}
+	for _, e := range idx.Entries {
+		e.CreatedAt, e.ModifiedAt = time.Time{}, time.Time{}
+		e.Dev, e.Inode = 0, 0
+	}
+	return idx, nil
+}
+
+func (f *Fixture) historySnapshot(tb testing.TB, head string, input *DiffInput) (string, error) {
 	tb.Helper()
 	root, repo := f.repositoryAt(head)
 	if repo == nil {
 		return "", fmt.Errorf("head entry %q is outside fixture Git history", head)
 	}
+	revision := input.Revision
 	if revision == "" {
-		if implicit == "" {
+		if input.Implicit == "" {
 			return "", errors.New("implicit baseline requires a declared fixture commit")
 		}
-		revision = f.commits[implicit].String()
+		revision = f.commits[input.Implicit].String()
 	}
 	resolved, err := f.resolveSnapshot(repo, revision)
 	if err != nil {
 		return "", err
 	}
-	target := tb.TempDir()
+	target := input.BaseDir
+	if target == "" {
+		target = tb.TempDir()
+	}
 	// Keep the head's repository identity even when the commit lives in a peer.
-	must(tb, copyTree(filepath.Join(root, ".git"), filepath.Join(target, ".git"), nil))
+	must(tb, copyTree(filepath.Join(root, gitDirectory), filepath.Join(target, gitDirectory), nil))
 	if resolved.path != "" {
 		must(
 			tb,
-			copyTree(filepath.Join(resolved.path, ".git", "objects"), filepath.Join(target, ".git", "objects"), nil),
+			copyTree(
+				filepath.Join(resolved.path, gitDirectory, "objects"),
+				filepath.Join(target, gitDirectory, "objects"),
+				nil,
+			),
 		)
 	}
 	snapshot, err := git.PlainOpen(target)
@@ -88,7 +180,7 @@ func (f *Fixture) historySnapshot(tb testing.TB, head, revision, implicit string
 	return filepath.Join(target, head[len(root):]), nil
 }
 
-func (f *Fixture) directorySnapshot(tb testing.TB, original, head string) (string, error) {
+func (f *Fixture) directorySnapshot(tb testing.TB, original, head, target string) (string, error) {
 	tb.Helper()
 	base, err := filepath.Abs(original)
 	if err != nil {
@@ -104,7 +196,9 @@ func (f *Fixture) directorySnapshot(tb testing.TB, original, head string) (strin
 	if len(remotes) == 0 {
 		return base, nil
 	}
-	target := tb.TempDir()
+	if target == "" {
+		target = tb.TempDir()
+	}
 	must(tb, copyTree(root, target, nil))
 	snapshot, err := git.PlainInit(target, false)
 	must(tb, err)
@@ -123,7 +217,7 @@ func (f *Fixture) repositoryAt(path string) (string, *git.Repository) {
 	name, _, _ := strings.Cut(relative, string(filepath.Separator))
 	if repo := f.repositories[name]; repo != nil {
 		root := filepath.Join(f.root, name)
-		if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		if _, err := os.Stat(filepath.Join(root, gitDirectory)); err == nil {
 			return root, repo
 		}
 		return root, nil

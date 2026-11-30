@@ -255,34 +255,53 @@ func TestFixture_CaseLocalRemote(t *testing.T) {
 }
 
 func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
-	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir)
-	assert.NoError(t, err)
-	s.Repositories[1].Remotes = s.Repositories[0].Remotes
-	s.Repositories[0], s.Repositories[1] = s.Repositories[1], s.Repositories[0]
-	ref := "refs/heads/remote-only"
-	s.Commits[2].Refs = []string{ref}
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-
-	fixture := prepare(t, dir).Materialize(t, "sequence")
-	fixture.StartReplay(t)
-	_, err = fixture.repositories["repo"].ResolveRevision(plumbing.Revision(ref))
-	if !errors.Is(err, plumbing.ErrReferenceNotFound) {
-		t.Fatalf("local lookup error = %v, want reference not found", err)
-	}
-	fixture.Edit(t, fixture.Plan.Steps[0])
-	paths, err := fixture.DiffSnapshots(t, DiffInput{
-		Entry: filepath.Join(fixture.root, "repo"), Revision: ref,
-	})
-	assert.NoError(t, err)
-	for side, want := range [2]string{"independent", "after"} {
-		body, err := os.ReadFile(filepath.Join(paths[side], "value"))
+	temp := t.TempDir()
+	link := filepath.Join(temp, "link")
+	assert.NoError(t, os.Symlink(temp, link))
+	t.Run("symlinked-temp", func(t *testing.T) {
+		t.Setenv("GOTMPDIR", link)
+		dir := fixtureSource(t, "reset")
+		s, err := load(dir)
 		assert.NoError(t, err)
-		assert.Equal(t, string(body), want)
-	}
+		s.Repositories[1].Remotes = s.Repositories[0].Remotes
+		s.Repositories[0], s.Repositories[1] = s.Repositories[1], s.Repositories[0]
+		ref := "refs/heads/remote-only"
+		s.Commits[2].Refs = []string{ref}
+		data, err := json.Marshal(s)
+		assert.NoError(t, err)
+		testutil.WriteFile(t, dir, "scenario.json", string(data))
+
+		fixture := prepare(t, dir).Materialize(t, "sequence")
+		fixture.StartReplay(t)
+		_, err = fixture.repositories["repo"].ResolveRevision(plumbing.Revision(ref))
+		if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			t.Fatalf("local lookup error = %v, want reference not found", err)
+		}
+		fixture.Edit(t, fixture.Plan.Steps[0])
+		paths, err := fixture.DiffSnapshots(t, &DiffInput{
+			Entry: filepath.Join(fixture.root, "repo"), Revision: ref,
+		})
+		assert.NoError(t, err)
+		for side, want := range [2]string{"independent", "after"} {
+			body, err := os.ReadFile(filepath.Join(paths[side], "value"))
+			assert.NoError(t, err)
+			assert.Equal(t, string(body), want)
+		}
+		first := fixture.ReferenceInputs(paths, paths[0], "")
+		assert.FatalIf(t, first[0] == "" || first[1] == "", "snapshot inputs cannot be fingerprinted")
+		testutil.WriteFile(t, paths[0], "value", "different base")
+		changed := fixture.ReferenceInputs(paths, paths[0], "")
+		assert.ErrorIf(t, changed[0] == first[0], "modified base reused a reference")
+		assert.Equal(t, changed[1], first[1])
+
+		outside := t.TempDir()
+		assert.Equal(t, fixture.ReferenceInputs([2]string{outside, paths[1]}, paths[0], ""), [2]string{})
+		assert.Equal(t, fixture.ReferenceInputs([2]string{paths[0], outside}, paths[0], ""), [2]string{})
+		assert.Equal(t, fixture.ReferenceInputs(paths, paths[0], outside), [2]string{})
+
+		assert.NoError(t, os.Symlink("repo/value", filepath.Join(fixture.root, "link")))
+		assert.Equal(t, fixture.ReferenceInputs(paths, paths[0], ""), [2]string{})
+	})
 }
 
 func TestFixture_CacheOwnership(t *testing.T) {

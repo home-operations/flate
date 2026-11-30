@@ -50,7 +50,7 @@ func (f *Fixture) createCommit(tb testing.TB, c *commit) {
 		entries, readErr := os.ReadDir(root)
 		must(tb, readErr)
 		for _, entry := range entries {
-			if entry.Name() != ".git" {
+			if entry.Name() != gitDirectory {
 				must(tb, os.RemoveAll(filepath.Join(root, entry.Name())))
 			}
 		}
@@ -141,7 +141,7 @@ func (f *Fixture) apply(tb testing.TB, op *operation) {
 	case op.Commit != "":
 		f.checkout(tb, op.Commit)
 	case op.NoGit != "":
-		must(tb, os.RemoveAll(filepath.Join(f.root, op.NoGit, ".git")))
+		must(tb, os.RemoveAll(filepath.Join(f.root, op.NoGit, gitDirectory)))
 	case op.Delete != "":
 		path := f.path(tb, op.Delete)
 		must(tb, os.RemoveAll(path))
@@ -168,7 +168,7 @@ func (f *Fixture) apply(tb testing.TB, op *operation) {
 		file, err := obj.File(op.MissingBlob.Path)
 		must(tb, err)
 		hash := file.Hash.String()
-		must(tb, os.Remove(filepath.Join(f.root, c.Repository, ".git", "objects", hash[:2], hash[2:])))
+		must(tb, os.Remove(filepath.Join(f.root, c.Repository, gitDirectory, "objects", hash[:2], hash[2:])))
 	case op.Submodule != nil:
 		f.addSubmodule(tb, op.Submodule)
 	case op.Ref != nil:

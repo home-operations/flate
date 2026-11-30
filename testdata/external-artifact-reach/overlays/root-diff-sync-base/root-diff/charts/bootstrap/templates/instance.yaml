@@ -1,0 +1,7 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: flux, namespace: flux-system}
+spec:
+  distribution: {version: 2.6.x}
+  sync:
+    {{- toYaml .Values.instance.sync | nindent 4 }}

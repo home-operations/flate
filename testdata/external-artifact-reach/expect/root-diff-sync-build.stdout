@@ -1,0 +1,22 @@
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: alpha
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: alpha
+  namespace: default
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: beta
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: beta
+  namespace: default

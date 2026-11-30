@@ -1,0 +1,9 @@
+
+  ✓  Kustomization  flux-system/apps
+  ✓  Kustomization  flux-system/cluster
+  ✓  Kustomization  flux-system/repositories
+  ✓  Kustomization  flux-system/secrets
+  ✓  HelmRelease    flux-system/flux-instance
+  ✓  GitRepository  flux-system/cluster
+
+  ✓ 6 passed   <DUR>

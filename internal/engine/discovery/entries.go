@@ -196,16 +196,16 @@ func (d *Session) prepareEntry(ctx context.Context, entry *Entry, roots []cluste
 	}
 	for _, id := range slices.SortedFunc(maps.Keys(prepared.sources), manifest.NamedResource.Compare) {
 		resolution := prepared.sources[id]
+		// A producer reached through a synthetic checkout MUST NOT take away its own input.
+		if resolution.synthetic {
+			continue
+		}
 		_, producers := scope.source(id)
 		if len(producers) == 0 {
 			continue
 		}
-		object := resolution.object
-		if resolution.synthetic {
-			object = nil
-		}
 		resolved, resolveErr := d.admission().resolve(ctx, id, &sourceRequest{
-			object: object, producers: producers, scoped: true,
+			object: resolution.object, producers: producers.keys(), scoped: true, sync: resolution.sync,
 			entry: resolution.entry, projected: resolution.projected,
 		})
 		if resolveErr != nil {

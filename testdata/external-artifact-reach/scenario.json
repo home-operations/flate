@@ -201,6 +201,37 @@
       "refs": [
         "refs/heads/main"
       ]
+    },
+    {
+      "name": "root-diff-sync-base",
+      "repository": "root-diff",
+      "overlay": "root-diff-sync-base",
+      "author": "Fixture",
+      "email": "fixture@example.com",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "name": "root-diff-sync-default",
+      "repository": "root-diff",
+      "overlay": "root-diff-sync-default",
+      "author": "Fixture",
+      "email": "fixture@example.com",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "root-diff-sync-base"
+      ]
+    },
+    {
+      "name": "root-diff-sync-custom",
+      "repository": "root-diff",
+      "overlay": "root-diff-sync-custom",
+      "author": "Fixture",
+      "email": "fixture@example.com",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "root-diff-sync-base"
+      ]
     }
   ],
   "overlays": [
@@ -347,6 +378,22 @@
     {
       "name": "imported-shared-unread",
       "directory": "overlays/imported-shared-unread"
+    },
+    {
+      "name": "root-diff-sync-base",
+      "directory": "overlays/root-diff-sync-base"
+    },
+    {
+      "name": "root-diff-sync-default",
+      "directory": "overlays/root-diff-sync-default"
+    },
+    {
+      "name": "root-diff-sync-custom",
+      "directory": "overlays/root-diff-sync-custom"
+    },
+    {
+      "name": "root-diff-sync-edit",
+      "directory": "overlays/root-diff-sync-edit"
     }
   ],
   "cases": [
@@ -1566,6 +1613,174 @@
           }
         }
       ]
+    },
+    {
+      "name": "root-diff-sync-default",
+      "description": "Build both apps and diff only Alpha through sync source flux-system.",
+      "setup": [
+        {
+          "commit": "root-diff-sync-default"
+        }
+      ],
+      "directory": "@@repo@@/../root-diff",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds=ConfigMap",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-build.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-default-build-all.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit-alpha",
+          "edit": {
+            "overlay": "root-diff-sync-edit"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-diff.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "root-diff-sync-custom",
+      "description": "Build both apps and diff only Alpha through sync source k8s-homeops.",
+      "setup": [
+        {
+          "commit": "root-diff-sync-custom"
+        }
+      ],
+      "directory": "@@repo@@/../root-diff",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--only-kinds=ConfigMap",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-build.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-custom-build-all.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "edit-alpha",
+          "edit": {
+            "overlay": "root-diff-sync-edit"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "kubernetes",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/root-diff-sync-diff.stdout",
+              "stderr": "expect/root-diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -2599,9 +2814,11 @@
       "path": "expect/root-diff.stderr",
       "cases": [
         "root-diff",
-        "bound-entry-unread"
+        "bound-entry-unread",
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
       ],
-      "purpose": "Require both snapshots to complete without warnings."
+      "purpose": "Require the builds and diffs to complete without warnings."
     },
     {
       "path": "overlays/bound-entry-base/bound-entry/charts/bootstrap/Chart.yaml",
@@ -2944,6 +3161,150 @@
         "imported-shared-unread"
       ],
       "purpose": "Report persistence status for skipped local artifact consumers."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/charts/bootstrap/Chart.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Declare the local FluxInstance chart."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/charts/bootstrap/templates/instance.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Render the FluxInstance with the release's sync identity."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/bootstrap/kustomization.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Include the FluxInstance release in its bootstrap package."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/packages/alpha/kustomization.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Include the alpha ConfigMap in its artifact package."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/packages/alpha/config.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Place the alpha payload outside the entry and expose it through its artifact."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/packages/beta/kustomization.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Include the beta ConfigMap in its artifact package."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/packages/beta/config.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Place the beta payload outside the entry and expose it through its artifact."
+    },
+    {
+      "path": "overlays/root-diff-sync-base/root-diff/kubernetes/apps.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Give each app its own ExternalArtifact source."
+    },
+    {
+      "path": "overlays/root-diff-sync-edit/root-diff/packages/alpha/config.yaml",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Change Alpha while leaving Beta unchanged."
+    },
+    {
+      "path": "overlays/root-diff-sync-default/root-diff/kubernetes/bootstrap.yaml",
+      "cases": [
+        "root-diff-sync-default"
+      ],
+      "purpose": "Read the HelmRelease package from the declared sync source."
+    },
+    {
+      "path": "overlays/root-diff-sync-default/root-diff/bootstrap/release.yaml",
+      "cases": [
+        "root-diff-sync-default"
+      ],
+      "purpose": "Declare the sync source and path in HelmRelease values."
+    },
+    {
+      "path": "overlays/root-diff-sync-default/root-diff/kubernetes/generator.yaml",
+      "cases": [
+        "root-diff-sync-default"
+      ],
+      "purpose": "Read two independent app artifacts from the declared sync source."
+    },
+    {
+      "path": "overlays/root-diff-sync-custom/root-diff/kubernetes/bootstrap.yaml",
+      "cases": [
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Read the HelmRelease package from the declared sync source."
+    },
+    {
+      "path": "overlays/root-diff-sync-custom/root-diff/bootstrap/release.yaml",
+      "cases": [
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Declare the sync source and path in HelmRelease values."
+    },
+    {
+      "path": "overlays/root-diff-sync-custom/root-diff/kubernetes/generator.yaml",
+      "cases": [
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Read two independent app artifacts from the declared sync source."
+    },
+    {
+      "path": "expect/root-diff-sync-default-build-all.stdout",
+      "cases": [
+        "root-diff-sync-default"
+      ],
+      "purpose": "Require the complete build through the flux-system sync source."
+    },
+    {
+      "path": "expect/root-diff-sync-custom-build-all.stdout",
+      "cases": [
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Require the complete build through the k8s-homeops sync source."
+    },
+    {
+      "path": "expect/root-diff-sync-build.stdout",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Require identical app ConfigMaps for both sync names."
+    },
+    {
+      "path": "expect/root-diff-sync-diff.stdout",
+      "cases": [
+        "root-diff-sync-default",
+        "root-diff-sync-custom"
+      ],
+      "purpose": "Require only Alpha's ConfigMap change in the diff."
     }
   ]
 }

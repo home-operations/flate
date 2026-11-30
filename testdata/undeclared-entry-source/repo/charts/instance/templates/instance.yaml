@@ -1,0 +1,6 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: instance, namespace: flux-system}
+spec:
+  sync:
+{{ toYaml .Values.instance.sync | indent 4 }}

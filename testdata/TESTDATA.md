@@ -95,6 +95,18 @@ The second run reuses the private cache from the first run.
 | `flux-source-membership/templates` | The same diff resolves the dependency from `templates/`. |
 | `flux-source-membership/sourceignore` | The root `.sourceignore` excludes `apps/a/` and the build renders ConfigMap `kept`. |
 
+`undeclared-entry-source/` reduces the TalosCluster report at `4e945b9`.
+Three entry Kustomizations read sibling directories through an undeclared GitRepository.
+A local Helm chart supplies a FluxInstance. An overlay removes its sync declaration for two cases.
+Each case compares both output streams and the exit code twice with two workers.
+
+| Case | Behavior |
+| --- | --- |
+| `undeclared-entry-source/implicit` | Infer the checkout and report the sync Kustomization declared by the reached FluxInstance. |
+| `undeclared-entry-source/explicit` | Bind the checkout with `--source-root flux-system/cluster=.` and report the declared sync Kustomization. |
+| `undeclared-entry-source/implicit-no-sync` | Infer the checkout and render all three entries. The chart supplies no sync declaration. |
+| `undeclared-entry-source/explicit-no-sync` | Bind the checkout with `--source-root flux-system/cluster=.` and render all three entries. The chart supplies no sync declaration. |
+
 `custom-bootstrap-source/` covers a checkout whose bootstrap GitRepository is named `fleet`.
 The sync Kustomization targets the cluster directory.
 The infrastructure Kustomization reads a sibling directory and renders ConfigMap `default/podinfo`.
@@ -2505,6 +2517,8 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/imported-shared-outside` | Edit a tracked file outside the entry and both copy patterns. Show an empty diff and no artifact consumer builds. |
 | `external-artifact-reach/imported-shared-unread` | Edit a copied file that no consumer reads. Show an empty diff and zero artifact consumer builds. |
 | `external-artifact-reach/root-diff` | Edit Alpha with duplicate Namespaces in separate packages. The generated Flux sync root patches Alpha, which builds once per snapshot. |
+| `external-artifact-reach/root-diff-sync-default` | Compare the full build through the `flux-system` sync source. Filter the build to both app ConfigMaps. Edit Alpha and expect only its ConfigMap change. |
+| `external-artifact-reach/root-diff-sync-custom` | Compare the full build through the `k8s-homeops` sync source. Expect the same filtered app output and Alpha diff as the default case. |
 | `external-artifact-reach/implicit-imported` | Edit an imported component outside the scan path. |
 | `external-artifact-reach/implicit-unread` | Edit an unread sibling and report zero builds. |
 | `external-artifact-reach/bound-entry-imported` | Edit a Provider that the generated sync entry imports from outside its path. |
@@ -2520,6 +2534,9 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/kustomize-error` | Report the malformed YAML file within the generated artifact. |
 | `external-artifact-reach/chart-unrelated` | Leave Helm work empty after an unrelated local chart edit. |
 | `external-artifact-reach/chart-unrelated-in-generated-source` | Leave Helm work empty after another generated artifact changes. |
+
+For each sync-name case, the fixture compares both output streams and the exit code for every command.
+Each case runs twice with two workers and disables the disk cache.
 
 ### Producer preparation after a comment edit
 

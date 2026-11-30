@@ -723,8 +723,7 @@ func (p *entrySourcePublisher) aliasWarning() *manifest.Warning {
 		case checkoutDefaultSync:
 			pair := resolution.sync
 			// A live alias artifact can outlast the emitted pair that established its role.
-			if !pair.emitted() || p.store.GetDeclaration(id) == pair.source &&
-				p.store.GetDeclaration(pair.application.Named()) == pair.application {
+			if !pair.emitted() || currentSyncDeclarations(pair.source, pair.application, p.store.GetDeclaration) {
 				continue
 			}
 		case checkoutAlias:

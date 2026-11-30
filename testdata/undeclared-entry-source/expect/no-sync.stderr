@@ -1,0 +1,4 @@
+
+  ⚠ warnings (1)
+    [StaleValues] HelmRelease flux-system/flux-instance: values not used by the chart
+      instance

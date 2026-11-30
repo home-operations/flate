@@ -1,0 +1,17 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: flux-instance, namespace: flux-system}
+spec:
+  interval: 1h
+  chart:
+    spec:
+      chart: ./charts/bootstrap
+      sourceRef: {kind: GitRepository, name: flux-system}
+  values:
+    instance:
+      sync:
+        kind: GitRepository
+        name: flux-system
+        url: https://fixture.invalid/root-diff
+        ref: refs/heads/main
+        path: kubernetes

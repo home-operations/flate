@@ -60,7 +60,7 @@ func TestFollowOutput_StalePreparationReturnsOriginalChildren(t *testing.T) {
 	planner := entryPlanner{
 		session: d,
 		inputs:  map[string]*store.SourceArtifact{root: input},
-		objects: map[occurrenceKey]store.Child{occurrenceIdentity(&occurrence): {VisibleGeneration: true}},
+		objects: map[occurrenceKey]store.Child{objectKey(&occurrence, input): {VisibleGeneration: true}},
 		projections: map[occurrenceProjection][]selection.OccurrenceFacts{
 			{path: root, namespace: owner.EmissionPolicy().Namespace, input: input}: {original},
 		},

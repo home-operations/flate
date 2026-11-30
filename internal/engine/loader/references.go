@@ -21,6 +21,8 @@ func (l *Loader) References(id manifest.NamedResource) iter.Seq[manifest.Referen
 }
 
 // WalkReferences relies on the caller's declaration read, including captured absence.
+//
+//nolint:gocritic // The caller's evidence is immutable while the walk enriches its copy.
 func (l *Loader) WalkReferences(
 	id manifest.NamedResource,
 	evidence selection.ReferenceEvidence,
@@ -31,6 +33,7 @@ func (l *Loader) WalkReferences(
 		return
 	}
 	evidence.Indexed, evidence.Candidate = record.Declaration, l.candidates[id].Obj
+	evidence.Project = l
 	evidence.Projected = record.Builder != ""
 	var view selection.OccurrenceFacts
 	if occurrence, ok := l.catalogOccurrence(id); ok && occurrence.facts != nil {

@@ -48,6 +48,11 @@ func TestE2E_ResourceSetGeneratedData(t *testing.T) {
 			runCRDScenario(t, "resourceset", "resource-set-generated-data-"+name)
 		})
 	}
+	for _, name := range []string{"copy-and-checksum", "source-edit", "source-removed", "named-missing-copy"} {
+		t.Run(name, func(t *testing.T) {
+			runCRDScenario(t, "resourceset-copyfrom", name)
+		})
+	}
 	t.Run("billimek-scalers", func(t *testing.T) {
 		runCRDScenario(t, "resourceset-documents", "billimek-scalers")
 	})

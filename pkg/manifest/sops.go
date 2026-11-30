@@ -1,21 +1,15 @@
 package manifest
 
 import (
-	"bytes"
 	"encoding/base64"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/core/sopsdata"
 )
-
-const sopsCiphertextPrefix = "ENC[AES256_GCM,"
-
-// SOPS v3.13.3 aes/cipher.go encre defines framing without an end anchor.
-// https://raw.githubusercontent.com/getsops/sops/v3.13.3/aes/cipher.go
-var sopsCiphertext = regexp.MustCompile(`^ENC\[AES256_GCM,data:(.+),iv:(.+),tag:(.+),type:(.+)\]`)
 
 // SanitizeDocument retains canonical ciphertext and removes only SOPS metadata.
 //
@@ -92,7 +86,7 @@ func substitutionField(raw any, secretData bool) (any, bool) {
 	var replaced map[string]any
 	for key, raw := range data {
 		value, ok := raw.(string)
-		if !ok || !strings.Contains(value, "$") || !encryptedValue(value, encoding, secretData) {
+		if !ok || !strings.Contains(value, "$") || !sopsdata.Encrypted(value, encoding, secretData) {
 			continue
 		}
 		if replaced == nil {
@@ -104,14 +98,6 @@ func substitutionField(raw any, secretData bool) (any, bool) {
 		return replaced, true
 	}
 	return raw, false
-}
-
-func encryptedValue(value string, encoding *base64.Encoding, secretData bool) bool {
-	encrypted := strings.HasPrefix(value, sopsCiphertextPrefix) && sopsCiphertext.MatchString(value)
-	if !encrypted && secretData && encoding != nil {
-		encrypted = encryptedSecretValue(value, encoding)
-	}
-	return encrypted
 }
 
 // SubstituteAnnotationKey is Flux kustomize-controller's per-resource
@@ -136,24 +122,4 @@ func HasSubstituteDisabled(doc map[string]any) bool {
 		}
 	}
 	return false
-}
-
-func encryptedSecretValue(value string, encoding *base64.Encoding) bool {
-	encrypted := false
-	var scratch [128]byte
-	decoded, err := encoding.AppendDecode(scratch[:0], []byte(value))
-	if err == nil {
-		if bytes.HasPrefix(decoded, []byte(sopsCiphertextPrefix)) {
-			// The regexp matcher makes its input escape; keep ordinary decoding on the stack.
-			encrypted = sopsCiphertext.Match(bytes.Clone(decoded))
-		}
-		// Flux 07fe06f32fd5 decryptor.go detects Secret documents by these markers.
-		for _, marker := range []string{"mac: ENC[", `"mac": "ENC[`, "sops_mac=ENC[", "[sops]"} {
-			if bytes.Contains(decoded, []byte(marker)) {
-				encrypted = true
-				break
-			}
-		}
-	}
-	return encrypted
 }

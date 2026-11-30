@@ -92,7 +92,7 @@ func (s *Store) AssessProducers() ProducerAssessment {
 		producers := slices.DeleteFunc(out[start:], func(w manifest.Warning) bool { return w.Count == 0 })
 		out = out[:start+len(producers)]
 	}
-	slices.SortFunc(out, manifest.CompareWarning)
+	slices.SortFunc(out, compareCollectedWarnings)
 	assessment.Warnings = s.compactWarnings(out)
 	return assessment
 }
@@ -301,15 +301,36 @@ func (s *Store) compactWarnings(out []manifest.Warning) []manifest.Warning {
 			warning.Detail = nil
 		}
 		j := i + 1
-		for j < len(out) && manifest.CompareWarning(out[i], out[j]) == 0 {
-			warning.Count++
+		for j < len(out) && compareCollectedWarnings(out[i], out[j]) == 0 {
+			if IsDataOmission(&warning) {
+				warning.Related = append(warning.Related, out[j].Related...)
+			} else {
+				warning.Count++
+			}
 			j++
+		}
+		if IsDataOmission(&warning) {
+			slices.SortFunc(warning.Related, manifest.NamedResource.Compare)
+			warning.Related = slices.Compact(warning.Related)
 		}
 		out[n] = warning
 		n++
 		i = j
 	}
 	return out[:n]
+}
+
+// IsDataOmission reports whether compaction combines the related readers of a data warning.
+func IsDataOmission(warning *manifest.Warning) bool {
+	return warning.Category == manifest.WarnOmittedValues && warning.Resource.KindInfo().Data
+}
+
+//nolint:gocritic // slices.SortFunc requires the value form.
+func compareCollectedWarnings(a, b manifest.Warning) int {
+	if IsDataOmission(&a) && IsDataOmission(&b) {
+		a.Related, b.Related = nil, nil
+	}
+	return manifest.CompareWarning(a, b)
 }
 
 func (s *Store) appendAssessmentWarnings(out []manifest.Warning) []manifest.Warning {

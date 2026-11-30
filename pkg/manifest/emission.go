@@ -5,6 +5,9 @@ import (
 	"slices"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 )
 
 //nolint:gochecknoglobals // Ownership keys form an immutable shared inventory.
@@ -185,6 +188,10 @@ const (
 )
 
 func stampDocument(p *EmissionPolicy, doc map[string]any) {
+	resourceSet := p.OwnerKeys == ownershipKeys[2]
+	if resourceSet && resourcesetinput.DelegatedNamespace(doc) {
+		return
+	}
 	md := ensureMetadata(doc)
 	hook := func() bool {
 		if p.HookAnnotation == "" {
@@ -212,10 +219,34 @@ func stampDocument(p *EmissionPolicy, doc map[string]any) {
 		owner()
 	}
 	if !hook() && (p.CommonExcludedKind == "" || DocKind(doc) != p.CommonExcludedKind) {
-		mergeStringMap(md, "labels", p.Labels)
-		mergeStringMap(md, annotationsKey, p.Annotations)
+		if resourceSet {
+			stampResourceSetCommon(p, doc)
+		} else {
+			mergeStringMap(md, "labels", p.Labels)
+			mergeStringMap(md, annotationsKey, p.Annotations)
+		}
 	}
 	if p.CommonFirst {
 		owner()
+	}
+}
+
+func stampResourceSetCommon(p *EmissionPolicy, doc map[string]any) {
+	object := unstructured.Unstructured{Object: doc}
+	if len(p.Labels) != 0 {
+		labels := object.GetLabels()
+		if labels == nil {
+			labels = make(map[string]string, len(p.Labels))
+		}
+		maps.Copy(labels, p.Labels)
+		object.SetLabels(labels)
+	}
+	if len(p.Annotations) != 0 {
+		annotations := object.GetAnnotations()
+		if annotations == nil {
+			annotations = make(map[string]string, len(p.Annotations))
+		}
+		maps.Copy(annotations, p.Annotations)
+		object.SetAnnotations(annotations)
 	}
 }

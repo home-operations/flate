@@ -1,0 +1,12 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: applications, namespace: flux-system}
+spec:
+  resources:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: missing
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/copyFrom: flux-system/absent

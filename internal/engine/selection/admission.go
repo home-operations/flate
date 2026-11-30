@@ -553,6 +553,9 @@ func (c *admissionClosure) seedAdmission(
 	if request.Reads != nil {
 		c.seedReadDemand(request.Reads)
 	}
+	if len(request.ContentReferences) != 0 {
+		c.qualifyContentReads(request.Owner, request.ContentReferences)
+	}
 
 	for i := range c.generation {
 		if child := &c.generation[i]; child.Obj != nil {

@@ -3,6 +3,7 @@ package selection
 import (
 	"cmp"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -16,6 +17,9 @@ type ReferenceEvidence struct {
 	Eager        bool
 	Supported    bool
 	ReadAuthored bool
+	Project      interface {
+		ProducerFacts(manifest.BaseManifest) ProducerFacts
+	}
 }
 
 func (e *ReferenceEvidence) currentOccurrence(object manifest.BaseManifest, o *OccurrenceFacts) bool {
@@ -51,7 +55,7 @@ func (e *ReferenceEvidence) Walk(
 	yield func(manifest.Reference) bool,
 ) bool {
 	if e.Incoming != nil {
-		return walkObjectReferences(e.Incoming, view, yield)
+		return e.walkCurrent(e.Incoming, view, yield)
 	}
 	object := cmp.Or(e.Declaration, e.Indexed)
 	if e.currentOccurrence(object, occurrence) {
@@ -66,14 +70,40 @@ func (e *ReferenceEvidence) Walk(
 		object = e.Candidate
 	}
 	if object != nil {
-		return walkObjectReferences(object, view, yield)
+		return e.walkCurrent(object, view, yield)
 	}
 	object, refs := fallback()
 	if object != nil {
-		return walkObjectReferences(object, view, yield)
+		return e.walkCurrent(object, view, yield)
 	}
 	for _, id := range refs {
 		if !yield(manifest.Reference{NamedResource: id, Content: true}) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *ReferenceEvidence) walkCurrent(
+	object manifest.BaseManifest, view manifest.ReferenceView, yield func(manifest.Reference) bool,
+) bool {
+	if !walkObjectReferences(object, view, yield) {
+		return false
+	}
+	if object.Named().Kind != manifest.KindResourceSet {
+		return true
+	}
+	var inputs []manifest.TemplateInput
+	if e.Project != nil {
+		inputs = e.Project.ProducerFacts(object).Occurrence.TemplateInputs
+	} else {
+		projection, _ := manifest.ProjectProducer(object, nil)
+		inputs = projection.Inputs
+	}
+	for i := range inputs {
+		input := &inputs[i]
+		if input.Reader == object.Named() && input.Reference.Use == resourcesetinput.DataUse &&
+			!input.UnresolvedPath && !yield(input.Reference) {
 			return false
 		}
 	}

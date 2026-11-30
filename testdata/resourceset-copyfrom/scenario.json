@@ -1,0 +1,358 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "d3b9b6785b0b88fe03ecded580a13e69e4a49ded",
+    "paths": [
+      "internal/engine/resourceset/render.go"
+    ],
+    "reductions": "Authored offline reproduction of issue 1753."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://fixture.invalid/cluster.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "source-edit",
+      "directory": "overlays/source-edit"
+    },
+    {
+      "name": "source-removed",
+      "directory": "overlays/source-removed"
+    },
+    {
+      "name": "named-missing-copy",
+      "directory": "overlays/named-missing-copy"
+    }
+  ],
+  "cases": [
+    {
+      "name": "copy-and-checksum",
+      "description": "Render two copies, omit an unavailable copy, and compute only the readable checksum.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "-o",
+              "yaml",
+              "--path",
+              "flux",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir=",
+              "--only-kinds=ConfigMap,Deployment"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/build.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "source-edit",
+      "description": "Edit the producer's ConfigMap and report both copies and the nested checksum.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "source-edit",
+          "edit": {
+            "overlay": "source-edit"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--path",
+              "flux",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/source-edit.stdout",
+              "stderr": "expect/source-edit.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "source-removed",
+      "description": "Remove the source and qualify a provider-derived reference to the base-side object.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "source-removed",
+          "edit": {
+            "overlay": "source-removed"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--path",
+              "flux",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/source-removed.stdout",
+              "stderr": "expect/source-removed.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "named-missing-copy",
+      "description": "Warn when a ResourceSet under the named app lacks its copy source.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "named-missing-copy"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "app",
+              "-o",
+              "yaml",
+              "--path",
+              "flux",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/named-missing-copy.stdout",
+              "stderr": "expect/named-missing-copy.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/build.stderr",
+      "cases": [
+        "copy-and-checksum"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "copy-and-checksum"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/named-missing-copy.stderr",
+      "cases": [
+        "named-missing-copy"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/named-missing-copy.stdout",
+      "cases": [
+        "named-missing-copy"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/source-edit.stderr",
+      "cases": [
+        "source-edit"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/source-edit.stdout",
+      "cases": [
+        "source-edit"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/source-removed.stderr",
+      "cases": [
+        "source-removed"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "expect/source-removed.stdout",
+      "cases": [
+        "source-removed"
+      ],
+      "purpose": "Complete reviewed output."
+    },
+    {
+      "path": "overlays/named-missing-copy/repo/app/kustomization.yaml",
+      "cases": [
+        "named-missing-copy"
+      ],
+      "purpose": "Include the ResourceSet under app."
+    },
+    {
+      "path": "overlays/named-missing-copy/repo/app/resourceset.yaml",
+      "cases": [
+        "named-missing-copy"
+      ],
+      "purpose": "Request a copy from an absent ConfigMap."
+    },
+    {
+      "path": "overlays/named-missing-copy/repo/flux/applications.yaml",
+      "cases": [
+        "named-missing-copy"
+      ],
+      "purpose": "Declare the named app Kustomization."
+    },
+    {
+      "path": "overlays/source-edit/repo/shared/shared.yaml",
+      "cases": [
+        "source-edit"
+      ],
+      "purpose": "Change only the shared ConfigMap."
+    },
+    {
+      "path": "overlays/source-removed/repo/shared/shared.yaml",
+      "cases": [
+        "source-removed"
+      ],
+      "purpose": "Change only the shared ConfigMap."
+    },
+    {
+      "path": "repo/flux/applications.yaml",
+      "cases": [
+        "copy-and-checksum",
+        "source-edit",
+        "source-removed"
+      ],
+      "purpose": "Declare copies and checksums that read a shared input."
+    },
+    {
+      "path": "repo/flux/kustomization.yaml",
+      "cases": [
+        "copy-and-checksum",
+        "source-edit",
+        "source-removed",
+        "named-missing-copy"
+      ],
+      "purpose": "Include the sync and consumer definitions."
+    },
+    {
+      "path": "repo/flux/sync.yaml",
+      "cases": [
+        "copy-and-checksum",
+        "source-edit",
+        "source-removed",
+        "named-missing-copy"
+      ],
+      "purpose": "Declare independent entry and source Kustomizations."
+    },
+    {
+      "path": "repo/shared/kustomization.yaml",
+      "cases": [
+        "copy-and-checksum",
+        "source-edit",
+        "source-removed",
+        "named-missing-copy"
+      ],
+      "purpose": "Include the shared ConfigMap."
+    },
+    {
+      "path": "repo/shared/shared.yaml",
+      "cases": [
+        "copy-and-checksum",
+        "source-edit",
+        "source-removed",
+        "named-missing-copy"
+      ],
+      "purpose": "Supply the initial shared value."
+    }
+  ]
+}

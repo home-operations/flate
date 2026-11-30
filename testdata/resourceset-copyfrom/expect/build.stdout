@@ -1,0 +1,98 @@
+---
+apiVersion: v1
+data:
+  value: before
+kind: ConfigMap
+metadata:
+  annotations:
+    fluxcd.controlplane.io/copyFrom: flux-system/shared
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: settings
+  namespace: backend
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  annotations:
+    fluxcd.controlplane.io/checksumFrom: ConfigMap/frontend/deferred
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: defer-checksum
+  namespace: frontend
+---
+apiVersion: v1
+data:
+  value: unconverted
+kind: ConfigMap
+metadata:
+  annotations:
+    fluxcd.controlplane.io/convertKubeConfigFrom: flux-system/workload-kubeconfig
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: deferred
+  namespace: frontend
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  annotations:
+    fluxcd.controlplane.io/copyFrom: flux-system/absent
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: missing
+  namespace: frontend
+---
+apiVersion: v1
+data:
+  value: before
+kind: ConfigMap
+metadata:
+  annotations:
+    fluxcd.controlplane.io/copyFrom: flux-system/shared
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: settings
+  namespace: frontend
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    fluxcd.controlplane.io/checksumFrom: ConfigMap/frontend/deferred,ConfigMap/flux-system/shared,ConfigMap/frontend/deferred
+  labels:
+    resourceset.fluxcd.controlplane.io/name: applications
+    resourceset.fluxcd.controlplane.io/namespace: flux-system
+  name: frontend
+  namespace: frontend
+spec:
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      annotations:
+        fluxcd.controlplane.io/checksum: sha256:c489c3cdd840e25a22507e1b37bc1888a81b2b4fff4b07a0b8291b448a807bc4
+        fluxcd.controlplane.io/checksumFrom: ConfigMap/flux-system/shared
+      labels:
+        app: frontend
+    spec:
+      containers:
+      - image: example.invalid/app:v1
+        name: app
+---
+apiVersion: v1
+data:
+  value: before
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: shared
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: shared
+  namespace: flux-system

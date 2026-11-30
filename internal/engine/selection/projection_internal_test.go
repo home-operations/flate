@@ -80,75 +80,6 @@ func TestProject_BatchIdentities(t *testing.T) {
 	}
 }
 
-func TestProject_MixedBatchIdentities(t *testing.T) {
-	t.Parallel()
-	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "clusters/test", manifest.NamedResource{})
-	parent := &manifest.Kustomization{
-		Name:            "report",
-		Namespace:       "apps",
-		TargetNamespace: "reporting",
-		Labels:          map[string]string{"selected": "yes"},
-	}
-	kept := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]any{
-			"name":      "kept",
-			"namespace": "apps",
-			"labels":    map[string]any{"selected": "yes"},
-		},
-	}
-	excluded := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata":   map[string]any{"name": "excluded", "namespace": "other"},
-	}
-	emitted := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "emitted"},
-	}
-	emitterID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "emitter", Name: "emitted"}
-	st := store.New()
-	st.AddObject(entry)
-	st.AddObject(parent)
-	runs := []Snapshot{{
-		Store: st, Complete: true,
-		Manifests: []manifest.DocumentBatch{
-			{Parent: entry, Documents: []map[string]any{kept, excluded}},
-			{Parent: parent, Documents: []map[string]any{emitted}, Identities: []manifest.NamedResource{emitterID}},
-		},
-		owners: batchOwners{entry.Named(): {
-			0: {projection: documentScopedProjection},
-			1: {projection: documentScopedProjection},
-		}},
-	}}
-	before, err := json.Marshal(runs[0].Manifests)
-	assert.NoError(t, err)
-	results, errs := Project(
-		runs,
-		nil,
-		Request{
-			Roots:  []manifest.NamedResource{testutil.KustomizationID("apps", "")},
-			Labels: map[string]string{"selected": "yes"},
-		},
-	)
-	assert.NoError(t, errs.Selected)
-	assert.NoError(t, errs.Remaining)
-	assert.Equal(t, len(results[0].Manifests), 2)
-	assert.Diff(t, results[0].Manifests[0].Documents, []map[string]any{emitted})
-	assert.Diff(t, results[0].Manifests[0].Identities, []manifest.NamedResource{emitterID})
-	assert.Diff(t, results[0].Manifests[1].Documents, []map[string]any{kept})
-	assert.Diff(
-		t,
-		results[0].Manifests[1].Identities,
-		[]manifest.NamedResource{{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "kept"}},
-	)
-	after, err := json.Marshal(runs[0].Manifests)
-	assert.NoError(t, err)
-	assert.Diff(t, after, before)
-}
-
 func TestProject_BatchIdentityValidation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -198,19 +129,23 @@ func TestProject_IncompleteBatchIdentityValidation(t *testing.T) {
 	st := store.New()
 	st.AddObject(parent)
 	original := errors.New("original render error")
+	root := testutil.KustomizationID("apps", "warned")
 	runs := []Snapshot{
 		{Store: st, Complete: true, Manifests: []manifest.DocumentBatch{batch}},
 		{
 			Store: store.New(), HasResult: true, Err: original,
-			Warnings: []manifest.Warning{{
-				Resource: testutil.KustomizationID("apps", "warned"),
-				Category: manifest.WarnUnresolvedSubstitution,
-				Message:  "input missing",
-			}},
+			Warnings: []manifest.Warning{
+				{Resource: root, Category: manifest.WarnUnresolvedSubstitution, Message: "input missing"},
+				{
+					Resource: manifest.NamedResource{Kind: manifest.KindSecret, Namespace: "sources", Name: "missing"},
+					Category: manifest.WarnOmittedValues,
+					Related:  []manifest.NamedResource{root},
+				},
+			},
 		},
 	}
 	results, errs := Project(
-		runs, original, Request{Roots: []manifest.NamedResource{testutil.KustomizationID("apps", "")}},
+		runs, original, Request{Roots: []manifest.NamedResource{root}},
 	)
 	for _, err := range []error{errs.Selected, errs.Remaining} {
 		assert.Equal(t, errors.Is(err, original), true)
@@ -221,6 +156,7 @@ func TestProject_IncompleteBatchIdentityValidation(t *testing.T) {
 	assert.Equal(t, len(results), 2)
 	assert.Equal(t, len(results[0].Manifests), 0)
 	assert.Equal(t, len(results[1].Manifests), 0)
+	assert.Equal(t, len(results[1].Objects), 0)
 	assert.Diff(t, results[1].Warnings, runs[1].Warnings)
 }
 

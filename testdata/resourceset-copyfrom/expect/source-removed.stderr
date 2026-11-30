@@ -1,0 +1,7 @@
+
+  ⚠ warnings (5)
+    [OmittedValues] orig snapshot: ConfigMap flux-system/absent: ResourceSet input ConfigMap/flux-system/absent omitted from offline render
+    [OmittedValues] orig snapshot: ConfigMap frontend/deferred: ResourceSet input ConfigMap/frontend/deferred omitted from offline render
+    [OmittedValues] current snapshot: ConfigMap flux-system/absent: ResourceSet input ConfigMap/flux-system/absent omitted from offline render
+    [OmittedValues] current snapshot: ConfigMap flux-system/shared: ResourceSet input ConfigMap/flux-system/shared omitted from offline render
+    [OmittedValues] current snapshot: ConfigMap frontend/deferred: ResourceSet input ConfigMap/frontend/deferred omitted from offline render

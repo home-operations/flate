@@ -13,13 +13,14 @@ import (
 const comparisonSides = 2
 
 type selectionSide struct {
-	run            Snapshot
-	request        Request
-	reads          store.ReadSet
-	result         *Result
-	namespaces     map[string]struct{}
-	roots          []manifest.NamedResource
-	lookupFailures []LookupFailure
+	run              Snapshot
+	request          Request
+	reads            store.ReadSet
+	result           *Result
+	namespaces       map[string]struct{}
+	roots            []manifest.NamedResource
+	lookupFailures   []LookupFailure
+	outputIdentities map[manifest.NamedResource]struct{}
 }
 
 // Project projects one render, or two ordered orig/current renders,
@@ -263,25 +264,46 @@ func (s *selectionSide) collectWarnings(
 	}
 	s.result.ClusterWarnings = s.run.ClusterWarnings
 	for itemIndex := range s.run.Warnings {
-		warning := s.run.Warnings[itemIndex]
-
-		if warning.Category == manifest.WarnIncompleteInputCoverage {
-			id := warning.Resource
-			if (s.run.Store == nil || !s.run.Decision.restricted()) ||
-				!kinds[manifest.NamedResource{Group: id.Group, Kind: id.Kind}] ||
-				root.Name != "" && id.Name != root.Name ||
-				root.Namespace != "" && id.Namespace != "" && id.Namespace != root.Namespace {
-				continue
-			}
-		} else if warning.Resource != (manifest.NamedResource{}) && !s.includes(warning.Resource.Namespace) {
-			continue
+		warning := &s.run.Warnings[itemIndex]
+		if s.includesWarning(warning, root, kinds, comparison) {
+			s.result.Warnings = append(s.result.Warnings, *warning)
 		}
-		if comparison && warning.Category == manifest.WarnOmittedValues &&
-			(!kinds[manifest.NamedResource{Group: warning.Resource.Group, Kind: warning.Resource.Kind}] || (root.Name != "" && warning.Resource.Name != root.Name)) {
-			continue
-		}
-		s.result.Warnings = append(s.result.Warnings, warning)
 	}
+}
+
+func (s *selectionSide) includesWarning(
+	warning *manifest.Warning, root manifest.NamedResource, kinds map[manifest.NamedResource]bool, comparison bool,
+) bool {
+	id := warning.Resource
+	if store.IsDataOmission(warning) {
+		return slices.ContainsFunc(warning.Related, s.request.Matches) ||
+			slices.ContainsFunc(warning.Related, s.includesProjectedIdentity)
+	}
+	kind := manifest.NamedResource{Group: id.Group, Kind: id.Kind}
+	matchName := root.Name == "" || id.Name == root.Name
+	if warning.Category == manifest.WarnIncompleteInputCoverage {
+		matchNamespace := root.Namespace == "" || id.Namespace == "" || id.Namespace == root.Namespace
+		matchesResource := kinds[kind] && matchName && matchNamespace
+		return s.run.Store != nil && s.run.Decision.restricted() && matchesResource
+	}
+	if id != (manifest.NamedResource{}) && !s.includes(id.Namespace) {
+		return false
+	}
+	return !comparison || warning.Category != manifest.WarnOmittedValues || kinds[kind] && matchName
+}
+
+func (s *selectionSide) includesProjectedIdentity(id manifest.NamedResource) bool {
+	if s.outputIdentities == nil {
+		s.outputIdentities = make(map[manifest.NamedResource]struct{})
+		for _, batch := range s.result.Manifests {
+			identity, _ := batch.IdentityAccessor()
+			for i := range batch.Documents {
+				s.outputIdentities[identity(i)] = struct{}{}
+			}
+		}
+	}
+	_, included := s.outputIdentities[id]
+	return included
 }
 
 func selectionCandidates(sides []selectionSide) []manifest.NamedResource {

@@ -1030,6 +1030,17 @@ Its declared commands are `build ks app`.
 `resourceset/resource-set-generated-data-encrypted` covers resource set generated data encrypted.
 Its declared commands are `build ks app`.
 
+`resourceset-copyfrom/copy-and-checksum` copies one `flux-system` ConfigMap into two namespaces.
+The build omits the missing copy data and warns once for the missing source.
+It warns once for a deferred conversion that several checksums reference.
+It drops the affected checksums, including an authored value, and writes the readable pod template checksum.
+`resourceset-copyfrom/source-edit` changes only the shared ConfigMap outside the consumer's package.
+The diff shows both copies and the new checksum.
+`resourceset-copyfrom/source-removed` removes the source and reads the Static provider value to find the input on the base side.
+`resourceset-copyfrom/named-missing-copy` selects the ResourceSet under Kustomization `app`.
+The build omits the unavailable copy data and reports one warning for its source.
+Each case runs twice with two workers and disk caching disabled.
+
 `resourceset-tenants/tenant-declarations` uses the supplied `f8` source tree.
 `build all` prints both tenant Kustomizations with the labels from `flux-system/tenants`.
 It also prints both tenant Namespaces and their ConfigMaps with the substituted replica counts.

@@ -21,8 +21,7 @@
 //   - Deduplication by (API group, kind, namespace, name)
 //
 // Deferred:
-//   - fluxcd.controlplane.io/copyFrom / convertKubeConfigFrom / checksumFrom
-//     annotations — those need live cluster data flate does not have.
+//   - fluxcd.controlplane.io/convertKubeConfigFrom requires live cluster data.
 package resourceset
 
 import (

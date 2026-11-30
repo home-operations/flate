@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -156,6 +157,9 @@ func (rf *readerFinalizer) project(ctx context.Context,
 	inputValue *manifest.TemplateInput, consumer manifest.NamedResource,
 ) error {
 	input := *inputValue
+	if input.Reference.Use == resourcesetinput.DataUse && input.UnresolvedPath {
+		return nil
+	}
 	if input.Reader.Namespace == "" && input.Reader.KindInfo().Namespaced() {
 		input.Reader.Namespace = consumer.Namespace
 	}

@@ -272,7 +272,7 @@ func (r *ReadSet) freezeEvidence() *ReadSet {
 			target.objects = slices.Clone(details.objects)
 			target.artifact, target.artifactRead = details.artifact, details.artifactRead
 			target.artifactGenerations = details.artifactGenerations
-			target.sourceGuard = details.sourceGuard
+			target.sourceGuard.Store(details.sourceGuard.Load())
 			target.conditions = slices.Clone(details.conditions)
 			target.status = details.status
 			target.acquisition, target.acquisitionState = details.acquisition, details.acquisitionState
@@ -286,12 +286,13 @@ func (r *ReadSet) freezeEvidence() *ReadSet {
 			if cell == nil {
 				continue
 			}
-			target := frozen.registration(snapshot, kind)
+			target := frozen.newRegistration(snapshot, kind)
 			target.head = cell.head
 			target.generation.Store(cell.generation.Load())
 			if cell.absent != nil {
 				target.absent = snapshot
 			}
+			frozen.publishRegistration(snapshot, kind, target)
 		}
 	}
 	return frozen

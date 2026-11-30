@@ -3,6 +3,7 @@ package base
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/home-operations/flate/internal/engine/depwait"
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -134,18 +135,30 @@ func (e *Execution) DataInputs(
 	ctx context.Context,
 	obj manifest.BaseManifest,
 	provider dataLookup,
+	concrete ...manifest.Reference,
 ) ([]depwait.DataDependency, error) {
 	if message := e.Reads.Preflight(e.Reads.ID()).Message; message != "" {
 		return nil, manifest.NewError(manifest.ErrInput, nil, message)
 	}
-	if obj.ReferenceCapacity().DataInputs == 0 {
+	if len(concrete) == 0 && (obj == nil || obj.ReferenceCapacity().DataInputs == 0) {
 		return nil, nil
 	}
 	if !e.probe {
 		e.SetPendingUnlessReady(e.Reads.ID(), "resolving values inputs")
+		if len(concrete) != 0 && !e.selection.Snapshot().Output(manifest.NamedResource{}) {
+			if _, err := e.KeepEmitted(ctx, e.Reads.ID(), selection.PrepareRequest{
+				Reads: &e.Reads, ContentReferences: concrete,
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	refs := manifest.References(obj, manifest.ReferenceRelations)
+	if len(concrete) != 0 {
+		refs = slices.Values(concrete)
 	}
 	var inputs []depwait.DataDependency
-	for ref := range manifest.References(obj, manifest.ReferenceRelations) {
+	for ref := range refs {
 		if _, included := values.DataReference(&ref); !included {
 			continue
 		}

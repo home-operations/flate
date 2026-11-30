@@ -6,6 +6,8 @@ import (
 	"iter"
 	"maps"
 	"slices"
+
+	"github.com/home-operations/flate/internal/core/sopsdata"
 )
 
 // ConfigMap is the core/v1 ConfigMap.
@@ -15,6 +17,8 @@ type ConfigMap struct {
 	Data              map[string]any `json:"-"                   yaml:"-"`
 	opaqueData        any
 	suppliedEncrypted map[string]Data
+	binaryData        any
+	hasBinaryData     bool
 }
 
 func newConfigMap(id NamedResource, data map[string]any) *ConfigMap {
@@ -60,7 +64,7 @@ func (c *ConfigMap) Value(key string) (DataValue, error) {
 	if err != nil {
 		return DataValue{}, NewError(ErrInput, fmt.Errorf("data[%s]: %w", key, err), "")
 	}
-	if encryptedValue(s, nil, false) {
+	if sopsdata.Encrypted(s, nil, false) {
 		return DataValue{Found: true, Encrypted: true}, nil
 	}
 	return DataValue{Value: s, Found: true}, nil
@@ -105,7 +109,11 @@ func (c *ConfigMap) WithSupplied(supplied Data) SuppliedData {
 		}
 		out.Data[key] = value
 	})
-	if out.Data == nil && unreadable == nil {
+	binaryChanged := false
+	if source, ok := supplied.(*ConfigMap); ok && source.hasBinaryData {
+		binaryChanged = out.mergeBinaryData(source, &overridden)
+	}
+	if out.Data == nil && unreadable == nil && !binaryChanged {
 		return SuppliedData{Data: c, Overridden: overridden}
 	}
 	if out.Data == nil {
@@ -114,16 +122,64 @@ func (c *ConfigMap) WithSupplied(supplied Data) SuppliedData {
 	if unreadable != nil {
 		out.suppliedEncrypted = unreadable
 	}
+	slices.Sort(overridden)
+	overridden = slices.Compact(overridden)
 	return SuppliedData{Data: &out, Overridden: overridden}
+}
+
+func (c *ConfigMap) mergeBinaryData(source *ConfigMap, overridden *[]string) bool {
+	if !c.hasBinaryData {
+		c.binaryData, c.hasBinaryData = source.binaryData, true
+		return true
+	}
+	current, ok := c.binaryData.(map[string]any)
+	if !ok && c.binaryData != nil {
+		return false
+	}
+	supplied, _ := source.binaryData.(map[string]any)
+	var merged map[string]any
+	for key, value := range supplied {
+		if original, present := current[key]; present {
+			text, valid := original.(string)
+			if !valid || !sopsdata.Encrypted(text, base64.StdEncoding, true) {
+				*overridden = append(*overridden, key)
+				continue
+			}
+			replacement, valid := value.(string)
+			if !valid || sopsdata.Encrypted(replacement, base64.StdEncoding, true) {
+				continue
+			}
+		}
+		if merged == nil {
+			merged = maps.Clone(current)
+			if merged == nil {
+				merged = make(map[string]any, len(supplied))
+			}
+		}
+		merged[key] = value
+	}
+	if merged == nil {
+		return false
+	}
+	c.binaryData = merged
+	return true
 }
 
 // Snapshot returns an owned document for sanitation through ParseDoc.
 func (c *ConfigMap) Snapshot() map[string]any {
-	return map[string]any{
+	doc := map[string]any{
 		apiVersionKey: "v1", kindKey: KindConfigMap,
 		metadataKey: map[string]any{nameKey: c.Name, namespaceKey: c.Namespace},
 		dataKey:     dataSnapshot(c.Data, c.opaqueData),
 	}
+	if c.hasBinaryData {
+		if data, ok := c.binaryData.(map[string]any); ok {
+			doc[binaryDataKey] = copyData(data)
+		} else {
+			doc[binaryDataKey] = deepCopyValue(c.binaryData)
+		}
+	}
+	return doc
 }
 
 func parseConfigMap(doc map[string]any) (*ConfigMap, error) {
@@ -133,6 +189,7 @@ func parseConfigMap(doc map[string]any) (*ConfigMap, error) {
 	}
 	data, _ := doc[dataKey].(map[string]any)
 	out := newConfigMap(NamedResource{Name: metadata.Name, Namespace: metadata.Namespace}, data)
+	out.binaryData, out.hasBinaryData = doc[binaryDataKey]
 	if opaqueField(doc[dataKey]) {
 		out.opaqueData = doc[dataKey]
 	}
@@ -148,6 +205,8 @@ type Secret struct {
 	opaqueData        any
 	opaqueStringData  any
 	suppliedEncrypted map[string]Data
+	secretType        any
+	hasSecretType     bool
 }
 
 func newSecret(id NamedResource, data, stringData map[string]any) *Secret {
@@ -183,7 +242,7 @@ func (s *Secret) Value(key string) (DataValue, error) {
 		if err != nil {
 			return DataValue{}, NewError(ErrInput, fmt.Errorf("stringData[%s]: %w", key, err), "")
 		}
-		if encryptedValue(value, nil, false) {
+		if sopsdata.Encrypted(value, nil, false) {
 			return DataValue{Found: true, Encrypted: true}, nil
 		}
 		return DataValue{Value: value, Found: true}, nil
@@ -199,7 +258,7 @@ func (s *Secret) Value(key string) (DataValue, error) {
 	if err != nil {
 		return DataValue{}, NewError(ErrInput, fmt.Errorf("data[%s]: %w", key, err), "")
 	}
-	if encryptedValue(value, base64.StdEncoding, true) {
+	if sopsdata.Encrypted(value, base64.StdEncoding, true) {
 		return DataValue{Found: true, Encrypted: true}, nil
 	}
 	decoded, err := base64.StdEncoding.DecodeString(value)
@@ -279,11 +338,15 @@ func (s *Secret) WithSupplied(supplied Data) SuppliedData {
 
 // Snapshot returns an owned document for sanitation through ParseDoc.
 func (s *Secret) Snapshot() map[string]any {
-	return map[string]any{
+	doc := map[string]any{
 		apiVersionKey: "v1", kindKey: KindSecret,
 		metadataKey: map[string]any{nameKey: s.Name, namespaceKey: s.Namespace},
 		dataKey:     dataSnapshot(s.Data, s.opaqueData), stringDataKey: dataSnapshot(s.StringData, s.opaqueStringData),
 	}
+	if s.hasSecretType {
+		doc["type"] = deepCopyValue(s.secretType)
+	}
+	return doc
 }
 
 func copyData(data map[string]any) map[string]any {
@@ -304,6 +367,7 @@ func parseSecret(doc map[string]any) (*Secret, error) {
 	data, _ := doc[dataKey].(map[string]any)
 	stringData, _ := doc[stringDataKey].(map[string]any)
 	out := newSecret(NamedResource{Name: metadata.Name, Namespace: metadata.Namespace}, data, stringData)
+	out.secretType, out.hasSecretType = doc["type"]
 	if opaqueField(doc[dataKey]) {
 		out.opaqueData = doc[dataKey]
 	}
@@ -326,5 +390,5 @@ func dataSnapshot(data map[string]any, opaque any) any {
 
 func opaqueField(raw any) bool {
 	value, ok := raw.(string)
-	return ok && encryptedValue(value, nil, false)
+	return ok && sopsdata.Encrypted(value, nil, false)
 }

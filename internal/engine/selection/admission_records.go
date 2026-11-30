@@ -59,7 +59,7 @@ func (c *admissionClosure) referenceEvidence(
 	object manifest.BaseManifest,
 	occurrence *OccurrenceFacts,
 ) ReferenceEvidence {
-	evidence := ReferenceEvidence{Declaration: object, Incoming: c.incoming(id).Obj}
+	evidence := ReferenceEvidence{Declaration: object, Incoming: c.incoming(id).Obj, Project: c.facts}
 	if evidence.Incoming != nil {
 		return evidence
 	}

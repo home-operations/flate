@@ -276,6 +276,7 @@ const (
 func (q *entryQualification) advance(ctx context.Context, walk *qualificationWalk) error {
 	a := walk.admission
 	q.proposal = nil
+	q.changed = false
 	if q.waiting != nil {
 		if q.waiting.Valid() && q.arrivals == a.applications.Load() {
 			return nil
@@ -283,7 +284,7 @@ func (q *entryQualification) advance(ctx context.Context, walk *qualificationWal
 		q.retireWait()
 	}
 	previous := q.candidates
-	q.pending, q.candidates, q.matches, q.receiptPending, q.changed = false, nil, nil, false, false
+	q.pending, q.candidates, q.matches, q.receiptPending = false, nil, nil, false
 	q.replay = manifest.NamedResource{}
 	q.reach = nil
 	q.winners = nil

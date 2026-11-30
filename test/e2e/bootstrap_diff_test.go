@@ -19,6 +19,7 @@ func TestE2E_BootstrapDiff(t *testing.T) {
 		{"bootstrap-local-artifact", "local-generator"},
 		{"bootstrap-source-declaration", "mirror-url"},
 		{"bootstrap-sibling-sources", "ssh-origin"},
+		{"diff-root-runaway", "diff-root-runaway"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, tc.scenario, tc.name)

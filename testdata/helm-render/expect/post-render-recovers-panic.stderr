@@ -1,0 +1,4 @@
+
+  ✗  HelmRelease  apps/demo  helm template: error while running post render on files: postRenderer: kustomize build: recovered from kustomize build panic: number of previous names, number of previous namespaces, number of previous kinds not equal
+
+  ✗ 1 failed

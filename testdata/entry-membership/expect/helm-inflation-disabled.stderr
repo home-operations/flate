@@ -1,0 +1,7 @@
+
+  ✗  Kustomization  flux-system/helm-inflation  kustomize build ./app: trouble configuring builtin HelmChartInflationGenerator with config: `
+         name: local
+         releaseName: inflation
+         `: must specify --enable-helm
+
+  ✗ 1 failed

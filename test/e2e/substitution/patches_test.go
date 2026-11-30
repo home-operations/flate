@@ -10,6 +10,14 @@ func TestE2E_ParentPatchesPropagateToChildren(t *testing.T) {
 }
 
 //nolint:paralleltest // The corpus harness changes process-global state.
+func TestE2E_EmptyPostBuild(t *testing.T) {
+	runSubstitutionCases(t, "substitute-values",
+		"empty-postbuild",
+		"empty-postbuild-substitute",
+	)
+}
+
+//nolint:paralleltest // The corpus harness changes process-global state.
 func TestE2E_SubstituteDisabledAnnotation(t *testing.T) {
 	runSubstitutionCases(t, "substitute-values",
 		"substitute-disabled-annotation",
@@ -44,5 +52,6 @@ func TestE2E_SubstitutionRequiredMissing(t *testing.T) {
 	runSubstitutionCases(t, "substitute-values",
 		"required-missing-secret",
 		"required-missing-configmap",
+		"warning-replay",
 	)
 }

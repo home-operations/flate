@@ -152,6 +152,10 @@
   ],
   "overlays": [
     {
+      "name": "explicit-helmchart-reference",
+      "directory": "overlays/explicit-helmchart-reference"
+    },
+    {
       "name": "reported-strict",
       "directory": "overlays/reported-strict",
       "operations": []
@@ -356,6 +360,44 @@
     }
   ],
   "cases": [
+    {
+      "name": "explicit-helmchart-reference",
+      "description": "Render a resource unique to the referenced HelmChart.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "explicit-helmchart-reference"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "chart-consumer",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/explicit-helmchart-reference.stdout",
+              "stderr": "expect/explicit-helmchart-reference.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "helm-source-root-values-files-reported-strict",
       "description": "helm source root values files reported strict",
@@ -1238,6 +1280,48 @@
     }
   ],
   "files": [
+    {
+      "path": "expect/explicit-helmchart-reference.stdout",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Require the ConfigMap unique to the referenced chart."
+    },
+    {
+      "path": "expect/explicit-helmchart-reference.stderr",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Require empty diagnostics for the successful build."
+    },
+    {
+      "path": "overlays/explicit-helmchart-reference/repo/cluster/release.yaml",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Reference a named HelmChart from the release."
+    },
+    {
+      "path": "overlays/explicit-helmchart-reference/repo/cluster/referenced-chart.yaml",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Select the local chart in the GitRepository."
+    },
+    {
+      "path": "overlays/explicit-helmchart-reference/repo/charts/referenced/Chart.yaml",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Supply metadata for the referenced chart."
+    },
+    {
+      "path": "overlays/explicit-helmchart-reference/repo/charts/referenced/templates/configmap.yaml",
+      "cases": [
+        "explicit-helmchart-reference"
+      ],
+      "purpose": "Render a ConfigMap unique to this chart."
+    },
     {
       "path": "expect/chartref-add-build.stderr",
       "cases": [

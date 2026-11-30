@@ -19,3 +19,8 @@ func TestE2E_NamespaceOrphans_FailingOwner(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // CLI invocations replace process-wide state.
+func TestE2E_HelmConvergence(t *testing.T) {
+	testScopeCases(t, "scope-orphans", []string{"shared-synthetic-chart", "helm-self-replay"})
+}

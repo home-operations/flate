@@ -10,6 +10,10 @@ import (
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_HelmCorpus(t *testing.T) {
 	for _, tc := range []struct{ scenario, name string }{
+		{"helm-render", "named-release-ignores-unrelated-failure"},
+		{"helm-render", "deterministic-template-helpers"},
+		{"helm-render", "post-render-recovers-panic"},
+		{"helm-render", "post-render-patch"},
 		{"helm-render", "buildhr-secret-excluded"},
 		{"helm-render", "buildhr-secret-included"},
 		{"helm-render", "malformed-chartcrd-omitted"},
@@ -17,6 +21,7 @@ func TestE2E_HelmCorpus(t *testing.T) {
 		{"helm-render", "malformed-chart-fails-producer-duplicate-keys"},
 		{"helm-render", "malformed-chart-fails-producer-typed-child"},
 		{"chart-inputs", "helm-source-root-values-files-reported-strict"},
+		{"chart-inputs", "explicit-helmchart-reference"},
 		{"chart-inputs", "helm-source-root-values-files-reported-ignore-missing"},
 		{"chart-inputs", "helm-source-root-values-files-outside-chart"},
 		{"chart-inputs", "helm-source-root-values-files-changed-only-template-edit"},
@@ -48,6 +53,7 @@ func TestE2E_HelmCorpus(t *testing.T) {
 		{"helm-dependencies", "changed-only-render-emitted-dependency"},
 		{"helm-dependencies", "ready-expr--helm-release"},
 		{"helm-dependencies", "source-siblings-build-diff"},
+		{"emitted-chart-switch", "emitted-chart-source-switch"},
 		{"helm-dependencies", "source-siblings-escape"},
 		{"helm-dependencies", "source-siblings-symlink-escape"},
 		{"helm-dependencies", "source-siblings-missing"},

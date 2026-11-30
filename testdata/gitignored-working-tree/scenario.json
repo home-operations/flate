@@ -21,6 +21,17 @@
       "email": "fixture@example.test",
       "time": "2000-01-01T00:00:00Z",
       "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "dotfile-base",
+      "overlay": "dotfile-base",
+      "parents": [
+        "base"
+      ],
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:01Z"
     }
   ],
   "overlays": [
@@ -49,6 +60,14 @@
     {
       "name": "declaration",
       "directory": "overlays/declaration"
+    },
+    {
+      "name": "dotfile-base",
+      "directory": "overlays/dotfile-base"
+    },
+    {
+      "name": "dotfile-head",
+      "directory": "overlays/dotfile-head"
     }
   ],
   "cases": [
@@ -239,55 +258,176 @@
           }
         }
       ]
+    },
+    {
+      "name": "tracked-executable-mode",
+      "description": "Change only a tracked manifest's executable bit.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "chmod": {
+            "path": "repo/workloads/a/cm.yaml",
+            "mode": 493
+          }
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "--path",
+              "@@repo@@/flux",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "yaml",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/mode-build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "--path",
+              "@@repo@@/flux",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "diff",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/mode-diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracked-generator-dotfile",
+      "description": "Change a tracked dotfile read by a ConfigMap generator.",
+      "setup": [
+        {
+          "commit": "dotfile-base"
+        },
+        {
+          "overlay": "dotfile-head"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "--path",
+              "@@repo@@/flux",
+              "--base",
+              "@@commit:dotfile-base@@",
+              "-o",
+              "diff",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/dotfile-diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
     {
       "path": "repo/.gitignore",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/flux/a.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/flux/b.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/workloads/a/kustomization.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/workloads/a/cm.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/workloads/b/kustomization.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
     {
       "path": "repo/workloads/b/cm.yaml",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Offline source content or ignored-input witness."
     },
@@ -343,9 +483,53 @@
     {
       "path": "expect/empty.stderr",
       "cases": [
-        "ignored-working-tree"
+        "ignored-working-tree",
+        "tracked-executable-mode",
+        "tracked-generator-dotfile"
       ],
       "purpose": "Independently authored complete expected stream."
+    },
+    {
+      "path": "expect/mode-build.stdout",
+      "cases": [
+        "tracked-executable-mode"
+      ],
+      "purpose": "The executable-bit change selects the original ConfigMap."
+    },
+    {
+      "path": "expect/mode-diff.stdout",
+      "cases": [
+        "tracked-executable-mode"
+      ],
+      "purpose": "The rendered YAML has no content difference."
+    },
+    {
+      "path": "overlays/dotfile-base/repo/workloads/a/.envrc",
+      "cases": [
+        "tracked-generator-dotfile"
+      ],
+      "purpose": "Tracked generator input before or after the edit."
+    },
+    {
+      "path": "overlays/dotfile-base/repo/workloads/a/kustomization.yaml",
+      "cases": [
+        "tracked-generator-dotfile"
+      ],
+      "purpose": "The generator reads the dotfile under a stable ConfigMap identity."
+    },
+    {
+      "path": "overlays/dotfile-head/repo/workloads/a/.envrc",
+      "cases": [
+        "tracked-generator-dotfile"
+      ],
+      "purpose": "Tracked generator input before or after the edit."
+    },
+    {
+      "path": "expect/dotfile-diff.stdout",
+      "cases": [
+        "tracked-generator-dotfile"
+      ],
+      "purpose": "Only the value generated from the dotfile changes."
     }
   ]
 }

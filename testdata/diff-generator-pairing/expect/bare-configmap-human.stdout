@@ -1,0 +1,13 @@
+
+data.values.yaml  (v1/ConfigMap/default/app-values-dhk64mm4t5)
+  ± value change in multiline text (one insert, one deletion)
+    - replicas: 1
+    + replicas: 2
+      image: example/app:1.0.0
+
+
+metadata.name  (v1/ConfigMap/default/app-values-dhk64mm4t5)
+  ± value change
+    - app-values-dhk64mm4t5
+    + app-values-6ct9mmbc44
+

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chart-choice
+  namespace: apps
+data:
+  chart: new

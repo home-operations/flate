@@ -102,6 +102,16 @@
       "name": "undiscovered-kustomization",
       "directory": "overlays/undiscovered-kustomization",
       "operations": []
+    },
+    {
+      "name": "shared-synthetic-chart",
+      "directory": "overlays/shared-synthetic-chart",
+      "operations": []
+    },
+    {
+      "name": "helm-self-replay",
+      "directory": "overlays/helm-self-replay",
+      "operations": []
     }
   ],
   "cases": [
@@ -1265,6 +1275,82 @@
           }
         }
       ]
+    },
+    {
+      "name": "shared-synthetic-chart",
+      "description": "Render both HelmRelease consumers of one synthetic HelmChart with eight workers.",
+      "setup": [
+        {
+          "overlay": "shared-synthetic-chart"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "8",
+              "--no-progress",
+              "--only-kinds",
+              "ConfigMap"
+            ],
+            "expect": {
+              "stdout": "expect/shared-synthetic-chart.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "helm-self-replay",
+      "description": "Finish a two-worker build when a Helm chart emits its own unchanged release and a workload from shared values.",
+      "setup": [
+        {
+          "overlay": "helm-self-replay"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--only-kinds",
+              "ConfigMap"
+            ],
+            "expect": {
+              "stdout": "expect/helm-self-replay.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -1995,7 +2081,8 @@
         "namespace-shared",
         "namespace-sibling",
         "namespace-standalone",
-        "namespace-terminal-replay"
+        "namespace-terminal-replay",
+        "shared-synthetic-chart"
       ],
       "purpose": "Authored scenario input or independently derived complete result."
     },
@@ -2008,7 +2095,8 @@
         "namespace-shared",
         "namespace-sibling",
         "namespace-standalone",
-        "namespace-terminal-replay"
+        "namespace-terminal-replay",
+        "shared-synthetic-chart"
       ],
       "purpose": "Authored scenario input or independently derived complete result."
     },
@@ -2024,9 +2112,81 @@
         "namespace-standalone",
         "namespace-terminal-replay",
         "parent-local",
-        "undiscovered-kustomization"
+        "undiscovered-kustomization",
+        "shared-synthetic-chart",
+        "helm-self-replay"
       ],
       "purpose": "The invocation emits no bytes to this stream."
+    },
+    {
+      "path": "expect/shared-synthetic-chart.stdout",
+      "cases": [
+        "shared-synthetic-chart"
+      ],
+      "purpose": "Compare the complete reviewed build output."
+    },
+    {
+      "path": "overlays/shared-synthetic-chart/repo/flux/releases.yaml",
+      "cases": [
+        "shared-synthetic-chart"
+      ],
+      "purpose": "Point two releases at the same repository, chart, and version."
+    },
+    {
+      "path": "expect/helm-self-replay.stdout",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Compare the complete reviewed build output."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/flux/entry.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Declare the local Git source and the Kustomization that emits the release and its values."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/apps/kustomization.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Declare the release and its shared values as Kustomization inputs."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/apps/hr.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Read shared values from the ConfigMap and render the local chart."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/apps/values.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Provide the greeting used in the workload."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/charts/app/Chart.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Declare the local Helm chart."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/charts/app/templates/hr.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Replay the same HelmRelease from its own chart."
+    },
+    {
+      "path": "overlays/helm-self-replay/repo/charts/app/templates/cm.yaml",
+      "cases": [
+        "helm-self-replay"
+      ],
+      "purpose": "Print the greeting from shared values."
     }
   ],
   "transport": [

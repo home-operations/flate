@@ -18,6 +18,16 @@
           "url": "https://github.com/example/fleet.git"
         }
       ]
+    },
+    {
+      "name": "baseline",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://github.com/example/baseline-fleet.git"
+        }
+      ]
     }
   ],
   "commits": [
@@ -31,6 +41,29 @@
       "refs": [
         "refs/heads/dev"
       ]
+    },
+    {
+      "name": "plain-baseline",
+      "repository": "baseline",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/dev"
+      ]
+    },
+    {
+      "name": "distinct-origin-baseline",
+      "repository": "baseline",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/dev"
+      ],
+      "overlay": "distinct-origin"
     }
   ],
   "overlays": [
@@ -41,6 +74,14 @@
     {
       "name": "version-edit",
       "directory": "overlays/version-edit"
+    },
+    {
+      "name": "distinct-origin",
+      "directory": "overlays/distinct-origin"
+    },
+    {
+      "name": "baseline-version-edit",
+      "directory": "overlays/baseline-version-edit"
     }
   ],
   "cases": [
@@ -209,6 +250,110 @@
           }
         }
       ]
+    },
+    {
+      "name": "explicit-plain-baseline",
+      "description": "Compare the working checkout with a snapshot that has no Git metadata.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "commit": "plain-baseline"
+        },
+        {
+          "noGit": "baseline"
+        },
+        {
+          "overlay": "version-edit"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reuse"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "infrastructure",
+              "--namespace",
+              "flux-system",
+              "--path",
+              ".",
+              "--path-orig",
+              "@@baseline@@",
+              "--allow-missing-kinds",
+              "Secret",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/plain-baseline-diff.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "explicit-distinct-origin-baseline",
+      "description": "Compare with the working files of a checkout that has its own origin.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "commit": "distinct-origin-baseline"
+        },
+        {
+          "overlay": "baseline-version-edit"
+        },
+        {
+          "overlay": "version-edit"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reuse"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "infrastructure",
+              "--namespace",
+              "flux-system",
+              "--path",
+              ".",
+              "--path-orig",
+              "@@baseline@@",
+              "--allow-missing-kinds",
+              "Secret",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/distinct-origin-diff.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -218,7 +363,9 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Authored input for the checkout and its controls."
     },
@@ -228,7 +375,9 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Authored input for the checkout and its controls."
     },
@@ -238,7 +387,9 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Authored input for the checkout and its controls."
     },
@@ -248,7 +399,9 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Authored input for the checkout and its controls."
     },
@@ -258,7 +411,9 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Authored input for the checkout and its controls."
     },
@@ -279,7 +434,9 @@
     {
       "path": "overlays/version-edit/repo/infrastructure/podinfo/cm.yaml",
       "cases": [
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Change only the ConfigMap version in the working tree."
     },
@@ -311,9 +468,39 @@
         "narrow",
         "root",
         "canonical",
-        "diff"
+        "diff",
+        "explicit-plain-baseline",
+        "explicit-distinct-origin-baseline"
       ],
       "purpose": "Complete diagnostics with the optional render persistence notice."
+    },
+    {
+      "path": "overlays/distinct-origin/baseline/clusters/dev/flux-system/gotk-sync.yaml",
+      "cases": [
+        "explicit-distinct-origin-baseline"
+      ],
+      "purpose": "Match the baseline declaration to the origin of its own checkout."
+    },
+    {
+      "path": "overlays/baseline-version-edit/baseline/infrastructure/podinfo/cm.yaml",
+      "cases": [
+        "explicit-distinct-origin-baseline"
+      ],
+      "purpose": "Give the baseline snapshot a different version from its committed tree."
+    },
+    {
+      "path": "expect/distinct-origin-diff.stdout",
+      "cases": [
+        "explicit-distinct-origin-baseline"
+      ],
+      "purpose": "Complete version diff from the baseline working files to the working checkout."
+    },
+    {
+      "path": "expect/plain-baseline-diff.stdout",
+      "cases": [
+        "explicit-plain-baseline"
+      ],
+      "purpose": "Complete named version diff from a snapshot without Git metadata."
     }
   ]
 }

@@ -1,0 +1,2 @@
+resources: [namespace.yaml, apps/ks.yaml]
+transformers: [transformers]

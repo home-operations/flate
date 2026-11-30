@@ -24,6 +24,14 @@
   "commits": [],
   "overlays": [
     {
+      "name": "spec-images",
+      "directory": "overlays/spec-images"
+    },
+    {
+      "name": "helm-inflation-disabled",
+      "directory": "overlays/helm-inflation-disabled"
+    },
+    {
       "name": "classification-yaml",
       "directory": "overlays/classification-yaml"
     },
@@ -551,6 +559,76 @@
     }
   ],
   "cases": [
+    {
+      "name": "spec-images",
+      "description": "Replace the image name and tag through Flux spec.images.",
+      "setup": [
+        {
+          "overlay": "spec-images"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "image-replacement",
+              "-p",
+              "@@repo@@/flux",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/spec-images.stdout",
+              "stderr": "expect/spec-images.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "helm-inflation-disabled",
+      "description": "Reject Helm inflation of a vendored chart.",
+      "setup": [
+        {
+          "overlay": "helm-inflation-disabled"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "helm-inflation",
+              "-p",
+              "@@repo@@/flux",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/helm-inflation-disabled.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "classification-yaml",
       "description": "classification yaml.",
@@ -5342,6 +5420,77 @@
   ],
   "files": [
     {
+      "path": "expect/spec-images.stdout",
+      "cases": [
+        "spec-images"
+      ],
+      "purpose": "Require the Deployment with the replacement image."
+    },
+    {
+      "path": "expect/spec-images.stderr",
+      "cases": [
+        "spec-images"
+      ],
+      "purpose": "Require empty diagnostics for the successful build."
+    },
+    {
+      "path": "overlays/spec-images/repo/flux/owner.yaml",
+      "cases": [
+        "spec-images"
+      ],
+      "purpose": "Supply the Flux image name and tag overrides."
+    },
+    {
+      "path": "overlays/spec-images/repo/app/deployment.yaml",
+      "cases": [
+        "spec-images"
+      ],
+      "purpose": "Supply the Deployment with its original image."
+    },
+    {
+      "path": "overlays/spec-images/repo/app/kustomization.yaml",
+      "cases": [
+        "spec-images"
+      ],
+      "purpose": "Include the Deployment in the application package."
+    },
+    {
+      "path": "expect/helm-inflation-disabled.stderr",
+      "cases": [
+        "helm-inflation-disabled"
+      ],
+      "purpose": "Require the named Kustomization and complete generator diagnostic."
+    },
+    {
+      "path": "overlays/helm-inflation-disabled/repo/flux/owner.yaml",
+      "cases": [
+        "helm-inflation-disabled"
+      ],
+      "purpose": "Target the application package with a named Kustomization."
+    },
+    {
+      "path": "overlays/helm-inflation-disabled/repo/app/kustomization.yaml",
+      "cases": [
+        "helm-inflation-disabled"
+      ],
+      "package": "failure",
+      "purpose": "Request inflation of the local chart."
+    },
+    {
+      "path": "overlays/helm-inflation-disabled/repo/app/charts/local/Chart.yaml",
+      "cases": [
+        "helm-inflation-disabled"
+      ],
+      "purpose": "Supply local chart metadata."
+    },
+    {
+      "path": "overlays/helm-inflation-disabled/repo/app/charts/local/templates/configmap.yaml",
+      "cases": [
+        "helm-inflation-disabled"
+      ],
+      "purpose": "Supply the local chart template."
+    },
+    {
       "path": "overlays/classification-yaml/repo/cm.yaml",
       "cases": [
         "classification-capitalized",
@@ -9717,6 +9866,7 @@
     {
       "path": "expect/empty.stdout",
       "cases": [
+        "helm-inflation-disabled",
         "classification-component",
         "classification-malformed",
         "classification-multiple"

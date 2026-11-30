@@ -191,6 +191,50 @@
           }
         }
       ]
+    },
+    {
+      "name": "optional-sides-appear-committed",
+      "description": "Compare the unchanged consumer against a commit with the opposite input state.",
+      "setup": [
+        {
+          "commit": "optional-sides-appear-base"
+        },
+        {
+          "overlay": "optional-sides-appear-after"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "scoped-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "@@repo@@/flux",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@",
+              "--log-level",
+              "error",
+              "-o",
+              "diff",
+              "--base",
+              "@@commit:optional-sides-appear-base@@"
+            ],
+            "expect": {
+              "stdout": "expect/optional-sides-appear-scoped-diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -211,35 +255,40 @@
     {
       "path": "expect/optional-sides-appear-scoped-diff.stdout",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "Complete independently authored result."
     },
     {
       "path": "overlays/optional-sides-appear-after/repo/flux/optional.yaml",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "Declared input, history replacement, or exclusion witness for the named cases."
     },
     {
       "path": "overlays/optional-sides-appear-base/repo/apps/app/kustomization.yaml",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "Declared input, history replacement, or exclusion witness for the named cases."
     },
     {
       "path": "overlays/optional-sides-appear-base/repo/apps/app/output.yaml",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "Declared input, history replacement, or exclusion witness for the named cases."
     },
     {
       "path": "overlays/optional-sides-appear-base/repo/flux/cluster.yaml",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "Declared input, history replacement, or exclusion witness for the named cases."
     },
@@ -267,7 +316,8 @@
     {
       "path": "expect/empty.stderr",
       "cases": [
-        "optional-sides-appear"
+        "optional-sides-appear",
+        "optional-sides-appear-committed"
       ],
       "purpose": "The invocation emits no bytes to this stream."
     }

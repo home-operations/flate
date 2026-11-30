@@ -22,6 +22,16 @@
   "commits": [
     {
       "repository": "repo",
+      "name": "empty-postbuild-app",
+      "overlay": "empty-postbuild-app",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": []
+    },
+    {
+      "repository": "repo",
       "name": "parent-patches-propagate-to-children-repo-base",
       "overlay": "",
       "author": "fixture",
@@ -226,6 +236,25 @@
     }
   ],
   "overlays": [
+    {
+      "name": "warning-replay",
+      "directory": "overlays/warning-replay"
+    },
+    {
+      "name": "empty-postbuild-app",
+      "directory": "overlays/empty-postbuild-app",
+      "operations": []
+    },
+    {
+      "name": "empty-postbuild",
+      "directory": "overlays/empty-postbuild",
+      "operations": []
+    },
+    {
+      "name": "empty-postbuild-substitute",
+      "directory": "overlays/empty-postbuild-substitute",
+      "operations": []
+    },
     {
       "name": "substitution-precedence-build-repo-base-tree",
       "directory": "overlays/substitution-precedence-build-repo-base-tree",
@@ -689,6 +718,122 @@
   "inputs": "inputs",
   "tokens": [],
   "cases": [
+    {
+      "name": "warning-replay",
+      "description": "Group two warnings after the parent republishes a reader with changed metadata.",
+      "setup": [
+        {
+          "overlay": "warning-replay"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/warning-replay",
+              "--allow-missing-kinds",
+              "Secret",
+              "-o",
+              "json",
+              "--concurrency",
+              "8",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/warning-replay.stdout",
+              "stderr": "expect/warning-replay.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty-postbuild",
+      "description": "Keep the default expression literal with postBuild: {}.",
+      "setup": [
+        {
+          "commit": "empty-postbuild-app"
+        },
+        {
+          "overlay": "empty-postbuild"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/empty-postbuild",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/empty-postbuild.stdout",
+              "stderr": "expect/empty-postbuild.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty-postbuild-substitute",
+      "description": "Keep the default expression literal with postBuild: {substitute: {}}.",
+      "setup": [
+        {
+          "commit": "empty-postbuild-app"
+        },
+        {
+          "overlay": "empty-postbuild-substitute"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/empty-postbuild",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/empty-postbuild.stdout",
+              "stderr": "expect/empty-postbuild.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "parent-patches-propagate-to-children",
       "description": "Preserve TestE2E_ParentPatchesPropagateToChildren and its ordered edits.",
@@ -1744,6 +1889,122 @@
     }
   ],
   "files": [
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/parent.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Publish the existing reader with new metadata."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/reader-b.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Read the same unresolved Secret from a separate consumer."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/declarations/reader-a.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Seed the reader that the parent republishes."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/declarations/kustomization.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Change the child declaration metadata while preserving its spec."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/a/kustomization.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Build reader a output in the shared source namespace."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/a/cm.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Show the unchanged output for reader a."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/b/kustomization.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Build reader b output in the shared source namespace."
+    },
+    {
+      "path": "overlays/warning-replay/repo/warning-replay/b/cm.yaml",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Show the unchanged output for reader b."
+    },
+    {
+      "path": "expect/warning-replay.stdout",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Show both readers and the republished declaration."
+    },
+    {
+      "path": "expect/warning-replay.stderr",
+      "cases": [
+        "warning-replay"
+      ],
+      "purpose": "Require two occurrences in the unresolved Secret warning group."
+    },
+    {
+      "path": "overlays/empty-postbuild-app/repo/empty-postbuild/app/kustomization.yaml",
+      "cases": [
+        "empty-postbuild",
+        "empty-postbuild-substitute"
+      ],
+      "purpose": "Build the ConfigMap from the same package in both cases."
+    },
+    {
+      "path": "overlays/empty-postbuild-app/repo/empty-postbuild/app/cm.yaml",
+      "cases": [
+        "empty-postbuild",
+        "empty-postbuild-substitute"
+      ],
+      "purpose": "Supply a default expression with no substitution values."
+    },
+    {
+      "path": "expect/empty-postbuild.stdout",
+      "cases": [
+        "empty-postbuild",
+        "empty-postbuild-substitute"
+      ],
+      "purpose": "Require the literal expression in the complete rendered manifest."
+    },
+    {
+      "path": "expect/empty-postbuild.stderr",
+      "cases": [
+        "empty-postbuild",
+        "empty-postbuild-substitute"
+      ],
+      "purpose": "Require a build without diagnostics."
+    },
+    {
+      "path": "overlays/empty-postbuild/repo/empty-postbuild/flux.yaml",
+      "cases": [
+        "empty-postbuild"
+      ],
+      "purpose": "Declare postBuild: {}."
+    },
+    {
+      "path": "overlays/empty-postbuild-substitute/repo/empty-postbuild/flux.yaml",
+      "cases": [
+        "empty-postbuild-substitute"
+      ],
+      "purpose": "Declare postBuild: {substitute: {}}."
+    },
     {
       "path": "expect/literal-kustomization-path-changed-only-0.stderr",
       "cases": [

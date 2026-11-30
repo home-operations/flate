@@ -74,6 +74,15 @@
     {
       "name": "edit-external-secret",
       "directory": "edits/external-secret"
+    },
+    {
+      "name": "deep-provider-chain",
+      "directory": "variants/deep-provider-chain",
+      "operations": [
+        {
+          "delete": "repo/cluster/child.yaml"
+        }
+      ]
     }
   ],
   "commits": [
@@ -1167,6 +1176,43 @@
           }
         }
       ]
+    },
+    {
+      "name": "deep-provider-chain",
+      "description": "Follow 40 selector-fed ResourceSets from one static input provider to the terminal ConfigMap.",
+      "setup": [
+        {
+          "overlay": "deep-provider-chain"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/seed",
+              "--cache-dir=",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--only-kinds",
+              "ConfigMap"
+            ],
+            "expect": {
+              "stdout": "expect/deep-provider-chain.stdout",
+              "stderr": "expect/deep-provider-chain.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -1426,7 +1472,8 @@
         "in-path",
         "generated-helm",
         "plain-helm",
-        "unchanged-external-secret"
+        "unchanged-external-secret",
+        "deep-provider-chain"
       ],
       "purpose": "Apply the cluster package from the entry path."
     },
@@ -1563,6 +1610,41 @@
         "unchanged-external-secret"
       ],
       "purpose": "Both producers pass."
+    },
+    {
+      "path": "expect/deep-provider-chain.stdout",
+      "cases": [
+        "deep-provider-chain"
+      ],
+      "purpose": "Compare the complete reviewed build output."
+    },
+    {
+      "path": "variants/deep-provider-chain/repo/cluster/kustomization.yaml",
+      "cases": [
+        "deep-provider-chain"
+      ],
+      "purpose": "Declare the seed provider and the stage templates in one package."
+    },
+    {
+      "path": "variants/deep-provider-chain/repo/cluster/seed.yaml",
+      "cases": [
+        "deep-provider-chain"
+      ],
+      "purpose": "Supply the only statically declared input provider."
+    },
+    {
+      "path": "variants/deep-provider-chain/repo/cluster/stages.yaml",
+      "cases": [
+        "deep-provider-chain"
+      ],
+      "purpose": "Select each emitted provider and eventually emit the terminal ConfigMap."
+    },
+    {
+      "path": "expect/deep-provider-chain.stderr",
+      "cases": [
+        "deep-provider-chain"
+      ],
+      "purpose": "The invocation emits no bytes to this stream."
     }
   ]
 }

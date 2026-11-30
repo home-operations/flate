@@ -1,0 +1,11 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: chart-consumer
+  namespace: apps
+spec:
+  interval: 10m
+  chartRef:
+    kind: HelmChart
+    name: referenced
+    namespace: flux-system

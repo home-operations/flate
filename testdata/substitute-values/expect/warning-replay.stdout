@@ -1,0 +1,64 @@
+[
+  {
+    "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+    "kind": "Kustomization",
+    "metadata": {
+      "annotations": {
+        "fixture.example/replayed": "true"
+      },
+      "labels": {
+        "kustomize.toolkit.fluxcd.io/name": "publisher",
+        "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+      },
+      "name": "reader-a",
+      "namespace": "flux-system"
+    },
+    "spec": {
+      "interval": "1m",
+      "path": "./warning-replay/a",
+      "postBuild": {
+        "substituteFrom": [
+          {
+            "kind": "Secret",
+            "name": "cluster-secrets"
+          }
+        ]
+      },
+      "sourceRef": {
+        "kind": "GitRepository",
+        "name": "flux-system",
+        "namespace": "flux-system"
+      }
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "data": {
+      "greeting": "hi"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+      "labels": {
+        "kustomize.toolkit.fluxcd.io/name": "reader-a",
+        "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+      },
+      "name": "reader-a",
+      "namespace": "flux-system"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "data": {
+      "greeting": "hi"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+      "labels": {
+        "kustomize.toolkit.fluxcd.io/name": "reader-b",
+        "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+      },
+      "name": "reader-b",
+      "namespace": "flux-system"
+    }
+  }
+]

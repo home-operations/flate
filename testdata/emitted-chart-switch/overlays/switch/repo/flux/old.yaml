@@ -1,0 +1,7 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: old, namespace: apps}
+spec:
+  interval: 1m
+  url: file:///__flate_fixture__/missing-old-chart
+  ref: {branch: main}

@@ -220,6 +220,66 @@
               "code": 0
             }
           }
+        },
+        {
+          "id": "full-human",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "entry",
+              "--path-orig",
+              "@@baseline@@/entry",
+              "--output",
+              "human",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@",
+              "--skip-kinds=CustomResourceDefinition"
+            ],
+            "cache": {
+              "name": "full",
+              "reset": false
+            },
+            "expect": {
+              "stdout": "expect/bare-configmap-human.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "full-json",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "entry",
+              "--path-orig",
+              "@@baseline@@/entry",
+              "--output",
+              "json",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@",
+              "--skip-kinds=CustomResourceDefinition"
+            ],
+            "cache": {
+              "name": "full",
+              "reset": false
+            },
+            "expect": {
+              "stdout": "expect/bare-configmap-json.stdout",
+              "stderr": "expect/render.stderr",
+              "code": 0
+            }
+          }
         }
       ]
     },
@@ -685,6 +745,20 @@
         "flux"
       ],
       "purpose": "Authored input or independently derived complete expected stream."
+    },
+    {
+      "path": "expect/bare-configmap-human.stdout",
+      "cases": [
+        "bare-configmap"
+      ],
+      "purpose": "Show one paired change for the generated ConfigMap."
+    },
+    {
+      "path": "expect/bare-configmap-json.stdout",
+      "cases": [
+        "bare-configmap"
+      ],
+      "purpose": "Show one paired change for the generated ConfigMap."
     }
   ]
 }

@@ -1,0 +1,11 @@
+
+[1mdata[0m.[1mvalue[0m  [37m(v1/ConfigMap/apps/app)[0m
+  [93m± value change[0m
+  [31m  - before[0m
+  [32m  + after[0m
+
+[1mmetadata[0m.[1mannotations[0m.[1mfixture.example/change[0m  [37m(v1/ConfigMap/apps/app)[0m
+  [93m± value change[0m
+  [31m  - before[0m
+  [32m  + after[0m
+

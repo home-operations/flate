@@ -1,0 +1,4 @@
+
+  ✗  Kustomization  flux-system/unrelated  kustomize build ./broken: accumulating resources: accumulation err='accumulating resources from 'missing.yaml': resolve broken/missing.yaml: stat broken/missing.yaml: file does not exist': must build at directory: not a valid directory: resolve broken/missing.yaml: stat broken/missing.yaml: file does not exist
+
+  ✗ 1 failed

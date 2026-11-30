@@ -3,6 +3,7 @@
   ✗  HelmRelease    apps/typed  helm template: values don't meet the specifications of the schema(s) in the following chart(s):
          typed:
          - at '/count': got string, want integer
+         - at '/enabled': got array, want boolean
   ✓  GitRepository  apps/local
 
   ✗ 2 passed · 1 failed   <DUR>

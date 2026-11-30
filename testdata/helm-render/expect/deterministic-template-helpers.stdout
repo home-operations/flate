@@ -1,0 +1,18 @@
+---
+apiVersion: v1
+data:
+  bcrypt: $2a$10$vQaTzGWx70BRtM5sRUdnreyqUV1H64/L0gTQvCVDtHkuoyzdl/Eoa
+  first-key: alpha
+  greeting: hello-from-helm
+  htpasswd: demo:$2a$10$CftHpQ1zjyoJzsVPBHFmtOuz2jqh4cPLI7wfOoToeCEMX5cehlT42
+  now: "2020-01-01T00:00:00Z"
+  replicas: "3"
+  rounded-now: 0s
+  rounded-past: 2h
+kind: ConfigMap
+metadata:
+  labels:
+    helm.toolkit.fluxcd.io/name: demo
+    helm.toolkit.fluxcd.io/namespace: apps
+  name: demo-cm
+  namespace: apps

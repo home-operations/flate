@@ -1,0 +1,10 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: app
+spec:
+  interval: 1m
+  chart:
+    spec:
+      chart: ./chart
+      sourceRef: {kind: GitRepository, name: old}

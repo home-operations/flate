@@ -1,0 +1,41 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "kind": "",
+        "name": "",
+        "path": "entry"
+      },
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "default",
+      "name": "app-values-6ct9mmbc44",
+      "status": "changed",
+      "old": {
+        "apiVersion": "v1",
+        "data": {
+          "values.yaml": "replicas: 1\nimage: example/app:1.0.0\n"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "name": "app-values-dhk64mm4t5",
+          "namespace": "default"
+        }
+      },
+      "new": {
+        "apiVersion": "v1",
+        "data": {
+          "values.yaml": "replicas: 2\nimage: example/app:1.0.0\n"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "name": "app-values-6ct9mmbc44",
+          "namespace": "default"
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

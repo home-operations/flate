@@ -1,1 +1,1 @@
-{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}
+{"type":"object","required":["count"],"properties":{"count":{"type":"integer"},"enabled":{"type":"boolean"}}}

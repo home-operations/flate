@@ -23,6 +23,7 @@ import (
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/pkg/manifest"
 
+	"github.com/go-git/go-git/v6/config"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -36,38 +37,20 @@ type workBenchValidation struct {
 
 type workBenchPreparation struct {
 	args  []string
-	reset func()
+	reset func(warm bool)
 }
 
 func workBenchRemoteCases(b *testing.B) []workBenchCase {
 	b.Helper()
-	serverURL := workBenchRemoteServer(b)
+	serverURL := workBenchRemoteServer(b, b.Cleanup)
 	ociFiles := map[string]string{}
 	for i := range 16 {
 		ociFiles[fmt.Sprintf(
 			"flux/release-%02d.yaml",
 			i,
-		)] = fmt.Sprintf(
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name"+
-				": release-%02d, namespace: apps}\nspec:\n  interval: 1h\n  chart:\n    ki"+
-				"nd: OCIRepository\n    spec: {url: 'oci://%s/demo-%02d', insecure: true, "+
-				"ref: {tag: '1.0.0'}}\n",
-			i,
-			strings.TrimPrefix(
-				serverURL,
-				"http://",
-			),
-			i,
-		)
+		)] = workBenchOCIRelease(serverURL, i)
 	}
-	httpFiles := map[string]string{
-		"flux/repo.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: " +
-			"{name: repo, namespace: apps}\nspec: {url: '" + serverURL + "', interval: 1h}\n",
-
-		"flux/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name" +
-			": release, namespace: apps}\nspec:\n  chart:\n    spec: {chart: demo, ver" +
-			"sion: '1.0.0', sourceRef: {kind: HelmRepository, name: repo}}\n",
-	}
+	httpFiles := workBenchHTTPFiles(serverURL)
 	shared := maps.Clone(httpFiles)
 	for i := range 8 {
 		shared[fmt.Sprintf(
@@ -85,6 +68,25 @@ func workBenchRemoteCases(b *testing.B) []workBenchCase {
 		{name: "acquisition/oci-simultaneous", files: ociFiles, argv: []string{"build", "all"}},
 		{name: "acquisition/large-index", files: httpFiles, argv: []string{"build", "all"}},
 		{name: "acquisition/cold-shared-source", files: shared, argv: []string{"build", "all"}},
+	}
+}
+
+func workBenchOCIRelease(serverURL string, index int) string {
+	return fmt.Sprintf(
+		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: release-%02d, namespace: apps}\n"+
+			"spec:\n  interval: 1h\n  chart:\n    kind: OCIRepository\n"+
+			"    spec: {url: 'oci://%s/demo-%02d', insecure: true, ref: {tag: '1.0.0'}}\n",
+		index, strings.TrimPrefix(serverURL, "http://"), index,
+	)
+}
+
+func workBenchHTTPFiles(serverURL string) map[string]string {
+	return map[string]string{
+		"flux/repo.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: " +
+			"{name: repo, namespace: apps}\nspec: {url: '" + serverURL + "', interval: 1h}\n",
+		"flux/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: " +
+			"{name: release, namespace: apps}\nspec:\n  chart:\n    spec: {chart: demo, " +
+			"version: '1.0.0', sourceRef: {kind: HelmRepository, name: repo}}\n",
 	}
 }
 
@@ -130,7 +132,7 @@ func workBenchProof(b *testing.B, diagnostic string) manifest.WorkCounts {
 	fields := regexp.MustCompile(`(FileEntries|ReaderEdges|RawKeyPrepares):(\d+)`)
 	var summaries int
 	for line := range strings.Lines(diagnostic) {
-		if !strings.Contains(line, `msg="orchestrator: reconcile complete"`) {
+		if !testutil.IsReconcileSummary(line) {
 			continue
 		}
 		summaries++
@@ -355,14 +357,14 @@ func workBenchCases() []workBenchCase {
 	return cases
 }
 
-func benchmarkWorkRun(b *testing.B, tc *workBenchCase, peakArm bool) {
+func benchmarkWorkRun(b *testing.B, tc *workBenchCase, peakArm bool) [sha256.Size]byte {
 	b.Helper()
 	setup := time.Now()
 	preparation := prepareWorkBench(b, tc)
 	args, reset := preparation.args, preparation.reset
 	var stdout, stderr bytes.Buffer
-	reset()
-	proof := tc.validateRun(b, args, &stdout, &stderr)
+	reset(tc.warm)
+	proof := tc.validateRun(b, preparation, &stdout, &stderr)
 	want, fileVisits, readerVisits, rawKeys := proof.output, proof.work.FileEntries, proof.work.ReaderEdges, proof.work.RawKeyPrepares
 
 	var sampler heapSampler
@@ -380,7 +382,7 @@ func benchmarkWorkRun(b *testing.B, tc *workBenchCase, peakArm bool) {
 	for b.Loop() {
 		b.StopTimer()
 		started := time.Now()
-		reset()
+		reset(tc.warm)
 		resetTime += time.Since(started)
 		stdout.Reset()
 		stderr.Reset()
@@ -400,7 +402,7 @@ func benchmarkWorkRun(b *testing.B, tc *workBenchCase, peakArm bool) {
 		if elapsed > operationLimit {
 			overruns++
 		}
-		if code != 0 || sha256.Sum256(stdout.Bytes()) != want {
+		if code != 0 || workBenchOutputDigest(tc.argv[0], stdout.Bytes()) != want {
 			b.Fatalf("operation exit=%d output digest differs: %s", code, &stderr)
 		}
 		b.StartTimer()
@@ -426,6 +428,7 @@ func benchmarkWorkRun(b *testing.B, tc *workBenchCase, peakArm bool) {
 	if peakArm {
 		b.ReportMetric(float64(peak), "peak-heap-B")
 	}
+	return want
 }
 
 type workBenchCase struct {
@@ -434,6 +437,9 @@ type workBenchCase struct {
 	before         map[string]string
 	argv           []string
 	warm           bool
+	largeTree      bool
+	dirty          bool
+	affected       []string
 	edited, owners int
 	operationLimit time.Duration
 	setupLimit     time.Duration
@@ -441,18 +447,17 @@ type workBenchCase struct {
 
 func (tc *workBenchCase) validateRun(
 	b *testing.B,
-	args []string,
+	preparation workBenchPreparation,
 	stdout, stderr *bytes.Buffer,
 ) workBenchValidation {
 	b.Helper()
-	proofArgs := args
 	if tc.edited != 0 {
-		proofArgs = append(append([]string{}, args...), "--log-level", "debug")
+		preparation.args = append(append([]string{}, preparation.args...), "--log-level", "debug")
 	}
-	if code := Run(proofArgs, stdout, stderr, RunConfig{}); code != 0 {
+	if code := Run(preparation.args, stdout, stderr, RunConfig{}); code != 0 {
 		b.Fatalf("prevalidation exit=%d: %s", code, stderr)
 	}
-	want := sha256.Sum256(stdout.Bytes())
+	want := workBenchOutputDigest(tc.argv[0], stdout.Bytes())
 	if (tc.before == nil || !strings.HasSuffix(tc.name, "/interval")) && stdout.Len() == 0 {
 		b.Fatal("prevalidation produced no output")
 	}
@@ -460,8 +465,18 @@ func (tc *workBenchCase) validateRun(
 	if tc.edited != 0 {
 		work = workBenchProof(b, stderr.String())
 	}
+	if tc.largeTree {
+		tc.validateLargeTree(b, preparation, stdout, stderr)
+	}
 
 	return workBenchValidation{output: want, work: work}
+}
+
+func workBenchOutputDigest(command string, stream []byte) [sha256.Size]byte {
+	if command == "test" {
+		stream = []byte(testutil.NormalizeTestDuration(string(stream)))
+	}
+	return sha256.Sum256(stream)
 }
 
 func workBenchComplexityCases() []workBenchCase {
@@ -531,7 +546,7 @@ func requireWorkBenchPersistence(b *testing.B, seed string) {
 func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 	b.Helper()
 	root := testutil.WriteTree(b, tc.files)
-	testutil.GitInit(b, root)
+	repo := testutil.GitInit(b, root)
 	cache := b.TempDir()
 	seed := b.TempDir()
 	args := append([]string{}, tc.argv...)
@@ -544,6 +559,15 @@ func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 		args = append(args, "--concurrency", "4")
 	}
 	seedRoot := root
+	var base string
+	if tc.largeTree {
+		if _, err := repo.CreateRemote(
+			&config.RemoteConfig{Name: "origin", URLs: []string{workBenchOrigin}},
+		); err != nil {
+			b.Fatal(err)
+		}
+		base = testutil.GitCommitAll(b, repo, "base", workBenchCommitOptions()).String()
+	}
 	if tc.before != nil {
 		seedRoot = testutil.WriteTree(b, tc.before)
 		testutil.GitInit(b, seedRoot)
@@ -572,14 +596,17 @@ func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 			b.Fatalf("accepted seed: %s", &stderr)
 		}
 	}
-	reset := func() {
+	if tc.largeTree {
+		args = tc.prepareLargeTreeHead(b, repo, base, args)
+	}
+	reset := func(warm bool) {
 		if err := os.RemoveAll(cache); err != nil {
 			b.Fatal(err)
 		}
 		if err := os.MkdirAll(cache, 0o750); err != nil {
 			b.Fatal(err)
 		}
-		if tc.warm {
+		if warm {
 			testutil.CopyTree(b, seed, cache)
 		}
 	}
@@ -632,7 +659,7 @@ func workBenchFiles(count int) map[string]string {
 	return files
 }
 
-func workBenchRemoteServer(b *testing.B) string {
+func workBenchRemoteServer(b *testing.B, cleanup func(func())) string {
 	b.Helper()
 	chart := testutil.TarGz(b, map[string]string{
 		"demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
@@ -698,7 +725,7 @@ func workBenchRemoteServer(b *testing.B) string {
 			http.NotFound(w, r)
 		}
 	}))
-	b.Cleanup(server.Close)
+	cleanup(server.Close)
 	return server.URL
 }
 
@@ -724,12 +751,30 @@ func BenchmarkWorkCLI(b *testing.B) {
 	cases = append(cases, workBenchRemoteCases(b)...)
 	for i := range cases {
 		tc := &cases[i]
-		regime := "cold"
-		if tc.warm {
-			regime = "warm"
-		}
-		for _, arm := range []string{"allocations", "peak"} {
-			b.Run(tc.name+"/"+regime+"/"+arm, func(b *testing.B) { benchmarkWorkRun(b, tc, arm == "peak") })
+		tc.benchmarkArms(b, func(b *testing.B, peak bool) {
+			b.Helper()
+			benchmarkWorkRun(b, tc, peak)
+		})
+	}
+	b.Run("large-tree", benchmarkWorkLargeTree)
+}
+
+func (tc *workBenchCase) benchmarkArms(b *testing.B, run func(*testing.B, bool)) {
+	b.Helper()
+	regime := "cold"
+	if tc.warm {
+		regime = "warm"
+	}
+	b.Run(tc.name+"/"+regime+"/allocations", func(row *testing.B) { run(row, false) })
+	b.Run(tc.name+"/"+regime+"/peak", func(row *testing.B) { run(row, true) })
+}
+
+func countKustomizeBuildPath(paths []string, want string) int {
+	count := 0
+	for _, path := range paths {
+		if path == want {
+			count++
 		}
 	}
+	return count
 }

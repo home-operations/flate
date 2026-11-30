@@ -235,12 +235,10 @@ func testSeedIdentityNamedScenario(t *testing.T, scenario string) {
 		assert.FatalIf(t, !strings.Contains(full.stdout, "    helm.toolkit.fluxcd.io/name: sibling\n"),
 			"full build did not include the outside sibling: %s", full.stdout)
 		for _, stderr := range []string{cold.stderr, warm.stderr} {
-			assert.FatalIf(
-				t,
-				strings.Contains(stderr, `msg="kustomize: build" path=./`+definition),
-				"unlisted owner: %s",
-				stderr,
-			)
+			builtUnlisted := slices.ContainsFunc(testutil.KustomizeBuildPaths(stderr), func(path string) bool {
+				return strings.HasPrefix(path, "./"+definition)
+			})
+			assert.FatalIf(t, builtUnlisted, "unlisted owner: %s", stderr)
 		}
 		missArgs := append(
 			[]string{"build", "hr", "sibling", "--path", entry, "--cache-dir", t.TempDir()},
@@ -293,12 +291,7 @@ func seedIdentityChartOutput(t *testing.T, fixture *seedIdentityFixture, stdout 
 
 func logSeedRenders(t *testing.T, cache string, result *cliResult) {
 	t.Helper()
-	var paths []string
-	for line := range strings.SplitSeq(result.stderr, "\n") {
-		if _, path, ok := strings.Cut(line, `msg="kustomize: build" path=`); ok {
-			paths = append(paths, path)
-		}
-	}
+	paths := testutil.KustomizeBuildPaths(result.stderr)
 	slices.Sort(paths)
 	t.Logf("Kustomize builds %s (%d): %v", cache, len(paths), paths)
 }
@@ -759,11 +752,14 @@ patches:
 					"--path", filepath.Join(root, "package", "leaf"), "--cache-dir", cache, "--no-progress",
 					"--log-level", "debug")
 				logSeedRenders(t, state, &result)
+				paths := testutil.KustomizeBuildPaths(result.stderr)
 				if state == "fresh" || tc.fullCode != 0 {
-					assert.Diff(t, strings.Count(result.stderr, `msg="kustomize: build" path=package`+"\n"), tc.builds)
+					assert.Diff(t, countKustomizeBuildPath(paths, "package"), tc.builds)
 				}
-				assert.FatalIf(t, strings.Contains(result.stderr, `msg="kustomize: build" path=package/sibling`),
-					"unrelated package was rendered: %s", result.stderr)
+				builtSibling := slices.ContainsFunc(paths, func(path string) bool {
+					return strings.HasPrefix(path, "package/sibling")
+				})
+				assert.FatalIf(t, builtSibling, "unrelated package was rendered: %s", result.stderr)
 				assert.Diff(t, result.code, 1)
 				assert.Diff(t, result.stdout, full.stdout)
 				assert.FatalIf(t, !strings.Contains(result.stderr, tc.diagnostic), "lookup result: %+v", result)
@@ -807,11 +803,11 @@ func testSeedIdentityDifferentTargetNamespace(t *testing.T) {
 		r := runCLI(t, args...)
 		logSeedRenders(t, state, &r)
 		assert.FatalIf(t, r.code != 0, "lookup result: %+v", r)
-		const built = `msg="kustomize: build" path=./clusters/`
+		paths := testutil.KustomizeBuildPaths(r.stderr)
 		if state == "fresh" {
-			assert.Diff(t, strings.Count(r.stderr, built+"cluster-a/definition\n"), 1)
+			assert.Diff(t, countKustomizeBuildPath(paths, "./clusters/cluster-a/definition"), 1)
 		}
-		assert.Diff(t, strings.Count(r.stderr, built+"cluster-b/definition\n"), 0)
+		assert.Diff(t, countKustomizeBuildPath(paths, "./clusters/cluster-b/definition"), 0)
 		assert.Diff(t, r.stdout, `---
 apiVersion: v1
 data:

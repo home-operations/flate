@@ -5,11 +5,11 @@ import (
 	"log"
 	"log/slog"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/home-operations/flate/internal/cli"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 )
@@ -175,15 +175,7 @@ func testDuration(args []string, stream string) string {
 	if len(args) == 0 || args[0] != "test" {
 		return stream
 	}
-	// Keep this grammar identical to corpus-parity.sh:normalize's durations expression.
-	pattern := regexp.MustCompile(
-		`^([[:space:]]*(✓|✗) [0-9]+ passed( · [0-9]+ (skipped|failed|blocked))*[[:space:]]+)([0-9]+h)?([0-9]+m)?[0-9]+(\.[0-9]+)?(ns|µs|us|ms|s|m|h)$`,
-	)
-	lines := strings.Split(stream, "\n")
-	for i, line := range lines {
-		lines[i] = pattern.ReplaceAllString(line, `${1}<DUR>`)
-	}
-	return strings.Join(lines, "\n")
+	return testutil.NormalizeTestDuration(stream)
 }
 
 func isolate(t *testing.T, f *testfixture.Fixture) {

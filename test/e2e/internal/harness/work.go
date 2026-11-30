@@ -1,11 +1,10 @@
 package harness
 
 import (
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -32,35 +31,27 @@ func (r Result) RenderPersistenceDisabled() bool {
 	return strings.Contains(r.Stderr, "["+manifest.WarnRenderPersistenceDisabled+"]")
 }
 
-var reconcileRecord = regexp.MustCompile(
-	`Tree:\{Cluster:[^ ]+ Side:([01])\} Owner:([^ ]+) Source:[^ ]+ Phase:([a-z]+) Input:[^}]*\} Counts:\{Attempts:(\d+) Completed:\d+ Failures:\d+ CacheService:(\d+)`,
-)
+// KustomizeBuildCount counts builds across all snapshots in this result.
+func (r Result) KustomizeBuildCount() int {
+	return len(testutil.KustomizeBuildPaths(r.Stderr))
+}
 
 // ReconcileWork groups paired work by tree side, owner, and phase. Counts hold attempts and cache service.
 func (r Result) ReconcileWork(t *testing.T) map[[3]string][2]int {
 	t.Helper()
+	decoded, err := testutil.DecodeReconcileWork(r.Stderr)
+	assert.NoError(t, err)
 	work := make(map[[3]string][2]int)
-	summaries := 0
-	for line := range strings.Lines(r.Stderr) {
-		if !strings.Contains(line, `msg="orchestrator: reconcile complete"`) {
-			continue
-		}
-		summaries++
-		for _, row := range reconcileRecord.FindAllStringSubmatch(line, -1) {
-			attempts, err := strconv.Atoi(row[4])
-			assert.NoError(t, err)
-			service, err := strconv.Atoi(row[5])
-			assert.NoError(t, err)
-			key := [3]string{row[1], row[2], row[3]}
-			current := work[key]
-			current[0] += attempts
-			current[1] += service
-			if current != ([2]int{}) {
-				work[key] = current
-			}
+	for _, row := range decoded.Records {
+		key := [3]string{row.Side, row.Owner, row.Phase}
+		current := work[key]
+		current[0] += row.Attempts
+		current[1] += row.CacheService
+		if current != ([2]int{}) {
+			work[key] = current
 		}
 	}
 	const pairedTrees = 2
-	assert.Equal(t, summaries, pairedTrees)
+	assert.Equal(t, decoded.Summaries, pairedTrees)
 	return work
 }

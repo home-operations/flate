@@ -332,21 +332,21 @@ data: {greeting: '{{ .Values.greeting }}'}
 	assert.Diff(t, result.stdout, want)
 	var discoveries, summaries, renders int
 	for line := range strings.Lines(result.stderr) {
-		switch {
+		switch builds := testutil.KustomizeBuildPaths(line); {
 		case strings.Contains(line, "discovery: loaded objects") && !strings.Contains(line, " count=0 "):
 			discoveries++
 			// Each side reads the four declarations once through its checkout mount.
 			if !strings.Contains(line, " count=4 rounds=1 ") {
 				t.Errorf("unexpected discovery work: %s", line)
 			}
-		case strings.Contains(line, "orchestrator: reconcile complete"):
+		case testutil.IsReconcileSummary(line):
 			summaries++
 			summary, _, _ := strings.Cut(line, " work=")
 			if !strings.Contains(summary, "helm_releases=1 ") {
 				t.Errorf("unexpected release reach: %s", summary)
 			}
-		case strings.Contains(line, "kustomize: build"):
-			if strings.Contains(line, "path=./kube/apps/idle") {
+		case len(builds) > 0:
+			if strings.HasPrefix(builds[0], "./kube/apps/idle") {
 				t.Errorf("unexpected owner build: %s", line)
 			}
 		case strings.Contains(line, "helm: render"):

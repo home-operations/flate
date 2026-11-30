@@ -83,6 +83,7 @@ func TestTestDuration_Grammar(t *testing.T) {
 		{"units", "test", "✓ 3 passed  2h\n✓ 4 passed  3m\n✓ 5 passed  4ns\n✓ 6 passed  5us\n", "✓ 3 passed  <DUR>\n✓ 4 passed  <DUR>\n✓ 5 passed  <DUR>\n✓ 6 passed  <DUR>\n"},
 		{"build", "build", "✓ 1 passed 1s\n", "✓ 1 passed 1s\n"},
 		{"diff", "diff", "✓ 1 passed 1s\n", "✓ 1 passed 1s\n"},
+		{"trailing warning", "test", "✓ 1 passed 1s\nwarning 3s", "✓ 1 passed <DUR>\nwarning 3s"},
 		{"near matches", "test", "prefix ✓ 1 passed 1s\n✓ 1 passed 1s trailing\n✓ 1 passed\n✓ 1 passed .2s\nvalue: 1s\nretry-after: 2s\n\x1b[31m✓ 1 passed 1s\x1b[0m\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

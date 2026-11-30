@@ -56,7 +56,7 @@ func testSeedIdentityExploratoryFailure(t *testing.T) {
 	testutil.WriteFile(t, fixture.root, broken+"/kustomization.yaml", "namespace: other\nresources: [missing.yaml]\n")
 	found := run(fixture.name)
 	logSeedRenders(t, "broken candidate", &found)
-	assert.FatalIf(t, !strings.Contains(found.stderr, `msg="kustomize: build" path=`+broken+"\n"),
+	assert.FatalIf(t, !slices.Contains(testutil.KustomizeBuildPaths(found.stderr), broken),
 		"discovery did not try the broken package: %s", found.stderr)
 	assert.FatalIf(t, found.code != 0, "found with broken candidate: %+v", found)
 	assert.Diff(t, found.stdout, control.stdout)
@@ -237,12 +237,13 @@ func testSeedIdentityOutsideCaches(
 			miss := "no HelmRelease named " + strconv.Quote(fixture.name) + " in --path"
 			assert.FatalIf(t, !strings.Contains(narrow.stderr, miss), "lookup result: %+v", narrow)
 			if tc.fifo {
-				const build = "msg=\"kustomize: build\" path=" + seedIdentityDefinition
-				assert.Diff(
-					t,
-					strings.Count(narrow.stderr, seedIdentitySortWarning),
-					strings.Count(narrow.stderr, build),
-				)
+				builds := 0
+				for _, path := range testutil.KustomizeBuildPaths(narrow.stderr) {
+					if strings.HasPrefix(path, seedIdentityDefinition) {
+						builds++
+					}
+				}
+				assert.Diff(t, strings.Count(narrow.stderr, seedIdentitySortWarning), builds)
 				assert.FatalIf(t, strings.Contains(narrow.stderr, "kustomize: observe input order"),
 					"FIFO lookup rendered an observation: %s", narrow.stderr)
 			}

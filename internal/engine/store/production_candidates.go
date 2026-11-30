@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -109,6 +110,11 @@ func (r *ReadSet) ListProductionCandidates(
 		if obj := r.GetObject(object.Named()); obj != nil {
 			out = append(out, obj)
 		}
+	}
+	if r.emission != nil {
+		r.emission.candidates = append(r.emission.candidates, candidateObservation{
+			group: group, kind: kind, index: index, prospective: maps.Clone(prospective), objects: slices.Clone(out),
+		})
 	}
 	return out
 }

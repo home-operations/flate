@@ -2,6 +2,7 @@ package store
 
 import (
 	"iter"
+	"slices"
 	"sync/atomic"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -310,10 +311,6 @@ func (in *Input) objectCurrent() bool {
 	return cell.current()
 }
 
-func (in *Input) current() bool {
-	return in.objectCurrent() && in.supportCurrent()
-}
-
 func (in *Input) supportCurrent() bool {
 	if !in.production.Load().current() {
 		return false
@@ -371,14 +368,45 @@ func (r *ReadSet) Valid() bool {
 		return false
 	}
 	for input := r.inputs; input != nil; input = input.next {
-		if !input.current() || !r.bindingCurrent(input) {
+		if !input.objectCurrent() || !input.supportCurrent() || !r.bindingCurrent(input) {
 			if !r.accepted.Load() {
 				r.invalid.Store(true)
 			}
 			return false
 		}
 	}
+	if r.emission != nil {
+		for i := range r.emission.children {
+			if !r.emission.children[i].reads.Valid() {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+func (r *ReadSet) publishedIncoming(input *Input, child *Child, view *capture) bool {
+	if !incomingDeclaration(child) || !input.observedMissing() || !view.incomingAuthority(r.id, &input.view) {
+		return false
+	}
+	actual := view.child.input()
+	return actual.sameDeclaration(*child) && slices.Equal(actual.Productions, child.Productions)
+}
+
+func incomingDeclaration(c *Child) bool {
+	return c != nil && c.Entry == nil && c.SourceSupport == (manifest.NamedResource{})
+}
+
+func (in *Input) observedMissing() bool {
+	return in.object.absent != nil && in.view.presence() == objectMissing
+}
+
+func (c *capture) incomingAuthority(id manifest.NamedResource, previous *capture) bool {
+	return c.owner != nil && c.owner.id == id && !c.excluded && c.samePreflight(previous)
+}
+
+func (c *capture) samePreflight(previous *capture) bool {
+	return c.preflight == previous.preflight && c.preflightCycle == previous.preflightCycle
 }
 
 func (r *ReadSet) bindingCurrent(in *Input) bool {

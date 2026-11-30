@@ -155,14 +155,21 @@ func (l *Loader) resolveAuthored(ctx context.Context, repoRoot string) error {
 		if !changed {
 			return nil
 		}
-		construction := l.construction
+		construction := l.compactConstructionRevision()
 		l.projectAuthored(repoRoot, prediction)
 		if err := l.admit(ctx, repoRoot, prediction); err != nil {
 			return err
 		}
-		pending = full != previousFull || l.construction != construction
+		pending = full != previousFull || l.compactConstructionRevision() != construction
 	}
 	return ctx.Err()
+}
+
+func (l *Loader) compactConstructionRevision() uint64 {
+	if !l.documents.compact {
+		return 0
+	}
+	return l.construction
 }
 
 func (p *substitutionResolution) resolveContextual(

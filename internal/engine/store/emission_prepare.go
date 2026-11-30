@@ -135,9 +135,18 @@ func admissionEqual(a, b admission) bool {
 	return a.binding.equal(&b.binding) && a.child.equal(b.child)
 }
 
+// SameAdmissionChild requires the declaration and its incoming authority to match.
+func SameAdmissionChild(a, b *Child) bool {
+	return sameIncomingAuthority(a, b) && a.equal(*b)
+}
+
+func sameIncomingAuthority(a, b *Child) bool {
+	return a.Entry == b.Entry && a.SourceSupport == b.SourceSupport && a.policy == b.policy && a.Ordinal == b.Ordinal
+}
+
 //nolint:gocritic // Immutable value inputs preserve snapshot semantics.
 func (a Child) equal(b Child) bool {
-	return a.sameDeclaration(b) && a.sameEmission(b)
+	return a.sameEmission(b) && a.sameDeclaration(b)
 }
 
 //nolint:gocritic // Immutable value inputs preserve snapshot semantics.

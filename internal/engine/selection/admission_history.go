@@ -155,15 +155,19 @@ func (c *admissionClosure) readHistory() {
 }
 
 func (c *admissionClosure) indexedRecord(id manifest.NamedResource) (manifest.DiscoveryRecord, bool) {
-	record, indexed := c.facts.SelectionIndex().Lookup(id)
-	if !indexed && id.Namespace != "" {
+	index := c.facts.SelectionIndex()
+	record, indexed := index.Lookup(id)
+	if indexed || id.Namespace == "" {
+		return record, indexed
+	}
+	bare := id
+	bare.Namespace = ""
+	if fallback, found := index.Lookup(bare); found {
 		if occurrence, ok := c.catalogOccurrence(id); ok && occurrence.Authored.Namespace == "" {
-			bare := id
-			bare.Namespace = ""
-			record, _ = c.facts.SelectionIndex().Lookup(bare)
+			return fallback, false
 		}
 	}
-	return record, indexed
+	return record, false
 }
 
 func (c *admissionClosure) record(id manifest.NamedResource) manifest.DiscoveryRecord {

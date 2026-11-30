@@ -36,6 +36,7 @@ type ReadSet struct {
 	originHead         *registrationHead
 	expected           [2]*acceptedAssessment
 	acceptedRecord     acceptedAssessment
+	emission           *emissionObservations
 	acquisition        AcquisitionState
 	hasAcquisition     bool
 	hasToleratedCRDs   bool
@@ -62,6 +63,7 @@ type Input struct {
 	toleratedCRD    bool
 	materializer    bool
 	declaration     bool
+	presenceOnly    bool
 	required        bool
 	qualification   bool
 	ordering        bool
@@ -134,6 +136,7 @@ func (r *ReadSet) Init(s *Store, id manifest.NamedResource, inputs []Input) {
 	r.spareDetails, r.byID = nil, nil
 	r.originHead, r.expected = nil, [2]*acceptedAssessment{}
 	r.acceptedRecord = acceptedAssessment{}
+	r.emission = nil
 	r.acquisition, r.hasAcquisition = AcquisitionPending, false
 	r.hasToleratedCRDs, r.orderingAssessed, r.hasOrdering = false, false, false
 	for i := range inputs {
@@ -159,6 +162,10 @@ func (r *ReadSet) sample(id manifest.NamedResource, slot *producerSlot, record *
 	if id == r.id && slot.id == r.id {
 		return
 	}
+	r.sampleProducer(slot, record, watch)
+}
+
+func (r *ReadSet) sampleProducer(slot *producerSlot, record *Emission, watch bool) {
 	input := r.input(slot.id)
 	if input.pendingProducer == nil {
 		input.pendingProducer = r.pendingProducers
@@ -207,6 +214,27 @@ func (r *ReadSet) GetDeclaration(id manifest.NamedResource) manifest.BaseManifes
 	return input.view.declaration()
 }
 
+// HasDeclaration captures only the presence of an authorized declaration.
+func (r *ReadSet) HasDeclaration(id manifest.NamedResource) bool {
+	input := r.input(id)
+	if input.derived&capturedObject == 0 {
+		input.presenceOnly = true
+	}
+	input.declaration = true
+	r.capture(input)
+	return input.view.declaration() != nil
+}
+
+// DeclarationDocument returns the document and declaration from the same captured authority.
+//
+//nolint:gocritic // The declaration and document share captured authority.
+func (r *ReadSet) DeclarationDocument(
+	id manifest.NamedResource,
+) (manifest.BaseManifest, map[string]any) {
+	obj := r.GetDeclaration(id)
+	return obj, r.input(id).view.child.Doc
+}
+
 // GeneratedDocument reports whether the captured declaration came from visible generation.
 func (r *ReadSet) GeneratedDocument(id manifest.NamedResource) bool {
 	input := r.input(id)
@@ -215,6 +243,11 @@ func (r *ReadSet) GeneratedDocument(id manifest.NamedResource) bool {
 
 // Capture records a caller-owned named input without reconstructing its identity index.
 func (r *ReadSet) Capture(input *Input) manifest.BaseManifest {
+	input.presenceOnly = false
+	return r.capture(input)
+}
+
+func (r *ReadSet) capture(input *Input) manifest.BaseManifest {
 	r.attachInput(input)
 	id := input.Ref.NamedResource
 	if input.derived&capturedObject != 0 {
@@ -422,6 +455,11 @@ func (r *ReadSet) Productions(id manifest.NamedResource, index *manifest.Discove
 func (r *ReadSet) IncomingProductions(child Child, index *manifest.DiscoveryIndex) []manifest.Production {
 	result := productionResult{reads: r, incoming: &child, watch: true}
 	r.store.visitProductions(child.Obj.Named(), index, &result)
+	if r.emission != nil {
+		r.emission.incoming = append(r.emission.incoming, incomingObservation{
+			child: child, index: index, productions: result.out,
+		})
+	}
 	return result.out
 }
 
@@ -464,11 +502,8 @@ func (r *ReadSet) Materializer(id manifest.NamedResource, production manifest.Pr
 func (r *ReadSet) UnsettledProducers(id manifest.NamedResource) []manifest.NamedResource {
 	input := r.input(id)
 	productions := r.productions(input, nil)
-	if new(input.view).declaration() != nil {
-		return nil
-	}
 	var pending []manifest.NamedResource
-	{
+	if new(input.view).declaration() == nil {
 		productionValues2 := productions
 		for productionIndex2 := range productionValues2 {
 			production := productionValues2[productionIndex2]
@@ -478,6 +513,9 @@ func (r *ReadSet) UnsettledProducers(id manifest.NamedResource) []manifest.Named
 				pending = append(pending, owner)
 			}
 		}
+	}
+	if r.emission != nil {
+		r.emission.unsettled = append(r.emission.unsettled, unsettledObservation{id: id, producers: pending})
 	}
 	return pending
 }
@@ -617,8 +655,17 @@ func (r *ReadSet) bindAuthority(input *Input, first, last facet) *Input {
 // SourceAdmission captures whether accepted output still permits initial source support.
 func (r *ReadSet) SourceAdmission(id, source manifest.NamedResource) bool {
 	r.GetArtifact(source, ArtifactContent)
+	if r.emission != nil {
+		r.Capture(r.input(id))
+	}
 	result := productionResult{reads: r, source: source, open: true, watch: true}
 	r.store.visitProductions(id, nil, &result)
+	if r.emission != nil {
+		r.emission.sources = append(
+			r.emission.sources,
+			sourceAdmissionObservation{id: id, source: source, admitted: result.open},
+		)
+	}
 	return result.open
 }
 

@@ -152,6 +152,21 @@ func TestAdmission_EmittedSourceVisitsItsPath(t *testing.T) {
 	}
 }
 
+func TestAdmission_EmittedSourceSkipsUnusedInventory(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "owned"}
+	id := owner.Named()
+	c := solverClosure(t, st, &solverFacts{store: st})
+	c.generation = []store.Child{{Obj: owner}}
+	c.states[id] = admissionState{incoming: 1}
+	reads := &admissionArtifactReads{admissionReader: st}
+	c.objects = reads
+
+	assert.Equal(t, c.sourceRole(id, admissionRole{}), admissionRole{})
+	assert.Equal(t, reads.calls, 0)
+}
+
 func testAdmissionChangedDeclarationsPrepareLinearlyCase(
 	t *testing.T,
 	testCaseInput *int,

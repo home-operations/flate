@@ -15,7 +15,7 @@ func (r *ReadSet) matchesInput(input *Input, exact bool) bool {
 			return false
 		}
 	}
-	if input.object.demand.Load() != 0 && Demand(input.view.demand).comparable() != r.captureDemand(id).comparable() {
+	if !r.matchesDemand(id, input) {
 		return false
 	}
 	if input.declaration && (r.GetDeclaration(id) == nil) != (new(input.view).declaration() == nil) {
@@ -24,19 +24,27 @@ func (r *ReadSet) matchesInput(input *Input, exact bool) bool {
 	if !r.matchesReadiness(id, input, details) {
 		return false
 	}
-	if !r.matchesInputDetails(input, details) {
+	if !r.matchesInputDetails(input, details, true) {
 		return false
 	}
-	if input.derived&capturedSettlement != 0 {
-		sh := r.store.shardFor(id)
-		sh.mu.RLock()
-		if slot := sh.slots[id]; slot != nil {
-			r.sample(id, slot, slot.current.Load(), input.watchProducer)
-		}
-		sh.mu.RUnlock()
-		r.activateProducers()
+	if input.derived&capturedSettlement != 0 && id != r.id {
+		r.captureProducer(id, input.watchProducer)
 	}
 	return !exact || r.matchesInputStamps(input)
+}
+
+func (r *ReadSet) matchesDemand(id manifest.NamedResource, input *Input) bool {
+	return input.object.demand.Load() == 0 || Demand(input.view.demand).comparable() == r.captureDemand(id).comparable()
+}
+
+func (r *ReadSet) captureProducer(id manifest.NamedResource, watch bool) {
+	sh := r.store.shardFor(id)
+	sh.mu.RLock()
+	if slot := sh.slots[id]; slot != nil {
+		r.sampleProducer(slot, slot.current.Load(), watch)
+	}
+	sh.mu.RUnlock()
+	r.activateProducers()
 }
 
 func (r *ReadSet) matchesReadiness(id manifest.NamedResource, input *Input, details *inputDetails) bool {
@@ -64,7 +72,7 @@ func (r *ReadSet) matchesReadiness(id manifest.NamedResource, input *Input, deta
 	return true
 }
 
-func (r *ReadSet) matchesInputDetails(input *Input, details *inputDetails) bool {
+func (r *ReadSet) matchesInputDetails(input *Input, details *inputDetails, unsettled bool) bool {
 	id := input.Ref.NamedResource
 	if input.derived&capturedArtifact != 0 &&
 		!artifactReadEqual(details.artifact, r.GetArtifact(id, details.artifactRead), details.artifactRead) {
@@ -75,7 +83,7 @@ func (r *ReadSet) matchesInputDetails(input *Input, details *inputDetails) bool 
 		if !slices.Equal(productions.items, r.Productions(id, productions.index)) {
 			return false
 		}
-	} else if productions != nil && productions.items != nil {
+	} else if unsettled && productions != nil && productions.items != nil {
 		r.UnsettledProducers(id)
 	}
 	if input.derived&capturedObjects != 0 &&

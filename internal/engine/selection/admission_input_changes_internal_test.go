@@ -9,6 +9,7 @@ import (
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
+	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -229,6 +230,49 @@ func TestAdmission_DeclarationStabilityUsesRemappedProduction(t *testing.T) {
 	assert.Equal(t, c.compareDeclarationFile(authored, owner, unclaimed, false),
 		declarationStability{stable: true, known: true})
 	assert.Equal(t, c.compareDeclarationFile(authored, other, unclaimed, false), declarationStability{})
+
+	t.Run("remapped checkout comparison", func(t *testing.T) {
+		t.Parallel()
+		const file = "package/authored.yaml"
+		checkout := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{file: {}}}
+		empty := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+		delta, err := change.Detect(t.Context(), checkout, empty, change.DetectConfig{})
+		assert.NoError(t, err)
+		before := &manifest.DiscoveryIndex{Visibility: []manifest.InputVisibility{{
+			Source: manifest.BootstrapSourceID, Root: ".", Complete: true,
+			Inputs: map[manifest.NamedResource][]string{authored: {file}},
+		}}}
+		after := &manifest.DiscoveryIndex{Visibility: []manifest.InputVisibility{{
+			Source: manifest.BootstrapSourceID, Root: ".", Complete: true,
+		}}}
+		delta, err = delta.WithReaders(t.Context(), [2]*manifest.DiscoveryIndex{before, after},
+			[2]map[manifest.NamedResource]inputprojection.Projection{}, manifest.WorkScope{})
+		assert.NoError(t, err)
+		alias := (&manifest.GitRepository{Name: "checkout-alias", Namespace: "apps"}).Named()
+		evidence := &solverFacts{
+			changes: delta,
+			index: manifest.DiscoveryIndex{
+				ProducerKeys: map[manifest.NamedResource]manifest.NamedResource{effective: authored},
+			},
+			sources: map[manifest.NamedResource]SourceFacts{
+				manifest.BootstrapSourceID: {
+					Source: manifest.BootstrapSourceID,
+					Delta:  delta,
+					Input:  checkout,
+					Paired: true,
+				},
+				alias: {Source: alias, Delta: delta, Input: checkout},
+			},
+		}
+		closure := solverClosure(t, store.New(), evidence)
+		closure.context.Root = root
+		closure.proposal.Request.Changes = delta
+		closure.states[effective] = admissionState{
+			productionsKnown: true,
+			productions:      []manifest.Production{{Owner: owner, Source: alias, File: file}},
+		}
+		assert.Equal(t, closure.changedInput(owner, effective), true)
+	})
 
 	hidden := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{}).Named()
 	second := owner

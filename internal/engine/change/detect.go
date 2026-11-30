@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -535,6 +536,39 @@ func (s *Set) groupSources() {
 			add(ref, delta)
 		}
 	}
+}
+
+// InputSources yields sources whose qualified or checkout comparison can contain this input.
+func (s *Set) InputSources(input manifest.NamedResource) iter.Seq[manifest.NamedResource] {
+	return func(yield func(manifest.NamedResource) bool) {
+		bootstrap, _, _ := s.ForSource(manifest.BootstrapSourceID)
+		if bootstrap.hasInput(input) {
+			// A source without a current pair can use the checkout comparison.
+			s.Sources()(yield)
+			return
+		}
+		if s == nil {
+			return
+		}
+		for i := range s.groups {
+			group := &s.groups[i]
+			if !group.changes.hasInput(input) {
+				continue
+			}
+			for _, source := range group.refs {
+				if !yield(source) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *Set) hasInput(input manifest.NamedResource) bool {
+	for range s.Inputs(input) {
+		return true
+	}
+	return false
 }
 
 // Len reports how many files differ.

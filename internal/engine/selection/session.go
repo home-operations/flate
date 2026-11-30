@@ -231,19 +231,28 @@ type PrepareRequest struct {
 
 // Preparation MUST remain with one logical admission owner until its final consumer.
 type Preparation struct {
-	closure     admissionClosure
-	evidence    *store.ReadSet
-	completed   *Admission
-	changes     *change.Set
-	entry       *EntryRoute
-	decision    *Decision
-	invocation  bool
-	acquired    map[acquisitionKey]Acquisition
-	occurrences map[manifest.NamedResource]*occurrencePreparation
-	matched     map[*store.ReadSet]bool
-	publication uint64
+	closure            admissionClosure
+	evidence           *store.ReadSet
+	completed          *retainedAdmission
+	index              *manifest.DiscoveryIndex
+	changes            *change.Set
+	decision           *Decision
+	invocation         bool
+	completeGeneration bool
+	awaitEmission      bool
+	acquired           map[acquisitionKey]Acquisition
+	occurrences        map[manifest.NamedResource]*occurrencePreparation
+	matched            map[*store.ReadSet]bool
+	publication        uint64
 
 	producerOwner *producerObligation
+}
+
+type retainedAdmission struct {
+	AdmissionResult
+
+	Fatal    []manifest.NamedResource
+	ordering map[manifest.NamedResource][]store.OrderingEdge
 }
 
 // Retire MUST follow every active proposal and preserve accepted store borrowers.
@@ -293,13 +302,16 @@ type admissionReader interface {
 	WorkScope() manifest.WorkScope
 	GetObject(manifest.NamedResource) manifest.BaseManifest
 	GetDeclaration(manifest.NamedResource) manifest.BaseManifest
+	HasDeclaration(manifest.NamedResource) bool
 	ReferenceFacts(manifest.NamedResource, *manifest.DiscoveryIndex, manifest.NamedResource) store.ReferenceFacts
 	GetArtifact(manifest.NamedResource, store.ArtifactRead) store.Artifact
 	GetStatus(manifest.NamedResource) (store.StatusInfo, bool)
 	Productions(manifest.NamedResource, *manifest.DiscoveryIndex) []manifest.Production
 	IncomingProductions(store.Child, *manifest.DiscoveryIndex) []manifest.Production
-	GetEmission(manifest.NamedResource) (manifest.BaseManifest, map[string]any, store.Emission)
+	DeclarationDocument(manifest.NamedResource) (manifest.BaseManifest, map[string]any)
+	EmissionChildren(manifest.NamedResource) []store.Child
 	ListObjects(string, string) []manifest.BaseManifest
+	MaterializerObjects(string, string) []manifest.BaseManifest
 	ListProductionCandidates(
 		string,
 		string,
@@ -428,11 +440,17 @@ func (a *Admission) accept(stage CommitStage, decision *Decision) {
 		}
 	}
 	if stage == Execution {
-		a.preparation.completed = a
+		a.preparation.completed = &retainedAdmission{
+			AdmissionResult: a.observations(),
+			Fatal:           a.Fatal,
+			ordering:        a.ordering,
+		}
+		a.preparation.index = a.preparation.closure.facts.SelectionIndex()
 		a.preparation.changes = a.Request.Changes
-		a.preparation.entry = a.entry
 		a.preparation.decision = decision
 		a.preparation.invocation = a.Request.Invocation
+		a.preparation.completeGeneration = a.Request.CompleteGeneration
+		a.preparation.awaitEmission = a.Request.AwaitEmission
 	}
 	a.Retire()
 }

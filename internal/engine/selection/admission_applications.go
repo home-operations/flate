@@ -180,7 +180,7 @@ func (c *admissionClosure) rootMatches(root string) bool {
 	)
 	if !matches {
 		delta, _, _ := c.delta(manifest.BootstrapSourceID)
-		for id, input := range c.comparisonInputs(delta, manifest.NamedResource{}) {
+		for id, input := range comparisonInputs(delta, c.comparisonSlot(manifest.NamedResource{})) {
 			if c.session.request.Matches(id) &&
 				slices.ContainsFunc(input.Declarations, func(file string) bool {
 					return containsPath(c.context.Root, filepath.Join(c.context.Root, root)) &&

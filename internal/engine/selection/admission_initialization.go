@@ -119,12 +119,15 @@ func (c *admissionClosure) seedReadDemand(reads *store.ReadSet) {
 		state := c.states[id]
 		state.requested = reads.ID() == (manifest.NamedResource{})
 		c.states[id] = state
-		role := c.role(id)
-		ordering := reads.RequiresOrdering(id)
-		role.needed = role.needed || !ordering || !c.session.request.Changed
-		role.ordinary = role.ordinary || !qualification && !ordering
-		role.readiness = role.readiness || ordering
-		c.add(id, role)
+		c.add(id, requiredReadRole(reads.RequiresOrdering(id), qualification, c.session.request.Changed))
+	}
+}
+
+func requiredReadRole(ordering, qualification, changedOnly bool) admissionRole {
+	return admissionRole{
+		needed:    !ordering || !changedOnly,
+		ordinary:  !qualification && !ordering,
+		readiness: ordering,
 	}
 }
 
@@ -310,7 +313,7 @@ func (c *admissionClosure) historyOwnerRequired(id manifest.NamedResource) bool 
 	}
 	record := c.record(id)
 	root := c.rootEvidence(id)
-	if !root.Admitted && c.objects.GetDeclaration(id) == nil && record.Builder == "" && len(c.productions(id)) == 0 {
+	if !root.Admitted && !c.objects.HasDeclaration(id) && record.Builder == "" && len(c.productions(id)) == 0 {
 		return false
 	}
 	matches := func(source manifest.NamedResource) bool {
@@ -373,7 +376,7 @@ func (c *admissionClosure) indexStartObjects(objects []manifest.BaseManifest) {
 		index(obj.Named())
 	}
 	delta, _, _ := c.delta(manifest.BootstrapSourceID)
-	for id := range c.comparisonInputs(delta, manifest.NamedResource{}) {
+	for id := range comparisonInputs(delta, c.comparisonSlot(manifest.NamedResource{})) {
 		if c.changedInput(id, id) {
 			index(id)
 		}
@@ -528,7 +531,7 @@ func (c *admissionClosure) recordDirectState(
 	state.eligible = root && c.session.request.Matches(id) &&
 		(c.scopes.scopes == nil || c.lookupEligible(id))
 	if state.eligible && c.decision.unrestricted {
-		state.eligible = c.rootEvidence(id).Admitted || c.objects.GetDeclaration(id) != nil
+		state.eligible = c.rootEvidence(id).Admitted || c.objects.HasDeclaration(id)
 	}
 	state.declarationChanged = state.eligible && !changed &&
 		(c.fileChanged(c.boundSource(c.source(id)), record.File).changed || c.inputsChanged(c.source(id), record.Inputs))
@@ -834,7 +837,7 @@ func (c *admissionClosure) admitTransformedOrdering() {
 		for target := range c.proposal.Request.Changes.DeclarationRemovals(c.context.Side, source, facts.Input, facts.Paired) {
 			kind := manifest.NamedResource{Group: target.Group, Kind: target.Kind}
 			if !kind.KindInfo().Render || !c.session.request.MatchesScope(kind) ||
-				c.objects.GetDeclaration(target) != nil {
+				c.objects.HasDeclaration(target) {
 				continue
 			}
 			for _, owner := range c.context.TransformingProducers {

@@ -16,6 +16,7 @@ import (
 
 // SourceContext borrows construction facts shared by one preparation.
 type SourceContext struct {
+	ConstructionRevision       uint64
 	Root                       string
 	Roots                      []NativeRootFacts
 	InputReaders, InputObjects map[manifest.NamedResource][]manifest.NamedResource
@@ -123,6 +124,35 @@ type SourceFacts struct {
 	Derived              bool
 	// CurrentSnapshot qualifies material and the declaration against the active side.
 	CurrentSnapshot bool
+}
+
+func (f *SourceFacts) sameAdmissionEvidence(previous *SourceFacts) bool {
+	return f.sameCoordinates(previous) && f.sameComparison(previous) &&
+		f.sameSnapshot(previous) && f.sameSourceDeclaration(previous)
+}
+
+func (f *SourceFacts) sameCoordinates(previous *SourceFacts) bool {
+	return f.Origin == previous.Origin && f.Path == previous.Path &&
+		f.Pinned == previous.Pinned && f.External == previous.External
+}
+
+func (f *SourceFacts) sameComparison(previous *SourceFacts) bool {
+	return f.PendingGeneration == previous.PendingGeneration && f.Changes == previous.Changes &&
+		f.Delta == previous.Delta && f.sameSourceInputs(previous)
+}
+
+func (f *SourceFacts) sameSourceInputs(previous *SourceFacts) bool {
+	return f.Input == previous.Input && f.Initial == previous.Initial
+}
+
+func (f *SourceFacts) sameSnapshot(previous *SourceFacts) bool {
+	return f.Snapshots == previous.Snapshots && f.Declarations == previous.Declarations &&
+		f.Paired == previous.Paired && f.CurrentSnapshot == previous.CurrentSnapshot
+}
+
+func (f *SourceFacts) sameSourceDeclaration(previous *SourceFacts) bool {
+	return f.InitialKnown == previous.InitialKnown && manifest.Equal(f.Declaration, previous.Declaration) &&
+		slices.Equal(f.Files, previous.Files)
 }
 
 func (f *SourceFacts) comparisonAvailable(requireCurrentPair bool) bool {

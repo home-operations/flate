@@ -614,3 +614,85 @@ func TestReadSet_MatchesContentRequiredFacets(t *testing.T) {
 	assert.Equal(t, compareCapturedContent(t, &current, &previous, id), true)
 	assert.Equal(t, compareCapturedContent(t, &previous, &current, id), false)
 }
+
+func TestReadSet_RefreshEmission(t *testing.T) {
+	t.Parallel()
+	t.Run("incoming productions", testRefreshIncomingProductions)
+	t.Run("source admission", testRefreshSourceAdmission)
+	t.Run("production candidates", testRefreshProductionCandidates)
+	t.Run("invalid output reads", testRefreshEmissionOutputReads)
+	for _, same := range []bool{true, false} {
+		name := "changed incoming publication"
+		if same {
+			name = "matching incoming publication"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testRefreshIncomingPublication(t, same)
+		})
+	}
+
+	for _, change := range []string{"sibling", "declaration", "relation", "artifact", "selector", "materializer", "settlement"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			st := New()
+			owner := ownerID("publisher")
+			st.AddObject(&manifest.Kustomization{Name: owner.Name, Namespace: owner.Namespace})
+			child := emissionChild("existing", "original")
+			target := child.Obj.Named()
+			pending := target
+			pending.Name = "pending"
+			st.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				pending: {Productions: []manifest.Production{{Owner: owner}}},
+			}})
+			st.SetArtifact(manifest.BootstrapSourceID, &SourceArtifact{Content: "original"})
+			st.RecordEmitted(owner, &Emission{Children: []Child{child}}, nil)
+
+			var previous ReadSet
+			previous.Init(st, ownerID("reader"), nil)
+			previous.TrackEmission()
+			t.Cleanup(previous.Retire)
+			assert.Equal(t, previous.GetDeclaration(target), child.Obj)
+			assert.Equal(t, len(previous.Productions(target, nil)), 1)
+			assert.Equal(t, len(previous.ListObjects("", manifest.KindConfigMap)), 1)
+			assert.Equal(t, len(previous.MaterializerObjects(manifest.FluxOperatorDomain, manifest.KindResourceSet)), 0)
+			assert.Diff(t, previous.UnsettledProducers(pending), []manifest.NamedResource{owner})
+			previous.GetArtifact(manifest.BootstrapSourceID, ArtifactContent)
+			assert.Equal(t, previous.Valid(), true)
+
+			switch change {
+			case "sibling":
+				sibling := &manifest.Kustomization{Name: "sibling", Namespace: owner.Namespace}
+				st.RecordEmitted(owner, &Emission{Children: []Child{{Obj: sibling}}}, nil)
+			case "declaration":
+				st.RecordEmitted(owner, &Emission{Children: []Child{emissionChild("existing", "changed")}}, nil)
+			case "relation":
+				changed := child
+				changed.Productions = []manifest.Production{{Owner: owner, Path: "/different"}}
+				st.RecordEmitted(owner, &Emission{Children: []Child{changed}}, nil)
+			case "artifact":
+				st.SetArtifact(manifest.BootstrapSourceID, &SourceArtifact{Content: "changed"})
+			case "selector":
+				st.AddObject(&manifest.ConfigMap{Name: "additional", Namespace: owner.Namespace})
+			case "materializer":
+				st.AddObject(&manifest.ResourceSet{Name: "additional", Namespace: owner.Namespace})
+			case "settlement":
+				st.RecordEmitted(owner, &Emission{Children: []Child{child}, Complete: true}, nil)
+			}
+			assert.Equal(t, previous.Valid(), false)
+			current, matched := previous.RefreshEmission(func(manifest.NamedResource) *Child { return nil })
+			t.Cleanup(current.Retire)
+			assert.Equal(t, matched, change == "sibling")
+			if matched {
+				assert.Equal(t, current == &previous, false)
+				assert.Equal(t, current.Valid(), true)
+				next, unchanged := current.RefreshEmission(func(manifest.NamedResource) *Child { return nil })
+				assert.Equal(t, unchanged && next == current, true)
+				previous.Retire()
+				for range st.Sweep() {
+				}
+				assert.Equal(t, previous.GetDeclaration(target), child.Obj)
+			}
+		})
+	}
+}

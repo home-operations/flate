@@ -3,6 +3,7 @@ package selection
 import (
 	"cmp"
 	"iter"
+	"maps"
 	"slices"
 	"strings"
 
@@ -43,6 +44,17 @@ func (c *admissionClosure) boundSource(source manifest.NamedResource) *SourceFac
 		c.derive()
 	}
 	return &facts
+}
+
+func (c *admissionClosure) sameSourceFacts(reads *store.ReadSet) bool {
+	for _, id := range slices.SortedFunc(maps.Keys(c.sourceFacts), manifest.NamedResource.Compare) {
+		before := c.sourceFacts[id]
+		current := c.facts.SourceFacts(id, reads)
+		if !current.sameAdmissionEvidence(before) {
+			return false
+		}
+	}
+	return true
 }
 
 type fileComparison struct {
@@ -111,9 +123,7 @@ func (c *admissionClosure) outputChanged(
 		if c.incoming(id).Obj != nil && c.incoming(id).Doc != nil {
 			doc = c.incoming(id).Doc
 		} else if c.objects.GetDeclaration(id) == obj {
-			_, current, output := c.objects.GetEmission(id)
-			defer output.Finish()
-			doc = current
+			_, doc = c.objects.DeclarationDocument(id)
 		}
 		if child.Obj == prepared && manifest.ValueEqual(doc, child.Doc) {
 			obj = prepared
@@ -169,9 +179,7 @@ func (c *admissionClosure) declarationChanged(
 		if child := c.incoming(id); child.Obj == object {
 			document = child.Doc
 		} else if c.objects.GetDeclaration(id) == object {
-			_, current, output := c.objects.GetEmission(id)
-			document = current
-			output.Finish()
+			_, document = c.objects.DeclarationDocument(id)
 		} else if record, _ := c.facts.SelectionIndex().Lookup(id); record.Declaration == object && record.Builder != "" {
 			child := c.preparedObject(id)
 			document = child.Doc

@@ -2,6 +2,7 @@ package loader
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -244,4 +245,74 @@ func TestFilter_PrimaryRolesAndCycles(t *testing.T) {
 		},
 	)
 	assert.Equal(t, filter.Reconcile(peer.Named()), false)
+}
+
+func TestAdmission_ReplacesIndexedDeclarationBetweenEmissions(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := store.New()
+	admitForTest(st, root)
+	parent := &manifest.Kustomization{Name: "publisher", Namespace: "apps"}
+	builder := &manifest.Kustomization{Name: "builder", Namespace: parent.Namespace}
+	indexed := &manifest.Kustomization{Name: "indexed", Namespace: parent.Namespace, Path: "untouched"}
+	emitted := indexed.Clone()
+	st.AddObject(parent)
+	st.AddObject(builder)
+	l := New(st)
+	t.Cleanup(l.Close)
+	l.SourceRoot = root
+	assert.NoError(t, l.Admit(t.Context(), root))
+	l.Options.Changes = detectChanges(t, nil, nil)
+	configureSelection(t, l, selection.Request{Changed: true, Roots: []manifest.NamedResource{parent.Named()}})
+	publish := func(object *manifest.Kustomization) {
+		t.Helper()
+		input := supportedBuiltInputForTest(l, &BuiltInput{
+			Root: "indexed-build", Owner: builder.Named(), Source: manifest.BootstrapSourceID,
+		})
+		status, _, err := l.RegisterBuilt(t.Context(), input, []store.Child{{Obj: object}})
+		assert.NoError(t, err)
+		assert.Equal(t, status, BuiltRegistered)
+		record, _ := l.SelectionIndex().Lookup(indexed.Named())
+		assert.Equal(t, record.Declaration, manifest.BaseManifest(object))
+		assert.Equal(t, st.GetDeclaration(indexed.Named()), nil)
+	}
+	publish(indexed)
+	var reads store.ReadSet
+	reads.Init(st, parent.Named(), nil)
+	t.Cleanup(reads.Close)
+	var preparation *selection.Preparation
+	t.Cleanup(func() { preparation.Retire() })
+	request := selection.PrepareRequest{
+		Preparation: &preparation, Reads: &reads, Owner: parent.Named(),
+		Generation: []store.Child{{Obj: emitted}}, AwaitEmission: true, CompleteGeneration: true,
+	}
+	session := l.Options.Session
+	_, accepted, err := session.Admit(t.Context(), selection.AdmissionOptions{
+		Request: request, Stage: selection.Execution,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, accepted, true)
+	assert.Equal(t, st.GetDeclaration(indexed.Named()), nil)
+
+	unchanged, err := session.Prepare(t.Context(), request)
+	assert.NoError(t, err)
+	assert.Equal(t, reflect.ValueOf(unchanged).Elem().FieldByName("reused").Bool(), true)
+	unchanged.Retire()
+
+	replacement := indexed.Clone()
+	replacement.Path = "changed"
+	publish(replacement)
+	repeat, err := session.Prepare(t.Context(), request)
+	assert.NoError(t, err)
+	defer repeat.Retire()
+	request.Preparation = nil
+	fresh, err := session.Prepare(t.Context(), request)
+	assert.NoError(t, err)
+	defer fresh.Retire()
+	assert.Diff(t, slices.Collect(repeat.Demands()), slices.Collect(fresh.Demands()))
+	assert.Diff(t, repeat.Needed, fresh.Needed)
+	assert.Diff(t, repeat.Ordinary, fresh.Ordinary)
+	assert.Diff(t, repeat.Selected, fresh.Selected)
+	assert.Diff(t, repeat.Dirty, fresh.Dirty)
+	assert.Equal(t, reflect.ValueOf(repeat).Elem().FieldByName("reused").Bool(), false)
 }

@@ -92,7 +92,7 @@ func (c *admissionClosure) producedDeclarationStability(
 	if authored, located := c.catalogOccurrence(owner); located {
 		ownerFile = c.fileCoordinate(authored.Declaration)
 	}
-	ownerKnown := ownerRecord.File != ownerRecord.Builder || c.objects.GetDeclaration(owner) != nil ||
+	ownerKnown := ownerRecord.File != ownerRecord.Builder || c.objects.HasDeclaration(owner) ||
 		c.declarationEvidence(owner).accepted
 	if !ownerKnown {
 		return declarationStability{}

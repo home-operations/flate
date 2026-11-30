@@ -34,13 +34,12 @@ func (s *Store) EmissionOwner(id manifest.NamedResource) manifest.NamedResource 
 
 // GetDeclaration returns the effective input authorized by static or accepted support.
 func (s *Store) GetDeclaration(id manifest.NamedResource) manifest.BaseManifest {
-	sh := s.shardFor(id)
-	sh.mu.RLock()
-	var view capture
-	sh.captureLocked(id, new(sh.cells[id]), &view)
-	sh.mu.RUnlock()
-	return new(view).declaration()
+	obj, _ := s.DeclarationDocument(id)
+	return obj
 }
+
+// HasDeclaration reports whether static or accepted support authorizes the declaration.
+func (s *Store) HasDeclaration(id manifest.NamedResource) bool { return s.GetDeclaration(id) != nil }
 
 // RawDeclarationAuthority reports whether the indexed file can supply the declaration.
 // Raw self evidence MUST NOT override another builder's transformed declaration.
@@ -87,11 +86,8 @@ func (s *Store) getEmission(
 	if reads == nil {
 		sh.captureLocked(id, new(sh.cells[id]), &view)
 	}
-	var prev *Emission
 	head := sh.cells[id].links
-	if slot := sh.slots[id]; slot != nil && slot.visible.Load() {
-		prev = slot.current.Load()
-	}
+	prev := sh.visibleEmissionLocked(id, nil)
 	sh.mu.RUnlock()
 	if reads == nil {
 		obj = new(view).declaration()
@@ -116,7 +112,7 @@ func (s *Store) getEmission(
 	}
 	if prev != nil {
 		e.OutputReads = prev.OutputReads
-		if prev.OutputReads.Valid() {
+		if prev.validOutput() {
 			e.Children = prev.Children
 			e.Manifests = prev.Manifests
 			e.Originals = prev.Originals

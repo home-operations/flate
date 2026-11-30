@@ -12,22 +12,28 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func (c *admissionClosure) comparisonInputs(
-	delta *change.Set,
-	input manifest.NamedResource,
-) iter.Seq2[manifest.NamedResource, change.InputChange] {
+type comparisonSlot struct {
+	bindings store.ProducerBindings
+	id       manifest.NamedResource
+}
+
+func (c *admissionClosure) comparisonSlot(id manifest.NamedResource) comparisonSlot {
+	bindings := store.Bindings(c.facts.SelectionIndex())
+	slot, _ := bindings.Slot(id)
+	return comparisonSlot{bindings: bindings, id: slot}
+}
+
+func comparisonInputs(delta *change.Set, slot comparisonSlot) iter.Seq2[manifest.NamedResource, change.InputChange] {
 	return func(yield func(manifest.NamedResource, change.InputChange) bool) {
 		if delta == nil {
 			return
 		}
-		bindings := store.Bindings(c.facts.SelectionIndex())
-		if bindings.Empty() {
-			delta.Inputs(input)(yield)
+		if slot.bindings.Empty() {
+			delta.Inputs(slot.id)(yield)
 			return
 		}
-		query, _ := bindings.Slot(input)
-		delta.Inputs(query)(func(id manifest.NamedResource, changed change.InputChange) bool {
-			id, _ = bindings.Producer(id)
+		delta.Inputs(slot.id)(func(id manifest.NamedResource, changed change.InputChange) bool {
+			id, _ = slot.bindings.Producer(id)
 			return yield(id, changed)
 		})
 	}
@@ -240,9 +246,10 @@ func (c *admissionClosure) changedClaim(readerValue *manifest.FileReader, file s
 }
 
 func (c *admissionClosure) changedInput(consumer, dependency manifest.NamedResource) bool {
-	for source := range c.proposal.Request.Changes.Sources() {
-		evidence := c.boundSource(source)
-		if c.comparisonInputChanged(consumer, dependency, evidence) {
+	changes := c.proposal.Request.Changes
+	slot := c.comparisonSlot(dependency)
+	for source := range changes.InputSources(slot.id) {
+		if c.comparisonInputChanged(consumer, dependency, c.boundSource(source), slot) {
 			return true
 		}
 	}
@@ -405,6 +412,7 @@ func (*admissionClosure) objectSource(
 func (c *admissionClosure) comparisonInputChanged(
 	consumer, dependency manifest.NamedResource,
 	evidence *SourceFacts,
+	slot comparisonSlot,
 ) bool {
 	source := evidence.Source
 	delta, input, paired := evidence.Delta, evidence.Input, evidence.Paired
@@ -418,7 +426,7 @@ func (c *admissionClosure) comparisonInputChanged(
 	}) {
 		return false
 	}
-	for id, changed := range c.comparisonInputs(delta, dependency) {
+	for id, changed := range comparisonInputs(delta, slot) {
 		if c.comparisonRecordChanged(
 			id,
 			changed,

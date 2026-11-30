@@ -36,9 +36,7 @@ func (l *Loader) admit(ctx context.Context, repoRoot string, prediction map[stri
 	if prediction == nil {
 		prediction = map[string]nsResolution{}
 	}
-	if l.documents.compact {
-		l.construction++
-	}
+	l.construction++
 	if repoRoot == "" {
 		l.refreshClaims(repoRoot, kss)
 	}

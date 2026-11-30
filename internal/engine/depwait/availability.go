@@ -32,42 +32,31 @@ type availability struct {
 //
 //nolint:gocritic // The SDK accepts a value snapshot; a pointer would share caller-owned policy fields.
 func (w *Waiter) Available(ctx context.Context, dep DataDependency, level manifest.DrainLevel) availability {
+	return w.available(ctx, &dep, level)
+}
+
+func (w *Waiter) available(ctx context.Context, dep *DataDependency, level manifest.DrainLevel) availability {
 	if message := w.Store.Preflight(w.Parent).Message; message != "" {
 		return availability{Err: manifest.NewError(manifest.ErrInput, nil, message)}
 	}
 	request := values.ResolveRequest{Reference: dep.Reference, Facts: dep.Input, Permission: w.Missing}
-	dep.Result = values.Resolve(&request)
-	if err := w.settleMaterializers(ctx, &dep, level, &request); err != nil {
+	if dep.Result.Effect() == 0 {
+		dep.Result = values.Resolve(&request)
+	}
+	if err := w.settleMaterializers(ctx, dep, level, &request); err != nil {
 		return availability{Err: err}
 	}
-	if err := w.settleAbsent(ctx, &dep, level, &request); err != nil {
+	if err := w.settleAbsent(ctx, dep, level, &request); err != nil {
 		return availability{Err: err}
 	}
 	failure, _ := errors.AsType[*manifest.DependencyFailedError](request.Settlement.Failure)
 	if dep.Result.NeedsInput() && failure != nil {
-		message := dep.Result.Cause()
-		if domain, ok := errors.AsType[*manifest.Error](dep.Result.Err()); ok && domain.Cause() != nil {
-			message = domain.Cause().Error()
-		}
-		var causes []manifest.DiagnosticReason
-		for _, id := range failure.Failed {
-			reason := failure.Reasons[id]
-			if id == dep.NamedResource {
-				causes = append(causes, reason.Causes...)
-				continue
-			}
-			causes = append(causes, reason)
-		}
-		slices.SortFunc(causes, manifest.DiagnosticReason.Compare)
-		causes = slices.CompactFunc(causes, func(a, b manifest.DiagnosticReason) bool { return a.Compare(b) == 0 })
-		failure.Failed = []manifest.NamedResource{dep.NamedResource}
-		failure.Reasons = map[manifest.NamedResource]manifest.DiagnosticReason{dep.NamedResource: {
-			Subject: manifest.DiagnosticFor(dep.NamedResource, w.Store.GetObject(dep.NamedResource)),
-			Message: message, Causes: causes,
-		}}
-		request.Settlement.Failure = manifest.NewError(manifest.ErrObjectNotFound, failure, failure.Error())
+		request.Settlement.Failure = w.missingDataFailure(dep, failure)
 	}
-	result := values.Resolve(&request)
+	result := dep.Result
+	if len(request.Settlement.Pending) != 0 || request.Settlement.Failure != nil {
+		result = values.Resolve(&request)
+	}
 	switch result.Effect() {
 	case values.Deferred:
 		return availability{Kind: schedule.Blocked, Blocked: result.Pending(), Result: result}
@@ -94,6 +83,30 @@ func (w *Waiter) Available(ctx context.Context, dep DataDependency, level manife
 		}
 	}
 	return availability{Kind: schedule.DependencyFailed, Failed: failed, Result: result, Reason: reason}
+}
+
+func (w *Waiter) missingDataFailure(dep *DataDependency, failure *manifest.DependencyFailedError) error {
+	message := dep.Result.Cause()
+	if domain, ok := errors.AsType[*manifest.Error](dep.Result.Err()); ok && domain.Cause() != nil {
+		message = domain.Cause().Error()
+	}
+	var causes []manifest.DiagnosticReason
+	for _, id := range failure.Failed {
+		reason := failure.Reasons[id]
+		if id == dep.NamedResource {
+			causes = append(causes, reason.Causes...)
+			continue
+		}
+		causes = append(causes, reason)
+	}
+	slices.SortFunc(causes, manifest.DiagnosticReason.Compare)
+	causes = slices.CompactFunc(causes, func(a, b manifest.DiagnosticReason) bool { return a.Compare(b) == 0 })
+	failure.Failed = []manifest.NamedResource{dep.NamedResource}
+	failure.Reasons = map[manifest.NamedResource]manifest.DiagnosticReason{dep.NamedResource: {
+		Subject: manifest.DiagnosticFor(dep.NamedResource, w.Store.GetObject(dep.NamedResource)),
+		Message: message, Causes: causes,
+	}}
+	return manifest.NewError(manifest.ErrObjectNotFound, failure, failure.Error())
 }
 
 func (w *Waiter) settleMaterializers(

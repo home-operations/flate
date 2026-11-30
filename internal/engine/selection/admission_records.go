@@ -65,9 +65,12 @@ func (c *admissionClosure) projectedOccurrence(
 	if c.incoming(id).Obj != nil {
 		return OccurrenceFacts{}, false
 	}
-	occurrence, known := c.catalogOccurrence(id)
 	record := c.facts.SelectionIndex().Records[id]
-	if record.Builder != "" && (record.Declaration == nil || occurrence.Object != record.Declaration) {
+	if record.Builder != "" && record.Declaration == nil {
+		return OccurrenceFacts{}, false
+	}
+	occurrence, known := c.catalogOccurrence(id)
+	if record.Builder != "" && occurrence.Object != record.Declaration {
 		return OccurrenceFacts{}, false
 	}
 	if !known {
@@ -303,7 +306,7 @@ func (c *admissionClosure) completeCoversDeclaration(
 	file := record.Path
 	if file == "" {
 		delta, _, _ := c.delta(owner.Source)
-		for dependency, changed := range c.comparisonInputs(delta, id) {
+		for dependency, changed := range comparisonInputs(delta, c.comparisonSlot(id)) {
 			if dependency.Group != id.Group || dependency.Kind != id.Kind || dependency.Name != id.Name ||
 				dependency.Namespace != "" && id.Namespace != "" && dependency.Namespace != id.Namespace {
 				continue
@@ -402,7 +405,10 @@ func (c *admissionClosure) observeProductions(
 		if promotes && request.Reads == nil {
 			storedIndex = nil
 		}
-		productions := c.objects.Productions(id, storedIndex)
+		var productions []manifest.Production
+		if child.Obj == nil || !request.AwaitEmission || request.Owner == (manifest.NamedResource{}) {
+			productions = c.objects.Productions(id, storedIndex)
+		}
 		if child.Obj != nil {
 			incoming := *child
 			switch {
@@ -446,7 +452,7 @@ func (c *admissionClosure) extendProductions(
 	for source := range c.proposal.Request.Changes.Sources() {
 		evidence := c.boundSource(source)
 		delta := evidence.Changes
-		for dependency, input := range c.comparisonInputs(delta, id) {
+		for dependency, input := range comparisonInputs(delta, c.comparisonSlot(id)) {
 			if dependency.Group != id.Group || dependency.Kind != id.Kind || dependency.Name != id.Name ||
 				dependency.Namespace != "" && id.Namespace != "" && dependency.Namespace != id.Namespace {
 				continue

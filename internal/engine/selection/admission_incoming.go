@@ -102,6 +102,9 @@ func (c *admissionClosure) incomingInScope(id manifest.NamedResource, role admis
 }
 
 func (c *admissionClosure) productionRole(id manifest.NamedResource, role admissionRole, eligible bool) admissionRole {
+	if role.needed && role.selected && role.dirty {
+		return role
+	}
 	if comparison, generated := c.generatedRead(id, nil); generated && !comparison.Changed {
 		return role
 	}
@@ -166,17 +169,12 @@ func (c *admissionClosure) reverseInputChanged(id, input manifest.NamedResource,
 }
 
 func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionRole) admissionRole {
-	source, path, applies := c.incoming(id).Obj.SourcePath()
-	if !applies || role.needed {
+	incoming := c.incoming(id)
+	source, path, applies := incoming.Obj.SourcePath()
+	if !applies || role.needed || incoming.Entry != nil {
 		return role
 	}
-	output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
-	if output.HasCurrentInventory() {
-		return role
-	}
-	if c.incoming(id).Entry != nil {
-		return role
-	}
+	before := role
 	if c.namespaceProductionDemand(id) {
 		role.needed, role.ordinary = true, true
 	}
@@ -186,7 +184,7 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 		targetRole := c.role(target)
 		needed := targetRole.needed && !targetRole.evaluationOnly(c.decision.changedOnly)
 		if !needed || record.BuilderOwner != (manifest.NamedResource{}) ||
-			!c.coversDeclaration(new(rootOwnerFact(c.incoming(id).Obj, c.rootReader())), target, targetedClaimScope) {
+			!c.coversDeclaration(new(rootOwnerFact(incoming.Obj, c.rootReader())), target, targetedClaimScope) {
 			continue
 		}
 		evidence := c.declarationEvidence(target)
@@ -194,7 +192,7 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 			continue
 		}
 		if record.Parent != (manifest.NamedResource{}) && record.Parent != id &&
-			c.objects.GetDeclaration(target) != nil {
+			c.objects.HasDeclaration(target) {
 			continue
 		}
 		if c.rootEvidence(target).Admitted {
@@ -204,6 +202,12 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 		break
 	}
 
+	if role.needed {
+		output, _ := c.objects.GetArtifact(id, store.ArtifactContent).(*store.Emission)
+		if output.HasCurrentInventory() {
+			return before
+		}
+	}
 	return role
 }
 
@@ -354,7 +358,7 @@ func (c *admissionClosure) coveredDeclarations(
 		if !c.catalog.yieldCoveredFiles(records, root, yield) {
 			return
 		}
-		for id := range c.comparisonInputs(delta, manifest.NamedResource{}) {
+		for id := range comparisonInputs(delta, c.comparisonSlot(manifest.NamedResource{})) {
 			record := records[id]
 			if record.File != "" && record.Path == "" && record.BuilderOwner == (manifest.NamedResource{}) &&
 				!yield(id, record) {

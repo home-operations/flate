@@ -634,6 +634,9 @@ func isManifestFile(path string) bool {
 
 // DiscardOccurrence retires a physical declaration.
 func (l *Loader) DiscardOccurrence(id manifest.NamedResource) {
+	if _, indexed := l.Index.Records[id]; indexed {
+		l.construction++
+	}
 	delete(l.Index.Records, id)
 	delete(l.candidates, id)
 	delete(l.locations, id)

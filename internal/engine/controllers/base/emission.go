@@ -4,9 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-
 	"github.com/home-operations/flate/internal/engine/loader"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -54,10 +53,14 @@ func (e *Execution) emit(
 ) error {
 	updatesOrdering := next.Complete && e.selection.Snapshot().HasOrdering() && e.Store.HasInventory(id)
 	if (len(next.Children) != 0 || updatesOrdering) && next.Reads.Valid() {
+		preparation := &e.AdmissionPreparation
+		if !e.construction && e.selection.ComparesDeclarations() {
+			preparation = &e.emissionPreparation
+		}
 		if _, err := e.KeepEmitted(ctx, id, selection.PrepareRequest{
 			Generation: next.Children, CompleteGeneration: next.Complete,
 			Reads:         next.Reads,
-			Preparation:   &e.AdmissionPreparation,
+			Preparation:   preparation,
 			AwaitEmission: !e.construction,
 		}); err != nil {
 			return err

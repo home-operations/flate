@@ -11,7 +11,6 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -79,43 +78,83 @@ spec:
 			Namespace: "apps",
 			Name:      "flux",
 		}
-		firstPublication := make(chan struct{})
-		var released sync.Once
-		o.controllers.ResourceSet = entryPublicationController{
-			reconcileController: o.rsc,
-			tasks:               o.tasks,
-			first:               firstPublication,
-		}
-		var mu sync.Mutex
-		var published []string
-		unsubscribe := o.store.AddListener(store.EventObjectAdded, func(added manifest.NamedResource, payload any) {
-			if added == id {
-				obj := payload.(*manifest.RawObject)
-				application, valid := obj.EntryApplication()
-				if valid {
-					mu.Lock()
-					published = append(published, application.Path)
-					mu.Unlock()
-					if application.Path == "./entry" {
-						released.Do(func() { close(firstPublication) })
-					}
-				}
-			}
-		}, false)
-		defer unsubscribe()
-		result, err := o.collectResult(t.Context(), o.run(t.Context()))
-		t.Cleanup(result.Close)
-		assert.NoError(t, err)
-		assert.Diff(t, published, []string{"./entry", "./elsewhere"})
-		assert.Equal(t, o.entryBinding.Producer, manifest.NamedResource{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		winner := manifest.NamedResource{
 			Group:     manifest.FluxOperatorDomain,
 			Kind:      manifest.KindResourceSet,
 			Namespace: "apps",
 			Name:      "z",
 		}
+		syncID := manifest.NamedResource{
+			Group:     manifest.FluxKustomizeDomain,
+			Kind:      manifest.KindKustomization,
+			Namespace: "apps",
+			Name:      "self",
+		}
+		losingSyncReconciled := make(chan struct{})
+		var losingSyncPublished bool
+		var ownerBeforeWinningSync manifest.NamedResource
+		var objectBeforeWinningSync manifest.BaseManifest
+		o.controllers.ResourceSet = &entryPublicationController{
+			reconcileController: o.rsc,
+			target:              winner,
+			before: func(ctx context.Context) {
+				o.tasks.YieldSlot(func() {
+					select {
+					case <-losingSyncReconciled:
+					case <-ctx.Done():
+					}
+				})
+			},
+		}
+		o.controllers.Kustomization = &entryPublicationController{
+			reconcileController: o.ksc,
+			target:              syncID,
+			before: func(context.Context) {
+				syncObject, ok := o.store.GetObject(syncID).(*manifest.Kustomization)
+				if ok && syncObject.Path == "./elsewhere" && objectBeforeWinningSync == nil {
+					ownerBeforeWinningSync = o.store.EmissionOwner(id)
+					objectBeforeWinningSync = o.store.GetObject(id)
+				}
+			},
+			after: sync.OnceFunc(func() {
+				losingSyncPublished = o.store.HasInventory(syncID)
+				close(losingSyncReconciled)
+			}),
+		}
+		var mu sync.Mutex
+		var published []string
+		unsubscribe := o.store.AddListener(store.EventObjectAdded, func(added manifest.NamedResource, payload any) {
+			obj, ok := payload.(*manifest.RawObject)
+			if added != id || !ok {
+				return
+			}
+			application, valid := obj.EntryApplication()
+			if !valid {
+				return
+			}
+			mu.Lock()
+			published = append(published, application.Path)
+			mu.Unlock()
+		}, false)
+		defer unsubscribe()
+		result, err := o.collectResult(ctx, o.run(ctx))
+		t.Cleanup(result.Close)
+		assert.NoError(t, err)
+		assert.Diff(t, published, []string{"./entry", "./elsewhere"})
+		assert.Equal(t, o.entryBinding.Producer, manifest.NamedResource{})
+		assert.Equal(t, losingSyncPublished, true)
+		assert.Equal(t, ownerBeforeWinningSync, winner)
+		before, ok := objectBeforeWinningSync.(*manifest.RawObject)
+		assert.FatalIf(t, !ok, "winner before the winning sync: %T", objectBeforeWinningSync)
+		beforeApplication, valid := before.EntryApplication()
+		assert.Equal(t, valid, true)
+		assert.Equal(t, beforeApplication.Path, "./elsewhere")
 		assert.Equal(t, o.store.EmissionOwner(id), winner)
-		obj := o.store.GetObject(id).(*manifest.RawObject)
+		final := o.store.GetObject(id)
+		obj, ok := final.(*manifest.RawObject)
+		assert.FatalIf(t, !ok, "winner after drain: %T", final)
 		application, valid := obj.EntryApplication()
 		assert.Equal(t, valid, true)
 		assert.Equal(t, application.Path, "./elsewhere")
@@ -130,25 +169,26 @@ spec:
 type entryPublicationController struct {
 	reconcileController
 
-	tasks *task.Service
-	first <-chan struct{}
+	target manifest.NamedResource
+	before func(context.Context)
+	after  func()
 }
 
-func (c entryPublicationController) ReconcileNode(
+func (c *entryPublicationController) ReconcileNode(
 	ctx context.Context,
 	id manifest.NamedResource,
 	level manifest.DrainLevel,
 	previous schedule.Result,
 ) *base.Execution {
-	if id.Name == "z" {
-		c.tasks.YieldSlot(func() {
-			select {
-			case <-c.first:
-			case <-ctx.Done():
-			}
-		})
+	if id != c.target {
+		return c.reconcileController.ReconcileNode(ctx, id, level, previous)
 	}
-	return c.reconcileController.ReconcileNode(ctx, id, level, previous)
+	c.before(ctx)
+	result := c.reconcileController.ReconcileNode(ctx, id, level, previous)
+	if c.after != nil {
+		c.after()
+	}
+	return result
 }
 
 func assertEntryApplicationConflicts(t *testing.T, result *Result, id, winner manifest.NamedResource) {

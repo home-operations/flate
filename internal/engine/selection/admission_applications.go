@@ -166,16 +166,9 @@ func parseApplication(application string) (manifest.BaseManifest, bool) {
 	return parsed.Object, err == nil
 }
 
-func (c *admissionClosure) rootMatches(root string) bool {
-	var identities []manifest.NamedResource
-	for i := range c.context.Roots {
-		if facts := &c.context.Roots[i]; facts.Path == root {
-			identities = facts.Identities
-			break
-		}
-	}
-	matches := c.rootRequired(root) || slices.ContainsFunc(
-		identities,
+func (c *admissionClosure) rootMatches(root *NativeRootFacts) bool {
+	matches := slices.ContainsFunc(
+		root.Identities,
 		func(id manifest.NamedResource) bool { return c.session.request.Matches(id) },
 	)
 	if !matches {
@@ -183,9 +176,9 @@ func (c *admissionClosure) rootMatches(root string) bool {
 		for id, input := range comparisonInputs(delta, c.comparisonSlot(manifest.NamedResource{})) {
 			if c.session.request.Matches(id) &&
 				slices.ContainsFunc(input.Declarations, func(file string) bool {
-					return containsPath(c.context.Root, filepath.Join(c.context.Root, root)) &&
+					return containsPath(c.context.Root, filepath.Join(c.context.Root, root.Path)) &&
 						containsPath(
-							filepath.Join(c.context.Root, root),
+							filepath.Join(c.context.Root, root.Path),
 							filepath.Join(c.context.Root, filepath.FromSlash(file)),
 						)
 				}) {

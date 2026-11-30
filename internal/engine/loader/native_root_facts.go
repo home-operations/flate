@@ -31,13 +31,15 @@ func (l *Loader) captureNativeRoots(repoRoot string) error {
 				facts.Owners = appendUniqueProducer(facts.Owners, owner)
 				return true
 			})
-			if visit.document != nil || !visit.readable || visit.deferDecode {
-				continue
-			}
-			if err := l.visitOccurrences(visit, func(o authoredOccurrence) {
-				facts.Identities = append(facts.Identities, o.Identity)
-			}); err != nil {
-				return err
+			switch doc := visit.document; {
+			case declaresGenerators(doc):
+				facts.GeneratorFiles = appendUniqueProducer(facts.GeneratorFiles, visit.coordinate)
+			case doc == nil && visit.readable && !visit.deferDecode:
+				if err := l.visitOccurrences(visit, func(o authoredOccurrence) {
+					facts.Identities = append(facts.Identities, o.Identity)
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		roots = append(roots, facts)

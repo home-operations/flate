@@ -91,15 +91,16 @@ func PendingPackageProductions(
 
 // NativeRootFacts borrows one physical package's graph membership and construction state.
 type NativeRootFacts struct {
-	Path       string
-	Identities []manifest.NamedResource
-	Owners     []manifest.NamedResource
-	Index      *manifest.DiscoveryIndex
-	Entry      bool
-	Built      bool
-	Selected   bool
-	Excluded   bool
-	Component  bool
+	Path           string
+	Identities     []manifest.NamedResource
+	Owners         []manifest.NamedResource
+	GeneratorFiles []string
+	Index          *manifest.DiscoveryIndex
+	Entry          bool
+	Built          bool
+	Selected       bool
+	Excluded       bool
+	Component      bool
 }
 
 // RootScopeFacts borrows physical scope relationships without membership verdicts.

@@ -1,0 +1,271 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "group": "helm.toolkit.fluxcd.io",
+        "kind": "HelmRelease",
+        "namespace": "flux-system",
+        "name": "demo",
+        "path": ""
+      },
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "apps",
+      "name": "demo",
+      "status": "changed",
+      "old": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "helm.toolkit.fluxcd.io/name": "demo",
+            "helm.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "apps"
+        },
+        "spec": {
+          "selector": {
+            "matchLabels": {
+              "app": "demo"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "demo"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "example/demo:1.0.1",
+                  "name": "demo"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "helm.toolkit.fluxcd.io/name": "demo",
+            "helm.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "apps"
+        },
+        "spec": {
+          "selector": {
+            "matchLabels": {
+              "app": "demo"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "demo"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "example/demo:1.0.0",
+                  "name": "demo"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    },
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "platform-config",
+        "path": "platform/bootstrap"
+      },
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "platform-versions",
+      "status": "changed",
+      "old": {
+        "apiVersion": "v1",
+        "data": {
+          "app_version": "1.0.1"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "annotations": {
+            "config.kubernetes.io/origin": "configuredIn: kustomization.yaml\nconfiguredBy:\n  apiVersion: builtin\n  kind: ConfigMapGenerator\n"
+          },
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "platform-config",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "platform-versions",
+          "namespace": "flux-system"
+        }
+      },
+      "new": {
+        "apiVersion": "v1",
+        "data": {
+          "app_version": "1.0.0"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "annotations": {
+            "config.kubernetes.io/origin": "configuredIn: kustomization.yaml\nconfiguredBy:\n  apiVersion: builtin\n  kind: ConfigMapGenerator\n"
+          },
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "platform-config",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "platform-versions",
+          "namespace": "flux-system"
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    },
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "platform-resources",
+        "path": "platform"
+      },
+      "apiVersion": "helm.toolkit.fluxcd.io/v2",
+      "kind": "HelmRelease",
+      "namespace": "flux-system",
+      "name": "demo",
+      "status": "changed",
+      "old": {
+        "apiVersion": "helm.toolkit.fluxcd.io/v2",
+        "kind": "HelmRelease",
+        "metadata": {
+          "labels": {
+            "resourceset.fluxcd.controlplane.io/name": "platform-resources",
+            "resourceset.fluxcd.controlplane.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "chart": {
+            "spec": {
+              "chart": "charts/demo",
+              "sourceRef": {
+                "kind": "GitRepository",
+                "name": "flux-system",
+                "namespace": "flux-system"
+              }
+            }
+          },
+          "interval": "10m",
+          "targetNamespace": "apps",
+          "values": {
+            "tag": "1.0.1"
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "helm.toolkit.fluxcd.io/v2",
+        "kind": "HelmRelease",
+        "metadata": {
+          "labels": {
+            "resourceset.fluxcd.controlplane.io/name": "platform-resources",
+            "resourceset.fluxcd.controlplane.io/namespace": "flux-system"
+          },
+          "name": "demo",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "chart": {
+            "spec": {
+              "chart": "charts/demo",
+              "sourceRef": {
+                "kind": "GitRepository",
+                "name": "flux-system",
+                "namespace": "flux-system"
+              }
+            }
+          },
+          "interval": "10m",
+          "targetNamespace": "apps",
+          "values": {
+            "tag": "1.0.0"
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    },
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "platform-resources",
+        "path": "platform"
+      },
+      "apiVersion": "fluxcd.controlplane.io/v1",
+      "kind": "ResourceSet",
+      "namespace": "flux-system",
+      "name": "platform-resources",
+      "status": "changed",
+      "old": {
+        "apiVersion": "fluxcd.controlplane.io/v1",
+        "kind": "ResourceSet",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "platform-resources",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "platform-resources",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "inputs": [
+            {
+              "tag": "1.0.1"
+            }
+          ],
+          "resourcesTemplate": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: demo\n  namespace: flux-system\nspec:\n  interval: 10m\n  targetNamespace: apps\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef:\n        kind: GitRepository\n        name: flux-system\n        namespace: flux-system\n  values:\n    tag: \"\u003c\u003c inputs.tag \u003e\u003e\"\n"
+        }
+      },
+      "new": {
+        "apiVersion": "fluxcd.controlplane.io/v1",
+        "kind": "ResourceSet",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "platform-resources",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "platform-resources",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "inputs": [
+            {
+              "tag": "1.0.0"
+            }
+          ],
+          "resourcesTemplate": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: demo\n  namespace: flux-system\nspec:\n  interval: 10m\n  targetNamespace: apps\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef:\n        kind: GitRepository\n        name: flux-system\n        namespace: flux-system\n  values:\n    tag: \"\u003c\u003c inputs.tag \u003e\u003e\"\n"
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

@@ -16,9 +16,13 @@ import (
 func TestNativeRootFacts_GraphMembershipAndBuildState(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "other/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../shared]\n")
-	testutil.WriteFile(t, root, "shared/kustomization.yaml", "namespace: apps\nresources: [release.yaml]\n")
+	testutil.WriteFile(t, root, "other/kustomization.yaml", "configMapGenerator: [{name: unimported}]\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../shared, ../shared-secret]\n")
+	testutil.WriteFile(t, root, "shared-secret/kustomization.yaml", "secretGenerator: [{name: imported-secret}]\n")
+	testutil.WriteFile(t, root, "shared/kustomization.yaml", `namespace: apps
+resources: [release.yaml]
+configMapGenerator: [{name: imported}]
+`)
 	testutil.WriteFile(t, root, "shared/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata: {name: release}
@@ -43,6 +47,7 @@ spec:
 	before := l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots
 	assert.FatalIf(t, len(before) != 1, "native roots = %v", before)
 	assert.Equal(t, before[0].Path, "entry")
+	assert.Diff(t, before[0].GeneratorFiles, []string{"shared/kustomization.yaml", "shared-secret/kustomization.yaml"})
 	claims := maps.Clone(before[0].Index.Claims)
 	assert.FatalIf(t, len(claims) == 0, "missing physical owner claim")
 	assert.Equal(t, slices.Contains(before[0].Identities, testutil.HelmReleaseID("apps", "release")), true)

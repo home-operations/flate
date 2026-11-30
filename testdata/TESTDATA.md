@@ -231,6 +231,21 @@ The Flux expectation retains the real HelmRelease reference edits.
 | `diff-generator-pairing/bare-secret` | Pair a synthetic Secret edit. |
 | `diff-generator-pairing/flux` | Retain generated values, local Helm output, and real reference edits. |
 
+`diff-env-generator-chain/` reduces the `ionfury/homelab` platform version edit.
+The entry imports a package that generates the ConfigMap for the source kind.
+The platform generator reads `../versions.env` and keeps its ConfigMap name.
+A required substitution sets a ResourceSet input, which sets a HelmRelease value and the Deployment image tag.
+The two Git commits differ by one line.
+
+Both diff directions run twice with two workers and fresh caches.
+Each replay compares complete streams and exit codes against authored expectations.
+The harness also compares each diff with two independent full builds.
+
+| Case | Behavior |
+| --- | --- |
+| `diff-env-generator-chain/forward` | Compare the head checkout with the base commit. |
+| `diff-env-generator-chain/reverse` | Compare the base checkout with the head commit. |
+
 `diff-substituted-generator/renames` covers issue #1715.
 One Flux Kustomization generates ConfigMaps from a plain file and a file with a declared variable and a variable default.
 Both files change a replica count. A synthetic Secret changes too.

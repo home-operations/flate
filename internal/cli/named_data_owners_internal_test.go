@@ -224,11 +224,13 @@ func TestRun_DataProducerFailure_ConsumerScope(t *testing.T) {
 				)
 				got := runCLI(t, tc.args...)
 				assert.FatalIf(t, got.code != tc.code, "exit=%d, want %d: %s", got.code, tc.code, got.stderr)
-				assert.FatalIf(t, strings.Contains(got.stderr, "[UnresolvedSubstitution]"),
-					"satisfied reference produced a warning: %s", got.stderr)
 				assert.Equal(t, strings.Contains(got.stderr, "missing.yaml"), tc.name == "full")
+				warning := fmt.Sprintf("substituteFrom %s %q could not be read offline", kind, "scope-input")
 				want := map[string]any{"greeting": "hello", "revision": "after"}
 				if tc.name == "changed" {
+					assert.Equal(t, strings.Count(got.stderr, "[UnresolvedSubstitution]"), 2)
+					assert.Equal(t, strings.Count(got.stderr, "[UnresolvedSubstitution] orig snapshot: "+warning), 1)
+					assert.Equal(t, strings.Count(got.stderr, "[UnresolvedSubstitution] current snapshot: "+warning), 1)
 					var result struct {
 						Changes []diff.Change `json:"Changes"`
 					}
@@ -238,6 +240,8 @@ func TestRun_DataProducerFailure_ConsumerScope(t *testing.T) {
 					want["revision"] = "before"
 					assert.Diff(t, result.Changes[0].Old["data"], any(want))
 				} else {
+					assert.Equal(t, strings.Count(got.stderr, "[UnresolvedSubstitution]"), 1)
+					assert.Equal(t, strings.Count(got.stderr, "[UnresolvedSubstitution] "+warning), 1)
 					var documents []map[string]any
 					assert.NoError(t, json.Unmarshal([]byte(got.stdout), &documents))
 					var found bool

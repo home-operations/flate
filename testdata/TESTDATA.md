@@ -132,6 +132,10 @@ Both scenarios run twice through `cli.Run` with two workers and a private cache.
 | `bootstrap-source-declaration/mirror-url` | Render the checkout and OCI workloads. Report the source interval edit under its parent when the Git URL differs from the checkout remote. |
 | `bootstrap-sibling-sources/ssh-origin` | Render each HelmRepository from its sibling cluster and the workload from a separate Git source. Render one edited workload in changed-only mode. |
 | `bootstrap-local-artifact/local-generator` | Omit external source warnings before any change. Show the generated ConfigMap diff after an input change. |
+| `namespace-patch-cross-namespace/namespace-patch-cross-namespace` | Retain the GitRepository input when a Namespace patch and a cross-namespace ordering dependency occur together. |
+| `sibling-secret-producer/sibling-secret-producer` | Warn when an ExternalSecret publishes a substitution input whose data is unavailable offline. |
+
+Both issue #1736 cases change only the Sonarr HelmRelease interval. Each uses two workers, disables disk caching, and resets the fixture state between replays. The full builds render Sonarr and Beta, and their images stay the same.
 
 
 `nested-namespace-patches/` covers issue #1721.

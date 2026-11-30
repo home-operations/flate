@@ -1,0 +1,21 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: flux, namespace: flux-system}
+spec:
+  distribution: {version: 2.6.x}
+  cluster: {multitenant: true}
+  sync: {name: flux-system, kind: GitRepository, url: https://fixture.invalid/namespace-patch-cross-namespace, ref: refs/heads/main, path: ./kubernetes/apps}
+  kustomize:
+    patches:
+      - target: {group: kustomize.toolkit.fluxcd.io, kind: Kustomization, name: flux-system}
+        patch: |-
+          - op: add
+            path: /spec/patches
+            value:
+              - target: {group: kustomize.toolkit.fluxcd.io, kind: Kustomization}
+                patch: |-
+                  apiVersion: kustomize.toolkit.fluxcd.io/v1
+                  kind: Kustomization
+                  metadata: {name: unused}
+                  spec:
+                    retryInterval: 2m

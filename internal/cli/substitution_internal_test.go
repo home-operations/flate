@@ -288,9 +288,13 @@ spec: {target: {name: external}}
 			}
 			result := runCLI(t, args...)
 			assert.Equal(t, result.code, 0)
-			wantStderr := ""
+			const warning = "    [UnresolvedSubstitution] substituteFrom Secret \"external\" could not be read offline; " +
+				"its variables are unavailable, so their ${VAR} references may remain unsubstituted " +
+				"or resolve to defaults or empty values\n"
+			wantStderr := "\n  ⚠ warnings (1)\n" + warning
 			if reason != "" {
-				wantStderr = "\n  ⚠ warnings (1)\n    [RenderPersistenceDisabled] render persistence is disabled: " + reason + "; source caching remains available\n"
+				wantStderr = "\n  ⚠ warnings (2)\n    [RenderPersistenceDisabled] render persistence is disabled: " +
+					reason + "; source caching remains available\n" + warning
 			}
 			assert.Equal(t, result.stderr, wantStderr)
 			docs, err := testutil.SplitDocs([]byte(result.stdout))

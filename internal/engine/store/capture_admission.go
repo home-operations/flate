@@ -64,8 +64,8 @@ func (r *ReadSet) AdmitConstructed(child *Child) {
 }
 
 // AdmitOperand retains physical support under the captured source while an emission supplies the value.
-func (r *ReadSet) AdmitOperand(obj manifest.BaseManifest, source manifest.NamedResource) {
-	r.admit(Child{Obj: obj}, source, manifest.NamedResource{}, admitGeneratedOperand)
+func (r *ReadSet) AdmitOperand(child *Child, source manifest.NamedResource) {
+	r.admit(*child, source, manifest.NamedResource{}, admitGeneratedOperand)
 }
 
 //nolint:gocritic // Admission consumes a stable child snapshot through publication retries.

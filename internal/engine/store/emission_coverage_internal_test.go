@@ -767,7 +767,7 @@ func TestRecordEmitted_PackageOperandFollowsProducer(t *testing.T) {
 				reads.Admit(Child{Obj: seed}, source, manifest.NamedResource{})
 				s.RetainOperand(seed.Named())
 			} else {
-				reads.AdmitOperand(seed, source)
+				reads.AdmitOperand(&Child{Obj: seed}, source)
 			}
 			reads.Close()
 			s.RecordEmitted(seed.Named(), &Emission{Children: []Child{{Obj: applier}}, Complete: true}, nil)
@@ -791,7 +791,7 @@ func TestRecordEmitted_PackageOperandSourceReplacement(t *testing.T) {
 	applier := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
 	var reads ReadSet
 	reads.Init(s, seed.Named(), nil)
-	reads.AdmitOperand(seed, source)
+	reads.AdmitOperand(&Child{Obj: seed}, source)
 	reads.Close()
 
 	s.AddObject(applier)

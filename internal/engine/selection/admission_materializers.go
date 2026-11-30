@@ -464,7 +464,7 @@ func (c *admissionClosure) admitOpaqueMaterializers(
 				first = first || slices.ContainsFunc(productions, func(production manifest.Production) bool {
 					return priority[production.Materializer(id)]
 				})
-				if first != (tier == 0) {
+				if first != (tier == 0) || occurrence.HasPath && !first {
 					continue
 				}
 				if !c.role(id).needed {
@@ -562,12 +562,23 @@ func (c *admissionClosure) materializerSourceMatches(
 			source = manifest.BootstrapSourceID
 		}
 		_, input, _ := c.delta(source)
-		if input == nil || input.OriginPath(input.LocalPath) != demand.source ||
-			demand.ordering && occurrence.Traversed {
+		if input == nil || demand.ordering && occurrence.Traversed {
 			return false
+		}
+		if input.OriginPath(input.LocalPath) != demand.source {
+			return !demand.ordering && demand.required && input.Available() &&
+				c.sharedMaterializerSource(consumer, source)
 		}
 	}
 	return true
+}
+
+func (c *admissionClosure) sharedMaterializerSource(consumer, source manifest.NamedResource) bool {
+	if object := c.object(consumer); object != nil {
+		input, _, pathBearing := object.SourcePath()
+		return pathBearing && input == source
+	}
+	return false
 }
 
 func (c *admissionClosure) opaqueMaterializerPending(
@@ -581,7 +592,13 @@ func (c *admissionClosure) opaqueMaterializerPending(
 	if demand.consumer == (manifest.NamedResource{}) {
 		templates = nil
 	}
-	if !demand.required || target.Name == "" || !opaqueOccurrence(facts, templates) || c.replace[id] {
+	if !demand.required || target.Name == "" || c.replace[id] {
+		return false
+	}
+	source, _, pathBearing := facts.SourcePath()
+	sharedPackage := pathBearing && facts.Policy != nil && facts.Policy.MatchesNamespace(target) &&
+		c.sharedMaterializerSource(demand.consumer, source)
+	if !sharedPackage && !opaqueOccurrence(facts, templates) {
 		return false
 	}
 	return c.producerInventoryPending(id)

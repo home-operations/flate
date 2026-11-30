@@ -2,7 +2,8 @@
   ✗  orig snapshot: Secret  paperwork/paperless  not found
          orig snapshot: required by paperwork/paperwork-paperless
 
-  ⚠ warnings (1)
+  ⚠ warnings (2)
+    [UnresolvedSubstitution] current snapshot: substituteFrom Secret "paperless" could not be read offline; its variables are unavailable, so their ${VAR} references may remain unsubstituted or resolve to defaults or empty values
     [DiffSuppressed] Kustomization paperwork/paperwork-paperless: 1 object not rendered on the orig side; diff suppressed (dependencies failed: Secret/paperwork/paperless: not found; supply a readable document)
 
   ✗ 1 failed · 1 blocked

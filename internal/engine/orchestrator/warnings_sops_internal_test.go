@@ -112,7 +112,13 @@ spec:
 	assert.ErrorIf(t, got != want,
 		"tunnel ConfigMap data.target = %q, want %q", got, want)
 
-	assert.Equal(t, len(res.Warnings), 0)
+	assert.Diff(t, res.Warnings, []manifest.Warning{{
+		Category: manifest.WarnUnresolvedSubstitution,
+		Message: `substituteFrom Secret "cloudflared-secret" could not be read offline; ` +
+			"its variables are unavailable, so their ${VAR} references may remain unsubstituted " +
+			"or resolve to defaults or empty values",
+		Count: 1,
+	}})
 }
 
 func TestRender_UnreadableSSHKnownHosts(t *testing.T) {

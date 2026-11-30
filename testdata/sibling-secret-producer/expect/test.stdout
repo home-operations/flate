@@ -1,0 +1,12 @@
+
+  ✓  Kustomization  default/beta
+  ✓  Kustomization  default/sonarr
+  ✓  Kustomization  default/sonarr-secret
+  ✓  Kustomization  flux-system/flux-instance
+  ✓  Kustomization  flux-system/flux-operator
+  ✓  Kustomization  flux-system/flux-system
+  ✓  HelmRelease    default/beta
+  ✓  HelmRelease    default/sonarr
+  ✓  HelmRelease    flux-system/flux-instance
+
+  ✓ 9 passed   <DUR>

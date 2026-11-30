@@ -172,3 +172,27 @@ func BenchmarkRecordEmitted_Replacement1000(b *testing.B) {
 		i++
 	}
 }
+
+func BenchmarkWorkSnapshot_Lifetime(b *testing.B) {
+	var stores [128]*Store
+	fill := func() {
+		for i := range stores {
+			stores[i] = workSnapshotLifetimeStore()
+		}
+	}
+
+	// A snapshot drains its counters, so every iteration needs a fresh store.
+	fill()
+	next := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		if next == len(stores) {
+			b.StopTimer()
+			fill()
+			next = 0
+			b.StartTimer()
+		}
+		stores[next].WorkSnapshot()
+		next++
+	}
+}

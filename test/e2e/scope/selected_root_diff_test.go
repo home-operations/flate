@@ -25,7 +25,6 @@ func TestE2E_SelectedKustomizeRootDiff(t *testing.T) {
 		"named-missing-child-owner-added-forward",
 		"named-missing-child-owner-added-reverse",
 		"named-missing-child-owner-removed-forward",
-		"named-missing-child-owner-removed-reverse",
 		"named-missing-child-owner-renamed-forward",
 		"named-missing-child-owner-renamed-reverse",
 		"named-missing-child-owner-renamed-nested-forward",

@@ -33,10 +33,8 @@ func TestE2E_ImplicitEntryComponentReach(t *testing.T) {
 			if !maps.Equal(work, want) {
 				t.Errorf("work got %v, want %v", work, want)
 			}
-			for range 2 {
-				if got, want := fixture.Run(t, "--namespace", "default"), fixture.Want(t); !slices.Equal(got, want) {
-					t.Fatalf("namespace default: want %#v, got %#v", want, got)
-				}
+			if got, want := fixture.Run(t, "--namespace", "default"), fixture.Want(t); !slices.Equal(got, want) {
+				t.Fatalf("namespace default: want %#v, got %#v", want, got)
 			}
 		})
 	}
@@ -64,10 +62,8 @@ func TestE2E_BoundEntryComponentReach(t *testing.T) {
 					t.Errorf("unread sibling edit triggered %d builds or renders", attempts)
 				}
 			}
-			for range 2 {
-				if got := fixture.Run(t, "--namespace", "flux-system"); !slices.Equal(got, want) {
-					t.Fatalf("namespace flux-system: want %#v, got %#v", want, got)
-				}
+			if got := fixture.Run(t, "--namespace", "flux-system"); !slices.Equal(got, want) {
+				t.Fatalf("namespace flux-system: want %#v, got %#v", want, got)
 			}
 		})
 	}

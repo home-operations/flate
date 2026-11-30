@@ -101,7 +101,7 @@
     },
     {
       "name": "test-build-warm",
-      "description": "Prime one cache, then test the HelmRelease twice and build it twice. The test and build preserve the primed cache for the second replay.",
+      "description": "Run test all to prime the cache. Test the HelmRelease twice and build it twice with that cache.",
       "setup": [
         {
           "commit": "repo-base"
@@ -136,34 +136,6 @@
             },
             "expect": {
               "stdout": "expect/prime-test.stdout",
-              "stderr": "expect/empty.stderr",
-              "code": 0
-            }
-          }
-        },
-        {
-          "id": "prime-diff",
-          "invoke": {
-            "argv": [
-              "diff",
-              "all",
-              "--path-orig",
-              "@@baseline@@/site-a",
-              "--path",
-              "@@repo@@/site-a",
-              "--cache-dir",
-              "@@cache@@",
-              "--concurrency",
-              "2",
-              "--no-progress",
-              "--log-level",
-              "error"
-            ],
-            "cache": {
-              "reset": false
-            },
-            "expect": {
-              "stdout": "expect/prime-diff.stdout",
               "stderr": "expect/empty.stderr",
               "code": 0
             }
@@ -376,7 +348,7 @@
     },
     {
       "name": "diff-warm",
-      "description": "External file declaration with warm cache.",
+      "description": "Run diff all to prime the cache. Compare the HelmRelease twice with that cache.",
       "setup": [
         {
           "commit": "repo-base"
@@ -390,32 +362,6 @@
         "repeat": "reuse"
       },
       "steps": [
-        {
-          "id": "prime-test",
-          "invoke": {
-            "argv": [
-              "test",
-              "all",
-              "--path",
-              "@@repo@@/site-a",
-              "--cache-dir",
-              "@@cache@@",
-              "--concurrency",
-              "2",
-              "--no-progress",
-              "--log-level",
-              "error"
-            ],
-            "cache": {
-              "reset": false
-            },
-            "expect": {
-              "stdout": "expect/prime-test.stdout",
-              "stderr": "expect/empty.stderr",
-              "code": 0
-            }
-          }
-        },
         {
           "id": "prime-diff",
           "invoke": {

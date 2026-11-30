@@ -13,6 +13,7 @@ func (d *diffInvocation) compareImages(
 	t *testing.T,
 	full *[2]Result,
 	report Result,
+	stderr string,
 ) error {
 	t.Helper()
 	groups, err := imageSnapshots(full, report, d.step.Invoke.ProbeExits)
@@ -29,7 +30,7 @@ func (d *diffInvocation) compareImages(
 	for i, groups := range groups {
 		images[i] = imageIndex(groups, &problems)
 	}
-	if err := d.projectSuppressedImages(t, report.Stderr, &images); err != nil {
+	if err := d.projectSuppressedImages(t, stderr, report.Stderr, &images); err != nil {
 		return err
 	}
 	want := maps.Clone(images[1])
@@ -85,12 +86,13 @@ func imageIndex(groups []renderGroup[string], problems *[]string) map[string]boo
 	return index
 }
 
-func (d *diffInvocation) projectSuppressedImages(t *testing.T, reportStderr string, images *[3]map[string]bool) error {
+func (d *diffInvocation) projectSuppressedImages(
+	t *testing.T, stderr, reportStderr string, images *[3]map[string]bool,
+) error {
 	t.Helper()
-	authored := readExpectation(t, d.fixture, d.step.Invoke.Expect.Stderr, d.expectCache)
-	want, got := suppressionClaims(t, authored), suppressionClaims(t, reportStderr)
+	want, got := suppressionClaims(t, stderr), suppressionClaims(t, reportStderr)
 	if !slices.Equal(got, want) {
-		return fmt.Errorf("image suppression differs from the authored producer, side and count")
+		return fmt.Errorf("image suppression differs from the expected producer, side and count")
 	}
 	if !slices.ContainsFunc(want, func(claim suppressionClaim) bool { return claim.count > 0 }) {
 		return nil
@@ -113,7 +115,11 @@ func (d *diffInvocation) projectSuppressedImages(t *testing.T, reportStderr stri
 			return err
 		}
 	}
-	for _, note := range d.suppressionEvidence(t, authored, renders) {
+	notes, err := d.suppressionEvidence(t, stderr, renders)
+	if err != nil {
+		return err
+	}
+	for _, note := range notes {
 		for side, suppressed := range note.sides {
 			for _, doc := range suppressed {
 				removeOwnedDocument(renders[side], doc.id.Cluster, doc.doc)

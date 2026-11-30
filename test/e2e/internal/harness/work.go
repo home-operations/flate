@@ -12,10 +12,7 @@ import (
 // RunWithWork compares the complete fixture results before reading a fresh debug replay.
 func (c *Case) RunWithWork(t *testing.T) []Result {
 	t.Helper()
-	want := c.Want(t)
-	for range 2 {
-		assert.Diff(t, c.Run(t), want)
-	}
+	want := c.Check(t)
 	debug := c.Run(t, "--log-level", "debug")
 	assert.FatalIf(t, len(debug) != len(want), "debug steps: got %d, want %d", len(debug), len(want))
 	for i, result := range debug {

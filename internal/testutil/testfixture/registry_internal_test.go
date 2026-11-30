@@ -23,9 +23,9 @@ func TestFixture_RegistryReplay(t *testing.T) {
 	testutil.WriteFile(t, dir, "charts/reach/Chart.yaml", "apiVersion: v2\nname: reach\nversion: 0.1.0\n")
 	testutil.WriteFile(t, dir, "charts/reach/templates/cm.yaml",
 		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: witness}\n")
-	s, err := load(dir)
+	s, err := load(dir, authored)
 	assert.NoError(t, err)
-	s.Cases[0].Setup = []operation{{Registry: &registry{
+	s.Cases[0].Setup = []Operation{{Registry: &registry{
 		Chart: "charts/reach", Files: []string{"repo/source", "baseline/source"}, Sentinel: "oci://reach.invalid/demo",
 	}}}
 	data, err := json.Marshal(s)

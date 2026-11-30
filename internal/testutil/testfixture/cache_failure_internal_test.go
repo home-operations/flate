@@ -19,12 +19,12 @@ import (
 func TestFixture_CacheFailureReplay(t *testing.T) {
 	t.Parallel()
 	dir := fixtureSource(t, "reset")
-	s, err := load(dir)
+	s, err := load(dir, authored)
 	assert.NoError(t, err)
 	failure := &cacheFailure{
 		Cache: "default", Repository: "https://charts.example.invalid", Chart: "demo", Version: "0.1.0", Attempts: 12,
 	}
-	s.Overlays = append(s.Overlays, overlay{Name: "failure", Operations: []operation{{CacheFailure: failure}}})
+	s.Overlays = append(s.Overlays, Overlay{Name: "failure", Operations: []Operation{{CacheFailure: failure}}})
 	data, err := json.Marshal(s)
 	assert.NoError(t, err)
 	testutil.WriteFile(t, dir, "scenario.json", string(data))
@@ -49,7 +49,7 @@ func TestFixture_CacheFailureReplay(t *testing.T) {
 			})
 		assert.NoError(t, err)
 		assert.NoError(t, c.Close())
-		f.Edit(t, Step{Edit: &operation{Overlay: "failure"}})
+		f.Edit(t, Step{Edit: &Operation{Overlay: "failure"}})
 		c, err = sourcecache.New(t.Context(), root)
 		assert.NoError(t, err)
 		_, _, _, err = c.Blob(t.Context(), key, &sourcecache.Policy{},
@@ -67,13 +67,13 @@ func TestFixture_CacheFailureReplay(t *testing.T) {
 	t.Run("commit overlay", func(t *testing.T) {
 		t.Parallel()
 		dir := fixtureSource(t, "reset")
-		s, err := load(dir)
+		s, err := load(dir, authored)
 		assert.NoError(t, err)
-		s.Overlays[0].Operations = []operation{{CacheFailure: failure}}
+		s.Overlays[0].Operations = []Operation{{CacheFailure: failure}}
 		data, err := json.Marshal(s)
 		assert.NoError(t, err)
 		testutil.WriteFile(t, dir, "scenario.json", string(data))
-		scenario := prepare(t, dir)
+		scenario := prepare(t, dir, authored)
 		f := scenario.Materialize(t, "sequence")
 		other := scenario.Materialize(t, "sequence")
 		for range 2 {

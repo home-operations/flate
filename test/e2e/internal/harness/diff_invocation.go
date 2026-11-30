@@ -1,13 +1,15 @@
 package harness
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -34,12 +36,14 @@ type diffInvocation struct {
 	fixture     *testfixture.Fixture
 	step        *testfixture.Step
 	config      cli.RunConfig
+	cutoff      time.Time
 	expectCache string
 	references  map[referenceKey]Result
 	responses   string
 	inputs      [2]string
 	refCache    string
 	original    []string
+	flagEnd     int
 	full        []string
 	renderFlags []string
 	paths       [2]string
@@ -50,47 +54,50 @@ type diffInvocation struct {
 	removed     bool
 	attrs       []string
 	fields      []string
-	rejected    bool
 	inputErr    error
 	name        string
 	kind        string
 }
 
-func (c *Case) prepareDiff(t *testing.T, args []string, step *testfixture.Step, cache string) *diffInvocation {
+func (c *Case) prepareInvocation(
+	t *testing.T, step *testfixture.Step, inputs invocationInputs, replay bool,
+) ([]string, *diffInvocation) {
 	t.Helper()
-	restore := restoreLogging()
-	defer restore()
+	args := inputs.args
+	isDiff := args[0] == diffVerb
+	if !isDiff && !replay {
+		return args, nil
+	}
+	config := cli.RunConfig{GitTransports: c.transport.probeGit}
+	cmd := parseInvocation(t, args, config)
+	flagEnd := len(args)
+	if cmd != nil {
+		if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+			// The parser returns every argument after the separator verbatim.
+			flagEnd -= 1 + len(cmd.Flags().Args()) - dash
+		}
+		if replay && cmd.Flags().Lookup("concurrency") != nil {
+			args = slices.Insert(slices.Clone(args), flagEnd, "--concurrency=8")
+			flagEnd++
+		}
+	}
+	if !isDiff {
+		return args, nil
+	}
 	comparison := &diffInvocation{
-		fixture: c.fixture, step: step, config: cli.RunConfig{GitTransports: c.transport.probeGit},
-		expectCache: cache,
+		fixture: c.fixture, step: step, config: config, expectCache: inputs.cache,
+		original: args, flagEnd: flagEnd, cutoff: c.cutoff,
 	}
-	root := cli.New("dev", comparison.config)
-	var output bytes.Buffer
-	root.SetOut(&output)
-	root.SetErr(&output)
-	root.SetArgs(args)
-	cmd, _, err := root.Find(args)
-	if err != nil || cmd.RunE == nil {
-		comparison.rejected = true
-		return comparison
-	}
-	var positional []string
-	var called bool
-	cmd.RunE = func(_ *cobra.Command, argv []string) error {
-		called = true
-		positional = argv
-		return nil
-	}
-	if parseErr := root.ExecuteContext(t.Context()); parseErr != nil || !called {
-		comparison.rejected = true
-		return comparison
+	if cmd == nil {
+		comparison.inputErr = errors.New("command did not reach execution")
+		return args, comparison
 	}
 
 	var baseDir string
 	if c.references != nil {
 		baseDir = filepath.Join(c.probeRoot, "base")
 	}
-	comparison.resolveInputs(t, cmd, args, baseDir)
+	comparison.resolveInputs(t, cmd, baseDir)
 	if comparison.inputs != ([2]string{}) {
 		comparison.responses = manifest.Fingerprint(*c.transport.responses.Load())
 		if comparison.responses != "" {
@@ -98,12 +105,35 @@ func (c *Case) prepareDiff(t *testing.T, args []string, step *testfixture.Step, 
 		}
 	}
 	if comparison.inputErr == nil {
-		comparison.prepareCommands(t, cmd, positional)
+		comparison.prepareCommands(t, cmd, cmd.Flags().Args())
 	}
-	return comparison
+	return args, comparison
 }
 
-func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []string, baseDir string) {
+func parseInvocation(t *testing.T, args []string, config cli.RunConfig) *cobra.Command {
+	t.Helper()
+	restore := restoreLogging()
+	defer restore()
+	root := cli.New("dev", config)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs(args)
+	cmd, _, err := root.Find(args)
+	if err != nil || cmd.RunE == nil {
+		return nil
+	}
+	var called bool
+	cmd.RunE = func(_ *cobra.Command, _ []string) error {
+		called = true
+		return nil
+	}
+	if err := root.ExecuteContext(t.Context()); err != nil || !called {
+		return nil
+	}
+	return cmd
+}
+
+func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, baseDir string) {
 	t.Helper()
 	fs := cmd.Flags()
 	path, _ := fs.GetString("path")
@@ -117,21 +147,19 @@ func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []
 	if externalPaths || unsupportedEnv {
 		baseDir = ""
 	}
-	if baseDir != "" {
-		assert.NoError(t, os.RemoveAll(baseDir))
-		assert.NoError(t, os.Mkdir(baseDir, 0o700))
-	}
-	d.paths, d.inputErr = d.fixture.DiffSnapshots(t, &testfixture.DiffInput{
-		Entry: path, Original: orig, Revision: revision, Implicit: d.step.Invoke.ImplicitBase, BaseDir: baseDir,
+	snapshot, err := d.fixture.DiffSnapshots(t, &testfixture.DiffInput{
+		Entry:    path,
+		Original: orig,
+		Revision: revision,
+		Implicit: d.step.Invoke.ImplicitBase,
+		BaseDir:  baseDir,
+		Cache:    cache,
 	})
+	d.paths, d.inputs, d.inputErr = snapshot.Paths, snapshot.Inputs, err
 	if d.inputErr == nil {
 		d.cache = testfixture.CopyCache(t, cache, "")
-		d.original = args
-		if baseDir != "" {
-			d.inputs = d.fixture.ReferenceInputs(d.paths, baseDir, cache)
-			if d.cache != "" {
-				d.refCache = filepath.Join(filepath.Dir(baseDir), "cache")
-			}
+		if baseDir != "" && d.cache != "" {
+			d.refCache = filepath.Join(filepath.Dir(baseDir), "cache")
 		}
 	}
 }
@@ -190,46 +218,44 @@ func (d *diffInvocation) prepareCommands(t *testing.T, cmd *cobra.Command, posit
 	d.fields, _ = fs.GetStringArray("strip-field")
 }
 
-func (d *diffInvocation) compare(t *testing.T, original Result) {
+func (d *diffInvocation) compare(t *testing.T, original Result) error {
 	t.Helper()
 
-	if d.rejected || d.inputErr != nil {
-		if !d.matchesFailure(t, original) || !emptyRejectedDiff(original.Stdout) {
-			t.Errorf(
-				"diff input could not be prepared: %v (exit %d)\n%s",
-				d.inputErr,
-				original.Code,
-				original.Stderr,
-			)
+	if d.inputErr != nil {
+		if d.matchesFailure(t, original) && emptyRejectedDiff(original.Stdout) {
+			return nil
 		}
-		return
+		return fmt.Errorf("diff input could not be prepared (exit %d): %w\n%s",
+			original.Code, d.inputErr, original.Stderr)
 	}
 
 	report := original
 	if d.output != "json" {
-		args := slices.Clone(d.original)
-		at := slices.Index(args, "--")
-		if at < 0 {
-			at = len(args)
-		}
-		args = slices.Insert(args, at, "--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache, ""))
-		report = guardedCLI(t, args, d.config)
+		args := slices.Insert(slices.Clone(d.original), d.flagEnd,
+			"--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache, ""))
+		report = guardedCLI(t, args, d.config, d.cutoff)
 	}
 	snapshots := d.renderSnapshots(t)
 	if snapshots.absent[0] && snapshots.absent[1] && emptyRejectedDiff(report.Stdout) && d.matchesFailure(t, original) {
-		return
+		return nil
 	}
+	var exitErr error
 	if report.Code != original.Code {
-		t.Errorf("JSON diff exited %d, declared diff exited %d:\n%s", report.Code, original.Code, report.Stderr)
+		exitErr = fmt.Errorf("JSON diff exited %d, declared diff exited %d:\n%s",
+			report.Code, original.Code, report.Stderr)
+	}
+	stderr := original.Stderr
+	if path := d.step.Invoke.Expect.Stderr; path != "" {
+		stderr = readExpectation(t, d.fixture, path, d.expectCache)
 	}
 	if d.images {
-		assert.NoError(t, d.compareImages(t, &snapshots.full, report))
-		return
+		return errors.Join(exitErr, d.compareImages(t, &snapshots.full, report, stderr))
 	}
-	err := d.compareManifestDiff(t, &snapshots.full, report)
+	err := d.compareManifestDiff(t, &snapshots.full, report, stderr)
 	if err != nil {
-		t.Error(fmt.Errorf("diff comparison (%s -> %s): %w", d.paths[0], d.paths[1], err))
+		err = fmt.Errorf("diff comparison (%s -> %s): %w", d.paths[0], d.paths[1], err)
 	}
+	return errors.Join(exitErr, err)
 }
 
 type renderedSnapshots struct {
@@ -254,7 +280,7 @@ func (d *diffInvocation) renderSnapshots(t *testing.T) renderedSnapshots {
 	return snapshots
 }
 
-func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, report Result) error {
+func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, report Result, stderr string) error {
 	t.Helper()
 	renders, reports, err := manifestSnapshots(full, report, d.step.Invoke.ProbeExits)
 	if err != nil {
@@ -262,8 +288,8 @@ func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, repo
 	}
 
 	if slices.ContainsFunc(reports, func(group changeGroup) bool { return group.Cluster != "" }) {
-		if err := labelSingletons(renders[:], d.step.Invoke.ProbeClusters); err != nil {
-			return err
+		if labelErr := labelSingletons(renders[:], d.step.Invoke.ProbeClusters); labelErr != nil {
+			return labelErr
 		}
 	}
 	if d.helmOutput {
@@ -276,10 +302,13 @@ func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, repo
 		}
 	}
 	excludeOutOfScope(t, renders, d.step.Invoke.OutOfScope)
-	stderr := readExpectation(t, d.fixture, d.step.Invoke.Expect.Stderr, d.expectCache)
 	retainLastShadowedDocument(stderr, renders)
+	suppressed, err := d.suppressionEvidence(t, stderr, renders)
+	if err != nil {
+		return err
+	}
 	evidence := diffEvidence{
-		suppressed: d.suppressionEvidence(t, stderr, renders),
+		suppressed: suppressed,
 		moves:      d.producerEvidence(t, renders),
 		generators: d.generatorWitness(t),
 	}
@@ -302,7 +331,7 @@ func (d *diffInvocation) render(t *testing.T, command []string, path, inputs str
 	}
 	if d.references == nil || inputs == "" {
 		cache := testfixture.CopyCache(t, d.cache, "")
-		return guardedCLI(t, append(args, "--cache-dir="+cache), d.config)
+		return guardedCLI(t, append(args, "--cache-dir="+cache), d.config, d.cutoff)
 	}
 	args = append(args, "--cache-dir="+d.refCache)
 	directory, err := os.Getwd()
@@ -317,7 +346,7 @@ func (d *diffInvocation) render(t *testing.T, command []string, path, inputs str
 		return result
 	}
 	testfixture.CopyCache(t, d.cache, d.refCache)
-	result := guardedCLI(t, args, d.config)
+	result := guardedCLI(t, args, d.config, d.cutoff)
 	if result.Code == 0 {
 		d.references[key] = result
 	}
@@ -327,9 +356,13 @@ func (d *diffInvocation) render(t *testing.T, command []string, path, inputs str
 func (d *diffInvocation) matchesFailure(t *testing.T, result Result) bool {
 	t.Helper()
 	expect := d.step.Invoke.Expect
-	return result.Code == 1 && *expect.Code == 1 &&
-		result.Stdout == readExpectation(t, d.fixture, expect.Stdout, d.expectCache) &&
-		result.Stderr == readExpectation(t, d.fixture, expect.Stderr, d.expectCache)
+	if expect.Stdout == "" || result.Code != 1 || *expect.Code != 1 {
+		return false
+	}
+	if result.Stdout != readExpectation(t, d.fixture, expect.Stdout, d.expectCache) {
+		return false
+	}
+	return result.Stderr == readExpectation(t, d.fixture, expect.Stderr, d.expectCache)
 }
 
 func emptyRejectedDiff(stdout string) bool {

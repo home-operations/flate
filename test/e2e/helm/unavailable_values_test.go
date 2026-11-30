@@ -16,18 +16,7 @@ func TestE2E_UnavailableValues(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := harness.Open(t, "unavailable-values", name)
-			want := fixture.Want(t)
-			for range 2 {
-				got := fixture.Run(t)
-				if len(got) != len(want) {
-					t.Fatalf("sequence length: want %d, got %d", len(want), len(got))
-				}
-				for i := range got {
-					if got[i] != want[i] {
-						t.Errorf("result: want %#v, got %#v", want[i], got[i])
-					}
-				}
-			}
+			fixture.Check(t)
 		})
 	}
 }

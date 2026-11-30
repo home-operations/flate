@@ -60,7 +60,7 @@ func assertMigrationFile(t *testing.T, root, file string, pending map[string]boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	violations := migrationViolations(source)
+	violations := migrationViolations(source, strings.HasPrefix(name, "generated/"))
 	if pending[name] {
 		delete(pending, name)
 		if len(violations) == 0 {
@@ -73,9 +73,12 @@ func assertMigrationFile(t *testing.T, root, file string, pending map[string]boo
 	}
 }
 
-const harnessPath = "github.com/home-operations/flate/test/e2e/internal/harness"
+const (
+	harnessPath = "github.com/home-operations/flate/test/e2e/internal/harness"
+	fluxgenPath = "github.com/home-operations/flate/internal/testutil/fluxgen"
+)
 
-func migrationViolations(file *ast.File) []string {
+func migrationViolations(file *ast.File, generated bool) []string {
 	imports := make(map[string]string)
 	var violations []string
 	for _, spec := range file.Imports {
@@ -86,7 +89,8 @@ func migrationViolations(file *ast.File) []string {
 		}
 		imports[name] = imported
 		first, _, _ := strings.Cut(imported, "/")
-		external := strings.Contains(first, ".") && imported != harnessPath
+		allowed := imported == harnessPath || (generated && imported == fluxgenPath)
+		external := strings.Contains(first, ".") && !allowed
 		stateful := imported == "os" || strings.HasPrefix(imported, "os/") || imported == "io/fs" ||
 			imported == "net" || strings.HasPrefix(imported, "net/") || imported == "syscall" || imported == "unsafe"
 		if name == "." || name == "_" || external || stateful {
@@ -94,7 +98,7 @@ func migrationViolations(file *ast.File) []string {
 		}
 	}
 	ast.Inspect(file, func(node ast.Node) bool {
-		if violation := migrationNodeViolation(node, imports); violation != "" {
+		if violation := migrationNodeViolation(node, imports, generated); violation != "" {
 			violations = append(violations, violation)
 		}
 		return true
@@ -102,7 +106,7 @@ func migrationViolations(file *ast.File) []string {
 	return violations
 }
 
-func migrationNodeViolation(node ast.Node, imports map[string]string) string {
+func migrationNodeViolation(node ast.Node, imports map[string]string, generated bool) string {
 	switch n := node.(type) {
 	case *ast.BasicLit:
 		if n.Kind != token.STRING {
@@ -114,25 +118,43 @@ func migrationNodeViolation(node ast.Node, imports map[string]string) string {
 			return "manifest and template bodies belong in testdata"
 		}
 	case *ast.SelectorExpr:
-		base, ok := n.X.(*ast.Ident)
-		if !ok {
-			break
+		if generated && (n.Sel.Name == "Write" || n.Sel.Name == "Files") {
+			return "generated fixtures must use harness.CheckGenerated"
 		}
-		imported := imports[base.Name]
-		if imported == harnessPath {
-			switch n.Sel.Name {
-			case "Open", "Prepare", "Case", "Result", "CheckResults":
-			default:
-				return "use Open or Prepare with Case.Run and Case.Want"
+		if base, ok := n.X.(*ast.Ident); ok {
+			return migrationSelectorViolation(imports[base.Name], n.Sel.Name, generated)
+		}
+	}
+	return ""
+}
+
+func migrationSelectorViolation(imported, name string, generated bool) string {
+	switch imported {
+	case harnessPath:
+		switch name {
+		case "Open", "Prepare", "Case", "Result", "CheckResults":
+			return ""
+		case "CheckGenerated":
+			if generated {
+				return ""
 			}
 		}
-		if (imported == "strings" || imported == "bytes") && strings.HasPrefix(n.Sel.Name, "Contains") {
+		return "use Open or Prepare with Case.Check, or CheckGenerated for generated inputs"
+	case fluxgenPath:
+		switch name {
+		case "Generate", "Single", "PerPRSingleSeeds", "Spec":
+			return ""
+		default:
+			return "use fluxgen only to specify generated inputs"
+		}
+	case "strings", "bytes":
+		if strings.HasPrefix(name, "Contains") {
 			return "compare complete result bytes"
 		}
-		switch n.Sel.Name {
-		case "TempDir", "Chdir", "Setenv":
-			return "fixture state belongs to the materializer"
-		}
+	}
+	switch name {
+	case "TempDir", "Chdir", "Setenv":
+		return "fixture state belongs to the materializer"
 	}
 	return ""
 }
@@ -143,8 +165,8 @@ func TestMigrationGuard_Rules(t *testing.T) {
 		name, source string
 		valid        bool
 	}{
-		{"harness alias", `package example; import h "github.com/home-operations/flate/test/e2e/internal/harness"; func f() { c := h.Open(nil,"entry-root","literal-app"); c.Run(nil); c.Want(nil) }`, true},
-		{"prepared fixture", `package example; import h "github.com/home-operations/flate/test/e2e/internal/harness"; func f() { open := h.Prepare(nil,"entry-root"); var c *h.Case = open(nil,"literal-app"); c.Run(nil); c.Want(nil) }`, true},
+		{"harness alias", `package example; import h "github.com/home-operations/flate/test/e2e/internal/harness"; func f() { c := h.Open(nil,"entry-root","literal-app"); c.Check(nil) }`, true},
+		{"prepared fixture", `package example; import h "github.com/home-operations/flate/test/e2e/internal/harness"; func f() { open := h.Prepare(nil,"entry-root"); var c *h.Case = open(nil,"literal-app"); c.Check(nil) }`, true},
 		{"writer alias", `package example; import files "os"; func f() { files.WriteFile("repo",nil,0) }`, false},
 		{"direct CLI", `package example; import app "github.com/home-operations/flate/internal/cli"; var run = app.Run`, false},
 		{"inline YAML", "package example; const manifest = `apiVersion: v1\\nkind: ConfigMap`", false},
@@ -161,7 +183,35 @@ func TestMigrationGuard_Rules(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(migrationViolations(file)) == 0; got != tc.valid {
+			if got := len(migrationViolations(file, false)) == 0; got != tc.valid {
+				t.Fatalf("accepted=%t, want %t", got, tc.valid)
+			}
+		})
+	}
+}
+
+func TestMigrationGuard_GeneratedInputs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		generated  bool
+		valid      bool
+	}{
+		{"generated replay", "for _, seed := range g.PerPRSingleSeeds() { spec := g.Generate(seed, g.Single); h.CheckGenerated(nil, &spec, cutoff) }", true, true},
+		{"saved input", "var spec g.Spec; h.CheckGenerated(nil, &spec, cutoff)", true, true},
+		{"authored file", "spec := g.Generate(174, g.Single); h.CheckGenerated(nil, &spec, cutoff)", false, false},
+		{"fixture write", "spec := g.Generate(174, g.Single); spec.Write(nil)", true, false},
+		{"tree access", "g.Generate(174, g.Single).Files(0)", true, false},
+		{"direct execution", "h.RunCLI(nil)", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := "package example; import h \"" + harnessPath + "\"; import g \"" + fluxgenPath + "\"; func f() { " + tc.body + " }"
+			file, err := parser.ParseFile(token.NewFileSet(), "case.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(migrationViolations(file, tc.generated)) == 0; got != tc.valid {
 				t.Fatalf("accepted=%t, want %t", got, tc.valid)
 			}
 		})

@@ -33,7 +33,7 @@ const (
 	cacheFailureInterval = 15 * time.Minute
 )
 
-func (f *Fixture) createCommit(tb testing.TB, c *commit) {
+func (f *Fixture) createCommit(tb testing.TB, c *Commit) {
 	tb.Helper()
 	repo := f.repositories[c.Repository]
 	wt, err := repo.Worktree()
@@ -66,7 +66,7 @@ func (f *Fixture) createCommit(tb testing.TB, c *commit) {
 		)))
 	}
 	if c.Overlay != "" {
-		f.apply(tb, &operation{Overlay: c.Overlay})
+		f.apply(tb, &Operation{Overlay: c.Overlay})
 	}
 	f.resolveCommitTokens(tb, c.Repository, wt)
 	must(tb, wt.AddWithOptions(&git.AddOptions{All: true}))
@@ -130,7 +130,7 @@ func (f *Fixture) path(tb testing.TB, path string) string {
 	return filepath.Join(f.root, path)
 }
 
-func (f *Fixture) apply(tb testing.TB, op *operation) {
+func (f *Fixture) apply(tb testing.TB, op *Operation) {
 	tb.Helper()
 	switch {
 	case op.Overlay != "":
@@ -213,7 +213,7 @@ func (f *Fixture) checkout(tb testing.TB, name string) {
 	f.useCommitOrigins(c.Repository, name)
 }
 
-func (f *Fixture) namedCommit(name string) *commit {
+func (f *Fixture) namedCommit(name string) *Commit {
 	for i := range f.schema.Commits {
 		c := &f.schema.Commits[i]
 		if c.Name == name {

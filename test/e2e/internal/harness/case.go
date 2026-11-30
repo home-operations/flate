@@ -2,11 +2,13 @@
 package harness
 
 import (
+	"context"
 	"log"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/home-operations/flate/internal/cli"
 	"github.com/home-operations/flate/internal/testutil"
@@ -24,16 +26,18 @@ type Result struct {
 
 // Case shares one materialization across its ordered invocation steps.
 type Case struct {
+	scenario   string
 	fixture    *testfixture.Fixture
 	transport  *fixtureTransport
 	probeRoot  string
+	cutoff     time.Time
 	references map[referenceKey]Result
 }
 
 // Open isolates process state before any fixture invokes the CLI.
 func Open(t *testing.T, scenario, caseName string) *Case {
 	t.Helper()
-	return open(t, testfixture.Prepare(t, scenario).Materialize(t, caseName))
+	return open(t, scenario, testfixture.Prepare(t, scenario).Materialize(t, caseName))
 }
 
 // Prepare shares immutable scenario input among cases in the enclosing test.
@@ -42,15 +46,15 @@ func Prepare(t *testing.T, scenario string) func(*testing.T, string) *Case {
 	prepared := testfixture.Prepare(t, scenario)
 	return func(t *testing.T, name string) *Case {
 		t.Helper()
-		return open(t, prepared.Materialize(t, name))
+		return open(t, scenario, prepared.Materialize(t, name))
 	}
 }
 
-func open(t *testing.T, f *testfixture.Fixture) *Case {
+func open(t *testing.T, scenario string, f *testfixture.Fixture) *Case {
 	t.Helper()
 	isolate(t, f)
 	transport := serve(t, f)
-	c := &Case{fixture: f, transport: transport}
+	c := &Case{scenario: scenario, fixture: f, transport: transport}
 	if f.RepeatableReferences() {
 		c.probeRoot = t.TempDir()
 		c.references = make(map[referenceKey]Result)
@@ -61,11 +65,19 @@ func open(t *testing.T, f *testfixture.Fixture) *Case {
 // Run starts each replay with the declared fixture and cache state.
 func (c *Case) Run(t *testing.T, flags ...string) []Result {
 	t.Helper()
+	return c.run(t, flags, false)
+}
+
+func (c *Case) run(t *testing.T, flags []string, replay bool) []Result {
+	t.Helper()
 	f := c.fixture
 	f.StartReplay(t)
 	c.transport.update(t, nil)
 	results := make([]Result, 0, len(f.Plan.Steps))
 	for _, step := range f.Plan.Steps {
+		if !c.cutoff.IsZero() && !time.Now().Before(c.cutoff) {
+			t.Fatalf("generated case reached its test cutoff before %s", step.ID)
+		}
 		if step.Edit != nil {
 			f.Edit(t, step)
 			continue
@@ -73,12 +85,8 @@ func (c *Case) Run(t *testing.T, flags ...string) []Result {
 		t.Run(step.ID, func(t *testing.T) {
 			inv := step.Invoke
 			inputs := c.invocationArgs(t, inv, flags)
-			args := inputs.args
-			var comparison *diffInvocation
-			if args[0] == diffVerb {
-				comparison = c.prepareDiff(t, args, &step, inputs.cache)
-			}
-			result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git})
+			args, comparison := c.prepareInvocation(t, &step, inputs, replay)
+			result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git}, c.cutoff)
 			results = append(
 				results,
 				Result{
@@ -89,7 +97,9 @@ func (c *Case) Run(t *testing.T, flags ...string) []Result {
 				},
 			)
 			if comparison != nil {
-				comparison.compare(t, result)
+				if err := comparison.compare(t, result); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
@@ -123,11 +133,17 @@ func (c *Case) invocationArgs(t *testing.T, inv *testfixture.Invocation, flags [
 	return invocationInputs{args: args, cache: cache}
 }
 
-func guardedCLI(t *testing.T, args []string, config cli.RunConfig) Result {
+func guardedCLI(t *testing.T, args []string, config cli.RunConfig, cutoff time.Time) Result {
 	t.Helper()
 	restore := restoreLogging()
 	defer restore()
-	result, canceled := runCLI(t.Context(), t, args, config)
+	ctx := t.Context()
+	if !cutoff.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, cutoff)
+		defer cancel()
+	}
+	result, canceled := runCLI(ctx, t, args, config)
 	assert.FatalIf(
 		t,
 		canceled,
@@ -143,8 +159,7 @@ func restoreLogging() func() {
 	return func() { slog.SetDefault(previous); log.SetOutput(writer) }
 }
 
-// Want must not reset caches or change the materialized case.
-func (c *Case) Want(t *testing.T) []Result {
+func (c *Case) expectations(t *testing.T) []Result {
 	t.Helper()
 	f := c.fixture
 	want := make([]Result, 0, len(f.Plan.Steps))
@@ -153,20 +168,17 @@ func (c *Case) Want(t *testing.T) []Result {
 			continue
 		}
 		inv := step.Invoke
-		name := inv.Cache.Name
-		if name == "" {
-			name = "default"
+		result := Result{Step: step.ID, Code: *inv.Expect.Code}
+		if !f.Generated() {
+			name := inv.Cache.Name
+			if name == "" {
+				name = "default"
+			}
+			cachePath := f.CachePath(name)
+			result.Stdout = readExpectation(t, f, inv.Expect.Stdout, cachePath)
+			result.Stderr = readExpectation(t, f, inv.Expect.Stderr, cachePath)
 		}
-		cachePath := f.CachePath(name)
-		want = append(
-			want,
-			Result{
-				Step:   step.ID,
-				Stdout: readExpectation(t, f, inv.Expect.Stdout, cachePath),
-				Stderr: readExpectation(t, f, inv.Expect.Stderr, cachePath),
-				Code:   *inv.Expect.Code,
-			},
-		)
+		want = append(want, result)
 	}
 	return want
 }

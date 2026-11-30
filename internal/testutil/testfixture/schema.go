@@ -18,37 +18,52 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-type scenario struct {
-	Source       provenance   `json:"source"`
-	Repositories []repository `json:"repositories"`
-	Commits      []commit     `json:"commits"`
-	Overlays     []overlay    `json:"overlays"`
+type fixtureMode bool
+
+const (
+	authored  fixtureMode = false
+	generated fixtureMode = true
+)
+
+// Schema is shared by fixture writers and the scenario loader.
+type Schema struct {
+	Source       Provenance   `json:"source"`
+	Repositories []Repository `json:"repositories"`
+	Commits      []Commit     `json:"commits"`
+	Overlays     []Overlay    `json:"overlays"`
 	Inputs       string       `json:"inputs,omitempty"`
 	Tokens       []token      `json:"tokens,omitempty"`
 	Transport    []Response   `json:"transport,omitempty"`
 	Cases        []Case       `json:"cases"`
 	Files        []fileUse    `json:"files"`
+	mode         fixtureMode
 }
 
-type provenance struct {
-	Repository string   `json:"repository"`
-	Revision   string   `json:"revision"`
-	Paths      []string `json:"paths"`
-	Reductions string   `json:"reductions"`
+// Provenance records either the pinned authored source or the generator input.
+type Provenance struct {
+	Repository string          `json:"repository,omitempty"`
+	Revision   string          `json:"revision,omitempty"`
+	Paths      []string        `json:"paths,omitempty"`
+	Reductions string          `json:"reductions,omitempty"`
+	Seed       *uint64         `json:"seed,omitempty"`
+	Choices    json.RawMessage `json:"choices,omitempty"`
 }
 
-type repository struct {
+// Repository declares a distinct Git tree inside the replay root.
+type Repository struct {
 	Name      string   `json:"name"`
 	Directory string   `json:"directory"`
-	Remotes   []remote `json:"remotes,omitempty"`
+	Remotes   []Remote `json:"remotes,omitempty"`
 }
 
-type remote struct {
+// Remote declares the URL that a fixture repository can serve during replay.
+type Remote struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 }
 
-type commit struct {
+// Commit pins metadata so a replay can recreate the same revision.
+type Commit struct {
 	Repository string   `json:"repository"`
 	Name       string   `json:"name"`
 	Overlay    string   `json:"overlay,omitempty"`
@@ -59,10 +74,11 @@ type commit struct {
 	Refs       []string `json:"refs,omitempty"`
 }
 
-type overlay struct {
+// Overlay can replace files and remove paths from a fixture tree.
+type Overlay struct {
 	Name       string      `json:"name"`
 	Directory  string      `json:"directory,omitempty"`
-	Operations []operation `json:"operations,omitempty"`
+	Operations []Operation `json:"operations,omitempty"`
 }
 
 type token struct {
@@ -71,7 +87,8 @@ type token struct {
 	Value    string `json:"value"`
 }
 
-type operation struct {
+// Operation requires exactly one action.
+type Operation struct {
 	Overlay      string        `json:"overlay,omitempty"`
 	Commit       string        `json:"commit,omitempty"`
 	Delete       string        `json:"delete,omitempty"`
@@ -87,11 +104,11 @@ type operation struct {
 	Registry     *registry     `json:"registry,omitempty"`
 }
 
-func (op *operation) usesCaseState() bool {
+func (op *Operation) usesCaseState() bool {
 	return op.CacheFailure != nil || op.Registry != nil
 }
 
-func (op *operation) overlayEligible() bool {
+func (op *Operation) overlayEligible() bool {
 	remaining := *op
 	remaining.Delete = ""
 	remaining.Rename = nil
@@ -99,7 +116,7 @@ func (op *operation) overlayEligible() bool {
 	remaining.Symlink = nil
 	remaining.CacheFailure = nil
 	remaining.Registry = nil
-	return remaining == (operation{})
+	return remaining == (Operation{})
 }
 
 type registry struct {
@@ -154,10 +171,10 @@ type fileUse struct {
 type Case struct {
 	Name          string            `json:"name"`
 	Description   string            `json:"description"`
-	Setup         []operation       `json:"setup"`
+	Setup         []Operation       `json:"setup"`
 	Directory     string            `json:"directory,omitempty"`
 	Env           map[string]string `json:"env"`
-	Cache         replayCache       `json:"cache"`
+	Cache         ReplayCache       `json:"cache"`
 	Steps         []Step            `json:"steps"`
 	ProducerMoves []ProducerMove    `json:"producerMoves,omitempty"`
 }
@@ -182,18 +199,19 @@ type Producer struct {
 	Path string `json:"path,omitempty"`
 }
 
-type replayCache struct {
+// ReplayCache declares whether a later replay retains the previous cache.
+type ReplayCache struct {
 	Repeat string `json:"repeat"`
 }
 
 // Step permits exactly one edit or invocation.
 type Step struct {
 	ID     string      `json:"id"`
-	Edit   *operation  `json:"edit,omitempty"`
+	Edit   *Operation  `json:"edit,omitempty"`
 	Invoke *Invocation `json:"invoke,omitempty"`
 }
 
-// Invocation requires complete output and exit-code expectations.
+// Invocation requires a declared exit code and, for authored scenarios, both stream expectations.
 type Invocation struct {
 	ProbeGeneratorPath        string               `json:"probeGeneratorPath,omitempty"`
 	ProbeExits                [2]int               `json:"probeExits,omitempty"`
@@ -206,7 +224,7 @@ type Invocation struct {
 	Transport                 []Response           `json:"transport,omitempty"`
 	Env                       map[string]string    `json:"env,omitempty"`
 	Cache                     cacheSelection       `json:"cache"`
-	Expect                    expectation          `json:"expect"`
+	Expect                    Expectation          `json:"expect"`
 }
 
 const baseSnapshot = "base"
@@ -228,9 +246,10 @@ type cacheSelection struct {
 	Reset bool   `json:"reset,omitempty"`
 }
 
-type expectation struct {
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
+// Expectation always requires Code, including for a successful invocation.
+type Expectation struct {
+	Stdout string `json:"stdout,omitempty"`
+	Stderr string `json:"stderr,omitempty"`
 	Code   *int   `json:"code"`
 }
 
@@ -245,12 +264,12 @@ type Response struct {
 	Body    string            `json:"body,omitempty"`
 }
 
-func load(dir string) (*scenario, error) {
+func load(dir string, mode fixtureMode) (*Schema, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "scenario.json"))
 	if err != nil {
 		return nil, fmt.Errorf("read scenario: %w", err)
 	}
-	var s scenario
+	s := Schema{mode: mode}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
@@ -269,13 +288,15 @@ func local(path string) bool {
 	return filepath.IsLocal(path) && !strings.Contains(path, "\\")
 }
 
-func (s *scenario) validate(dir string) error {
-	if s.Source.Repository == "" || len(s.Source.Revision) != 40 || len(s.Source.Paths) == 0 ||
-		s.Source.Reductions == "" {
-		return fmt.Errorf("scenario requires pinned source provenance")
-	}
-	if _, err := hex.DecodeString(s.Source.Revision); err != nil {
-		return fmt.Errorf("invalid source revision: %w", err)
+func (s *Schema) validate(dir string) error {
+	if s.mode == authored {
+		if s.Source.Repository == "" || len(s.Source.Revision) != 40 || len(s.Source.Paths) == 0 ||
+			s.Source.Reductions == "" {
+			return fmt.Errorf("scenario requires pinned source provenance")
+		}
+		if _, err := hex.DecodeString(s.Source.Revision); err != nil {
+			return fmt.Errorf("invalid source revision: %w", err)
+		}
 	}
 	if s.Inputs != "" && !local(s.Inputs) {
 		return fmt.Errorf("inputs path escapes scenario")
@@ -302,7 +323,7 @@ func (s *scenario) validate(dir string) error {
 	return s.validateInputs(names, repos)
 }
 
-func (s *scenario) validateInputs(names, repos map[string]bool) error {
+func (s *Schema) validateInputs(names, repos map[string]bool) error {
 	if err := s.validateFileUses(names, repos); err != nil {
 		return err
 	}
@@ -317,7 +338,7 @@ func (s *scenario) validateInputs(names, repos map[string]bool) error {
 	return nil
 }
 
-func (s *scenario) validateFileUses(names, repos map[string]bool) error {
+func (s *Schema) validateFileUses(names, repos map[string]bool) error {
 	for _, f := range s.Files {
 		if !local(f.Path) || len(f.Cases) == 0 || f.Purpose == "" {
 			return fmt.Errorf("invalid file use %q", f.Path)
@@ -343,7 +364,7 @@ func (s *scenario) validateFileUses(names, repos map[string]bool) error {
 	return nil
 }
 
-func (s *scenario) validateRepositories() (map[string]bool, error) {
+func (s *Schema) validateRepositories() (map[string]bool, error) {
 	repos := map[string]bool{}
 	for _, r := range s.Repositories {
 		reserved := r.Name == inputsDirectory || r.Name == "home" || r.Name == "caches" || r.Name == gitDirectory
@@ -361,7 +382,7 @@ func (s *scenario) validateRepositories() (map[string]bool, error) {
 	return repos, nil
 }
 
-func (s *scenario) validateOverlays() (map[string]bool, error) {
+func (s *Schema) validateOverlays() (map[string]bool, error) {
 	overlays := map[string]bool{"base": true}
 	for _, o := range s.Overlays {
 		if o.Name == "" || overlays[o.Name] || (o.Directory != "" && !local(o.Directory)) {
@@ -372,7 +393,7 @@ func (s *scenario) validateOverlays() (map[string]bool, error) {
 	return overlays, nil
 }
 
-func (s *scenario) validateCommits(repos, overlays map[string]bool) (map[string]string, error) {
+func (s *Schema) validateCommits(repos, overlays map[string]bool) (map[string]string, error) {
 	commitRepos := map[string]string{}
 	for i := range s.Commits {
 		c := &s.Commits[i]
@@ -384,7 +405,7 @@ func (s *scenario) validateCommits(repos, overlays map[string]bool) (map[string]
 	return commitRepos, nil
 }
 
-func validateCommit(c *commit, repos, overlays map[string]bool, commitRepos map[string]string) error {
+func validateCommit(c *Commit, repos, overlays map[string]bool, commitRepos map[string]string) error {
 	if c.Name == "" || commitRepos[c.Name] != "" || !repos[c.Repository] || c.Author == "" || c.Email == "" ||
 		c.Time == "" {
 		return fmt.Errorf("invalid commit %q", c.Name)
@@ -408,7 +429,7 @@ func validateCommit(c *commit, repos, overlays map[string]bool, commitRepos map[
 	return nil
 }
 
-func (s *scenario) validateOverlayOperations(
+func (s *Schema) validateOverlayOperations(
 	overlays map[string]bool,
 	commitRepos map[string]string,
 	repos map[string]bool,
@@ -427,12 +448,13 @@ func (s *scenario) validateOverlayOperations(
 	return nil
 }
 
-func (s *scenario) validateCases(
+func (s *Schema) validateCases(
 	dir string,
 	overlays map[string]bool,
 	commitRepos map[string]string,
 	repos map[string]bool,
 ) (map[string]bool, error) {
+	validateInvoke := func(inv *Invocation) error { return s.validateInvocation(dir, inv) }
 	names := map[string]bool{}
 	for i := range s.Cases {
 		c := &s.Cases[i]
@@ -448,7 +470,7 @@ func (s *scenario) validateCases(
 				return nil, err
 			}
 		}
-		if err := c.validateSteps(dir, overlays, commitRepos, repos); err != nil {
+		if err := c.validateSteps(validateInvoke, overlays, commitRepos, repos); err != nil {
 			return nil, err
 		}
 	}
@@ -456,7 +478,7 @@ func (s *scenario) validateCases(
 }
 
 func (c *Case) validateSteps(
-	dir string, overlays map[string]bool, commits map[string]string, repos map[string]bool,
+	validateInvoke func(*Invocation) error, overlays map[string]bool, commits map[string]string, repos map[string]bool,
 ) error {
 	ids := map[string]bool{}
 	if len(c.Steps) == 0 {
@@ -468,13 +490,13 @@ func (c *Case) validateSteps(
 		}
 		ids[step.ID] = true
 		if step.Edit != nil {
-			if *step.Edit != (operation{Overlay: step.Edit.Overlay, Commit: step.Edit.Commit}) {
+			if *step.Edit != (Operation{Overlay: step.Edit.Overlay, Commit: step.Edit.Commit}) {
 				return fmt.Errorf("edit %s permits only overlay or commit", step.ID)
 			}
 			if err := validateOperation(step.Edit, overlays, commits, repos); err != nil {
 				return fmt.Errorf("edit %s: %w", step.ID, err)
 			}
-		} else if err := validateInvocation(dir, step.Invoke); err != nil {
+		} else if err := validateInvoke(step.Invoke); err != nil {
 			return err
 		}
 	}
@@ -499,7 +521,7 @@ func validateProbeEvidence(inv *Invocation) error {
 	return nil
 }
 
-func validateInvocation(dir string, inv *Invocation) error {
+func (s *Schema) validateInvocation(dir string, inv *Invocation) error {
 	if err := validateProbeEvidence(inv); err != nil {
 		return err
 	}
@@ -507,11 +529,20 @@ func validateInvocation(dir string, inv *Invocation) error {
 	if err := validateResponses(inv.Transport); err != nil {
 		return err
 	}
-	if len(inv.Argv) == 0 || inv.Expect.Code == nil || inv.Expect.Stdout == "" || inv.Expect.Stderr == "" {
-		return fmt.Errorf("invocation requires argv and complete expectations")
+	if len(inv.Argv) == 0 || inv.Expect.Code == nil {
+		return fmt.Errorf("invocation requires argv and an exit code")
 	}
 	if inv.Cache.Name != "" && !local(inv.Cache.Name) {
 		return fmt.Errorf("invalid cache name %q", inv.Cache.Name)
+	}
+	if s.mode == generated {
+		if inv.Expect.Stdout != "" || inv.Expect.Stderr != "" {
+			return fmt.Errorf("generated invocation permits no stream expectations")
+		}
+		return nil
+	}
+	if inv.Expect.Stdout == "" || inv.Expect.Stderr == "" {
+		return fmt.Errorf("authored invocation requires stdout and stderr expectations")
 	}
 	for _, path := range []string{inv.Expect.Stdout, inv.Expect.Stderr} {
 		if !local(path) || !strings.HasPrefix(path, "expect/") {
@@ -525,7 +556,7 @@ func validateInvocation(dir string, inv *Invocation) error {
 }
 
 func validateOperation(
-	op *operation,
+	op *Operation,
 	overlays map[string]bool,
 	commits map[string]string,
 	repos map[string]bool,
@@ -558,7 +589,7 @@ func validateOperation(
 	return nil
 }
 
-func validateOperationAction(op *operation) error {
+func validateOperationAction(op *Operation) error {
 	count := 0
 	for _, set := range []bool{op.Overlay != "", op.Commit != "", op.Delete != "", op.Rename != nil, op.Chmod != nil, op.Symlink != nil, op.CacheFailure != nil, op.Shallow != "", op.MissingBlob != nil, op.Ref != nil, op.NoGit != "", op.Submodule != nil, op.Registry != nil} {
 		if set {
@@ -583,7 +614,7 @@ func validateOperationAction(op *operation) error {
 	return nil
 }
 
-func validateOperationPaths(op *operation, commits map[string]string, repos map[string]bool) error {
+func validateOperationPaths(op *Operation, commits map[string]string, repos map[string]bool) error {
 	paths := []string{op.Delete}
 	if op.Registry != nil {
 		paths = append(paths, op.Registry.Files...)

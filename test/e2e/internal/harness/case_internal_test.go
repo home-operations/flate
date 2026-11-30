@@ -14,8 +14,107 @@ import (
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/fluxgen"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 )
+
+//nolint:paralleltest // Cobra command preparation changes process logging.
+func TestCase_ReplayArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "separator after flag value",
+			args: []string{"build", "ks", "--namespace", "--", "--concurrency", "-1", "--", "app"},
+			want: []string{"build", "ks", "--namespace", "--", "--concurrency", "-1", "--concurrency=8", "--", "app"},
+		},
+		{
+			name: "missing trailing value",
+			args: []string{"build", "ks", "app", "--concurrency"},
+			want: []string{"build", "ks", "app", "--concurrency"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &Case{transport: &fixtureTransport{}}
+			args, _ := fixture.prepareInvocation(t, nil, invocationInputs{args: tc.args}, true)
+			assert.Diff(t, args, tc.want)
+		})
+	}
+}
+
+//nolint:paralleltest // CLI invocations change process logging and environment.
+func TestCase_GeneratedDiffEvidence(t *testing.T) {
+	spec := fluxgen.Generate(50, fluxgen.Single)
+	prepared := testfixture.PrepareGenerated(t, spec.Write(t))
+
+	t.Run("missing streams", func(t *testing.T) {
+		fixture := open(t, "seed-50", prepared.Materialize(t, fluxgen.CaseName))
+		plan := &fixture.fixture.Plan
+		plan.Steps = slices.DeleteFunc(slices.Clone(plan.Steps), func(step testfixture.Step) bool {
+			return step.ID != "prepare-head" && step.ID != "diff"
+		})
+		assert.Equal(t, len(plan.Steps), 2)
+		fixture.Check(t)
+	})
+
+	for _, mode := range []string{"authored", "generated"} {
+		t.Run(mode+" unresolved snapshots", func(t *testing.T) {
+			var fixture *Case
+			if mode == "authored" {
+				fixture = Open(t, "cli-flags", "parser-errors-4")
+			} else {
+				fixture = open(t, "seed-50", prepared.Materialize(t, fluxgen.CaseName))
+			}
+			stepID := "exclusive-baselines"
+			if fixture.fixture.Generated() {
+				stepID = "diff"
+			}
+			at := slices.IndexFunc(fixture.fixture.Plan.Steps, func(step testfixture.Step) bool {
+				return step.ID == stepID
+			})
+			assert.FatalIf(t, at < 0, "missing step %q", stepID)
+			step := fixture.fixture.Plan.Steps[at]
+			invoke := *step.Invoke
+			step.Invoke = &invoke
+			if fixture.fixture.Generated() {
+				failure := 1
+				step.Invoke.Expect.Code = &failure
+				step.Invoke.Argv = append(slices.Clone(step.Invoke.Argv), "--base=base", "--path-orig=.")
+			}
+			inputs := fixture.invocationArgs(t, step.Invoke, nil)
+			args, comparison := fixture.prepareInvocation(t, &step, inputs, true)
+			expectComparison(t, comparison.inputErr, "conflicting baseline arguments")
+			result := guardedCLI(t, args, cli.RunConfig{GitTransports: fixture.transport.git}, fixture.cutoff)
+			assert.Equal(t, result.Code, 1)
+			if fixture.fixture.Generated() {
+				expectComparison(t, comparison.compare(t, result), "diff input could not be prepared")
+				return
+			}
+			expectComparison(t, comparison.compare(t, result), "")
+			for _, tc := range []struct {
+				name string
+				edit func(*testfixture.Expectation, *Result)
+			}{
+				{name: "missing stdout path", edit: func(e *testfixture.Expectation, _ *Result) { e.Stdout = "" }},
+				{name: "expected exit zero", edit: func(e *testfixture.Expectation, _ *Result) { code := 0; e.Code = &code }},
+				{name: "actual exit zero", edit: func(_ *testfixture.Expectation, r *Result) { r.Code = 0 }},
+				{name: "stdout mismatch", edit: func(_ *testfixture.Expectation, r *Result) { r.Stdout += "unexpected output" }},
+				{name: "stderr mismatch", edit: func(_ *testfixture.Expectation, r *Result) { r.Stderr += "unexpected output" }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					original := invoke.Expect
+					expect, got := original, result
+					tc.edit(&expect, &got)
+					step.Invoke.Expect = expect
+					t.Cleanup(func() { step.Invoke.Expect = original })
+					expectComparison(t, comparison.compare(t, got), "diff input could not be prepared")
+				})
+			}
+		})
+	}
+}
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_PersistenceExpectations(t *testing.T) {
@@ -27,11 +126,7 @@ func TestCase_PersistenceExpectations(t *testing.T) {
 		{"chart-inputs", "helm-source-root-values-files-changed-only-template-strict-delete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := Open(t, tc.scenario, tc.name)
-			want := fixture.Want(t)
-			for range 2 {
-				assert.Diff(t, fixture.Run(t), want)
-			}
+			Open(t, tc.scenario, tc.name).Check(t)
 		})
 	}
 }
@@ -123,7 +218,7 @@ func TestCase_RestoresProcessState(t *testing.T) {
 			assert.Equal(t, os.Getenv("FLATE_PATH"), "")
 			assert.Equal(t, os.Getenv("AWS_ACCESS_KEY_ID"), "")
 			fixture.fixture.Plan.Directory = "@@repo@@"
-			want := fixture.Want(t)
+			want := fixture.expectations(t)
 			for range 2 {
 				assert.Diff(t, fixture.Run(t), want)
 				current, err := os.Getwd()
@@ -141,7 +236,7 @@ func TestCase_RestoresProcessState(t *testing.T) {
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ContinuesAfterFailure(t *testing.T) {
 	fixture := Open(t, "entry-root", "literal-app")
-	want := fixture.Want(t)
+	want := fixture.expectations(t)
 	step := fixture.fixture.Plan.Steps[0]
 	failed := *step.Invoke
 	failed.Argv = []string{"unknown-fixture-command"}
@@ -172,24 +267,31 @@ func TestCase_ReferenceReplay(t *testing.T) {
 			step := f.Plan.Steps[2]
 			invoke := *step.Invoke
 			step.Invoke = &invoke
-			render := func(t *testing.T, flags ...string) renderedSnapshots {
+			render := func(t *testing.T, replay bool, flags ...string) renderedSnapshots {
 				t.Helper()
 				inputs := fixture.invocationArgs(t, step.Invoke, flags)
 				if tc.persistent {
 					inputs.args = append(inputs.args, "--cache-dir="+inputs.cache)
 				}
-				return fixture.prepareDiff(t, inputs.args, &step, inputs.cache).renderSnapshots(t)
+				_, invocation := fixture.prepareInvocation(t, &step, inputs, replay)
+				return invocation.renderSnapshots(t)
 			}
 			f.StartReplay(t)
-			first := render(t)
+			first := render(t, false)
 			for side, result := range first.full {
 				assert.Equal(t, result.Code, 0)
 				assert.Equal(t, first.absent[side], false)
 			}
 			assert.Equal(t, len(fixture.references), 2)
 			markSavedReferences(fixture)
+			basePath := filepath.Join(fixture.probeRoot, "base")
+			before, err := os.Stat(basePath)
+			assert.NoError(t, err)
 			f.StartReplay(t)
-			replayed := render(t)
+			replayed := render(t, true)
+			after, err := os.Stat(basePath)
+			assert.NoError(t, err)
+			assert.Equal(t, os.SameFile(before, after), true)
 			for side, result := range replayed.full {
 				assert.Equal(t, result.Step, cachedReference)
 				assert.Equal(t, result.Stdout, first.full[side].Stdout)
@@ -200,14 +302,14 @@ func TestCase_ReferenceReplay(t *testing.T) {
 				t.Run("effective-environment", func(t *testing.T) {
 					step.Invoke.Env = map[string]string{"NO_COLOR": "2"}
 					t.Cleanup(func() { step.Invoke.Env = nil })
-					changed := render(t).full[1]
+					changed := render(t, false).full[1]
 					assert.Equal(t, changed.Step, "")
 					assert.Equal(t, changed.Code, 0)
 					assert.Equal(t, changed.Stdout, first.full[1].Stdout)
 					assert.Equal(t, len(fixture.references), 4)
 				})
 				t.Run("effective-args", func(t *testing.T) {
-					changed := render(t, "--concurrency=3").full[1]
+					changed := render(t, true, "--concurrency=3").full[1]
 					assert.Equal(t, changed.Step, "")
 					assert.Equal(t, changed.Code, 0)
 					assert.Equal(t, changed.Stdout, first.full[1].Stdout)
@@ -226,12 +328,12 @@ func TestCase_ReferenceReplay(t *testing.T) {
 					responses[index].Body = `{"errors":[{"code":"UNKNOWN","message":"` + marker + `"}]}`
 					fixture.transport.responses.Store(&responses)
 					t.Cleanup(func() { fixture.transport.responses.Store(original) })
-					changed := render(t).full[1]
+					changed := render(t, false).full[1]
 					assert.Equal(t, changed.Step, "")
 					assert.Equal(t, changed.Code, 1)
 					assert.ErrorIf(t, !strings.Contains(changed.Stderr, marker), "%s", changed.Stderr)
 					markSavedReferences(fixture)
-					retried := render(t).full[1]
+					retried := render(t, false).full[1]
 					assert.Equal(t, retried.Step, "")
 					assert.Equal(t, retried.Code, 1)
 					assert.ErrorIf(t, !strings.Contains(retried.Stderr, marker), "%s", retried.Stderr)
@@ -241,7 +343,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 			if tc.persistent {
 				marker := filepath.Join(f.CachePath("disabled"), "received")
 				assert.NoError(t, os.WriteFile(marker, []byte("different starting cache"), 0o600))
-				changed := render(t)
+				changed := render(t, false)
 				assert.Equal(t, changed.full[1].Step, "")
 				assert.Equal(t, changed.full[1].Code, 0)
 				assert.Equal(t, changed.full[1].Stdout, first.full[1].Stdout)
@@ -252,7 +354,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 			assert.NoError(t, err)
 			updated := strings.ReplaceAll(string(data), "replicas: 2", "replicas: 17")
 			assert.NoError(t, os.WriteFile(path, []byte(updated), 0o600))
-			changed := render(t)
+			changed := render(t, false)
 			assert.Equal(t, changed.full[1].Step, "")
 			assert.Equal(t, changed.full[1].Code, 0)
 			assert.ErrorIf(t, !strings.Contains(changed.full[1].Stdout, `"replicas": 17`), "%s", changed.full[1].Stdout)
@@ -304,7 +406,7 @@ metadata:
 	t.Run("warm-replay", func(t *testing.T) {
 		f := testfixture.Materialize(t, "readiness-parity", "source-republication")
 		f.Plan.Cache.Repeat = "reuse"
-		fixture := open(t, f)
+		fixture := open(t, "readiness-parity", f)
 		step := &f.Plan.Steps[2]
 		step.Invoke.Argv = append(slices.Clone(step.Invoke.Argv), "--cache-dir=@@cache@@")
 		f.StartReplay(t)
@@ -353,9 +455,8 @@ func assertFreshReferences(t *testing.T, fixture *Case, step *testfixture.Step) 
 func assertFreshReference(t *testing.T, fixture *Case, step *testfixture.Step) {
 	t.Helper()
 	inputs := fixture.invocationArgs(t, step.Invoke, nil)
-	invocation := fixture.prepareDiff(t, inputs.args, step, inputs.cache)
+	_, invocation := fixture.prepareInvocation(t, step, inputs, false)
 	assert.NoError(t, invocation.inputErr)
-	assert.Equal(t, invocation.rejected, false)
 	snapshots := invocation.renderSnapshots(t)
 	for side, result := range snapshots.full {
 		assert.Equal(t, snapshots.absent[side], false)
@@ -371,14 +472,16 @@ func TestCase_ReferenceReplaySparseGit(t *testing.T) {
 	step := &fixture.fixture.Plan.Steps[0]
 	fixture.fixture.StartReplay(t)
 	inputs := fixture.invocationArgs(t, step.Invoke, nil)
-	first := fixture.prepareDiff(t, inputs.args, step, inputs.cache).renderSnapshots(t)
+	_, invocation := fixture.prepareInvocation(t, step, inputs, false)
+	first := invocation.renderSnapshots(t)
 	assert.Equal(t, len(fixture.references), 2)
 	markSavedReferences(fixture)
 	fixture.UseSparseGit(t, "git://sparse.fixture.invalid/remote", nil)
-	replayed := fixture.prepareDiff(t, inputs.args, step, inputs.cache).renderSnapshots(t)
+	_, invocation = fixture.prepareInvocation(t, step, inputs, true)
+	replayed := invocation.renderSnapshots(t)
 	assert.Equal(t, replayed, first)
 	assert.Equal(t, len(fixture.references), 0)
-	CheckResults(t, fixture.Want(t), fixture.Run(t))
+	CheckResults(t, fixture.expectations(t), fixture.Run(t))
 }
 
 func markSavedReferences(fixture *Case) {

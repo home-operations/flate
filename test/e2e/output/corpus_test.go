@@ -1,7 +1,6 @@
 package output_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/test/e2e/internal/harness"
@@ -90,17 +89,7 @@ func TestE2E_OutputCorpus(t *testing.T) {
 			for _, name := range scenario.cases {
 				t.Run(name, func(t *testing.T) {
 					fixture := harness.Open(t, scenario.name, name)
-					want := fixture.Want(t)
-					first, second := fixture.Run(t), fixture.Run(t)
-					if !slices.Equal(want, first) {
-						t.Errorf("first sequence:\nwant %#v\ngot %#v", want, first)
-					}
-					if !slices.Equal(want, second) {
-						t.Errorf("second sequence:\nwant %#v\ngot %#v", want, second)
-					}
-					if !slices.Equal(first, second) {
-						t.Errorf("replay differs:\nfirst %#v\nsecond %#v", first, second)
-					}
+					fixture.Check(t)
 				})
 			}
 		})

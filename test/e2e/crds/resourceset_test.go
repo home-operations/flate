@@ -1,7 +1,6 @@
 package crds_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/test/e2e/internal/harness"
@@ -10,17 +9,7 @@ import (
 func runCRDScenario(t *testing.T, scenario, name string) {
 	t.Helper()
 	fixture := harness.Open(t, scenario, name)
-	want := fixture.Want(t)
-	first, second := fixture.Run(t), fixture.Run(t)
-	if !slices.Equal(first, want) {
-		t.Fatalf("first sequence:\nwant %#v\ngot %#v", want, first)
-	}
-	if !slices.Equal(second, want) {
-		t.Fatalf("second sequence:\nwant %#v\ngot %#v", want, second)
-	}
-	if !slices.Equal(first, second) {
-		t.Fatalf("sequences differ:\nfirst %#v\nsecond %#v", first, second)
-	}
+	fixture.Check(t)
 }
 
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.

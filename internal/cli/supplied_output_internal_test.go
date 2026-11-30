@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -52,7 +53,7 @@ func testSuppliedCommandOutput(t *testing.T, verb, out, diagnostic string) {
 	t.Helper()
 	summaries := 0
 	for line := range strings.Lines(diagnostic) {
-		if !strings.Contains(line, "orchestrator: reconcile complete") {
+		if !testutil.IsReconcileSummary(line) {
 			continue
 		}
 		summaries++

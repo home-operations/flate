@@ -156,7 +156,8 @@ spec:
 				"test", tc.resource, "consumer", "--path", root,
 				"--concurrency=2", "--cache-dir", cache, "--no-progress", "--log-level=error",
 			}, &stdout, &stderr, cli.RunConfig{})
-			tc.assertStreams(t, input, [2]string{entrySourceTestOutput(stdout.String()), stderr.String()}, code)
+			streams := [2]string{testutil.NormalizeTestDuration(stdout.String()), stderr.String()}
+			tc.assertStreams(t, input, streams, code)
 		}
 	}
 }

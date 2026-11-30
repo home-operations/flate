@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,7 +151,7 @@ spec:
 			"test", "all", "--path", ancestor,
 			"--concurrency=2", "--no-progress", "--log-level=error",
 		}, &stdout, &stderr, cli.RunConfig{})
-		got := entrySourceTestOutput(stdout.String())
+		got := testutil.NormalizeTestDuration(stdout.String())
 		assert.Equal(t, code, 0)
 		assert.Equal(t, got, want)
 		assert.Equal(t, stderr.String(), "")
@@ -184,7 +183,7 @@ spec:
   ✗ 2 passed · 1 blocked   <DUR>
 `
 		assert.Equal(t, code, 1)
-		assert.Equal(t, entrySourceTestOutput(stdout.String()), want)
+		assert.Equal(t, testutil.NormalizeTestDuration(stdout.String()), want)
 		assert.Equal(t, stderr.String(), "")
 		assert.Equal(t, strings.Count(stdout.String(), "flux-system/sync-producer"), 1)
 	})
@@ -290,22 +289,11 @@ spec:
 					"test", "all", "--path", filepath.Join(root, entry),
 					"--concurrency=2", "--no-progress", "--log-level=error",
 				}, &stdout, &stderr, cli.RunConfig{})
-				got := entrySourceTestOutput(stdout.String())
+				got := testutil.NormalizeTestDuration(stdout.String())
 				assert.Equal(t, code, 1)
 				assert.Equal(t, got, tc.want)
 				assert.Equal(t, stderr.String(), "")
 			}
 		})
 	}
-}
-
-func entrySourceTestOutput(stream string) string {
-	pattern := regexp.MustCompile(
-		`^([[:space:]]*(✓|✗) [0-9]+ passed( · [0-9]+ (skipped|failed|blocked))*[[:space:]]+)([0-9]+h)?([0-9]+m)?[0-9]+(\.[0-9]+)?(ns|µs|us|ms|s|m|h)$`,
-	)
-	lines := strings.Split(stream, "\n")
-	for i, line := range lines {
-		lines[i] = pattern.ReplaceAllString(line, "${1}<DUR>")
-	}
-	return strings.Join(lines, "\n")
 }

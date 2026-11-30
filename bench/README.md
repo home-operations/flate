@@ -45,7 +45,8 @@ performance delta.
 `BenchmarkWorkCLI` runs generated workloads through `cli.Run`. It includes
 named and namespace builds, eleven edit kinds, both complexity workloads,
 full builds, concurrent OCI charts, a large index, shared acquisitions,
-two cluster roots, and large JSON output.
+two cluster roots, and large JSON output. The large tree covers cold build,
+cold test, committed and dirty cold diffs, and committed warm diff.
 
 Each row has separate `allocations` and `peak` arms. Use the allocations arm
 for primary `ns/op`, `B/op`, and `allocs/op` comparisons. The peak arm samples
@@ -67,17 +68,26 @@ and `raw-key-prepares` report a separate SDK execution with the same inputs
 and cache regime. These metrics count actual work. They do not infer work
 from elapsed time. Exact scale tests cover 10, 100, 1,000, and 5,000 files.
 
-The acceptance budgets remain setup below one second, operations below
-250 milliseconds, and added race-suite time at most 30 seconds.
-`budget-overruns/op` reports the fraction of operations over the operation
-budget. A nonzero result is an unmet budget. A passing benchmark only shows
-that its exit and output assertions pass.
+Most cases have a setup budget of one second and an operation budget of 250
+milliseconds. The large-tree limits allow for the Git fixtures and the untimed
+output proofs.
+
+| Large-tree case     | Setup limit | Operation limit |
+| ------------------- | ----------: | --------------: |
+| Cold build and test |  12 seconds |       8 seconds |
+| Cold and warm diffs |  32 seconds |      14 seconds |
+
+`setup-overruns` reports whether preparation exceeded its limit.
+`budget-overruns/op` reports the fraction of operations that exceeded their
+limit. The added race-suite time budget is 30 seconds.
 
 Run all workload arms through the existing entrypoint:
 
 ```fish
 env BENCH=BenchmarkWorkCLI COUNT=10 mise run bench
 ```
+
+The benchmark task allows 50 minutes per package for repeated runs.
 
 Use a benchmark name that ends with `/allocations$` for a primary comparison.
 Run the matching `/peak$` row separately. Keep both results in the comparison

@@ -58,7 +58,7 @@ func TestE2E_BoundEntryComponentReach(t *testing.T) {
 				if len(work) != 0 {
 					t.Errorf("work got %v, want no Kustomize or Helm attempts", work)
 				}
-				attempts := strings.Count(result.Stderr, `msg="kustomize: build"`) +
+				attempts := result.KustomizeBuildCount() +
 					strings.Count(result.Stderr, `msg="helm: render"`)
 				if attempts != 0 {
 					t.Errorf("unread sibling edit triggered %d builds or renders", attempts)

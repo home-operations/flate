@@ -133,7 +133,7 @@ func TestE2E_ArtifactGeneratorChangedArtifactReach_RootDiff(t *testing.T) {
 	if syncBuilds != 1 {
 		t.Errorf("bootstrap Kustomize attempts got %d, want one across both snapshots", syncBuilds)
 	}
-	if builds := strings.Count(result.Stderr, `msg="kustomize: build"`); builds != 5 {
+	if builds := result.KustomizeBuildCount(); builds != 5 {
 		t.Errorf("Kustomize builds got %d, want five across both snapshots", builds)
 	}
 	const release = "HelmRelease.helm.toolkit.fluxcd.io/default/alpha"

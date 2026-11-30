@@ -18,10 +18,18 @@ func TestClusterReport_NativeAggregateIndexes(t *testing.T) {
 	}
 	groups := make([]dyff.Report, 2)
 	var err error
-	groups[0], err = prepare([]Doc{doc("same", "old"), doc("removed", "old")}, []Doc{doc("same", "new")}, &Options{}).
+	groups[0], err = prepareFixtureDocs(
+		[]Doc{doc("same", "old"), doc("removed", "old")},
+		[]Doc{doc("same", "new")},
+		&Options{},
+	).
 		native()
 	assert.NoError(t, err)
-	groups[1], err = prepare([]Doc{doc("same", "old")}, []Doc{doc("same", "new"), doc("added", "new")}, &Options{}).
+	groups[1], err = prepareFixtureDocs(
+		[]Doc{doc("same", "old")},
+		[]Doc{doc("same", "new"), doc("added", "new")},
+		&Options{},
+	).
 		native()
 	assert.NoError(t, err)
 	aggregate := aggregateNative(groups)

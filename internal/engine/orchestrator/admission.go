@@ -32,8 +32,7 @@ func (o *Orchestrator) qualifyDeclarationPair(
 	changes := o.cfg.ExternalChanges
 	if !reuseAuthored && o.hasComparison(other, changes) {
 		var err error
-		pair := change.SourcePair{Stores: stores, Indexes: o.readerInputs(other, o.cfg.ID.Side).indexes}
-		changes, err = change.Qualify(ctx, changes, pair, work)
+		changes, err = o.qualifySources(ctx, other)
 		if err != nil {
 			return err
 		}
@@ -45,6 +44,9 @@ func (o *Orchestrator) qualifyDeclarationPair(
 		ReuseAuthored: reuseAuthored,
 	}
 	if !reuseAuthored {
+		if err := o.completeDeclarations(ctx, other, changes); err != nil {
+			return err
+		}
 		input.Prepared = o.declarationChildren(other, base, head)
 	}
 	if len(inventories) != 0 {

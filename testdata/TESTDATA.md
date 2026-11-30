@@ -1267,6 +1267,11 @@ The CLI corpus still covers environment precedence and output rejection.
 Private flag state, debug timestamps, TTY progress, DNS, profiles, and low-level transport proofs remain in their package tests.
 The harness keeps its documented loopback exclusion.
 
+The `folded-scalar/build` case reduces the ionfury/homelab platform health expression to a ConfigMap.
+The Kustomization renders a folded string with a more-indented continuation.
+The hand-authored literal block includes a blank line after `dyn(results).all(pod,`.
+Two builds compare complete stdout, stderr, and exit codes with two workers and a fresh cache each time.
+
 The `partial-snapshots/failed-source` case models tyzbit/fleet-infra at `87c199e34e96df4e475c5bb1a29b9aff035730e3`.
 A missing ConfigMap blocks the parent Kustomization from publishing the chart source.
 An independent Kustomization and a nested Kustomization each emit a HelmRelease.

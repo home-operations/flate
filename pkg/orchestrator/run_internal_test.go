@@ -365,6 +365,54 @@ func TestRun_StatusSnapshots(t *testing.T) {
 	)
 	assert.NoError(t, projection.Selected)
 	assert.Equal(t, selected[0].Statuses[id].Outcome, OutcomePassed)
+
+	t.Run("restricted_entry_with_failed_peer", func(t *testing.T) {
+		testRunRestrictedEntryStatusSnapshots(t, id)
+	})
+}
+
+func testRunRestrictedEntryStatusSnapshots(t *testing.T, id manifest.NamedResource) {
+	t.Helper()
+	base := manifest.TreeID{Cluster: "a", Side: manifest.TreeBase}
+	head := manifest.TreeID{Cluster: "a", Side: manifest.TreeHead}
+	trees := make([]Tree, 0, 2)
+	for _, treeID := range []manifest.TreeID{head, base} {
+		root := t.TempDir()
+		writeRunCluster(t, root, "", "retained")
+		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, unselected.yaml]\n")
+		testutil.WriteFile(t, root, "unselected.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
+			"metadata: {name: unselected, namespace: apps}\n")
+		if treeID == base {
+			testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [missing.yaml]\n")
+		}
+		trees = append(trees, Tree{ID: treeID, RepoRoot: root, Path: root})
+	}
+	roots := []manifest.NamedResource{id}
+	run, err := RenderTrees(t.Context(), trees, Config{
+		Concurrency: 2, CacheDir: t.TempDir(), Selection: SelectionRequest{Roots: roots},
+	})
+	assert.FatalIf(t, run == nil, "lost the invocation: %v", err)
+	t.Cleanup(func() { assert.NoError(t, run.Close()) })
+	assert.Equal(t, errors.Is(err, manifest.ErrFlux), true)
+	assert.Equal(t, len(run.Results), 2)
+	assert.FatalIf(t, run.Results[0].Err == nil, "missing base error")
+	assert.NoError(t, run.Results[1].Err)
+
+	for _, ids := range [][]manifest.TreeID{{head}, {base, head}, {head}} {
+		selected, projection := run.Select(ids, roots, nil)
+		assert.Equal(t, len(selected), len(ids))
+		assert.Equal(t, errors.Is(projection.Selected, manifest.ErrFlux), len(ids) == 2)
+		got := selected[len(selected)-1]
+		assert.Equal(t, got.Statuses[id].Outcome, OutcomePassed)
+		assert.Equal(t, runValue(t, got.Manifests), "retained")
+		var identities []manifest.NamedResource
+		for _, batch := range got.Manifests {
+			identities = append(identities, batch.Identities...)
+		}
+		assert.Diff(t, identities, []manifest.NamedResource{
+			{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "output"},
+		})
+	}
 }
 
 //nolint:paralleltest // RenderTrees sets the process-wide egress policy.

@@ -177,7 +177,7 @@ func (s *selectionSide) unchangedDeclaration(
 	restricted := s.run.Decision.restricted()
 	if restricted {
 		if s.run.Decision.Reconcile(id) || !s.request.Matches(id) ||
-			!Root(s.rootEvidence(id, record)).Admitted {
+			!Root(s.run.captureRoot(id, &s.reads)).Admitted {
 			return nil
 		}
 	} else if record.Declaration == nil {
@@ -435,10 +435,7 @@ func (s *selectionSide) walkUnavailable(
 		// A zero cache entry stops ownership cycles while the path is unresolved.
 		resolved[id] = ancestryStatus{}
 		path = append(path, id)
-		actual := id
-		if key, mapped := store.Bindings(owner.Index).Slot(id); mapped {
-			actual, _ = store.Bindings(s.run.Index).Producer(key)
-		}
+		actual := store.Bindings(owner.Index).Peer(id, store.Bindings(s.run.Index))
 		info := s.localStatus(actual)
 		if info.Outcome() == store.OutcomePassed && s.run.Store.EmissionOwner(actual) == (manifest.NamedResource{}) &&
 			s.run.Store.GetDeclaration(actual) != nil {

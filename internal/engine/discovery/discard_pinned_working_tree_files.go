@@ -185,6 +185,9 @@ func Begin(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	}
 	admission := d.admission()
+	if admission.entryDemandErr != nil {
+		return nil, admission.entryDemandErr
+	}
 	admission.input = bootstrap
 	group, err := d.bootstrapDeclaration(ctx, bootstrap)
 	if err != nil {
@@ -226,8 +229,8 @@ func (d *Session) load(ctx context.Context) error {
 		return err
 	}
 	admission := d.admission()
-	if d.cfg.Selection.Changed && d.cfg.Trees != nil && !d.hasEntryBuilder(d.cfg.Input) {
-		d.entryReceipt(ctx, admission, admission.Input())
+	if d.cfg.Selection.Changed && d.cfg.Trees != nil {
+		return d.readEntryHistory(ctx, admission, false)
 	}
 	return nil
 }
@@ -569,7 +572,11 @@ func (d *Session) Freeze(ctx context.Context) (*Result, error) {
 	}
 	d.pendingSources = d.pendingSources[:0]
 	if !d.built && !d.finalized {
-		if err := d.loadManifests(ctx, d.cfg.Input.LocalPath, d.requiresEntry()); err != nil {
+		build, err := d.requiresEntry()
+		if err != nil {
+			return nil, err
+		}
+		if err := d.loadManifests(ctx, d.cfg.Input.LocalPath, build); err != nil {
 			if errors.Is(err, errPendingSources) {
 				return nil, nil //nolint:nilnil // The caller MUST reconcile PendingSources before resuming.
 			}

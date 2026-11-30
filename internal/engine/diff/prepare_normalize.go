@@ -8,17 +8,16 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// The copy flag is true only when every manifest on the side was deep-copied.
-func normalizeDocs(docs []Doc, attrs, fields []string, hook func(map[string]any)) ([]Doc, bool) {
+func normalizeDocs(docs []Doc, attrs, fields []string, hook func(map[string]any)) []Doc {
 	if len(attrs) == 0 && len(fields) == 0 && hook == nil && !docsContainBinaryData(docs) {
-		return docs, false
+		return docs
 	}
 	out := make([]Doc, len(docs))
 	for i := range docs {
 		out[i] = docs[i]
 		out[i].Manifest = normalizeManifest(docs[i].Manifest, attrs, fields, hook)
 	}
-	return out, true
+	return out
 }
 
 func normalizeManifest(m map[string]any, attrs, fields []string, hook func(map[string]any)) map[string]any {

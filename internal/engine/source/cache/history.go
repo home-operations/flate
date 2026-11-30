@@ -251,7 +251,7 @@ func (c *Cache) ProducersForPaths(
 	if !c.CanPersistRenders() || len(query) == 0 {
 		return nil, nil
 	}
-	changes := changedHistoryPaths(query)
+	scan := historyScan{changes: changedHistoryPaths(query)}
 
 	c.prepareSnapshot()
 	var tags []string
@@ -262,9 +262,8 @@ func (c *Cache) ProducersForPaths(
 		return nil, &Error{err}
 	}
 	owners := map[manifest.NamedResource][]manifest.SourceEvidence{}
-	seen := map[historyVersion]struct{}{}
 	for _, tag := range tags {
-		producer, matched, err := c.pathProducer(ctx, tag, changes, seen)
+		producer, matched, err := c.pathProducer(ctx, tag, &scan)
 		if err != nil {
 			return nil, err
 		}
@@ -342,11 +341,16 @@ func (r *historyRecord) reaches(changes map[string][]manifest.SourceEvidence) []
 
 type historyVersion struct{ digest, metadata string }
 
+type historyScan struct {
+	changes map[string][]manifest.SourceEvidence
+	seen    map[historyVersion]struct{}
+	record  *historyRecord
+}
+
 func (c *Cache) pathProducer(
 	ctx context.Context,
 	tag string,
-	changes map[string][]manifest.SourceEvidence,
-	seen map[historyVersion]struct{},
+	scan *historyScan,
 ) (manifest.NamedResource, []manifest.SourceEvidence, error) {
 	if !strings.HasPrefix(tag, "render-") {
 		return manifest.NamedResource{}, nil, nil
@@ -366,17 +370,23 @@ func (c *Cache) pathProducer(
 		return manifest.NamedResource{}, nil, nil
 	}
 	identity := historyVersion{descriptor.Digest.String(), data}
-	if _, ok := seen[identity]; ok {
+	if _, ok := scan.seen[identity]; ok {
 		return manifest.NamedResource{}, nil, nil
 	}
-	seen[identity] = struct{}{}
-	var record historyRecord
-	if json.Unmarshal([]byte(data), &record) != nil ||
+	if scan.record == nil {
+		scan.seen = make(map[historyVersion]struct{})
+		scan.record = new(historyRecord)
+	}
+	scan.seen[identity] = struct{}{}
+	record := scan.record
+	// Missing JSON fields must not inherit values from another descriptor.
+	*record = historyRecord{}
+	if json.Unmarshal([]byte(data), record) != nil ||
 		!record.admits(descriptor.Annotations[acceptedRenderAnnotation]) {
 		//nolint:nilerr // Invalid persisted history metadata is a cache miss, including decode failures.
 		return manifest.NamedResource{}, nil, nil
 	}
-	matched := record.reaches(changes)
+	matched := record.reaches(scan.changes)
 	if len(matched) == 0 {
 		return manifest.NamedResource{}, nil, nil
 	}

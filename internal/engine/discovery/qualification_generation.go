@@ -281,15 +281,62 @@ func (a *Admission) syncOccurrence(id manifest.NamedResource, reads *store.ReadS
 func (a *Admission) syncInScope(
 	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts, observed bool,
 ) bool {
-	origin := a.input.ApplicationOrigin(application.Path)
-	if origin == "" {
-		return false
-	}
-	if observed && a.input.MatchesOrigin(a.path, origin) {
+	entry := a.input.OriginPath(a.path)
+	facts := a.input.ApplicationFacts("", entry, application.Path)
+	if observed && facts.SameEntryOrigin {
 		return true
 	}
+	if facts.Origin() == "" {
+		return false
+	}
 	return occurrence != nil && occurrence.Declaration.File != "" &&
-		containsDeclaration(a.input.OriginPath(a.path), &occurrence.Declaration, occurrence.Mounted, a.input)
+		containsDeclaration(entry, &occurrence.Declaration, occurrence.Mounted, a.input)
+}
+
+func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceGroup, allowMissing bool) error {
+	childValues := d.loader.PathObjects()
+	for childIndex := range childValues {
+		child := &childValues[childIndex]
+		if child.RequiresBuild {
+			continue
+		}
+		object := child.EffectiveObject()
+		if !child.Identity.KindInfo().Runnable {
+			if err := d.addGenerationSources(groups, object, child); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if err := d.addPathSource(groups, child, object, allowMissing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Session) addPathSource(
+	groups map[manifest.NamedResource]*entrySourceGroup, child *selection.OccurrenceFacts,
+	object manifest.BaseManifest, allowMissing bool,
+) error {
+	if application, runnable := runnableApplication(object, child); runnable {
+		group := entrySourceGroupFor(groups, application.Source)
+		if !group.entry {
+			reaches, err := d.occurrenceReachesEntry(&application, child, object, group.object)
+			if err != nil {
+				return err
+			}
+			group.entry = reaches
+		}
+	}
+	ref, _, _ := child.SourcePath()
+	group := groups[ref]
+	declared := group != nil && group.object != nil
+	if allowMissing || declared || d.cfg.Store.GetObject(ref) != nil {
+		reference := sourceReference(object, ref)
+		addEntrySource(groups, ref, child.Identity, &reference)
+	}
+	return nil
 }
 
 func (d *Session) addGenerationSources(
@@ -332,7 +379,10 @@ func (d *Session) addGenerationSources(
 			continue
 		}
 		group := groups[application.Source]
-		reaches := d.occurrenceReachesEntry(&application, occurrence, root.Obj, group.object)
+		reaches, err := d.occurrenceReachesEntry(&application, occurrence, root.Obj, group.object)
+		if err != nil {
+			return err
+		}
 		group.entry = group.entry || reaches
 		if group.object == source.Obj && admission.syncInScope(&application, declaration, reaches) {
 			group.sync = &syncSource{

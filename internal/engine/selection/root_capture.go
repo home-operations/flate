@@ -27,6 +27,7 @@ type rootOwnerReader interface {
 }
 
 type prospectiveRootReader interface {
+	rootOwners(string) []RootCoveringOwner
 	rootReplacement(manifest.NamedResource) (map[manifest.NamedResource]manifest.DiscoveryRecord, bool)
 	rootOwnerStorage(manifest.NamedResource) []RootCoveringOwner
 }
@@ -172,25 +173,38 @@ func captureRootOwners(facts *RootEvidence, objects rootReader, index *manifest.
 }
 
 func rootOwnerCandidates(objects rootReader, index *manifest.DiscoveryIndex, root string) []RootCoveringOwner {
+	if reader, ok := objects.(prospectiveRootReader); ok {
+		return reader.rootOwners(root)
+	}
 	var cache *[]RootCoveringOwner
+	var owners []RootCoveringOwner
 	if reader, cached := objects.(rootOwnerReader); cached {
 		cache = reader.RootOwners()
-		if *cache != nil {
-			return *cache
-		}
+		owners = *cache
 	}
-	owners := []RootCoveringOwner{}
-	for info := range manifest.Kinds() {
-		if !info.Structural {
-			continue
-		}
-		for _, object := range objects.ListProductionCandidates(info.Group, info.Kind, index, nil) {
-			owners = append(owners, rootOwnerFact(object, objects))
-		}
+	if owners == nil {
+		owners = appendRootOwnerCandidates([]RootCoveringOwner{}, objects, index, nil)
 	}
 	captureOwnerClaims(owners, index, root, nil)
 	if cache != nil {
 		*cache = owners
+	}
+	return owners
+}
+
+func appendRootOwnerCandidates(
+	owners []RootCoveringOwner,
+	objects rootReader,
+	index *manifest.DiscoveryIndex,
+	prospective map[manifest.NamedResource]bool,
+) []RootCoveringOwner {
+	for info := range manifest.Kinds() {
+		if !info.Structural {
+			continue
+		}
+		for _, object := range objects.ListProductionCandidates(info.Group, info.Kind, index, prospective) {
+			owners = append(owners, rootOwnerFact(object, objects))
+		}
 	}
 	return owners
 }
@@ -212,12 +226,19 @@ func (o *RootCoveringOwner) claimKey(root string) ownerClaimKey {
 	}
 }
 
+func (o *RootCoveringOwner) hasClaimsFor(root string) bool {
+	return o.claims != nil && o.claimRoot == root
+}
+
 func captureOwnerClaims(
 	owners []RootCoveringOwner,
 	index *manifest.DiscoveryIndex,
 	root string,
 	cache *ownerClaimCache,
 ) {
+	if len(owners) == 0 || owners[0].hasClaimsFor(root) {
+		return
+	}
 	var storage [16]manifest.ClaimInput
 	inputs := storage[:0]
 	var single *RootCoveringOwner

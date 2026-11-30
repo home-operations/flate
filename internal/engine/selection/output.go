@@ -1,31 +1,17 @@
 package selection
 
-import (
-	"slices"
-
-	"github.com/home-operations/flate/pkg/manifest"
-)
-
-func selectOutput(
-	doc map[string]any,
-	roots []manifest.NamedResource,
-	namespaces map[string]struct{},
-	labels map[string]string,
-) bool {
-	if roots[0].Name != "" || !slices.ContainsFunc(roots, func(root manifest.NamedResource) bool {
-		return root.KindInfo().Structural
-	}) {
-		return false
-	}
-	id := manifest.DocIdentity(doc)
-	if id.Namespace != "" && namespaces != nil {
-		if _, ok := namespaces[id.Namespace]; !ok {
+func (b *batchSelection) selectOutput(doc map[string]any, namespace string) bool {
+	c := b.collection
+	if !c.side.includes(namespace) {
+		peer := c.other
+		peerEligible := !b.local && peer != nil && !peer.run.Absent
+		if !peerEligible || !peer.includes(namespace) {
 			return false
 		}
 	}
 	md, _ := doc["metadata"].(map[string]any)
 	actual, _ := md["labels"].(map[string]any)
-	for key, value := range labels {
+	for key, value := range c.labels {
 		if got, ok := actual[key]; !ok || got != value {
 			return false
 		}

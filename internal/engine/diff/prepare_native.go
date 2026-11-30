@@ -9,51 +9,48 @@ import (
 	"github.com/gonvenience/ytbx"
 	"github.com/homeport/dyff/pkg/dyff"
 	yamlv3 "go.yaml.in/yaml/v3" // ytbx and dyff v1.12.0 require yaml/v3 nodes.
-	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func (p prepared) native() (dyff.Report, error) {
+func (p *prepared) native() (dyff.Report, error) {
 	paired := p.Pairs
-	from, err := nativeInput("from", paired)
+	from, err := nativeInput(nativeFrom, paired)
 	if err != nil {
 		return dyff.Report{}, err
 	}
-	to, err := nativeInput("to", paired)
+	to, err := nativeInput(nativeTo, paired)
 	if err != nil {
 		return dyff.Report{}, err
 	}
 	report := dyff.Report{From: from, To: to}
 	rank := func(p pair) int {
-		if p.Old == nil {
+		switch p.Status {
+		case statusAdded:
 			return nativeAddedRank
-		}
-		if p.New == nil {
+		case StatusRemoved:
 			return nativeRemovedRank
+		default:
+			return 0
 		}
-		return 0
 	}
 	slices.SortFunc(paired, func(a, b pair) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.OldPos, b.OldPos), cmp.Compare(a.NewPos, b.NewPos))
 	})
-	for pIndex := range paired {
-		p := paired[pIndex]
-		switch {
-		case p.Old == nil && p.New == nil:
-			continue
-		case p.Old == nil:
+	for p := range p.changes() {
+		switch p.Status {
+		case statusAdded:
 			report.Diffs = append(report.Diffs, dyff.Diff{
 				Path:    &ytbx.Path{Root: &report.To, DocumentIdx: p.NewPos},
 				Details: []dyff.Detail{{Kind: dyff.ADDITION, To: to.Documents[p.NewPos]}},
 			})
-		case p.New == nil:
+		case StatusRemoved:
 			report.Diffs = append(report.Diffs, dyff.Diff{
 				Path:    &ytbx.Path{Root: &report.From, DocumentIdx: p.OldPos},
 				Details: []dyff.Detail{{Kind: dyff.REMOVAL, From: from.Documents[p.OldPos]}},
 			})
 		default:
-			if !p.contentChanged() {
+			if !p.ContentChanged {
 				continue
 			}
 			compared, err := dyff.CompareInputFiles(
@@ -85,7 +82,7 @@ func nativeWrapped(node *yamlv3.Node) ytbx.InputFile {
 
 func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 	slices.SortFunc(paired, func(a, b pair) int {
-		if location == "from" {
+		if location == nativeFrom {
 			return cmp.Compare(a.OldPos, b.OldPos)
 		}
 		return cmp.Compare(a.NewPos, b.NewPos)
@@ -94,16 +91,12 @@ func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 	input := ytbx.InputFile{Location: location}
 	for i := range paired {
 		p := &paired[i]
-		m, pos := p.Old, &p.OldPos
-		if location == "to" {
-			m, pos = p.New, &p.NewPos
+		m, pos, raw := p.Old, &p.OldPos, p.Serialized[0]
+		if location == nativeTo {
+			m, pos, raw = p.New, &p.NewPos, p.Serialized[1]
 		}
 		if m == nil {
 			continue
-		}
-		raw, err := yaml.Marshal(m)
-		if err != nil {
-			return ytbx.InputFile{}, fmt.Errorf("marshal %s: %w", location, err)
 		}
 		buf.WriteString("---\n")
 		buf.Write(raw)
@@ -130,6 +123,9 @@ func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 }
 
 const (
+	nativeFrom = "from"
+	nativeTo   = "to"
+
 	nativeAddedRank   = 2
 	nativeRemovedRank = 1
 )

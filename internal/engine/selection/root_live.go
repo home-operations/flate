@@ -2,7 +2,6 @@ package selection
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -35,7 +34,6 @@ func (c *admissionClosure) rootSupport(id manifest.NamedResource) RootEvidence {
 			c.rootReader(),
 			c.facts.SelectionIndex(),
 		)
-		c.captureRootApplication(&facts, object)
 		captured.support, captured.supported = facts, true
 	}
 	facts := captured.support
@@ -113,8 +111,8 @@ func (r *admissionRootReader) GetArtifact(id manifest.NamedResource, fields stor
 	return r.admissionReader.GetArtifact(id, fields)
 }
 
-func (r *admissionRootReader) RootOwners() *[]RootCoveringOwner {
-	return r.closure.fullOwnerClaims(r.closure.bootstrapClaimRoot())
+func (r *admissionRootReader) rootOwners(root string) []RootCoveringOwner {
+	return r.closure.fullOwnerClaims(root)
 }
 
 func (r *admissionRootReader) rootReplacement(
@@ -148,12 +146,10 @@ func (c *admissionClosure) bootstrapClaimRoot() string {
 	return c.context.Root
 }
 
-func (c *admissionClosure) fullOwnerClaims(root string) *[]RootCoveringOwner {
+func (c *admissionClosure) fullOwnerClaims(root string) []RootCoveringOwner {
 	c.collectOwners()
-	if len(c.ownerCandidates) != 0 && c.ownerCandidates[0].claims == nil {
-		captureOwnerClaims(c.ownerCandidates, c.facts.SelectionIndex(), root, &c.ownerClaims)
-	}
-	return &c.ownerCandidates
+	captureOwnerClaims(c.ownerCandidates, c.facts.SelectionIndex(), root, &c.ownerClaims)
+	return c.ownerCandidates
 }
 
 func (c *admissionClosure) rootOwnerClaims(
@@ -204,17 +200,12 @@ func (c *admissionClosure) collectOwners() {
 			include(id, records[id].Productions)
 		}
 	}
-	for info := range manifest.Kinds() {
-		if !info.Structural {
-			continue
-		}
-		candidates := c.rootReader().ListProductionCandidates(
-			info.Group, info.Kind, c.facts.SelectionIndex(), prospective,
-		)
-		for _, object := range candidates {
-			c.ownerCandidates = append(c.ownerCandidates, rootOwnerFact(object, c.rootReader()))
-		}
-	}
+	c.ownerCandidates = appendRootOwnerCandidates(
+		c.ownerCandidates,
+		c.rootReader(),
+		c.facts.SelectionIndex(),
+		prospective,
+	)
 	c.ownersKnown = true
 }
 
@@ -226,21 +217,12 @@ func (c *admissionClosure) captureRootApplication(facts *RootEvidence, object ma
 	facts.Scope.Application = true
 	facts.Scope.ApplicationSource, facts.Scope.ApplicationPath = application.Source, application.Path
 	location := c.boundSource(application.Source)
-	facts.Scope.LocalApplication = !location.Pinned && !location.External
-	previousClaim := facts.Scope.Claim
-	facts.Scope.Claim = ""
-	coordinate, known := location.Input.IndexPath(c.context.Root, application.Path)
-	if !known {
-		facts.Scope.LocalApplication = false
-		return
-	}
-	claims := facts.Scope.Claims
-	if len(claims) == 0 || len(claims[coordinate+"/"]) == 0 {
-		return
-	}
-	if previousClaim != "" && strings.TrimSuffix(previousClaim, "/") == coordinate {
-		facts.Scope.Claim = previousClaim
-	} else {
-		facts.Scope.Claim = coordinate + "/"
-	}
+	bootstrap := store.BootstrapInput(
+		location.ConfiguredInput, func(id manifest.NamedResource, _ store.ArtifactRead) store.Artifact {
+			return c.boundSource(id).Input
+		},
+	)
+	facts.Scope.ApplicationFacts = location.Input.ApplicationFacts(
+		c.context.Root, bootstrap.OriginPath(c.context.EntryPath), application.Path,
+	)
 }

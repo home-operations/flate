@@ -203,6 +203,25 @@ func TestFreshInputs_StreamedIdentity(t *testing.T) {
 
 func TestFreshInputs_RegularReadFailures(t *testing.T) {
 	t.Parallel()
+	t.Run("open after inspection", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		testutil.WriteFile(t, root, "kustomization.yaml", "builder bytes")
+		input, err := admitLocal(t, root)
+		assert.NoError(t, err)
+		info, inspected, err := InspectFile(input.FS, "kustomization.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, info.Mode().IsRegular(), true)
+		assert.FatalIf(t, inspected.path == "", "inspection did not retain the native path")
+
+		assert.NoError(t, os.Remove(filepath.Join(root, "kustomization.yaml")))
+		err = inspected.CheckReadable()
+		assert.ErrorIf(t, !errors.Is(err, fs.ErrNotExist), "got %v, want missing file", err)
+		pathErr, ok := errors.AsType[*fs.PathError](err)
+		assert.FatalIf(t, !ok, "got %v, want a path error", err)
+		assert.Equal(t, pathErr.Op, "open")
+		assert.Equal(t, pathErr.Path, inspected.path)
+	})
 	statErr := errors.New("stat failure")
 	readErr := errors.New("read failure")
 	closeErr := errors.New("close failure")

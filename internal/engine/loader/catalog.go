@@ -1,8 +1,6 @@
 package loader
 
 import (
-	"path/filepath"
-
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -20,19 +18,21 @@ type Catalog struct {
 }
 
 type physicalView struct {
-	index       *manifest.DiscoveryIndex
-	locations   map[manifest.NamedResource]authoredOccurrence
-	roots       *rootInventory
-	files       map[string]document
-	mounts      map[string]*store.SourceArtifact
-	candidates  map[manifest.NamedResource]store.Child
-	projections *[64]*map[manifest.BaseManifest]*producerFact
-	nativeEntry *manifest.Kustomization
-	sourceRoot  string
-	inventory   string
-	entry       entryKind
-	compact     bool
-	eager       bool
+	index          *manifest.DiscoveryIndex
+	locations      map[manifest.NamedResource]authoredOccurrence
+	roots          *rootInventory
+	files          map[string]document
+	mounts         map[string]*store.SourceArtifact
+	candidates     map[manifest.NamedResource]store.Child
+	projections    *[64]*map[manifest.BaseManifest]*producerFact
+	nativeEntry    *manifest.Kustomization
+	bootstrap      *store.SourceArtifact
+	sourceRoot     string
+	entryPath      string
+	entry          entryKind
+	splitInventory bool
+	compact        bool
+	eager          bool
 }
 
 // DetachCatalog keeps borrowed catalog facts alive beyond Loader.Close.
@@ -82,14 +82,12 @@ func (c *Catalog) RootEvidence(
 }
 
 func (l *Loader) physicalView() physicalView {
-	inventory := ""
-	if _, split := l.entryScope(); split {
-		inventory = l.entryPath
-	}
+	_, split := l.entryScope()
 	return physicalView{
 		index: l.Index, locations: l.locations, roots: &l.roots,
 		files: l.documents.cache, mounts: l.documents.artifacts,
-		candidates: l.candidates, nativeEntry: l.nativeEntry, inventory: inventory,
+		candidates: l.candidates, nativeEntry: l.nativeEntry, splitInventory: split,
+		bootstrap: l.Options.ConfiguredInput, entryPath: l.entryPath,
 		sourceRoot: l.SourceRoot, entry: l.entry, compact: l.documents.compact, eager: l.documents.eager,
 	}
 }
@@ -195,22 +193,17 @@ func (v *physicalView) evidence(
 }
 
 func (v *physicalView) applicationScope(evidence *selection.RootEvidence, objects sourceStore) {
-	if !evidence.Scope.Application {
-		return
+	if scope := &evidence.Scope; scope.Application {
+		scope.ApplicationFacts = v.applicationFacts(objects, scope.ApplicationSource, scope.ApplicationPath)
 	}
-	input, _ := objects.GetArtifact(evidence.Scope.ApplicationSource, store.ArtifactContent).(*store.SourceArtifact)
-	evidence.Scope.LocalApplication = input.WorkingTree()
-	evidence.Scope.InputApplication = input != nil && input.Provider == store.ProviderInput
-	if evidence.Scope.LocalApplication && input.Provider == store.ProviderAlias {
-		origin, known := input.IndexPath(v.sourceRoot, ".")
-		evidence.Scope.LocalApplication = known && filepath.IsLocal(origin)
-	}
-	evidence.Scope.Claim = ""
-	if coordinate, known := input.IndexPath(v.sourceRoot, evidence.Scope.ApplicationPath); known {
-		evidence.Scope.Claim = coordinate + "/"
-	} else {
-		evidence.Scope.LocalApplication = false
-	}
+}
+
+func (v *physicalView) applicationFacts(
+	objects sourceStore, source manifest.NamedResource, path string,
+) store.ApplicationFacts {
+	input, _ := objects.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
+	bootstrap := store.BootstrapInput(v.bootstrap, objects.GetArtifact)
+	return input.ApplicationFacts(v.sourceRoot, bootstrap.OriginPath(v.entryPath), path)
 }
 
 func (v *physicalView) rootFacts(
@@ -300,12 +293,22 @@ func (v *physicalView) rootScope(live *Loader, input *rootScopeInput) rootEviden
 	evidence := rootEvidence{
 		identity: id, occurrence: occurrence, record: selection.RootRecordFrom(record),
 		scope: selection.RootScopeFacts{
-			Path: record.Path, Eligibility: doc.eligible, Records: v.index.Records, Claims: v.index.Claims,
-			Loaded: doc.loaded, Bootstrap: doc.bootstrap, Initial: doc.initial, Terminal: terminal,
-			NativeOperand: native, NativeEntry: v.nativeEntry != nil && v.nativeEntry.Named() == id,
-			EntryKustomize: v.entry == entryKustomize, Compact: v.compact && !v.eager,
-			OutsideInventory: v.inventory != "" && record.Path != "" && !safepath.Contains(v.inventory, record.Path),
-			Owners:           input.admission.owners, Peers: input.admission.peers,
+			Path:           record.Path,
+			Eligibility:    doc.eligible,
+			Records:        v.index.Records,
+			Claims:         v.index.Claims,
+			Loaded:         doc.loaded,
+			Bootstrap:      doc.bootstrap,
+			Initial:        doc.initial,
+			Terminal:       terminal,
+			NativeOperand:  native,
+			NativeEntry:    v.nativeEntry != nil && v.nativeEntry.Named() == id,
+			EntryKustomize: v.entry == entryKustomize,
+			Compact:        v.compact && !v.eager,
+			OutsideInventory: v.splitInventory && v.entryPath != "" && record.Path != "" &&
+				!safepath.Contains(v.entryPath, record.Path),
+			Owners:    input.admission.owners,
+			Peers:     input.admission.peers,
 			Candidate: v.candidates[id].Obj != nil,
 		},
 	}
@@ -342,7 +345,7 @@ func (v *physicalView) captureApplication(
 	application, valid := manifest.ApplicationFor(object)
 	if prepared {
 		if authored, located := catalogOccurrence(v.locations, id); located {
-			application.Source, application.Path, valid = authored.SourcePath()
+			application.Source, application.Path, valid = authored.source, authored.path, authored.application
 		}
 	}
 	if !valid {
@@ -353,34 +356,13 @@ func (v *physicalView) captureApplication(
 	evidence.scope.ApplicationSource, evidence.scope.ApplicationPath = application.Source, application.Path
 	retained, known := doc.rootApplications[id]
 	if live != nil && (!live.frozen || !known) {
-		retained = live.rootFactsForApplication(&application)
+		retained = v.applicationFacts(live.Store, application.Source, application.Path)
 	}
-	evidence.scope.LocalApplication, evidence.scope.InputApplication = retained.local, retained.input
-	evidence.scope.SameEntryOrigin = retained.sameOrigin
-}
-
-func (l *Loader) rootFactsForApplication(application *manifest.EntryApplication) rootApplication {
-	input, _ := l.Store.GetArtifact(application.Source, store.ArtifactContent).(*store.SourceArtifact)
-	target := input.ApplicationOrigin(application.Path)
-	if target == "" {
-		return rootApplication{}
-	}
-	bootstrap := l.Store.BootstrapInput(l.Options.ConfiguredInput)
-	return rootApplication{
-		local:      true,
-		input:      input.Provider == store.ProviderInput,
-		sameOrigin: bootstrap.MatchesOrigin(l.entryPath, target),
-	}
+	evidence.scope.ApplicationFacts = retained
 }
 
 func rootNamespaceEligible(id manifest.NamedResource, object manifest.BaseManifest) bool {
 	return id == (manifest.NamedResource{}) || object != nil && manifest.AdmitsRoot(object)
-}
-
-type rootApplication struct {
-	local      bool
-	input      bool
-	sameOrigin bool
 }
 
 // SourceExternal uses the caller's capture so replacement invalidates the observation.

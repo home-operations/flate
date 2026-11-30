@@ -1,12 +1,16 @@
 package selection
 
 import (
+	"errors"
 	"slices"
 	"testing"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -91,4 +95,45 @@ func TestDecision_IndexedAssessments(t *testing.T) {
 			assert.Diff(t, arrived, []manifest.NamedResource{id, id, id})
 		})
 	}
+}
+
+func TestSnapshot_PredictionUsesEffectiveReferenceNamespace(t *testing.T) {
+	t.Parallel()
+	t.Run("indexed reference uses the predicted identity namespace", func(t *testing.T) {
+		t.Parallel()
+		parent := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{}).Named()
+		authored := &manifest.Kustomization{
+			Name: "child", Namespace: "authored",
+			SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "content"},
+		}
+		child := testutil.KustomizationID("effective", "child")
+		record := manifest.DiscoveryRecord{
+			File: "child.yaml", Parent: parent, Authored: authored.Named(), Declaration: authored,
+		}
+		snapshot := Snapshot{
+			Store: store.New(),
+			Index: &manifest.DiscoveryIndex{
+				Records: map[manifest.NamedResource]manifest.DiscoveryRecord{child: record},
+			},
+			Facts: &solverFacts{roots: map[manifest.NamedResource]RootEvidence{
+				child: {Occurrence: OccurrenceFacts{Declaration: OccurrenceID{File: record.File}}},
+			}},
+			Failed: map[manifest.NamedResource]store.StatusInfo{
+				parent: store.FailureStatus(errors.New("failed entry")),
+			},
+		}
+		var got []manifest.NamedResource
+		for id, prediction := range snapshot.Predictions() {
+			assert.Equal(t, id, child)
+			assert.Equal(t, prediction.Parent, parent)
+			assert.Equal(t, prediction.ParentOptional, true)
+			for ref := range prediction.References {
+				got = append(got, ref.NamedResource)
+			}
+		}
+		assert.Diff(t, got, []manifest.NamedResource{
+			(&manifest.GitRepository{Name: "content", Namespace: child.Namespace}).Named(),
+		})
+		assert.Equal(t, authored.Namespace, "authored")
+	})
 }

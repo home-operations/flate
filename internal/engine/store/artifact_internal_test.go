@@ -95,6 +95,134 @@ func TestSourceArtifact_Coordinates(t *testing.T) {
 	}
 }
 
+func TestSourceArtifact_ApplicationFacts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, root    string
+		entryOrigin   string
+		input         *SourceArtifact
+		want          ApplicationFacts
+		claim, origin string
+	}{
+		{
+			name: "input", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{
+				LocalPath: "/input", LocalRoot: "/checkout", Provider: ProviderInput, FS: fstest.MapFS{},
+			},
+			want: ApplicationFacts{
+				LocalApplication: true, InputApplication: true, SameEntryOrigin: true,
+			},
+			claim:  "app",
+			origin: "/checkout/app",
+		},
+		{
+			name: "checkout alias", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{
+				LocalPath: "/alias", LocalRoot: "/checkout", Provider: ProviderAlias, FS: fstest.MapFS{},
+			},
+			want:   ApplicationFacts{LocalApplication: true, SameEntryOrigin: true},
+			claim:  "app",
+			origin: "/checkout/app",
+		},
+		{
+			name: "composed alias", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{
+				LocalPath: "/checkout/composed", Provider: ProviderAlias, Extent: ExtentComposed, FS: fstest.MapFS{},
+				ComposedFrom: &SourceArtifact{LocalPath: "/alias", LocalRoot: "/checkout", Provider: ProviderAlias},
+			},
+			want:   ApplicationFacts{LocalApplication: true, SameEntryOrigin: true},
+			claim:  "composed/app",
+			origin: "/checkout/app",
+		},
+		{
+			name: "remote alias", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{
+				LocalPath: "/alias", LocalRoot: "/remote", Provider: ProviderAlias, FS: fstest.MapFS{},
+			},
+			claim:  "../remote/app",
+			origin: "/remote/app",
+		},
+		{
+			name: "checkout alias without index coordinates", root: "index", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{
+				LocalPath: "/alias", LocalRoot: "/checkout", Provider: ProviderAlias, FS: fstest.MapFS{},
+			},
+			want:   ApplicationFacts{SameEntryOrigin: true},
+			origin: "/checkout/app",
+		},
+		{
+			name: "input without index coordinates", root: "index", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderInput, FS: fstest.MapFS{}},
+			want:  ApplicationFacts{SameEntryOrigin: true}, origin: "/checkout/app",
+		},
+		{
+			name: "checkout alias without an entry origin",
+			input: &SourceArtifact{
+				LocalPath: "/alias", LocalRoot: "/checkout", Provider: ProviderAlias, FS: fstest.MapFS{},
+			},
+			want:   ApplicationFacts{LocalApplication: true},
+			claim:  "app",
+			origin: "/checkout/app",
+		},
+		{
+			name: "fetched", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderFetch, FS: fstest.MapFS{}},
+			claim: "app",
+		},
+		{
+			name: "generated", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderGenerator, FS: fstest.MapFS{}},
+			claim: "app",
+		},
+		{
+			name: "descriptor", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderInput},
+			claim: "app",
+		},
+		{
+			name: "checkout with stale acquisition", entryOrigin: "/checkout/app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderInput, FS: fstest.MapFS{}},
+			claim: "app", origin: "/checkout/app",
+		},
+		{
+			name: "invalid application path", entryOrigin: "/checkout/app", claim: "../app",
+			input: &SourceArtifact{LocalPath: "/checkout", Provider: ProviderInput, FS: fstest.MapFS{}},
+		},
+		{name: "missing", entryOrigin: "/checkout/app", claim: "app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := tc.root
+			if root == "" {
+				root = "/checkout"
+			}
+			input, path := tc.input, "./app"
+			switch tc.name {
+			case "checkout with stale acquisition":
+				st := New()
+				dependency := &manifest.ConfigMap{Name: "source-input"}
+				st.AddObject(dependency)
+				var reads ReadSet
+				reads.Init(st, ownerID("source"), nil)
+				t.Cleanup(reads.Close)
+				reads.GetObject(dependency.Named())
+				input = input.WithReads(&reads)
+				st.DeleteObject(dependency.Named())
+				assert.Equal(t, input.Available(), false)
+			case "invalid application path":
+				path = "child/../../app"
+			}
+			facts := input.ApplicationFacts(root, tc.entryOrigin, path)
+			assert.Equal(t, facts.ClaimCoordinate(), tc.claim)
+			assert.Equal(t, input.ApplicationOrigin(path), tc.origin)
+			assert.Equal(t, facts.Origin(), tc.origin)
+			assert.Equal(t, facts.LocalApplication, tc.want.LocalApplication)
+			assert.Equal(t, facts.InputApplication, tc.want.InputApplication)
+			assert.Equal(t, facts.SameEntryOrigin, tc.want.SameEntryOrigin)
+		})
+	}
+}
+
 func TestSourceArtifact_SameMaterial(t *testing.T) {
 	t.Parallel()
 	st := New()
@@ -592,6 +720,7 @@ func TestSourceArtifact_MatchesOrigin(t *testing.T) {
 	t.Parallel()
 	local, backing := t.TempDir(), t.TempDir()
 	input := &SourceArtifact{LocalPath: local, LocalRoot: backing, Provider: ProviderAlias}
+	assert.Equal(t, input.OriginPath(""), "")
 	for _, tc := range []struct {
 		name, path, origin string
 		want               bool

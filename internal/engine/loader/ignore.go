@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	flux "github.com/fluxcd/pkg/sourceignore"
@@ -37,11 +36,11 @@ func (r *documentReader) loadIgnore(root string) (*ignoreSet, error) {
 		return &ignoreSet{}, fmt.Errorf("loader: read krmignore %q: %w", file, err)
 	}
 	defer func() { _ = f.Close() }()
-	return parseIgnore(f, root)
+	return parseIgnore(f)
 }
 
 // Explicit overrides retain the scan root's domain and missing-file errors.
-func (r *documentReader) loadIgnoreFile(ctx context.Context, path, root string) (*ignoreSet, error) {
+func (r *documentReader) loadIgnoreFile(ctx context.Context, path string) (*ignoreSet, error) {
 	dr := *r
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -67,12 +66,11 @@ func (r *documentReader) loadIgnoreFile(ctx context.Context, path, root string) 
 		return &ignoreSet{}, fmt.Errorf("loader: read krmignore %q: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-	return parseIgnore(f, root)
+	return parseIgnore(f)
 }
 
-func parseIgnore(f io.Reader, root string) (*ignoreSet, error) {
+func parseIgnore(f io.Reader) (*ignoreSet, error) {
 	out := &ignoreSet{}
-	domain := strings.Split(filepath.ToSlash(root), "/")
 	var normalized strings.Builder
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -89,7 +87,8 @@ func parseIgnore(f io.Reader, root string) (*ignoreSet, error) {
 	if err := sc.Err(); err != nil {
 		return out, fmt.Errorf("loader: scan krmignore: %w", err)
 	}
-	patterns := flux.ReadPatterns(strings.NewReader(normalized.String()), domain)
+	// Traversal supplies paths relative to the scan root.
+	patterns := flux.ReadPatterns(strings.NewReader(normalized.String()), nil)
 	if len(patterns) > 0 {
 		out.matcher = gitignore.NewMatcher(patterns)
 	}
@@ -105,10 +104,5 @@ func (i *ignoreSet) matches(path, root string, isDir bool) bool {
 	if err != nil {
 		return false
 	}
-	relSlash := filepath.ToSlash(rel)
-	rootSlash := filepath.ToSlash(root)
-	domain := strings.Split(rootSlash, "/")
-	relParts := strings.Split(relSlash, "/")
-	segments := slices.Concat(domain, relParts)
-	return i.matcher.Match(segments, isDir)
+	return i.matcher.Match(strings.Split(filepath.ToSlash(rel), "/"), isDir)
 }

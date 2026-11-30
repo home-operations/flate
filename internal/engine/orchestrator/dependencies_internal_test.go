@@ -624,7 +624,7 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 			Completed:      6,
 			OwnerPrepares:  6,
 			RawKeyPrepares: bootstrapKeys,
-			FileEntries:    224,
+			FileEntries:    180,
 			ReaderEdges:    36,
 		},
 		{Tree: side.ID, Source: alias, Phase: manifest.WorkPreparation}: {FileEntries: 10, ReaderEdges: 7},
@@ -638,7 +638,7 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 			Attempts:      4,
 			Completed:     4,
 			OwnerPrepares: 4,
-			FileEntries:   52,
+			FileEntries:   8,
 			ReaderEdges:   7,
 		},
 		{Tree: side.ID, Owner: entry, Source: manifest.BootstrapSourceID, Phase: manifest.WorkPreparation}: {

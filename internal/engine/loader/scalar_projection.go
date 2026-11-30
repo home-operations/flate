@@ -67,6 +67,9 @@ func (o *authoredOccurrence) hasSubstitutions(id manifest.NamedResource) bool {
 		f.policy != nil && manifest.HasEnvsubstReference(f.policy.Namespace) {
 		return true
 	}
+	if f.hasImplicitGate && referenceSubstituted(&f.implicitGate) {
+		return true
+	}
 	for i := range f.refs {
 		if referenceSubstituted(&f.refs[i]) {
 			return true

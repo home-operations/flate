@@ -41,6 +41,8 @@ type OccurrenceFacts struct {
 	Witness         any
 	Located         bool
 	CatalogKnown    bool
+	AllowAuthored   bool
+	DerivedInputs   int
 	ImplicitGate    *manifest.Reference
 	Refs            []manifest.Reference
 	Reverse         []manifest.NamedResource
@@ -105,13 +107,14 @@ type NativeRootFacts struct {
 
 // RootScopeFacts borrows physical scope relationships without membership verdicts.
 type RootScopeFacts struct {
+	store.ApplicationFacts
+
 	Path              string
 	Eligibility       RootEligibility
 	Owners            []RootOwnerFacts
 	Peers             [][]manifest.NamedResource
 	Records           map[manifest.NamedResource]manifest.DiscoveryRecord
 	Claims            map[string][]manifest.NamedResource
-	Claim             string
 	ApplicationSource manifest.NamedResource
 	ApplicationPath   string
 	Loaded            bool
@@ -124,9 +127,6 @@ type RootScopeFacts struct {
 	EntryKustomize    bool
 	OutsideInventory  bool
 	Application       bool
-	LocalApplication  bool
-	InputApplication  bool
-	SameEntryOrigin   bool
 	Prepared          bool
 	Candidate         bool
 	Compact           bool
@@ -225,30 +225,60 @@ type RootEvidence struct {
 	BuiltCurrent      bool
 }
 
-// VisitReferences keeps reconciliation gates outside the relation view.
-func (o *OccurrenceFacts) VisitReferences(view manifest.ReferenceView, yield func(manifest.Reference) bool) bool {
-	indexed := o.Witness != nil || o.CatalogKnown || o.Refs != nil || o.ImplicitGate != nil
-	if !indexed {
-		for ref := range manifest.References(o.EffectiveObject(), view) {
-			if !yield(ref) {
-				return false
-			}
-		}
-		return true
+// References yields the occurrence's references in its effective namespace.
+func (o *OccurrenceFacts) References(view manifest.ReferenceView) iter.Seq[manifest.Reference] {
+	return func(yield func(manifest.Reference) bool) {
+		o.walkReferences(view, yield)
 	}
-	visit := func(ref manifest.Reference) bool {
-		if ref.NamespaceDefault {
-			ref.Namespace = o.Identity.Namespace
-		}
-		return yield(ref)
+}
+
+func (o *OccurrenceFacts) walkReferences(view manifest.ReferenceView, yield func(manifest.Reference) bool) bool {
+	if o.Witness == nil && !o.CatalogKnown && o.Refs == nil && o.ImplicitGate == nil {
+		return walkObjectReferences(o.EffectiveObject(), view, yield)
 	}
-	if view == manifest.ReferenceAll && o.ImplicitGate != nil && !visit(*o.ImplicitGate) {
-		return false
+	if view == manifest.ReferenceAll && o.ImplicitGate != nil {
+		ref, _ := ResolveReferenceNamespace(*o.ImplicitGate, o.Identity.Namespace, replaceDefaultNamespace)
+		if !yield(ref) {
+			return false
+		}
 	}
 	for i := range o.Refs {
-		if !visit(o.Refs[i]) {
+		ref, _ := ResolveReferenceNamespace(o.Refs[i], o.Identity.Namespace, replaceDefaultNamespace)
+		if !yield(ref) {
 			return false
 		}
 	}
 	return true
+}
+
+// ReferenceNamespacePolicy controls how an inherited reference namespace is applied.
+type ReferenceNamespacePolicy uint8
+
+const (
+	replaceDefaultNamespace ReferenceNamespacePolicy = iota
+	// RequireDefaultNamespace skips namespaced references that have no emission namespace.
+	RequireDefaultNamespace
+	// FillDefaultNamespace preserves a namespace that the template already resolved.
+	FillDefaultNamespace
+)
+
+// ResolveReferenceNamespace returns a copy and reports whether the reference can be used.
+//
+//nolint:gocritic // A value parameter keeps the borrowed reference immutable.
+func ResolveReferenceNamespace(
+	ref manifest.Reference, namespace string, policy ReferenceNamespacePolicy,
+) (manifest.Reference, bool) {
+	if !ref.NamespaceDefault || policy == FillDefaultNamespace && ref.Namespace != "" {
+		return ref, true
+	}
+	if policy == RequireDefaultNamespace {
+		if !ref.NamedResource.KindInfo().Namespaced() {
+			return ref, true
+		}
+		if namespace == "" {
+			return ref, false
+		}
+	}
+	ref.Namespace = namespace
+	return ref, true
 }

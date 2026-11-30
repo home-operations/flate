@@ -28,14 +28,14 @@ func cmDoc(parentValue *Parent, id manifest.NamedResource, dataVal, chart string
 	}
 }
 
-func jsonChanges(t *testing.T, left, right []Doc, optsValue *Options) []Change {
+func jsonChanges(t *testing.T, left, right []Doc, optsValue *Options) []fixtureChange {
 	t.Helper()
 	opts := *optsValue
 	opts.Format = FormatJSON
 	out, _, err := renderDocuments(left, right, new(opts))
 	assert.NoError(t, err)
 	var report struct {
-		Changes []Change `json:"changes"`
+		Changes []fixtureChange `json:"changes"`
 	}
 	assert.NoError(t, json.Unmarshal(out, &report))
 	return report.Changes
@@ -60,7 +60,7 @@ func TestPreparedChanges_Classification(t *testing.T) {
 		meta["name"] = meta["name"].(string) + "-normalized"
 		meta["namespace"] = "normalized-ns"
 	}}
-	changes := publicChanges(prepare(left, right, new(opts)))
+	changes := publicChanges(prepareFixtureDocs(left, right, new(opts)))
 	assert.Diff(t, jsonChanges(t, left, right, new(opts)), changes)
 	got := map[string]ChangeStatus{}
 	for _, c := range changes {
@@ -149,7 +149,7 @@ func TestPreparedChanges_StripDropsNoiseOnlyChange(t *testing.T) {
 	left := []Doc{cmDoc(new(p), manifest.NamedResource{Name: "x", Namespace: "ns"}, "same", "app-1.0.0")}
 	right := []Doc{cmDoc(new(p), manifest.NamedResource{Name: "x", Namespace: "ns"}, "same", "app-2.0.0")}
 	opts := Options{StripAttrs: DefaultStripAttrs}
-	comparison := prepare(left, right, new(opts))
+	comparison := prepareFixtureDocs(left, right, new(opts))
 	changes, warnings := publicChanges(comparison), comparison.Warnings
 	assert.Equal(t, len(changes), 0)
 	assert.Equal(t, len(warnings), 0)
@@ -171,7 +171,7 @@ func TestPreparedChanges_CapturesChartBeforeStrip(t *testing.T) {
 					meta["labels"] = map[string]any{helmChartLabel: replacement}
 				}
 			}}
-			got := publicChanges(prepare(left, right, new(opts)))
+			got := publicChanges(prepareFixtureDocs(left, right, new(opts)))
 			assert.FatalIf(t, len(got) != 1, "want 1 change, got %d: %+v", len(got), got)
 			assert.Diff(t, jsonChanges(t, left, right, new(opts)), got)
 			c := got[0]
@@ -212,7 +212,7 @@ func TestPreparedChanges_NormalizeHookSuppressesChange(t *testing.T) {
 	right := []Doc{secret("BBBB")}
 
 	{
-		got := publicChanges(prepare(left, right, new(Options{})))
+		got := publicChanges(prepareFixtureDocs(left, right, new(Options{})))
 		assert.FatalIf(t, len(got) != 1, "without redaction the value change must show; got %d", len(got))
 	}
 	redact := func(m map[string]any) {
@@ -226,7 +226,7 @@ func TestPreparedChanges_NormalizeHookSuppressesChange(t *testing.T) {
 		}
 	}
 	{
-		got := publicChanges(prepare(left, right, new(Options{Normalize: redact})))
+		got := publicChanges(prepareFixtureDocs(left, right, new(Options{Normalize: redact})))
 		assert.FatalIf(t, len(got) != 0, "redaction hook should suppress the render-random change; got %+v", got)
 	}
 }
@@ -251,8 +251,8 @@ func TestPreparedChanges_Sorted(t *testing.T) {
 		meta := m["metadata"].(map[string]any)
 		meta["name"] = meta["name"].(string) + "-normalized"
 	}}
-	got := publicChanges(prepare(left, right, new(opts)))
-	again := publicChanges(prepare(left, right, new(opts)))
+	got := publicChanges(prepareFixtureDocs(left, right, new(opts)))
+	again := publicChanges(prepareFixtureDocs(left, right, new(opts)))
 	assert.Diff(t, again, got)
 	opts.Format = FormatJSON
 	first, _, err := renderDocuments(left, right, new(opts))
@@ -294,7 +294,7 @@ func TestPreparedChanges_DuplicateDocumentsLastWins(t *testing.T) {
 				calls[meta["name"].(string)]++
 				meta["name"] = "normalized"
 			}}
-			comparison := prepare(left, right, new(opts))
+			comparison := prepareFixtureDocs(left, right, new(opts))
 			got, warnings := publicChanges(comparison), comparison.Warnings
 			assert.Equal(t, len(warnings), 2)
 			for _, warning := range warnings {
@@ -306,9 +306,8 @@ func TestPreparedChanges_DuplicateDocumentsLastWins(t *testing.T) {
 			assert.Diff(t, jsonChanges(t, left, right, new(opts)), got)
 			assert.Diff(t, calls, wantCalls)
 			calls = map[string]int{}
-			result := prepare(left, right, &opts)
-			lines, err := prepareLines(result)
-			assert.NoError(t, err)
+			result := prepareFixtureDocs(left, right, &opts)
+			lines := prepareLines(result)
 			assert.Equal(t, len(lines), tt.want)
 			assert.Diff(t, calls, wantCalls)
 			assert.FatalIf(t, len(got) != tt.want, "expected %d changes, got %+v", tt.want, got)
@@ -428,16 +427,10 @@ func testPreparedChangesReturnedManifestsIndependentCase(
 	}
 	left, right := inputs()
 	wantLeft, wantRight := inputs()
-	want := []Change{
-		{
-			Parent:     p,
-			APIVersion: "v1",
-			Kind:       "ConfigMap",
-			Namespace:  "ns",
-			Name:       "edit",
-			Status:     testCaseInput.status,
-		},
-	}
+	want := []fixtureChange{{
+		Parent: p, APIVersion: "v1", Kind: "ConfigMap",
+		Namespace: "ns", Name: "edit", Status: testCaseInput.status,
+	}}
 	if testCaseInput.generated {
 		want[0].Name = manifest.DocIdentity(right[1].Manifest).Name
 	}
@@ -451,7 +444,7 @@ func testPreparedChangesReturnedManifestsIndependentCase(
 		want[0].Old["data"].(map[string]any)["normalized"] = "yes"
 		want[0].New["data"].(map[string]any)["normalized"] = "yes"
 	}
-	got := publicChanges(prepare(left, right, new(testCaseInput.opts)))
+	got := publicChanges(prepareFixtureDocs(left, right, new(testCaseInput.opts)))
 	assert.Diff(t, got, want)
 	assert.FatalIf(t, len(got) != 1, "want one change with unchanged resource omitted, got %d", len(got))
 	assert.Equal(t, got[0].Old == nil, testCaseInput.status == ChangeStatus("added"))
@@ -467,6 +460,6 @@ func testPreparedChangesReturnedManifestsIndependentCase(
 	}
 	assert.Diff(t, left, wantLeft)
 	assert.Diff(t, right, wantRight)
-	again := publicChanges(prepare(left, right, new(testCaseInput.opts)))
+	again := publicChanges(prepareFixtureDocs(left, right, new(testCaseInput.opts)))
 	assert.Diff(t, again, want)
 }

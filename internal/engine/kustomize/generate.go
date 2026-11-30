@@ -237,9 +237,9 @@ func setNestedString(dst *string, obj map[string]any, fields ...string) error {
 // none is present. Mirrors the lookup flux performs in both findOrGenerate and
 // its manifest scan.
 func kustomizationFileIn(fsys filesys.FileSystem, dir string) (string, bool) {
-	for file := range kustomizeinput.Builders(dir, func(file string) bool {
+	for file := range kustomizeinput.Builders(dir, func(file string) (bool, bool) {
 		present := fsys.Exists(file)
-		return kustomizeinput.BuilderEligible(present, present && fsys.IsDir(file))
+		return present, present && fsys.IsDir(file)
 	}) {
 		return file, true
 	}

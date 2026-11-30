@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -634,10 +635,47 @@ func TestRenderTrees_ChangedLiteralEntryQualifiesOpaqueApplier(t *testing.T) {
 			for range 2 {
 				runs, err := renderTreesForTest(t.Context(), t, trees, cfg)
 				assert.NoError(t, err)
+				changes := runs[0].cfg.ExternalChanges
+				assert.Equal(t, changes == runs[1].cfg.ExternalChanges, true)
+				literal := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "literal"}
+				input, found := maps.Collect(changes.Inputs(literal))[literal]
+				assert.Equal(t, found, true)
+				assert.Equal(t, input.File, "entry/cm.yaml")
+				source := manifest.NamedResource{
+					Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "apps", Name: "self",
+				}
+				for _, run := range runs {
+					comparison := run.cfg.ExternalChanges.DeclarationChanged(run.ID.Side, source, literal, nil)
+					assert.Equal(t, comparison.Known && comparison.Changed, true)
+				}
 				assert.Equal(t, string(delta(runs)), string(want))
 			}
 		})
 	}
+	t.Run("one completed entry", func(t *testing.T) {
+		t.Parallel()
+		trees := changedLiteralEntryTrees(t, 1)
+		testutil.WriteFile(t, trees[0].RepoRoot, "entry/kustomization.yaml", "resources: [missing.yaml]\n")
+		for i := range trees {
+			trees[i].ExternalChanges = detectChanges(t, nil, []string{"entry/cm.yaml"})
+		}
+		runs, runErr := renderTreesForTest(
+			t.Context(), t, trees, Config{Concurrency: 2, CacheDir: t.TempDir()},
+		)
+		assert.FatalIf(t, len(runs) != 2, "want both runs: %v", runErr)
+		head := runs[1].Orchestrator
+		assert.FatalIf(t, head == nil, "head did not complete: %v", runErr)
+		assert.Equal(t, head.selection.EntryComparisonPending(), false)
+		selected, errs := Select(runs, runErr, []manifest.NamedResource{testutil.KustomizationID("", "")}, nil)
+		assert.FatalIf(t, len(selected) != 2, "want both selection results: %v", errs.Selected)
+		assert.Equal(t, len(selected[0].Manifests), 0)
+		literal := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "literal"}
+		assert.Equal(t, slices.ContainsFunc(selected[1].Manifests, func(batch manifest.DocumentBatch) bool {
+			return slices.ContainsFunc(batch.Documents, func(doc map[string]any) bool {
+				return manifest.DocIdentity(doc) == literal && doc["data"].(map[string]any)["value"] == "side-1"
+			})
+		}), true)
+	})
 }
 
 func changedLiteralEntryTrees(t *testing.T, depth int) []Tree {

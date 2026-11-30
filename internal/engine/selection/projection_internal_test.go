@@ -48,6 +48,7 @@ func TestProject_BatchIdentities(t *testing.T) {
 				Manifests: []manifest.DocumentBatch{{
 					Parent: entry, Documents: []map[string]any{doc}, Identities: tc.identities,
 				}},
+				owners: batchOwners{entry.Named(): {0: {projection: documentScopedProjection}}},
 			}}
 			before, err := json.Marshal(runs[0].Manifests)
 			assert.NoError(t, err)
@@ -111,10 +112,17 @@ func TestProject_MixedBatchIdentities(t *testing.T) {
 	st := store.New()
 	st.AddObject(entry)
 	st.AddObject(parent)
-	runs := []Snapshot{{Store: st, Complete: true, Manifests: []manifest.DocumentBatch{
-		{Parent: entry, Documents: []map[string]any{kept, excluded}},
-		{Parent: parent, Documents: []map[string]any{emitted}, Identities: []manifest.NamedResource{emitterID}},
-	}}}
+	runs := []Snapshot{{
+		Store: st, Complete: true,
+		Manifests: []manifest.DocumentBatch{
+			{Parent: entry, Documents: []map[string]any{kept, excluded}},
+			{Parent: parent, Documents: []map[string]any{emitted}, Identities: []manifest.NamedResource{emitterID}},
+		},
+		owners: batchOwners{entry.Named(): {
+			0: {projection: documentScopedProjection},
+			1: {projection: documentScopedProjection},
+		}},
+	}}
 	before, err := json.Marshal(runs[0].Manifests)
 	assert.NoError(t, err)
 	results, errs := Project(
@@ -338,6 +346,9 @@ func TestProject_UnresolvedLookupDoesNotPairDocuments(t *testing.T) {
 		Store: st, Complete: true,
 		Decision:  &Decision{seed: maphash.MakeSeed()},
 		Manifests: []manifest.DocumentBatch{{Parent: target, Documents: []map[string]any{doc}}},
+		owners: batchOwners{target.Named(): {
+			0: {projection: documentLocallyExcluded | documentPeerExcluded},
+		}},
 	}
 	unknown := Snapshot{
 		Store: st, Complete: true,

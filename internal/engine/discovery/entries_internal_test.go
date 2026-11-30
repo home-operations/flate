@@ -1,7 +1,10 @@
 package discovery
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,15 +13,191 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/go-git/go-git/v6/plumbing"
+	kustypes "sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/yaml"
 
+	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/loader"
+	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/engine/tree"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestAdmission_EntryApplicationAcquisition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		replacement, current bool
+	}{
+		{name: "invalidated acquisition"},
+		{name: "invalidated selected acquisition", replacement: true},
+		{name: "current selected acquisition", replacement: true, current: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			entry := filepath.Join(root, "apps")
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+			st := store.New()
+			fleet := &manifest.GitRepository{Name: "fleet", Namespace: "apps"}
+			fleet.URL = "https://fixture.invalid/fleet.git"
+			source := &manifest.GitRepository{Name: "content", Namespace: "apps"}
+			st.AddObject(source)
+			dependency := &manifest.ConfigMap{Name: "checkout-input", Namespace: "apps"}
+			st.AddObject(dependency)
+			var reads store.ReadSet
+			reads.Init(st, source.Named(), nil)
+			defer reads.Close()
+			reads.GetObject(dependency.Named())
+			stale := input.WithReads(&reads)
+			st.SetArtifact(source.Named(), stale)
+			st.DeleteObject(dependency.Named())
+			assert.Equal(t, stale.Available(), false)
+
+			cfg := testConfig(t, Config{Store: st, Input: input, Path: entry})
+			d := newDiscoverer(&cfg)
+			t.Cleanup(d.Close)
+			if tc.replacement {
+				material := stale
+				if tc.current {
+					material = input
+				}
+				d.resolvedSources = &entrySourcePublisher{mutable: map[manifest.NamedResource]entryResolution{
+					source.Named(): {input: input, artifact: material},
+				}}
+			}
+
+			selected := &manifest.Kustomization{
+				Name:      "fleet-sync",
+				Namespace: fleet.Namespace,
+				Path:      ".",
+				SourceRef: kustomizev1.CrossNamespaceSourceReference{
+					Kind: manifest.KindGitRepository,
+					Name: fleet.Name,
+				},
+			}
+			other := &manifest.Kustomization{
+				Name:      "content-sync",
+				Namespace: source.Namespace,
+				Path:      "apps",
+				SourceRef: kustomizev1.CrossNamespaceSourceReference{
+					Kind: manifest.KindGitRepository,
+					Name: source.Name,
+				},
+			}
+			application, ok := other.EntryApplication()
+			assert.Equal(t, ok, true)
+			evidence := applicationEvidence{
+				object:      other,
+				application: application,
+				source:      entryResolution{artifact: stale},
+			}
+			a := d.admission()
+			assert.Equal(t, a.reachesEntry(&application), tc.current)
+			assert.Equal(t, a.applicationReach(&evidence, entry), tc.current)
+
+			planner := entryPlanner{session: d, scope: rootScope{occurrences: []selection.OccurrenceFacts{
+				{
+					Identity: selected.Named(), Object: selected,
+					Declaration: selection.OccurrenceID{Source: root, File: "fleet.yaml"},
+					Source:      fleet.Named(), Path: selected.Path, HasPath: true, Application: true,
+				},
+				{
+					Identity: other.Named(), Object: other, RequiresBuild: true,
+					Source: application.Source, Path: application.Path, HasPath: true, Application: true,
+				},
+			}}}
+			wantScope := entryAccepted
+			if tc.current {
+				wantScope = entryRejected
+			}
+			scope, err := planner.scopedEntry(t.Context(), fleet.Named(), fleet, &planner.scope)
+			assert.NoError(t, err)
+			assert.Equal(t, scope, wantScope)
+		})
+	}
+}
+
+func TestAdmission_ReachesEntryAcrossMounts(t *testing.T) {
+	t.Parallel()
+	root, checkout, alias := t.TempDir(), t.TempDir(), t.TempDir()
+	files := fstest.MapFS{}
+	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: checkout, LocalRoot: root, FS: files}
+	st := store.New()
+	source := &manifest.GitRepository{Name: "content", Namespace: "apps"}
+	artifact := &store.SourceArtifact{
+		Provider: store.ProviderAlias, LocalPath: alias, LocalRoot: root, FS: files,
+	}
+	st.SetArtifact(source.Named(), artifact)
+	admission := Admission{input: input, path: filepath.Join(checkout, "apps"), store: st}
+	selected := Admission{
+		input: input, path: admission.path, store: store.New(),
+		resolvedSources: &entrySourcePublisher{mutable: map[manifest.NamedResource]entryResolution{
+			source.Named(): {input: input, artifact: artifact},
+		}},
+	}
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{path: "apps", want: true},
+		{path: "APPS", want: runtime.GOOS == "windows"},
+		{path: "apps-other"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			application := manifest.EntryApplication{Source: source.Named(), Path: tc.path}
+			assert.Equal(t, admission.reachesEntry(&application), tc.want)
+			assert.Equal(t, selected.reachesEntry(&application), tc.want)
+		})
+	}
+
+	t.Run("an omitted application path uses the checkout entry", func(t *testing.T) {
+		t.Parallel()
+		object := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
+		occurrence := selection.OccurrenceFacts{
+			Identity: object.Named(), Object: object,
+			Declaration: selection.OccurrenceID{Source: checkout, File: "ks.yaml"},
+		}
+		rootEntry := Admission{input: input, path: checkout}
+		assert.Equal(t, rootEntry.checkoutTarget(&manifest.EntryApplication{}, &occurrence, object, nil), root)
+		assert.Equal(t, admission.checkoutTarget(&manifest.EntryApplication{}, &occurrence, object, nil), "")
+	})
+
+	t.Run("checkout fallback", func(t *testing.T) {
+		t.Parallel()
+		mount := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
+		fallback := Admission{input: mount, path: filepath.Join(root, "apps"), store: store.New()}
+		for _, tc := range []struct {
+			path string
+			want bool
+		}{
+			{path: "apps", want: true},
+			{path: "apps-other"},
+		} {
+			t.Run(tc.path, func(t *testing.T) {
+				t.Parallel()
+				object := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
+				occurrence := selection.OccurrenceFacts{
+					Declaration: selection.OccurrenceID{Source: root, File: filepath.Join(tc.path, "ks.yaml")},
+					Identity:    object.Named(),
+					Object:      object,
+					Mounted:     mount,
+				}
+				application := manifest.EntryApplication{Source: source.Named(), Path: tc.path}
+				target := fallback.checkoutTarget(&application, &occurrence, object, nil)
+				assert.Equal(t, mount.MatchesOrigin(fallback.path, target), tc.want)
+			})
+		}
+	})
+}
 
 func TestClusterRoot_QualificationPriorityForProducedSource(t *testing.T) {
 	t.Parallel()
@@ -392,4 +571,127 @@ func TestPlan_OrdinarySupplierCensusReuse(t *testing.T) {
 	assert.Equal(t, record.File, "supplier/cm.yaml")
 	assert.Equal(t, len(selectedNames(cfg.Loader)), 0)
 	assert.Equal(t, cfg.Store.GetObject(data), nil)
+}
+
+func TestAggregateInput_BuilderProbe(t *testing.T) {
+	t.Parallel()
+	const inspectDenied = "inspect entry package: inspect builder in \".\": read kustomization.yaml: permission denied"
+	for _, tc := range []struct {
+		name, builder     string
+		mode              fs.FileMode
+		alternate, denied bool
+		cause             error
+		diagnostics       []string
+	}{
+		{name: "generates at default path", builder: "kustomization.yml", mode: fs.ModeDir},
+		{
+			name: "default path is a directory", builder: "kustomization.yaml", mode: fs.ModeDir, cause: tree.ErrConflict,
+			diagnostics: []string{"aggregate: construct entry package: addfile kustomization.yaml: file/directory conflict"},
+		},
+		{name: "readable alternate", builder: "kustomization.yaml", mode: fs.ModeDir, alternate: true},
+		{
+			name: "readable alternate after denied file", builder: "kustomization.yaml",
+			alternate: true, denied: true, cause: fs.ErrPermission,
+			diagnostics: []string{
+				"aggregate: " + inspectDenied, "literal: " + inspectDenied, "demand: " + inspectDenied,
+			},
+		},
+		{
+			name: "unreadable file", builder: "kustomization.yaml", denied: true, cause: fs.ErrPermission,
+			diagnostics: []string{
+				"aggregate: " + inspectDenied, "literal: " + inspectDenied, "demand: " + inspectDenied,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			files := fstest.MapFS{
+				tc.builder:    {Mode: tc.mode},
+				"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n")},
+			}
+			if tc.alternate {
+				files["Kustomization"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+			}
+			input := &store.SourceArtifact{LocalPath: root, FS: deniedBuilderFS{MapFS: files, denied: tc.denied}}
+			d := &Session{cfg: Config{Input: input, Path: root}}
+			authored, err := d.hasEntryBuilder(d.cfg.Input)
+			var aggregate *store.SourceArtifact
+			if err == nil {
+				entry := aggregateEntry{requested: root, directory: ".", authored: authored}
+				aggregate, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
+					assert.FatalIf(t, tc.alternate || tc.denied, "loaded packages despite a builder candidate")
+					return []loader.PackageEvidence{
+						{Path: ".", Independent: true, Occurrences: []selection.OccurrenceFacts{
+							{Declaration: selection.OccurrenceID{Source: root, File: "object.yaml"}},
+						}},
+					}, nil
+				})
+			}
+			a := &Admission{input: input, path: root, session: d}
+			literal, literalErr := a.literalEntry(root, ".")
+			required, demandErr := d.requiresEntry()
+			wantBuilder := tc.alternate && tc.cause == nil
+			assert.Equal(t, required, wantBuilder)
+			assert.Equal(t, literal != nil, wantBuilder)
+			var diagnostics []string
+			for _, route := range []struct {
+				name string
+				err  error
+			}{{"aggregate", err}, {"literal", literalErr}, {"demand", demandErr}} {
+				if route.err != nil {
+					assert.Equal(t, errors.Is(route.err, manifest.ErrInput), true)
+					assert.Equal(t, errors.Is(route.err, tc.cause), true)
+					diagnostics = append(diagnostics, route.name+": "+route.err.Error())
+				}
+			}
+			assert.Diff(t, diagnostics, tc.diagnostics)
+			switch {
+			case tc.cause != nil:
+				assert.Equal(t, aggregate, nil)
+			case tc.alternate:
+				assert.Equal(t, aggregate, input)
+			default:
+				assert.FatalIf(t, aggregate == nil || aggregate == input, "expected a generated builder")
+				data, readErr := fs.ReadFile(aggregate.FS, "kustomization.yaml")
+				assert.NoError(t, readErr)
+				var document kustypes.Kustomization
+				assert.NoError(t, yaml.Unmarshal(data, &document))
+				assert.Diff(t, document.Resources, []string{"object.yaml"})
+			}
+		})
+	}
+}
+
+func TestEntryBuilder_ReadErrorMatchesRender(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	input := &store.SourceArtifact{LocalPath: root, FS: deniedBuilderFS{denied: true, MapFS: fstest.MapFS{
+		"kustomization.yaml": {Data: []byte("resources: []\n")},
+		"Kustomization":      {Data: []byte("resources: []\n")},
+	}}}
+	session := &Session{cfg: Config{Input: input, Path: root}}
+	_, discoveryErr := session.hasEntryBuilder(session.cfg.Input)
+	assert.Equal(t, errors.Is(discoveryErr, fs.ErrPermission), true)
+	cache := kustomize.NewTreeCache(cachetest.New(t, t.TempDir(), sourcecache.New), nil, nil)
+	spec := &manifest.Kustomization{Name: "entry", Namespace: "apps", Path: "."}
+	docs, _, renderErr := kustomize.Render(
+		t.Context(), cache, kustomize.RenderRequest{Source: input, Spec: spec, SubPath: "."},
+		sourcecache.RetryConfig{},
+	)
+	assert.Equal(t, errors.Is(renderErr, fs.ErrPermission), true)
+	assert.Equal(t, len(docs), 0)
+}
+
+type deniedBuilderFS struct {
+	fstest.MapFS
+
+	denied bool
+}
+
+func (f deniedBuilderFS) ReadFile(name string) ([]byte, error) {
+	if f.denied && filepath.Base(name) == "kustomization.yaml" {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrPermission}
+	}
+	return f.MapFS.ReadFile(name)
 }

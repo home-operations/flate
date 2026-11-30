@@ -168,7 +168,8 @@ func TestPlan_TracksDisjointWorkloadsForMultipleRoots(t *testing.T) {
 	assert.NoError(t, err)
 	assert.FatalIf(t, len(roots) != 2, "roots = %+v", roots)
 	assert.Equal(t, reads.Load() > 0, true)
-	entries := clusterEntries(roots, session.cfg.Input, session.cfg.Path)
+	entries, err := session.clusterEntries(roots, session.cfg.Input, session.cfg.Path)
+	assert.NoError(t, err)
 	assert.FatalIf(t, len(entries) != 2, "entries = %+v", entries)
 	for i, name := range []string{"first", "second"} {
 		assert.Equal(t, len(roots[i].qualifying), 1)
@@ -259,7 +260,8 @@ func testIndirectAnchorSeedOrder(t *testing.T, reverse bool, side manifest.TreeS
 	}
 	roots, err := d.clusterRoots(t.Context())
 	assert.NoError(t, err)
-	entries := clusterEntries(roots, d.cfg.Input, root)
+	entries, err := d.clusterEntries(roots, d.cfg.Input, root)
+	assert.NoError(t, err)
 	assert.FatalIf(t, len(entries) != 2, "entries = %+v", entries)
 	assert.Equal(t, entries[0].ID, manifest.ClusterID("entry"))
 	assert.Equal(t, entries[0].target, filepath.Join(root, "entry"))
@@ -346,6 +348,7 @@ func TestEntryReach_CapturesSelectedDescendant(t *testing.T) {
 	for _, tc := range []struct {
 		name, application   string
 		selected, visible   bool
+		explicit            bool
 		reaches, descendant bool
 	}{
 		{name: "ancestor", application: ".", selected: true, visible: true, reaches: true, descendant: true},
@@ -355,54 +358,47 @@ func TestEntryReach_CapturesSelectedDescendant(t *testing.T) {
 		{name: "unselected exact entry without generation", application: "apps", reaches: true},
 		{name: "unselected equivalent entry without generation", application: "apps" + string(filepath.Separator) + ".", reaches: true},
 		{name: "unselected ancestor without generation", application: "."},
+		{name: "explicit unselected exact entry", application: "apps", explicit: true, reaches: true},
+		{name: "explicit unselected ancestor", application: ".", explicit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			entry := filepath.Join(root, "apps")
 			occurrence := selection.OccurrenceID{Source: root, File: "apps/selected.yaml"}
-			target := entryTarget{origin: entry}
+			targetOrigin := entry
+			reach := entryReach{
+				entry:          entry,
+				packageReaches: func(_ *applicationEvidence, path string) bool { return path == targetOrigin },
+			}
 			if tc.selected {
-				target = entryTarget{
-					origin: filepath.Join(entry, "selected.yaml"), occurrence: occurrence, coverEntry: true,
+				targetOrigin = filepath.Join(entry, "selected.yaml")
+				reach.targets = []entryTarget{{origin: targetOrigin, occurrence: occurrence, coverEntry: true}}
+			}
+			if tc.explicit {
+				reach.targets = []entryTarget{{origin: entry}}
+				reach.packageReaches = func(_ *applicationEvidence, _ string) bool {
+					t.Fatal("an invisible generation must not query package reach")
+					return false
 				}
 			}
-			reach := entryReach{
-				entry: entry, targets: []entryTarget{target},
-				packageReaches: func(_ *applicationEvidence, path string) bool { return path == target.origin },
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+			evidence := applicationEvidence{
+				application: manifest.EntryApplication{Path: tc.application}, visibleGeneration: tc.visible,
 			}
-			evidence := applicationEvidence{visibleGeneration: tc.visible}
-			origin := root + string(filepath.Separator) + tc.application
-			assert.Equal(t, reach.includes(origin, &evidence, true), tc.reaches)
+			assert.Equal(t, reach.includes(input.ApplicationOrigin(tc.application), &evidence, true), tc.reaches)
 			assert.Equal(t, evidence.descendant, tc.descendant)
 			assert.Equal(t, slices.Contains(evidence.reaches, occurrence), tc.selected && tc.reaches)
-		})
-	}
-}
-
-func TestAdmission_ReachesEntryAcrossMounts(t *testing.T) {
-	t.Parallel()
-	root, checkout, alias := t.TempDir(), t.TempDir(), t.TempDir()
-	files := fstest.MapFS{}
-	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: checkout, LocalRoot: root, FS: files}
-	st := store.New()
-	source := &manifest.GitRepository{Name: "content", Namespace: "apps"}
-	st.SetArtifact(source.Named(), &store.SourceArtifact{
-		Provider: store.ProviderAlias, LocalPath: alias, LocalRoot: root, FS: files,
-	})
-	admission := Admission{input: input, path: filepath.Join(checkout, "apps"), store: st}
-	for _, tc := range []struct {
-		path string
-		want bool
-	}{
-		{path: "apps", want: true},
-		{path: "APPS", want: runtime.GOOS == "windows"},
-		{path: "apps-other"},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			t.Parallel()
-			application := manifest.EntryApplication{Source: source.Named(), Path: tc.path}
-			assert.Equal(t, admission.reachesEntry(&application), tc.want)
+			if tc.explicit {
+				prepared := preparedEntryReach{entry: entry, targets: reach.targets, input: input}
+				evidence.application.Source = manifest.BootstrapSourceID
+				assert.Equal(t, prepared.sourceReaches(&evidence.application, input, tc.visible), tc.reaches)
+				admission := Admission{input: input, entryTargets: reach.targets}
+				evidence.object = &manifest.Kustomization{Name: "producer"}
+				evidence.source.artifact = input
+				assert.Equal(t, admission.applicationReach(&evidence, entry), tc.reaches)
+				assert.Equal(t, evidence.descendant, tc.descendant)
+			}
 		})
 	}
 }

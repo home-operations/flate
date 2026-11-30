@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -139,6 +140,57 @@ func TestAdmission_ReverseInputForIndexedReader(t *testing.T) {
 			assert.Equal(t, closure.reverseInputRole(id, admissionRole{}, true).dirty, changedKey == "selected")
 		})
 	}
+}
+
+func TestAdmission_ReverseOccurrenceNamespace(t *testing.T) {
+	t.Parallel()
+	authored := &manifest.Kustomization{
+		Name: "reader", Namespace: "authored",
+		DependsOn: []kustomizev1.DependencyReference{{Name: "required"}, {Name: "explicit", Namespace: "other"}},
+		PostBuild: &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{
+				{Kind: manifest.KindConfigMap, Name: "included"}, {Kind: manifest.KindConfigMap, Name: "excluded"},
+			},
+		},
+	}
+	id := authored.WithNamespace("emitted").Named()
+	included := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: authored.Namespace, Name: "included"}
+	refs := slices.Collect(manifest.References(authored, manifest.ReferenceRelations))
+	closure := solverClosure(t, store.New(), &solverFacts{
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{
+			id: {
+				Identity: id, Authored: authored.Named(), CatalogKnown: true,
+				Refs: refs, Reverse: []manifest.NamedResource{included},
+			},
+		},
+	})
+
+	var seeds admissionSeeds
+	type edge struct {
+		Target   manifest.NamedResource
+		Ordering bool
+	}
+	var edges []edge
+	seeds.scanReferences(
+		&closure,
+		id,
+		closure.object(id),
+		func(target, consumer manifest.NamedResource, ordering bool) {
+			assert.Equal(t, consumer, id)
+			edges = append(edges, edge{Target: target, Ordering: ordering})
+		},
+	)
+	assert.Diff(t, edges, []edge{
+		{Target: manifest.NamedResource{
+			Group: id.Group, Kind: id.Kind, Namespace: id.Namespace, Name: "required",
+		}, Ordering: true},
+		{Target: manifest.NamedResource{
+			Group: id.Group, Kind: id.Kind, Namespace: "other", Name: "explicit",
+		}, Ordering: true},
+		{Target: manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: id.Namespace, Name: included.Name}},
+	})
+	assert.Equal(t, refs[0].Namespace, authored.Namespace)
+	assert.Equal(t, refs[2].NamedResource, included)
 }
 
 func TestAdmission_OrderingKeepsDeclarationStable(t *testing.T) {

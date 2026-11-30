@@ -96,10 +96,7 @@ func (e *entryPrerequisites) captureDependency(id manifest.NamedResource) bool {
 	if application, applies := manifest.ApplicationFor(producer); applies {
 		input, _ := e.reads.GetArtifact(e.source, store.ArtifactContent).(*store.SourceArtifact)
 		source, _ := e.reads.GetArtifact(application.Source, store.ArtifactContent).(*store.SourceArtifact)
-		if origin := source.ApplicationOrigin(
-			application.Path,
-		); origin != "" &&
-			origin == input.ApplicationOrigin(e.owner.Path) {
+		if source.ApplicationFacts("", input.ApplicationOrigin(e.owner.Path), application.Path).SameEntryOrigin {
 			return true
 		}
 	}

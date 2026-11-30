@@ -40,6 +40,10 @@ func TestLoadIgnore_Patterns(t *testing.T) {
 			{"apps/sub/foo.yaml", false, false},
 			{"other/foo.yaml", false, false},
 		}},
+		{name: "anchored at scan root", text: "/apps/*.yaml\n", checks: []match{
+			{"apps/foo.yaml", false, true},
+			{"nested/apps/foo.yaml", false, false},
+		}},
 		{name: "absent file", checks: []match{
 			{"anything.yaml", false, false},
 		}},
@@ -465,7 +469,7 @@ func testLoaderKrmignoreNormalizationReaderError(t *testing.T) {
 	t.Helper()
 
 	{
-		_, err := parseIgnore(iotest.ErrReader(fs.ErrPermission), t.TempDir())
+		_, err := parseIgnore(iotest.ErrReader(fs.ErrPermission))
 		assert.FatalIf(t, !errors.Is(err, fs.ErrPermission), "parseIgnore error = %v, want permission error", err)
 	}
 }

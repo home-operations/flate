@@ -96,6 +96,10 @@ func (f *inputFrame) restoreReferenceRoles() error {
 		objects := f.Files[i].Objects
 		for j := range objects {
 			facts := &objects[j].Facts
+			if facts.ImplicitGate != nil {
+				referencerole.Restore(facts.ImplicitGate, facts.ImplicitGateRole)
+				facts.ImplicitGateRole = 0
+			}
 			roles := facts.SourceRoles
 			facts.SourceRoles = nil
 			if len(roles) == 0 {
@@ -158,6 +162,9 @@ func (f *inputFrame) encode(payload []byte) (*cache.Frame, error) {
 		for j := range objects {
 			facts := &objects[j].Facts
 			facts.SourceRoles = encodeReferenceRoles(facts.Refs)
+			if facts.ImplicitGate != nil {
+				facts.ImplicitGateRole = referencerole.Capture(facts.ImplicitGate)
+			}
 		}
 	}
 	frame, err := cache.NewFrame("loader-inputs", f, payload)
@@ -165,6 +172,7 @@ func (f *inputFrame) encode(payload []byte) (*cache.Frame, error) {
 		objects := f.Files[i].Objects
 		for j := range objects {
 			objects[j].Facts.SourceRoles = nil
+			objects[j].Facts.ImplicitGateRole = 0
 		}
 	}
 	return frame, err

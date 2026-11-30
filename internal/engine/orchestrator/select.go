@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -104,35 +105,48 @@ func ownedErrors(err error, ids []manifest.TreeID) (bool, error) {
 	return true, err
 }
 
-func renderSnapshot(run Rendered) selection.Snapshot {
-	snapshot := selection.Snapshot{
-		Absent:        run.Absent,
-		HasResult:     run.Result != nil,
-		Err:           run.Err,
-		ErrorIdentity: run.Err,
+func (o *Orchestrator) snapshot(
+	index *manifest.DiscoveryIndex, decision *selection.Decision, catalog *loader.Catalog,
+) selection.Snapshot {
+	snapshot := selection.Snapshot{Index: index, Decision: decision}
+	if catalog != nil {
+		snapshot.Facts, snapshot.EntryScopes = catalog, catalog.EntryScopes
 	}
+	if o != nil {
+		snapshot.Store = o.store
+		snapshot.Entry = o.entryBinding.Projection()
+		snapshot.RestrictedLookup = o.cfg.Selection.RestrictedPackageLookup()
+		snapshot.ChangeNamespaces = o.changeNamespaces
+	}
+	return snapshot
+}
+
+func renderSnapshot(run Rendered) selection.Snapshot {
+	o := run.Orchestrator
+	var index *manifest.DiscoveryIndex
+	var decision *selection.Decision
+	if o != nil {
+		index, decision = o.index, o.selection.Snapshot()
+	}
+	result := run.Result
+	var catalog *loader.Catalog
+	if result != nil {
+		catalog = result.catalog
+	}
+	snapshot := o.snapshot(index, decision, catalog)
+	snapshot.Absent = run.Absent
+	snapshot.HasResult = result != nil
+	snapshot.Complete = o != nil && result != nil
+	snapshot.Err, snapshot.ErrorIdentity = run.Err, run.Err
 	if attributed, ok := run.Err.(*treeError); ok { //nolint:errorlint // Strip only the attribution node, preserving joined siblings.
 		snapshot.Err = attributed.err
 	}
-	if result := run.Result; result != nil {
-		if result.catalog != nil {
-			snapshot.Facts = result.catalog
-			snapshot.EntryScopes = result.catalog.EntryScopes
-		}
+	if result != nil {
 		snapshot.Manifests, snapshot.Emissions = result.Manifests, result.emissions
 		snapshot.Failed, snapshot.Blocked = result.Failed, result.Blocked
 		snapshot.LookupFailures = result.lookupFailures
 		snapshot.LookupEvidence = result.lookupEvidence
 		snapshot.Warnings, snapshot.ClusterWarnings = result.Warnings, result.ClusterWarnings
 	}
-	if run.Orchestrator == nil {
-		return snapshot
-	}
-	o := run.Orchestrator
-	snapshot.Store, snapshot.Index = o.store, o.index
-	snapshot.Complete = run.Result != nil
-	snapshot.Decision = o.selection.Snapshot()
-	snapshot.Entry = o.entryBinding.Projection()
-	snapshot.ChangeNamespaces = o.changeNamespaces
 	return snapshot
 }

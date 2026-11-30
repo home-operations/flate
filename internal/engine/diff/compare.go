@@ -80,7 +80,7 @@ func Compare(groups []Group, opts Options) (*Comparison, error) {
 		c.Groups[i].Suppressed = append(slices.Clone(opts.Suppressed), notes...)
 		var err error
 		var inventory GroupResult
-		c.output[i], inventory, err = prepareOutput(p, c.format)
+		c.output[i], inventory, err = prepareOutput(&p, c.format)
 		c.Groups[i].Subjects = inventory.Subjects
 		c.output[i].cluster, c.output[i].added, c.output[i].removed = group.Cluster, group.Added, group.Removed
 		resultErr = errors.Join(resultErr, preparationErr, err, group.SelectedErr)
@@ -89,31 +89,57 @@ func Compare(groups []Group, opts Options) (*Comparison, error) {
 	return c, resultErr
 }
 
-func prepareOutput(p prepared, format Format) (preparedGroup, GroupResult, error) {
+func prepareOutput(p *prepared, format Format) (preparedGroup, GroupResult, error) {
+	type outputKind uint8
+	const (
+		lineOutput outputKind = iota
+		jsonOutput
+		nativeOutput
+	)
+
 	out := preparedGroup{subjects: p.Subjects}
-	var inventory GroupResult
-	var err error
+	var kind outputKind
 	switch format {
 	case FormatDiff, FormatHTML:
-		out.lines, err = prepareLines(p)
-		inventory = lineInventory(out.lines, format)
+		kind = lineOutput
 	case FormatJSON:
-		out.changes = publicChanges(p)
+		kind = jsonOutput
 	case FormatHuman, FormatGitHub, FormatBrief, FormatGitLab, FormatGitea:
+		kind = nativeOutput
 		for i := range p.Pairs {
 			pair := &p.Pairs[i]
 			if pair.ProducerChange != nil {
 				out.moves = append(out.moves, resourceTransition{resource: pair.Resource, change: pair.ProducerChange})
 			}
 		}
-		out.native, err = p.native()
-		if err == nil {
-			inventory = nativeDiffInventory(&p, &out.native)
-		}
 	default:
-		err = fmt.Errorf("unsupported diff format %q", format)
+		return out, GroupResult{}, fmt.Errorf("unsupported diff format %q", format)
 	}
-	return out, inventory, err
+	if side, err := p.classify(kind == jsonOutput); err != nil {
+		op := "marshal"
+		if kind == nativeOutput {
+			op += " " + [2]string{nativeFrom, nativeTo}[side]
+		}
+		return out, GroupResult{}, fmt.Errorf("%s: %w", op, err)
+	}
+
+	if kind == lineOutput {
+		out.lines = prepareLines(p)
+		return out, lineInventory(out.lines, format), nil
+	}
+	if kind == jsonOutput {
+		out.changes = make([]Change, 0, len(p.Pairs))
+		for pair := range p.changes() {
+			out.changes = append(out.changes, pair.jsonChange())
+		}
+		return out, GroupResult{}, nil
+	}
+	var err error
+	out.native, err = p.native()
+	if err != nil {
+		return out, GroupResult{}, err
+	}
+	return out, nativeDiffInventory(p, &out.native), nil
 }
 
 func (c *Comparison) nativeInventory() {
@@ -252,7 +278,7 @@ func CompareImages(orig, current Snapshot, selectedErr error, includeRemoved boo
 
 func aggregateNative(groups []dyff.Report) *dyff.Report {
 	report := &dyff.Report{}
-	report.From.Location, report.To.Location = "from", "to"
+	report.From.Location, report.To.Location = nativeFrom, nativeTo
 	for groupIndex := range groups {
 		group := groups[groupIndex]
 		from, to := len(report.From.Documents), len(report.To.Documents)
@@ -291,7 +317,7 @@ func nativeDiffInventory(prepared *prepared, report *dyff.Report) GroupResult {
 	}
 	for _, delta := range report.Diffs {
 		side := 0
-		if delta.Path.Root.Location == "to" {
+		if delta.Path.Root.Location == nativeTo {
 			side = 1
 		}
 		pair := pairs[side][delta.Path.DocumentIdx]

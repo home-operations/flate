@@ -2,6 +2,8 @@ package diff
 
 import (
 	"cmp"
+	"encoding/json"
+	"errors"
 	"html"
 	"regexp"
 	"strings"
@@ -243,7 +245,7 @@ func testComparisonNativeCanonicalEdgesNamespacePresence(t *testing.T) {
 					md["namespace"] = ""
 				}
 			}
-			report, err := prepare([]Doc{left}, []Doc{right}, &Options{}).
+			report, err := prepareFixtureDocs([]Doc{left}, []Doc{right}, &Options{}).
 				native()
 			assert.NoError(t, err)
 			assert.Diff(t, report.From.Names, []string{tc.want})
@@ -280,7 +282,7 @@ func testComparisonNativeCanonicalEdgesIncompleteNormalizedIdentity(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			opts := Options{Format: FormatGitHub, Normalize: func(m map[string]any) { delete(m, "apiVersion") }}
-			report, err := prepare(tc.left, tc.right, &opts).
+			report, err := prepareFixtureDocs(tc.left, tc.right, &opts).
 				native()
 			assert.NoError(t, err)
 			assert.FatalIf(
@@ -333,6 +335,8 @@ func testComparisonNativeCanonicalEdgesValidationBeforeEquality(t *testing.T) {
 				err,
 				tc.prefix,
 			)
+			_, wrapped := errors.AsType[*json.UnsupportedTypeError](err)
+			assert.FatalIf(t, !wrapped, "native encoding error lost its JSON cause: %v", err)
 		})
 	}
 }
@@ -341,6 +345,13 @@ func testComparisonNativeCanonicalEdgesEmptyDocuments(t *testing.T) {
 	t.Helper()
 
 	assert.Equal(t, renderDiff(t, []Doc{{}}, []Doc{{}}, new(Options{Format: FormatGitHub})), "")
+	for _, format := range []Format{FormatJSON, FormatDiff, FormatHTML} {
+		t.Run(string(format), func(t *testing.T) {
+			t.Parallel()
+			options := &Options{Format: format}
+			assert.Equal(t, renderDiff(t, []Doc{{}}, []Doc{{}}, options), renderDiff(t, nil, nil, options))
+		})
+	}
 }
 
 type testComparisonNativeDuplicateEdgesCaseInputs struct {
@@ -417,11 +428,11 @@ func TestComparison_GeneratorFormats(t *testing.T) {
 
 func testComparisonGeneratorFormat(t *testing.T, left, right []Doc, format Format) {
 	t.Helper()
-	p := prepare(left, right, &Options{})
+	p := prepareFixtureDocs(left, right, &Options{})
 	count := 0
-	for pair, status := range p.changes() {
+	for pair := range p.changes() {
 		count++
-		assert.Equal(t, status, "changed")
+		assert.Equal(t, pair.Status, "changed")
 		assert.Equal(t, pair.Resource, manifest.DocIdentity(right[0].Manifest))
 	}
 	assert.Equal(t, count, 1)

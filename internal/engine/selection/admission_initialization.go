@@ -654,13 +654,8 @@ func (c *admissionClosure) selectInitialState(id manifest.NamedResource, state *
 }
 
 func (c *admissionClosure) recordInitialEntry(id manifest.NamedResource, entry *manifest.NamedResource) {
-	if id.ReportHidden() {
-		if object := c.object(id); manifest.KindOf(object).Parent {
-			policy := object.EmissionPolicy()
-			if policy.DocumentScope {
-				*entry = id
-			}
-		}
+	if id.ReportHidden() && documentScoped(c.object(id), nil, nil) {
+		*entry = id
 	}
 }
 

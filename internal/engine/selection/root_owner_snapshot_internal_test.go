@@ -242,6 +242,38 @@ func TestAdmission_OwnerClaimsReuse(t *testing.T) {
 	assert.Equal(t, Root(live).Owner, owner.Named())
 	assert.Diff(t, live.Scope.Claims["app/"], []manifest.NamedResource{owner.Named()})
 	assert.Diff(t, refreshed.Claims["other/"], []manifest.NamedResource{owner.Named()})
+
+	for _, requested := range []string{root, filepath.Dir(root), root} {
+		captured := rootOwnerCandidates(st, &facts.index, requested)
+		current := rootOwnerCandidates(c.rootReader(), &facts.index, requested)
+		assert.FatalIf(t, len(captured) != 1 || len(current) != 1, "expected one produced owner for %s", requested)
+		assert.Equal(t, captured[0].Object, manifest.BaseManifest(replacement))
+		assert.Equal(t, current[0].Object, captured[0].Object)
+		assert.Equal(t, current[0].claimRoot, requested)
+		assert.Diff(t, current[0].claims.Claims, captured[0].claims.Claims)
+	}
+	assert.Diff(t, refreshed.Claims["other/"], []manifest.NamedResource{owner.Named()})
+
+	incoming := &manifest.Kustomization{Name: "incoming", Namespace: "apps", Path: "incoming"}
+	prospective := solverClosure(t, st, facts)
+	prospective.generation = []store.Child{{Obj: incoming}}
+	record := manifest.DiscoveryRecord{Productions: []manifest.Production{{Owner: factory}}}
+	prospective.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
+		factory: {incoming.Named(): record},
+	}
+	index := facts.index
+	index.Records = maps.Clone(index.Records)
+	index.Records[incoming.Named()] = record
+	st.AddObject(incoming)
+	for _, requested := range []string{root, filepath.Dir(root)} {
+		captured := rootOwnerCandidates(st, &index, requested)
+		current := rootOwnerCandidates(prospective.rootReader(), &facts.index, requested)
+		assert.FatalIf(t, len(captured) != 2 || len(current) != 2, "expected two produced owners for %s", requested)
+		assert.Equal(t, current[0].Object, manifest.BaseManifest(incoming))
+		assert.Equal(t, current[1].Object, manifest.BaseManifest(replacement))
+		assert.Equal(t, current[0].claimRoot, requested)
+		assert.Diff(t, current[0].claims.Claims, captured[0].claims.Claims)
+	}
 }
 
 func TestAdmission_BootstrapClaimScopes(t *testing.T) {

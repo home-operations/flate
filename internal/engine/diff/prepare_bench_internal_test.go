@@ -63,6 +63,6 @@ func BenchmarkNormalizeDocs(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_, _ = normalizeDocs(docs, attrs, nil, nil)
+		_ = normalizeDocs(docs, attrs, nil, nil)
 	}
 }

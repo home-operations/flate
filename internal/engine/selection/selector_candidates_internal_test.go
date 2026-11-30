@@ -760,7 +760,7 @@ func TestSelection_PreparedProjection(t *testing.T) {
 			}
 			assert.Equal(t, len(refs), 1)
 			if tc.builder != "" {
-				closure.yieldIndexedReferences(reader.Named(), func(ref manifest.Reference) bool {
+				closure.references(reader.Named(), nil)(func(ref manifest.Reference) bool {
 					if ref.Use == "inputsFrom" {
 						assert.Equal(t, ref.Selector.MatchLabels["role"], "${ROLE}")
 					}

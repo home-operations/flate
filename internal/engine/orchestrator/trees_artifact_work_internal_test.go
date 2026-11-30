@@ -23,6 +23,58 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestQualifyReaders_StandaloneCommitSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		failedPeer bool
+	}{
+		{name: "standalone"},
+		{name: "failed opposite tree", failedPeer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			before := &store.SourceArtifact{LocalPath: root, Revision: "base", FS: fstest.MapFS{
+				"values.yaml": {Data: []byte("before")},
+			}}
+			after := &store.SourceArtifact{LocalPath: root, Revision: "head", FS: fstest.MapFS{
+				"values.yaml": {Data: []byte("after")},
+			}}
+			changes, err := change.Detect(t.Context(), before, after, change.DetectConfig{})
+			assert.NoError(t, err)
+			id := manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}
+			o := &Orchestrator{
+				cfg:   treeConfig{Tree: Tree{ID: id, ExternalChanges: changes}},
+				store: store.New(),
+				index: &manifest.DiscoveryIndex{},
+			}
+			sourceID := (&manifest.GitRepository{Name: "pinned", Namespace: "apps"}).Named()
+			pinned := &store.SourceArtifact{
+				Provider: store.ProviderCommit, LocalPath: t.TempDir(), LocalRoot: root, Revision: after.Revision,
+				FS: after.FS,
+			}
+			o.store.SetArtifact(sourceID, pinned)
+			invocation := Invocation{
+				byID:    map[manifest.TreeID]int{id: 0},
+				results: []Rendered{{ID: id, Orchestrator: o}},
+			}
+			if tc.failedPeer {
+				opposite := manifest.TreeID{Cluster: id.Cluster, Side: manifest.TreeBase}
+				invocation.byID[opposite] = 1
+				invocation.results = append(invocation.results, Rendered{ID: opposite})
+			}
+			assert.NoError(t, invocation.qualifyReaders(t.Context(), 0))
+			delta, artifacts, _ := o.cfg.ExternalChanges.ForSource(sourceID)
+			assert.FatalIf(t, (delta != nil) == tc.failedPeer,
+				"pinned commit comparison present = %t, want %t", delta != nil, !tc.failedPeer)
+			if delta != nil {
+				assert.Equal(t, artifacts[manifest.TreeHead], pinned)
+			}
+		})
+	}
+}
+
 func TestRenderTrees_ArtifactInputCurrentSelection(t *testing.T) {
 	t.Parallel()
 	generator := manifest.NamedResource{

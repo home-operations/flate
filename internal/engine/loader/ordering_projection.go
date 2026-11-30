@@ -17,7 +17,7 @@ func (l *Loader) qualifyOrderingOccurrences() {
 			continue
 		}
 		if !slices.ContainsFunc(
-			occurrence.facts.relations(),
+			occurrence.facts.refs,
 			func(ref manifest.Reference) bool { return ref.Ordering },
 		) {
 			continue

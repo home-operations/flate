@@ -531,7 +531,7 @@ func (f *selectedSelfFixture) assertPreparation(
 	assert.Equal(t, preparation[bootstrapKey], manifest.WorkCounts{})
 	files, rootEntries := uint64(42), uint64(69)
 	if side == 1 {
-		files, rootEntries = 22, 49
+		files, rootEntries = 2, 29
 	}
 	assertWitnessPreparations(
 		t,

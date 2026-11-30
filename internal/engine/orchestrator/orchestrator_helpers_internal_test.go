@@ -147,7 +147,7 @@ func (o *Orchestrator) prepareBootstrap(ctx context.Context) error {
 	if o.session == nil {
 		return nil
 	}
-	changes, err := o.qualifyLocalCommits(ctx)
+	changes, err := o.qualifySources(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -243,6 +243,7 @@ type newTestOrchestratorTailInputs struct {
 }
 
 func (o *Orchestrator) collectManifests() []manifest.DocumentBatch {
-	manifests, _ := o.collectCompletedManifests(nil)
+	snapshot := o.reportingSnapshot()
+	manifests, _ := collectCompletedManifests(&snapshot, nil)
 	return manifests
 }

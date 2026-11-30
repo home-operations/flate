@@ -350,7 +350,7 @@ func expectedPartialGroupJSON(t *testing.T, old, current []Doc, note *Suppressio
 		id := manifest.DocIdentity(doc)
 		expected[change.group]["changes"] = append(expected[change.group]["changes"].([]Change), Change{
 			Parent: old[0].Parent, APIVersion: "v1", Kind: id.Kind, Namespace: id.Namespace, Name: id.Name,
-			Status: change.status, Old: change.old, New: change.new,
+			Status: change.status, Old: fixtureJSON(t, change.old), New: fixtureJSON(t, change.new),
 		})
 	}
 	wantBytes, err := json.MarshalIndent(expected, "", "  ")

@@ -50,7 +50,7 @@ func TestCompare_OptionalBatchIdentities(t *testing.T) {
 		Suppressed []Suppression `json:"suppressed"`
 	}{[]Change{{
 		APIVersion: "v1", Kind: manifest.KindConfigMap, Namespace: "apps", Name: "config",
-		Status: ChangeStatus("changed"), Old: left[0].Manifest, New: right[0].Manifest,
+		Status: ChangeStatus("changed"), Old: fixtureJSON(t, left[0].Manifest), New: fixtureJSON(t, right[0].Manifest),
 	}}, []Suppression{}}, "", "  ")
 	assert.NoError(t, err)
 	assert.Diff(t, string(want), string(expected)+"\n")
@@ -386,7 +386,7 @@ func TestCompare_OptionsAndSnapshotsRemainImmutable(t *testing.T) {
 				notes,
 				err,
 			)
-			comparison := prepare(nil, nil, new(Options{Suppressed: backing[:1]}))
+			comparison := prepareFixtureDocs(nil, nil, new(Options{Suppressed: backing[:1]}))
 			directWarnings := comparison.Warnings
 			assert.ErrorIf(
 				t,
@@ -756,7 +756,7 @@ func testCompareMixedBatchIdentities(t *testing.T, omitted int, reverse bool) {
 		expected = append(expected, Change{
 			Parent: Parent{NamedResource: parent.Named()}, APIVersion: "v1",
 			Kind: manifest.KindConfigMap, Name: ids[producer].Name,
-			Status: ChangeStatus("changed"), Old: docs[0], New: docs[1],
+			Status: ChangeStatus("changed"), Old: fixtureJSON(t, docs[0]), New: fixtureJSON(t, docs[1]),
 		})
 	}
 	if reverse {

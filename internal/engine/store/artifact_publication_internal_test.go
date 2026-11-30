@@ -32,10 +32,13 @@ func TestStore_SetArtifact(t *testing.T) {
 		st := New()
 		configured := &SourceArtifact{LocalPath: "/configured"}
 		stored := &SourceArtifact{LocalPath: "/stored"}
-		assert.Equal(t, st.BootstrapInput(nil), nil)
+		assert.Equal(t, BootstrapInput(nil, st.GetArtifact), nil)
 		st.SetArtifact(manifest.BootstrapSourceID, stored)
-		assert.Equal(t, st.BootstrapInput(nil), stored)
-		assert.Equal(t, st.BootstrapInput(configured), configured)
+		assert.Equal(t, BootstrapInput(nil, st.GetArtifact), stored)
+		assert.Equal(t, BootstrapInput(configured, func(manifest.NamedResource, ArtifactRead) Artifact {
+			t.Error("configured input must bypass the effective artifact read")
+			return stored
+		}), configured)
 	})
 	t.Run("equal acquisition replaces stale reads", func(t *testing.T) {
 		t.Parallel()

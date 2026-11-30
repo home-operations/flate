@@ -118,6 +118,61 @@ func TestEntryQualification_NativePrerequisites(t *testing.T) {
 	}
 }
 
+func TestEntryQualification_CapturesAvailableEntryOrigin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		parentInput, stale, want bool
+	}{
+		{name: "matching checkout", parentInput: true, want: true},
+		{name: "stale checkout", parentInput: true, stale: true},
+		{name: "missing origins", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			l := loader.New(st)
+			t.Cleanup(l.Close)
+			root := t.TempDir()
+			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+			owner.Path = "./entry"
+			owner.DependsOn = []kustomizev1.DependencyReference{{Name: "prerequisite"}}
+			prerequisite := &manifest.Kustomization{Name: "prerequisite", Namespace: "apps"}
+			prerequisite.Path = owner.Path
+			prerequisite.SourceRef = kustomizev1.CrossNamespaceSourceReference{
+				Kind: manifest.KindGitRepository, Name: "checkout",
+			}
+			st.AddObject(owner)
+			st.AddObject(prerequisite)
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+			if tc.parentInput {
+				st.SetArtifact(owner.EffectiveSourceID(), input)
+			}
+			source := &store.SourceArtifact{Provider: store.ProviderAlias, LocalPath: root, FS: fstest.MapFS{}}
+			if tc.stale {
+				dependency := &manifest.ConfigMap{Name: "acquisition", Namespace: "apps"}
+				st.AddObject(dependency)
+				var acquisition store.ReadSet
+				acquisition.Init(st, prerequisite.EffectiveSourceID(), nil)
+				t.Cleanup(acquisition.Close)
+				acquisition.GetObject(dependency.Named())
+				source = source.WithReads(&acquisition)
+				st.SetArtifact(prerequisite.EffectiveSourceID(), source)
+				st.DeleteObject(dependency.Named())
+				assert.Equal(t, source.Available(), false)
+			} else {
+				st.SetArtifact(prerequisite.EffectiveSourceID(), source)
+			}
+			var reads store.ReadSet
+			reads.Init(st, owner.Named(), nil)
+			t.Cleanup(reads.Close)
+			qualification := entryPrerequisites{loader: l, reads: &reads}
+			obtained := !qualification.eligible(owner, nil)
+			assert.FatalIf(t, obtained != tc.want, "entry prerequisite captured = %t, want %t", obtained, tc.want)
+		})
+	}
+}
+
 func TestEntryQualification_OrderedPrefixAndReplacement(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

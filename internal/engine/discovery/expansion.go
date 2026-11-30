@@ -46,7 +46,7 @@ func (d *Session) loadEntryInput(ctx context.Context, l *loader.Loader, total *i
 	if d.loading {
 		return nil
 	}
-	input := d.cfg.Store.BootstrapInput(d.cfg.Input)
+	input := store.BootstrapInput(d.cfg.Input, d.cfg.Store.GetArtifact)
 	d.cfg.Input = input
 	name, err := filepath.Rel(input.LocalPath, d.cfg.Path)
 	if err != nil {
@@ -195,8 +195,9 @@ func (a *Admission) authoredOwnersReachEntry(
 func (d *Session) lookupApplicationInputs(
 	ctx context.Context, input *store.SourceArtifact, entry string,
 ) ([]string, error) {
-	if !d.hasEntryBuilder(d.cfg.Input) {
-		return nil, nil
+	builder, err := d.hasEntryBuilder(d.cfg.Input)
+	if err != nil || !builder {
+		return nil, err
 	}
 	_, recipes, err := loader.ApplicationPackages(ctx, inputprojection.Authored(input), entry, "")
 	if err != nil || len(recipes) == 0 {

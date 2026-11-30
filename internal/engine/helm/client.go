@@ -123,7 +123,8 @@ func (c *Client) describeInput(
 	}
 	var cacheKey string
 	if selector.Pin != "" {
-		cacheKey = manifest.Fingerprint(selector)
+		pinnedSelector := selector
+		cacheKey = manifest.Fingerprint(&pinnedSelector)
 	} else {
 		if captureErr := capture(); captureErr != nil {
 			return chartDescription{}, captureErr

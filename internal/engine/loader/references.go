@@ -13,46 +13,33 @@ import (
 // References MUST consume immutable declaration evidence synchronously.
 func (l *Loader) References(id manifest.NamedResource) iter.Seq[manifest.Reference] {
 	return func(yield func(manifest.Reference) bool) {
-		refs, defaultNamespace, object := l.referenceInputs(id)
-		if object != nil {
-			manifest.References(object, manifest.ReferenceRelations)(yield)
-			return
-		}
-		for i := range refs {
-			ref := refs[i]
-			if ref.NamespaceDefault {
-				ref.Namespace = defaultNamespace
-			}
-			if !yield(ref) {
-				return
-			}
-		}
+		l.WalkReferences(id, selection.ReferenceEvidence{
+			Declaration:  l.Store.GetDeclaration(id),
+			ReadAuthored: true,
+		}, yield)
 	}
 }
 
-func (l *Loader) referenceInputs(id manifest.NamedResource) ([]manifest.Reference, string, manifest.BaseManifest) {
+// WalkReferences relies on the caller's declaration read, including captured absence.
+func (l *Loader) WalkReferences(
+	id manifest.NamedResource,
+	evidence selection.ReferenceEvidence,
+	yield func(manifest.Reference) bool,
+) {
 	record, _ := l.Index.Lookup(id)
-	object := l.Store.GetDeclaration(id)
-	if record.Builder != "" && record.Declaration != nil {
-		object = record.Declaration
+	if record.Origin == manifest.SuppliedDeclaration && evidence.Declaration == nil && evidence.Incoming == nil {
+		return
 	}
+	evidence.Indexed, evidence.Candidate = record.Declaration, l.candidates[id].Obj
+	evidence.Projected = record.Builder != ""
+	var view selection.OccurrenceFacts
 	if occurrence, ok := l.catalogOccurrence(id); ok && occurrence.facts != nil {
-		current := object == nil || object == occurrence.object || object == occurrence.facts.catalog ||
-			object == l.candidates[id].Obj
-		authored := record.Builder == "" && !l.documents.eager
-		projected := current && object != nil && object == occurrence.object && object == record.Declaration
-		if authored || projected {
-			refs := occurrence.facts.relations()
-			if !current && occurrence.facts.derivedInputs != 0 {
-				refs = refs[:len(refs)-occurrence.facts.derivedInputs]
-			}
-			return refs, occurrence.Identity.Namespace, nil
-		}
+		view = l.referenceOccurrence(&occurrence, true)
+		evidence.Eager = !view.AllowAuthored
 	}
-	if object == nil {
-		object = l.IndexedObject(id, record).Obj
-	}
-	return nil, "", object
+	evidence.Walk(&view, manifest.ReferenceRelations, func() (manifest.BaseManifest, []manifest.NamedResource) {
+		return l.IndexedObject(id, record).Obj, record.Refs
+	}, yield)
 }
 
 func (rf *readerFinalizer) collectPendingPackageReads(
@@ -74,12 +61,10 @@ func (rf *readerFinalizer) collectPendingPackageReads(
 		if object := rf.object(owner); object != nil {
 			namespace = cmp.Or(object.EmissionPolicy().Namespace, namespace)
 		}
-		for ref := range rf.loader.References(id) {
-			if ref.NamespaceDefault && ref.NamedResource.KindInfo().Namespaced() {
-				if namespace == "" {
-					continue
-				}
-				ref.Namespace = namespace
+		for authored := range rf.loader.References(id) {
+			ref, eligible := selection.ResolveReferenceNamespace(authored, namespace, selection.RequireDefaultNamespace)
+			if !eligible {
+				continue
 			}
 			if err := rf.observe(ctx, &ref, owner, false); err != nil {
 				return err

@@ -629,7 +629,7 @@ func (p *completionHealthyPair) assertQualification(t *testing.T, canceled bool)
 		assert.Equal(t, o.loader.Index != p.indexes[side], true)
 		assert.Equal(t, o.index, o.loader.Index)
 		assert.Equal(t, o.cfg.ExternalChanges != p.changes, true)
-		assert.Equal(t, o.cfg.ExternalChanges != p.owners[1-side].cfg.ExternalChanges, true)
+		assert.Equal(t, o.cfg.ExternalChanges, p.owners[1-side].cfg.ExternalChanges)
 		assert.Equal(t, o.index.Declarations[manifest.BootstrapSourceID]["entry/settings.yaml"].Complete, true)
 		for _, reader := range []string{"changed", "unchanged"} {
 			id := testutil.KustomizationID("apps", reader+"-reader")

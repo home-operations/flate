@@ -39,50 +39,41 @@ func (c *admissionClosure) yieldReferences(
 	obj manifest.BaseManifest,
 	yield func(manifest.Reference) bool,
 ) {
-	occurrence, authored := c.projectedOccurrence(id, obj)
-	if !authored && obj == nil {
-		c.yieldIndexedReferences(id, yield)
-		return
-	}
-	active := true
-	if authored {
-		active = occurrence.VisitReferences(manifest.ReferenceRelations, yield)
-	} else {
-		manifest.References(obj, manifest.ReferenceRelations)(func(ref manifest.Reference) bool {
-			active = yield(ref)
-			return active
-		})
-	}
-	if active && obj != nil && c.incoming(id).Obj == nil {
+	var occurrence OccurrenceFacts
+	evidence := c.referenceEvidence(id, obj, &occurrence)
+	active := evidence.Walk(
+		&occurrence,
+		manifest.ReferenceRelations,
+		func() (manifest.BaseManifest, []manifest.NamedResource) {
+			return nil, c.record(id).Refs
+		},
+		yield,
+	)
+	if active && obj != nil && evidence.Incoming == nil {
 		c.yieldHistoricalReferences(id, yield)
 	}
 }
 
-func (c *admissionClosure) projectedOccurrence(
+func (c *admissionClosure) referenceEvidence(
 	id manifest.NamedResource,
 	object manifest.BaseManifest,
-) (OccurrenceFacts, bool) {
-	if c.incoming(id).Obj != nil {
-		return OccurrenceFacts{}, false
+	occurrence *OccurrenceFacts,
+) ReferenceEvidence {
+	evidence := ReferenceEvidence{Declaration: object, Incoming: c.incoming(id).Obj}
+	if evidence.Incoming != nil {
+		return evidence
 	}
-	record := c.facts.SelectionIndex().Records[id]
-	if record.Builder != "" && record.Declaration == nil {
-		return OccurrenceFacts{}, false
-	}
-	occurrence, known := c.catalogOccurrence(id)
-	if record.Builder != "" && occurrence.Object != record.Declaration {
-		return OccurrenceFacts{}, false
-	}
-	if !known {
-		return occurrence, false
-	}
-	matchesDeclaration := object == occurrence.Object || object == record.Declaration
-	if object == nil || matchesDeclaration || object == occurrence.Catalog ||
-		object == c.facts.AdmissionCandidate(id).Obj {
-		return occurrence, true
+	record, _ := c.facts.SelectionIndex().Lookup(id)
+	if record.Builder == "" || record.Declaration != nil {
+		if value, known := c.catalogOccurrence(id); known {
+			*occurrence = value
+		}
 	}
 	child := c.children[id]
-	return occurrence, object == child.Obj && child.SourceSupport != (manifest.NamedResource{})
+	evidence.Indexed, evidence.Projected = record.Declaration, record.Builder != ""
+	evidence.Candidate = c.facts.AdmissionCandidate(id).Obj
+	evidence.Supported = object == child.Obj && child.SourceSupport != (manifest.NamedResource{})
+	return evidence
 }
 
 func (c *admissionClosure) declarationSource(id manifest.NamedResource) string {
@@ -332,32 +323,15 @@ func (c *admissionClosure) declarationClaimed(
 	owner *RootCoveringOwner,
 	scope ownerClaimScope,
 ) bool {
-	if owner.claims != nil {
-		return rootClaimed(facts, owner, owner.claims)
-	}
 	root := c.context.Root
 	if scope == fullClaimScope {
 		root = c.bootstrapClaimRoot()
 	}
+	if owner.hasClaimsFor(root) {
+		return rootClaimed(facts, owner, owner.claims)
+	}
 	coordinate, known := rootClaimCoordinate(facts, owner, root)
 	return known && claimContains(c.rootOwnerClaims(owner, root, scope), coordinate, facts.Identity, owner)
-}
-
-func (c *admissionClosure) yieldIndexedReferences(id manifest.NamedResource, yield func(manifest.Reference) bool) {
-	if child := c.facts.AdmissionCandidate(id); child.Obj != nil && c.facts.SelectionIndex().Records[id].Builder != "" {
-		manifest.References(child.Obj, manifest.ReferenceRelations)(yield)
-		return
-	}
-	if occurrence, ok := c.catalogOccurrence(id); ok {
-		occurrence.VisitReferences(manifest.ReferenceRelations, yield)
-		return
-	}
-
-	for _, ref := range c.record(id).Refs {
-		if !yield(manifest.Reference{NamedResource: ref, Content: true}) {
-			return
-		}
-	}
 }
 
 func (c *admissionClosure) currentProductions(id manifest.NamedResource) []manifest.Production {

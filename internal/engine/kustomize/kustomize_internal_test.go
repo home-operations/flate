@@ -201,6 +201,19 @@ func TestRender_EmittedLists(t *testing.T) {
 		name, input string
 		wantError   bool
 	}{
+		{"scalar round trip", `apiVersion: example.test/v1
+kind: Bundle
+metadata: {name: typed-values}
+spec:
+  values: [null, true, false, 1.25, 9007199254740993, 18446744073709551615, 1.25e+22]
+  strings: ["yes", "0123", "true", "2026-11-27", "1e20", "a\n---\nb", "a\u2028b", "a\u0001b"]
+  "<<": "literal"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: second}
+data: {element: end}
+`, false},
 		{"generic", "apiVersion: v1\nkind: List\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}, {apiVersion: v1, kind: Secret, metadata: {name: b}}]\n", false},
 		{"typed explicit", "apiVersion: v1\nkind: ConfigMapList\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]\n", false},
 		{"typed both absent", "apiVersion: v1\nkind: ConfigMapList\nitems: [{metadata: {name: bare}}]\n", true},

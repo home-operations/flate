@@ -2,6 +2,7 @@ package diff
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -55,37 +56,105 @@ func TestEncoderDiffGroups_ReturnsErrors(t *testing.T) {
 func TestEncoderLines_ReturnsErrors(t *testing.T) {
 	t.Parallel()
 	invalid := map[string]any{"bad": make(chan int)}
+	invalidYAML := map[string]any{"raw": json.RawMessage(`"\ud800"`)}
+	invalidUnicode := ncm("unicode", "value", "a\ufffeb").Manifest
 	for _, tc := range []struct {
-		name string
-		pair pair
+		name    string
+		pair    pair
+		badJSON bool
 	}{
-		{name: "invalid new document", pair: pair{New: invalid}},
-		{name: "equal invalid documents", pair: pair{Old: invalid, New: invalid}},
+		{name: "invalid new document", pair: pair{New: invalid}, badJSON: true},
+		{name: "equal invalid documents", pair: pair{Old: invalid, New: invalid}, badJSON: true},
+		{name: "equal JSON with invalid YAML", pair: pair{Old: invalidYAML, New: invalidYAML}},
+		{name: "equal JSON with invalid Unicode for YAML", pair: pair{Old: invalidUnicode, New: invalidUnicode}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			lines, err := prepareLines(prepared{Pairs: []pair{tc.pair}})
-			assert.FatalIf(
-				t,
-				err == nil || len(lines) != 0,
-				"PrepareLines = %+v, %v; want serialization failure without partial output",
-				lines,
-				err,
-			)
+			earlier := pair{Old: map[string]any{"key": "old"}, New: map[string]any{"key": "new"}}
+			var lineErr error
+			for _, format := range []Format{FormatDiff, FormatHTML} {
+				result := &prepared{Pairs: []pair{earlier, tc.pair}}
+				invalidPair := tc.pair
+				_, cause := invalidPair.serialize(false)
+				out, _, err := prepareOutput(result, format)
+				assert.FatalIf(t, cause == nil || err == nil, "%s accepted an invalid pair", format)
+				assert.Equal(t, err.Error(), "marshal: "+cause.Error())
+				assert.Equal(t, errors.Unwrap(err).Error(), cause.Error())
+				assert.Equal(t, len(out.lines), 0)
+				lineErr = err
+			}
+
+			result := &prepared{Pairs: []pair{tc.pair}}
+			if tc.badJSON {
+				result.Pairs = []pair{earlier, tc.pair}
+			}
+			jsonOutput, _, jsonErr := prepareOutput(result, FormatJSON)
+			if tc.badJSON {
+				assert.FatalIf(t, jsonErr == nil, "JSON classification accepted an invalid pair")
+				assert.Equal(t, jsonErr.Error(), lineErr.Error())
+				assert.Equal(t, errors.Unwrap(jsonErr).Error(), errors.Unwrap(lineErr).Error())
+			} else {
+				assert.NoError(t, jsonErr)
+			}
+			assert.Equal(t, len(jsonOutput.changes), 0)
 		})
 	}
 	t.Run("writer returns error after preparation", func(t *testing.T) {
 		t.Parallel()
 		writeErr := errors.New("write failed")
-		result := prepared{Pairs: []pair{
+		result := &prepared{Pairs: []pair{
 			{Old: map[string]any{"key": "old"}, New: map[string]any{"key": "new"}},
 			{Old: map[string]any{"key": "before"}, New: map[string]any{"key": "after"}},
 		}}
-		lines, err := prepareLines(result)
-		assert.NoError(t, err)
+		out, _, prepErr := prepareOutput(result, FormatDiff)
+		assert.NoError(t, prepErr)
+		lines := out.lines
 		assert.Equal(t, len(lines), 2)
-		err = (encoder{Writer: writerError{writeErr}, Format: FormatDiff}).lines(lines)
+		err := (encoder{Writer: writerError{writeErr}, Format: FormatDiff}).lines(lines)
 		assert.FatalIf(t, !errors.Is(err, writeErr), "Lines = %v; want writer error after preparing both changes", err)
+	})
+
+	t.Run("equal YAML between changes", func(t *testing.T) {
+		t.Parallel()
+		old := []Doc{
+			ncm("a", "key", "old"), ncm("b", "key", "same"), ncm("c", "key", "before"),
+			ncm("d", "key", "left\u0085right"),
+		}
+		current := []Doc{
+			ncm("a", "key", "new"), ncm("b", "key", "same"), ncm("c", "key", "after"),
+			ncm("d", "key", "left right"),
+		}
+		old[1].Manifest["number"] = int64(1)
+		current[1].Manifest["number"] = float64(1)
+		old[1].Manifest["decimal"] = int64(1)
+		current[1].Manifest["decimal"] = json.Number("1.0")
+
+		result := prepareFixtureDocs(old, current, &Options{})
+		lines := prepareLines(result)
+		assert.FatalIf(t, len(lines) != 2, "want the two changed line entries")
+		changes := jsonChanges(t, old, current, &Options{})
+		assert.FatalIf(t, len(changes) != 4, "want four JSON changes")
+		assert.Equal(t, changes[1].Name, "b")
+		assert.Equal(t, changes[3].Name, "d")
+		native, err := result.native()
+		assert.NoError(t, err)
+		assert.Equal(t, len(native.Diffs), 2)
+		for i, name := range []string{"a", "c"} {
+			lines[i].Label = name
+			assert.Equal(t, lines[i].Resource.ID.Name, name)
+			assert.Equal(t, changes[2*i].Name, name)
+		}
+
+		var out bytes.Buffer
+		assert.NoError(t, (encoder{Writer: &out, Format: FormatDiff}).lines(lines))
+		assert.Equal(
+			t,
+			out.String(),
+			"--- a\n+++ a\n@@ -1,6 +1,6 @@\n apiVersion: v1\n data:\n-  key: old\n+  key: new\n"+
+				" kind: ConfigMap\n metadata:\n   name: a\n\n"+
+				"--- c\n+++ c\n@@ -1,6 +1,6 @@\n apiVersion: v1\n data:\n-  key: before\n+  key: after\n"+
+				" kind: ConfigMap\n metadata:\n   name: c\n",
+		)
 	})
 }
 
@@ -115,18 +184,16 @@ func TestPrepareLines_NormalizeOnce(t *testing.T) {
 	}
 	before := []map[string]any{manifest.DeepCopyMap(left[0].Manifest), manifest.DeepCopyMap(right[0].Manifest)}
 	calls := 0
-	result := prepare(left, right, &Options{Normalize: func(m map[string]any) {
+	result := prepareFixtureDocs(left, right, &Options{Normalize: func(m map[string]any) {
 		calls++
 		m["metadata"].(map[string]any)["name"] = "x-normalized"
 	}})
-	first, err := prepareLines(result)
-	assert.NoError(t, err)
+	first := prepareLines(result)
 	assert.Equal(t, calls, 2)
 	assert.Equal(t, len(first), 1)
 	assert.Equal(t, first[0].Resource.ID.Name, "x-normalized")
 	calls = 0
-	second, err := prepareLines(result)
-	assert.NoError(t, err)
+	second := prepareLines(result)
 	assert.Equal(t, calls, 0)
 	assert.Diff(t, second, first)
 	assert.Diff(t, []map[string]any{left[0].Manifest, right[0].Manifest}, before)
@@ -139,7 +206,7 @@ func TestEncoderNative_ColorFollowsEnvironment(t *testing.T) {
 			"metadata": map[string]any{"name": "x", "namespace": "default"}, "data": map[string]any{"k": data},
 		}}
 	}
-	report, err := prepare([]Doc{cm("old")}, []Doc{cm("new")}, &Options{}).native()
+	report, err := prepareFixtureDocs([]Doc{cm("old")}, []Doc{cm("new")}, &Options{}).native()
 	assert.NoError(t, err)
 	for _, tc := range []struct {
 		name  string

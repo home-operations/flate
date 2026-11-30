@@ -67,7 +67,8 @@ spec:
 		switch child.Obj.Named().Name {
 		case "release":
 			uses := []string{}
-			for ref := range projected.references() {
+			view := occurrenceView(&projected)
+			for ref := range view.References(manifest.ReferenceRelations) {
 				uses = append(uses, ref.Use)
 				switch ref.Use {
 				case "source":
@@ -82,7 +83,8 @@ spec:
 			}
 			assert.Equal(t, slices.Contains(uses, "source"), true)
 			assert.Equal(t, slices.Contains(uses, "valuesFrom"), true)
-			for ref := range fact.references() {
+			authoredView := occurrenceView(&fact)
+			for ref := range authoredView.References(manifest.ReferenceRelations) {
 				if ref.Use == "valuesFrom" {
 					assert.Equal(t, ref.Name, "${INPUT:-vars}")
 					assert.Equal(t, ref.Key, "${KEY:-values.yaml}")

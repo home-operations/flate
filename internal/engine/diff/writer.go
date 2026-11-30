@@ -2,7 +2,6 @@ package diff
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"github.com/gonvenience/bunt"
 	"github.com/homeport/dyff/pkg/dyff"
 	"github.com/pmezard/go-difflib/difflib"
-	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -70,50 +68,26 @@ type lineChange struct {
 	Resource, Parent Subject
 	ParentPath       string
 	From, To         string
-	Status, Label    string
+	Status           ChangeStatus
+	Label            string
 	ProducerChange   *producerTransition
 	Move             string
 }
 
-// prepareLines collects serialization errors before any report is written.
-func prepareLines(prepared prepared) ([]lineChange, error) {
+func prepareLines(prepared *prepared) []lineChange {
 	var out []lineChange
-	for pIndex := range prepared.Pairs {
-		p := prepared.Pairs[pIndex]
-		var sides [2]string
-		var previous []byte
-		for i, doc := range [2]map[string]any{p.Old, p.New} {
-			if doc == nil {
-				continue
-			}
-			encoded, err := json.Marshal(doc)
-			if err != nil {
-				return nil, fmt.Errorf("marshal: error marshaling into JSON: %w", err)
-			}
-			if bytes.Equal(previous, encoded) {
-				sides[i] = sides[0]
-				continue
-			}
-			raw, err := yaml.JSONToYAML(encoded)
-			if err != nil {
-				return nil, fmt.Errorf("marshal: %w", err)
-			}
-			sides[i], previous = string(raw), encoded
-		}
-		if sides[0] == sides[1] && p.ProducerChange == nil {
-			continue
-		}
+	for p := range prepared.changes() {
 		out = append(out, lineChange{
 			Resource:       Subject{ID: p.Resource},
 			Parent:         Subject{ID: p.Parent.NamedResource},
 			ParentPath:     p.Parent.Path,
-			From:           sides[0],
-			To:             sides[1],
-			Status:         p.status(),
+			From:           string(p.Serialized[0]),
+			To:             string(p.Serialized[1]),
+			Status:         p.Status,
 			ProducerChange: p.ProducerChange,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func lineInventory(changes []lineChange, format Format) GroupResult {

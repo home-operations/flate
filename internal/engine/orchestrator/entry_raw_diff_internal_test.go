@@ -2,10 +2,10 @@ package orchestrator
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
-
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -54,11 +54,11 @@ spec:
 			"apiVersion: v1\nkind: Secret\nmetadata: {name: vars, namespace: apps}\n"+
 				"stringData: {TOKEN: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
 		)
-		testutil.WriteFile(t, root, "applications/kustomization.yaml", "resources: [child.yaml]\n")
+		testutil.WriteFile(t, root, "applications/kustomization.yaml", "resources: [child.fragment]\n")
 		testutil.WriteFile(
 			t,
 			root,
-			"applications/child.yaml",
+			"applications/child.fragment",
 			testutil.KustomizationYAML("child", "apps", `  path: ./workload
   sourceRef: {kind: GitRepository, name: self}
   postBuild:
@@ -90,15 +90,35 @@ spec:
 			ExternalChanges: detectChanges(t, []string{"workload/value.yaml"}, []string{"workload/value.yaml"}),
 		}
 	}
-	runs, err := renderTreesForTest(t.Context(), t, trees, Config{
-		CacheDir: t.TempDir(), Concurrency: 2, Selection: selection.Request{Changed: true},
-	})
-	assert.NoError(t, err)
-	assert.Equal(t, len(runs), 2)
-	for side, run := range runs {
-		output := outputByParent(run.Result.Manifests)[testutil.KustomizationID("apps", "child")]
-		assert.FatalIf(t, len(output) != 1, "changed descendant output: %+v", run.Result.Manifests)
-		assert.Diff(t, output[0]["data"], map[string]any{"value": []string{"before", "after"}[side]})
-		assert.Equal(t, len(run.Result.Warnings), 0)
+	child := testutil.KustomizationID("apps", "child")
+	for _, tc := range []struct {
+		name    string
+		reverse bool
+		roots   []manifest.NamedResource
+	}{
+		{name: "base_first"},
+		{name: "head_first", reverse: true},
+		{name: "restricted", roots: []manifest.NamedResource{child}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := slices.Clone(trees)
+			if tc.reverse {
+				slices.Reverse(input)
+			}
+			runs, err := renderTreesForTest(t.Context(), t, input, Config{
+				CacheDir: t.TempDir(), Concurrency: 2, Selection: selection.Request{Changed: true, Roots: tc.roots},
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, len(runs), 2)
+			for side, run := range runs {
+				assert.Equal(t, run.ID, trees[side].ID)
+				assert.Equal(t, renderSnapshot(run).RestrictedLookup, len(tc.roots) != 0)
+				output := outputByParent(run.Result.Manifests)[child]
+				assert.FatalIf(t, len(output) != 1, "changed descendant output: %+v", run.Result.Manifests)
+				assert.Diff(t, output[0]["data"], map[string]any{"value": []string{"before", "after"}[side]})
+				assert.Equal(t, len(run.Result.Warnings), 0)
+			}
+		})
 	}
 }

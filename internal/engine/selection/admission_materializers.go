@@ -510,7 +510,9 @@ func (c *admissionClosure) selectorInputMatches(
 		object = c.facts.AdmissionCandidate(id).Obj
 	}
 	matched := false
-	if occurrence, authored := c.projectedOccurrence(id, object); authored {
+	var occurrence OccurrenceFacts
+	evidence := c.referenceEvidence(id, object, &occurrence)
+	if evidence.currentOccurrence(object, &occurrence) {
 		matched = matcher.Matches(id, occurrence.Labels)
 	} else if manifest.KindOf(object).TypedLabels {
 		matched = matcher.Matches(id, object.GetLabels())

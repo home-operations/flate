@@ -542,10 +542,14 @@ func TestInputFrameIdentity_ContentAndScope(t *testing.T) {
 	}
 	frame, err := NewFrame(inputFrameDomain, initial, []byte("payload"))
 	assert.NoError(t, err)
-	lookup := InputFrameLookup("/source", "https://fixture.invalid/one")
+	const origin, url = "/source", "https://fixture.invalid/one"
+	lookup := InputFrameLookup(origin, url)
 	content := frame.ContentIdentity()
 	assert.Equal(t, lookup.Render, RenderAccepted)
-	assert.Equal(t, lookup.Content, "7ff7f56806c168ac80b318d4f06993436a89130b2fbddbfad1d6c2ac3747c38e")
+	assert.Equal(t, lookup.Content, any(manifest.Fingerprint(struct {
+		Version             int
+		Domain, Origin, URL string
+	}{Version: inputFrameVersion, Domain: "loader-inputs", Origin: origin, URL: url})))
 	assert.FatalIf(t, content == "", "missing certified content identity")
 	for _, change := range []struct {
 		name     string

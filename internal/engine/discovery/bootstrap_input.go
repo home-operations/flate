@@ -35,7 +35,7 @@ func (d *Session) resolveBootstrapInput(ctx context.Context) (*store.SourceArtif
 			}
 		}
 		d.publicOperands = d.cfg.Entry.prepared.publicOperands
-		d.cfg.Entry = nil
+		d.plannedEntry, d.cfg.Entry = d.cfg.Entry, nil
 	}
 	if previous, ok := d.resolvedSources.snapshot()[manifest.BootstrapSourceID]; ok && previous.input != bootstrap {
 		d.aliasViews = nil

@@ -16,6 +16,7 @@ import (
 	"testing/fstest"
 	"weak"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/storage/filesystem"
@@ -41,6 +42,7 @@ func TestInputCache_RejectsFrameWithoutRecipe(t *testing.T) {
 	}
 	t.Log("render persistence enabled")
 	const builder = "apps/kustomization.yaml"
+	const referenceFile = "refs.yaml"
 	root, backing := t.TempDir(), t.TempDir()
 	files := fstest.MapFS{
 		builder: {Data: []byte(`resources: [leaf/object.yaml]
@@ -58,6 +60,14 @@ fieldSpecs: [{path: metadata/labels, create: true}]
 		"apps/leaf/object.yaml": {
 			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n"),
 		},
+		referenceFile: {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: refs, namespace: apps}
+spec:
+  path: ./apps
+  targetNamespace: target
+  dependsOn: [{name: first}, {name: second}]
+`)},
 		"plain/kustomization.yaml":        {Data: []byte("resources: [nested]\n")},
 		"plain/nested/kustomization.yaml": {Data: []byte("resources: [absent.yaml]\n")},
 	}
@@ -91,11 +101,24 @@ metadata:
 	origin, url := state.input.OriginPath(root), state.input.URL
 	current := cache.InputFrameLookup(origin, url)
 	policy := &cache.Policy{MaxAge: cache.Forever}
-	for _, version := range []int{4, 5} {
+	for _, version := range []int{4, 5, 7, 8} {
 		previous := publishPreviousInputFrame(t, seed, builder, version)
 		_, _, _, err = owner.Blob(t.Context(), current, policy, nil)
 		assert.ErrorIf(t, !errors.Is(err, errdef.ErrNotFound),
 			"input cache accepted the version %d key: %v", version, err)
+		if version == 8 {
+			i := slices.IndexFunc(previous.Files, func(file cachedInput) bool { return file.Name == referenceFile })
+			assert.FatalIf(t, i < 0 || len(previous.Files[i].Objects) != 1, "missing version 8 reference fixture")
+			facts := &previous.Files[i].Objects[0].Facts
+			assert.Equal(t, facts.ImplicitGate, nil)
+			assert.Equal(t, len(facts.Refs), 4)
+			assert.Equal(t, facts.Refs[0].NamedResource, manifest.BootstrapSourceID)
+			assert.Equal(
+				t,
+				referencerole.Capture(&facts.Refs[0]),
+				referencerole.BindSource|referencerole.ReadSourceTree,
+			)
+		}
 		if version == 5 {
 			replay := cachedFixtureLoader(t, root, files, owner)
 			replayState := replay.inputCaches[root]
@@ -135,6 +158,25 @@ metadata:
 	assert.Equal(t, restoredWalk.imported, true)
 	assert.Equal(t, restoredWalk.unknownRecipe, true)
 	assert.Equal(t, patchedInputResult(t, warm, files), expected)
+	id := manifest.NamedResource{
+		Kind: manifest.KindKustomization, Name: "refs", Namespace: "apps",
+		Group: manifest.FluxKustomizeDomain,
+	}
+	coldOccurrence, found := fresh.catalogOccurrence(id)
+	assert.FatalIf(t, !found, "missing cold reference occurrence")
+	warmOccurrence, found := warm.catalogOccurrence(id)
+	assert.FatalIf(t, !found, "missing restored reference occurrence")
+	coldView, warmView := occurrenceView(&coldOccurrence), occurrenceView(&warmOccurrence)
+	coldRefs := slices.Collect(coldView.References(manifest.ReferenceAll))
+	warmRefs := slices.Collect(warmView.References(manifest.ReferenceAll))
+	assert.Equal(t, len(coldRefs), 4)
+	assert.FatalIf(t, len(warmRefs) != len(coldRefs), "restored %d references, want %d", len(warmRefs), len(coldRefs))
+	for i := range coldRefs {
+		got, want := &warmRefs[i], &coldRefs[i]
+		assert.Equal(t, got.Use, want.Use)
+		assert.Equal(t, got.NamedResource, want.NamedResource)
+		assert.Equal(t, referencerole.Capture(got), referencerole.Capture(want))
+	}
 }
 
 func publishPreviousInputFrame(t *testing.T, l *Loader, name string, version int) *inputFrame {
@@ -148,17 +190,30 @@ func publishPreviousInputFrame(t *testing.T, l *Loader, name string, version int
 		}},
 		Types: map[string]fs.FileMode{name: state.types[name]},
 	}
-	if version == 5 {
+	if version > 4 {
 		var err error
 		frame, err = l.cacheSourceInputs(state)
 		assert.NoError(t, err)
-		assert.FatalIf(t, frame == nil, "want a version 5 frame")
+		assert.FatalIf(t, frame == nil, "want a version %d frame", version)
 		walkIndex := slices.IndexFunc(frame.Walks, func(walk cachedWalk) bool {
 			return walk.Context.Dir == "plain" && walk.UnknownRecipe
 		})
-		assert.FatalIf(t, walkIndex < 0, "want the plain builder walk in the version 5 frame")
+		assert.FatalIf(t, walkIndex < 0, "want the plain builder walk in the version %d frame", version)
 		frame.Walks = frame.Walks[walkIndex : walkIndex+1]
-		frame.Walks[0].UnknownRecipe = false
+		if version == 5 {
+			frame.Walks[0].UnknownRecipe = false
+		}
+	}
+	if version == 8 {
+		for i := range frame.Files {
+			for j := range frame.Files[i].Objects {
+				facts := &frame.Files[i].Objects[j].Facts
+				if facts.ImplicitGate != nil {
+					facts.Refs = append([]manifest.Reference{*facts.ImplicitGate}, facts.Refs...)
+					facts.ImplicitGate = nil
+				}
+			}
+		}
 	}
 	generation, binding := publishVersionedInputFrame(t, l, frame, version)
 	var wire struct {
@@ -172,9 +227,9 @@ func publishPreviousInputFrame(t *testing.T, l *Loader, name string, version int
 		_, hasRecipe := wire.Files[0]["Recipe"]
 		assert.Equal(t, hasRecipe, false)
 	} else {
-		assert.FatalIf(t, len(wire.Walks) != 1, "version 5 frame walks: %v", wire.Walks)
+		assert.FatalIf(t, len(wire.Walks) != 1, "version %d frame walks: %v", version, wire.Walks)
 		_, hasUnknownRecipe := wire.Walks[0]["UnknownRecipe"]
-		assert.Equal(t, hasUnknownRecipe, false)
+		assert.Equal(t, hasUnknownRecipe, version != 5)
 		assert.Equal(t, slices.ContainsFunc(wire.Files, func(file map[string]json.RawMessage) bool {
 			return string(file["Name"]) == strconv.Quote(name) && file["Recipe"] != nil
 		}), true)
@@ -277,10 +332,24 @@ func TestRestoreFrameFiles_IndependentLifetime(t *testing.T) {
 func TestInputFrame_LazyPayload(t *testing.T) {
 	t.Parallel()
 	payload := bytes.Repeat([]byte("declaration"), 8192)
-	frame := inputFrame{Files: []cachedInput{{
-		Name: "object.yaml", Projection: &cachedProjection{},
-		Objects: []cachedOccurrence{{Ordinal: 3, payload: &inputPayload{data: payload}}},
-	}}}
+	ks := &manifest.Kustomization{
+		Name: "app", Namespace: "authored",
+		Path: ".", TargetNamespace: "target",
+		DependsOn: []kustomizev1.DependencyReference{
+			{Name: "inherited"}, {Name: "explicit", Namespace: "fixed"},
+		},
+	}
+	occurrence := new(occurrenceFacts).compactOccurrence(ks, manifest.TemplateProjection{})
+	projected := occurrence.Identity
+	projected.Namespace = "projected"
+	occurrence.setIdentity(projected)
+	saved, ok, err := cacheInput("object.yaml", "digest", &document{objects: []parsedObject{{
+		fact: &occurrence, outcome: manifest.DocOccurrence{Ordinal: 3}, payload: &inputPayload{data: payload},
+	}}})
+	assert.NoError(t, err)
+	assert.Equal(t, ok, true)
+	saved.Projection = &cachedProjection{}
+	frame := inputFrame{Files: []cachedInput{saved}}
 	visit := cachedVisit{Context: cachedGraphContext{Root: "."}, File: "object.yaml"}
 	frame.Walks = []cachedWalk{{Visits: []cachedVisit{visit}}, {Visits: []cachedVisit{visit}}}
 	encoded := encodeInputFrame(t, &frame)
@@ -303,6 +372,44 @@ func TestInputFrame_LazyPayload(t *testing.T) {
 			restored, err := readInputFrame(t.Context(), generation)
 			assert.NoError(t, err)
 			assert.Equal(t, restored.Files[0].Objects[0].Ordinal, 3)
+			root := t.TempDir()
+			path := filepath.Join(root, saved.Name)
+			reader := documentReader{cache: map[string]document{
+				path: {deferred: &restored.Files[0], sourceRoot: root},
+			}}
+			reader.restoreCachedFile(path)
+			view := occurrenceView(reader.cache[path].objects[0].fact)
+			all := slices.Collect(view.References(manifest.ReferenceAll))
+			coldView := occurrenceView(&occurrence)
+			source, applicationPath, present := view.SourcePath()
+			coldSource, coldPath, coldPresent := coldView.SourcePath()
+			assert.Equal(t, source, coldSource)
+			assert.Equal(t, applicationPath, coldPath)
+			assert.Equal(t, present, coldPresent)
+			application, eligible := view.EntryApplication()
+			coldApplication, coldEligible := coldView.EntryApplication()
+			assert.Equal(t, application, coldApplication)
+			assert.Equal(t, eligible, coldEligible)
+			cold := slices.Collect(coldView.References(manifest.ReferenceAll))
+			assert.FatalIf(t, len(all) != len(cold), "restored %d references, want %d", len(all), len(cold))
+			for i := range cold {
+				assert.Equal(t, all[i].Use, cold[i].Use)
+				assert.Equal(t, all[i].NamedResource, cold[i].NamedResource)
+				assert.Equal(t, all[i].BindsSource(), cold[i].BindsSource())
+				assert.Equal(t, all[i].ReadsSourceTree(), cold[i].ReadsSourceTree())
+			}
+			relations := slices.Collect(view.References(manifest.ReferenceRelations))
+			assert.Equal(t, len(all), 4)
+			assert.Equal(t, all[0].Use, "")
+			assert.Equal(t, all[0].NamedResource, manifest.BootstrapSourceID)
+			assert.Equal(t, all[0].Gate, manifest.GateInputs|manifest.GateArtifacts)
+			assert.Equal(t, len(relations), 3)
+			assert.Equal(t, relations[0].Use, "targetNamespace")
+			assert.Equal(t, relations[0].Name, "target")
+			assert.Equal(t, relations[1].Name, "inherited")
+			assert.Equal(t, relations[1].Namespace, "projected")
+			assert.Equal(t, relations[2].Name, "explicit")
+			assert.Equal(t, relations[2].Namespace, "fixed")
 			assert.Equal(t, len(restored.Visits), 1)
 			assert.Equal(t, len(restored.Walks[0].Visits), 0)
 			assert.Equal(t, &restored.Walks[0].dictionary[0] == &restored.Walks[1].dictionary[0], true)
@@ -324,48 +431,6 @@ func TestInputFrame_LazyPayload(t *testing.T) {
 				assert.Equal(t, errors.Is(err, manifest.ErrFlux), true)
 			}
 		})
-	}
-}
-
-func TestInputFrame_ReferenceRoles(t *testing.T) {
-	t.Parallel()
-	refs := []manifest.Reference{{Use: "valuesFrom"}, {Use: "chart"}, {Use: "source"}}
-	referencerole.Restore(&refs[1], referencerole.BindSource)
-	referencerole.Restore(&refs[2], referencerole.BindSource|referencerole.ReadSourceTree)
-	roleFree := []manifest.Reference{
-		{Use: "valuesFrom"},
-		{Use: "artifact", ArtifactOnly: true},
-	}
-	doc := document{objects: []parsedObject{
-		{fact: &authoredOccurrence{facts: &occurrenceFacts{refs: refs}}},
-		{fact: &authoredOccurrence{facts: &occurrenceFacts{refs: roleFree}}},
-	}}
-	saved, known, err := cacheInput("object.yaml", "digest", &doc)
-	assert.NoError(t, err)
-	assert.FatalIf(t, !known, "input was not cached")
-	encoded := encodeInputFrame(t, &inputFrame{Files: []cachedInput{saved}})
-	assert.Equal(t, bytes.Count(encoded, []byte(`"SourceRoles":`)), 1)
-	owner, err := cache.New(t.Context(), "")
-	assert.NoError(t, err)
-	defer func() { assert.NoError(t, owner.Close()) }()
-	generation, _, _, err := owner.Blob(t.Context(), cache.BlobKey{Content: "frame"}, &cache.Policy{},
-		func(_ context.Context, out cache.ProducerInput) (cache.ProducerResult, error) {
-			_, writeErr := out.Write(encoded)
-			return cache.ProducerResult{}, writeErr
-		})
-	assert.NoError(t, err)
-	restored, err := readInputFrame(t.Context(), generation)
-	assert.NoError(t, err)
-	for occurrence, want := range [][]manifest.Reference{refs, roleFree} {
-		facts := &restored.Files[0].Objects[occurrence].Facts
-		assert.Equal(t, facts.SourceRoles == nil, true)
-		got := facts.Refs
-		assert.FatalIf(t, len(got) != len(want), "got %d references, want %d", len(got), len(want))
-		for i := range want {
-			assert.Equal(t, got[i].Use, want[i].Use)
-			assert.Equal(t, got[i].BindsSource(), want[i].BindsSource())
-			assert.Equal(t, got[i].ReadsSourceTree(), want[i].ReadsSourceTree())
-		}
 	}
 }
 

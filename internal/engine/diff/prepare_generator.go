@@ -47,7 +47,7 @@ func refineGenerated(idx map[manifest.NamedResource]int, entries []pair, docs [2
 		if p.Old == nil {
 			side, pos = 1, p.NewPos
 		}
-		key := generatorKey{stem: k, producer: docs[side][pos].producer().ID}
+		key := generatorKey{stem: k, producer: docs[side][pos].Producer.ID}
 		group := groups[key]
 		group.count[side]++
 		group.pairs[side] = p

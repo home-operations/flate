@@ -331,7 +331,11 @@ func (r *entryResolution) sameClassification(candidate *entryResolution) bool {
 }
 
 func (a *Admission) reachesEntry(application *manifest.EntryApplication) bool {
-	return a.input != nil && a.path != "" && a.input.MatchesOrigin(a.path, a.entryOrigin(application, nil))
+	if a.input == nil || a.path == "" {
+		return false
+	}
+	source := a.entryArtifact(application.Source, nil, nil)
+	return source.ApplicationFacts("", a.input.OriginPath(a.path), application.Path).SameEntryOrigin
 }
 
 func checkoutNamespaceMatches(occurrence *selection.OccurrenceFacts, object manifest.BaseManifest) bool {
@@ -346,6 +350,7 @@ func (a *Admission) checkoutTarget(
 		return ""
 	}
 	target := a.applicationTarget(application, owner, a.input, source)
+	// A planned source root or commit can supply the target without a working-tree artifact for the application.
 	if target == "" || application.Path == "" && !a.input.MatchesOrigin(a.path, target) {
 		return ""
 	}
@@ -423,8 +428,11 @@ func (a *Admission) entryArtifact(
 	if id == (manifest.NamedResource{}) {
 		return nil
 	}
+	binding, known := a.resolvedSources.snapshot()[id]
 	if scope != nil {
-		binding, known := a.resolvedSources.snapshot()[id]
+		if scope.object == nil && binding.object == nil && binding.input == a.input && binding.artifact.Available() {
+			return binding.artifact
+		}
 		if !known && scope.object == nil {
 			return a.session.sourceMaterial(id, nil)
 		}
@@ -438,13 +446,13 @@ func (a *Admission) entryArtifact(
 	if observed == nil && a.store != nil {
 		observed, _ = a.store.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
 	}
-	if observed == nil || !observed.Reads.Valid() {
-		selected := a.resolvedSources.snapshot()[id]
-		if selected.input == a.input {
-			observed = selected.artifact
-		}
+	if observed.Available() {
+		return observed
 	}
-	return observed
+	if binding.input == a.input && binding.artifact.Available() {
+		return binding.artifact
+	}
+	return nil
 }
 
 // A source MUST NOT replace its construction input with its own rendered declaration.
@@ -782,47 +790,18 @@ func (d *Session) addMissingIndexedSources(groups map[manifest.NamedResource]*en
 	}
 }
 
-func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceGroup, allowMissing bool) error {
-	childValues := d.loader.PathObjects()
-	for childIndex := range childValues {
-		child := &childValues[childIndex]
-		if child.RequiresBuild {
-			continue
-		}
-		object := child.EffectiveObject()
-		if !child.Identity.KindInfo().Runnable {
-			if err := d.addGenerationSources(groups, object, child); err != nil {
-				return err
-			}
-			continue
-		}
-
-		if application, runnable := runnableApplication(object, child); runnable {
-			group := entrySourceGroupFor(groups, application.Source)
-			group.entry = group.entry || d.occurrenceReachesEntry(&application, child, object, group.object)
-		}
-		ref, _, _ := child.SourcePath()
-		group := groups[ref]
-		declared := group != nil && group.object != nil
-		if allowMissing || declared || d.cfg.Store.GetObject(ref) != nil {
-			reference := sourceReference(object, ref)
-			addEntrySource(groups, ref, child.Identity, &reference)
-		}
-	}
-	return nil
-}
-
 func (d *Session) occurrenceReachesEntry(
 	application *manifest.EntryApplication, occurrence *selection.OccurrenceFacts,
 	owner, declaration manifest.BaseManifest,
-) bool {
+) (bool, error) {
 	admission := d.admission()
 	if admission.reachesEntry(application) {
-		return true
+		return true, nil
 	}
 	// An occurrence outside a planned scope MUST belong to an entry package.
-	if !d.hasEntryBuilder(d.cfg.Input) || admission.input == nil || admission.path == "" {
-		return false
+	builder, err := d.hasEntryBuilder(d.cfg.Input)
+	if err != nil || !builder || admission.input == nil || admission.path == "" {
+		return false, err
 	}
 	if occurrence.Declaration == (selection.OccurrenceID{}) {
 		evidence := d.loader.RootEvidence(occurrence.Identity, nil)
@@ -834,7 +813,7 @@ func (d *Session) occurrenceReachesEntry(
 		}
 	}
 	if !checkoutNamespaceMatches(occurrence, occurrence.EffectiveObject()) {
-		return false
+		return false, nil
 	}
 	var source scopedSource
 	if id := application.Source; admission.sourceRoots.directory(id) != "" {
@@ -849,5 +828,5 @@ func (d *Session) occurrenceReachesEntry(
 		source.input = admission.entryArtifact(id, nil, &source)
 	}
 	target := admission.checkoutTarget(application, occurrence, owner, &source)
-	return admission.input.MatchesOrigin(admission.path, target)
+	return admission.input.MatchesOrigin(admission.path, target), nil
 }

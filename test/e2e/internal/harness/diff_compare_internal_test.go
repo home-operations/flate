@@ -14,26 +14,33 @@ func TestCompareInventories_ChangedEndpoints(t *testing.T) {
 	old := comparisonDocument("config", "old")
 	current := comparisonDocument("config", "new")
 	stable := comparisonDocument("unchanged", "same")
-	row := diff.Change{APIVersion: "v1", Kind: "ConfigMap", Name: "config", Status: "changed", Old: old, New: current}
+	row := reportedChange{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "config",
+		Status:     "changed",
+		Old:        old,
+		New:        current,
+	}
 	for _, tc := range []struct {
 		name    string
-		changes []diff.Change
+		changes []reportedChange
 		want    string
 	}{
-		{name: "complete", changes: []diff.Change{row}},
-		{name: "wrong name", changes: []diff.Change{{
+		{name: "complete", changes: []reportedChange{row}},
+		{name: "wrong name", changes: []reportedChange{{
 			APIVersion: "v1", Kind: "ConfigMap", Name: "unrelated", Status: "changed", Old: old, New: current,
 		}}, want: "extra head . v1 ConfigMap /unrelated"},
-		{name: "split edit", changes: []diff.Change{
+		{name: "split edit", changes: []reportedChange{
 			{APIVersion: "v1", Kind: "ConfigMap", Name: "config", Status: "removed", Old: old},
 			{APIVersion: "v1", Kind: "ConfigMap", Name: "config", Status: "added", New: current},
 		}, want: "invalid removed row"},
 		{name: "missing", want: "missing head . v1 ConfigMap /config"},
-		{name: "extra", changes: []diff.Change{row, {
+		{name: "extra", changes: []reportedChange{row, {
 			APIVersion: "v1", Kind: "ConfigMap", Name: "unchanged", Status: "added", New: stable,
 		}}, want: "extra head . v1 ConfigMap /unchanged"},
-		{name: "repeated", changes: []diff.Change{row, row}, want: "extra base . v1 ConfigMap /config"},
-		{name: "reversed", changes: []diff.Change{{
+		{name: "repeated", changes: []reportedChange{row, row}, want: "extra base . v1 ConfigMap /config"},
+		{name: "reversed", changes: []reportedChange{{
 			APIVersion: "v1", Kind: "ConfigMap", Name: "config", Status: "changed", Old: current, New: old,
 		}}, want: "extra base . v1 ConfigMap /config"},
 	} {
@@ -53,14 +60,21 @@ func TestCompareInventories_ClusterAndStrip(t *testing.T) {
 	t.Parallel()
 	old := comparisonDocument("config", "old")
 	current := comparisonDocument("config", "new")
-	row := diff.Change{APIVersion: "v1", Kind: "ConfigMap", Name: "config", Status: "changed", Old: old, New: current}
+	row := reportedChange{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       "config",
+		Status:     "changed",
+		Old:        old,
+		New:        current,
+	}
 	for _, tc := range []struct {
 		name, reportedCluster, want string
 		fields                      []string
-		rows                        []diff.Change
+		rows                        []reportedChange
 	}{
-		{name: "matching group", reportedCluster: "west", rows: []diff.Change{row}},
-		{name: "wrong group", reportedCluster: "east", rows: []diff.Change{row}, want: "extra head east v1 ConfigMap /config"},
+		{name: "matching group", reportedCluster: "west", rows: []reportedChange{row}},
+		{name: "wrong group", reportedCluster: "east", rows: []reportedChange{row}, want: "extra head east v1 ConfigMap /config"},
 		{name: "stripped only", reportedCluster: "west", fields: []string{"data.value"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,10 +134,10 @@ func TestCompareInventories_APIVersionTransition(t *testing.T) {
 	current := comparisonDocument("config", "new")
 	current["apiVersion"] = "example.test/v1"
 	renders := [2][]renderGroup[document]{{{Payload: []document{old}}}, {{Payload: []document{current}}}}
-	row := diff.Change{
+	row := reportedChange{
 		APIVersion: "example.test/v1", Kind: "ConfigMap", Name: "config", Status: "changed", Old: old, New: current,
 	}
-	reports := []changeGroup{{Changes: []diff.Change{row}}}
+	reports := []changeGroup{{Changes: []reportedChange{row}}}
 	expectComparison(t, compareInventories(renders, reports, &diffInvocation{}, diffEvidence{}), "")
 }
 

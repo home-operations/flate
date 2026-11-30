@@ -73,8 +73,6 @@ func (s *Snapshot) prediction(id manifest.NamedResource, reads *store.ReadSet) P
 	return Prediction{
 		Parent:         parent,
 		ParentOptional: optional,
-		References: func(yield func(manifest.Reference) bool) {
-			occurrence.VisitReferences(manifest.ReferenceAll, yield)
-		},
+		References:     occurrence.References(manifest.ReferenceAll),
 	}
 }

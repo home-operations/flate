@@ -258,7 +258,7 @@ func (f *Fetcher) FetchDependency(
 	if err != nil {
 		return source.PreparedFetch{}, err
 	}
-	ids := dependencyRepositories(namespace, index, reads)
+	ids := DependencyRepositories(namespace, index, reads.ListObjects)
 	var winner *manifest.HelmRepository
 	var selected manifest.NamedResource
 	var admitted bool
@@ -325,12 +325,13 @@ func dependencyDeclaration(
 	return repository, live, nil
 }
 
-func dependencyRepositories(
+// DependencyRepositories returns the ordered repository candidates in the chart's source namespace.
+func DependencyRepositories(
 	namespace string,
 	index *manifest.DiscoveryIndex,
-	reads *store.ReadSet,
+	listObjects func(group, kind string) []manifest.BaseManifest,
 ) []manifest.NamedResource {
-	ids := make([]manifest.NamedResource, 0)
+	var ids []manifest.NamedResource
 	if index != nil {
 		for id := range index.Records {
 			if id.Group == manifest.SourceDomain && id.Kind == manifest.KindHelmRepository &&
@@ -339,14 +340,13 @@ func dependencyRepositories(
 			}
 		}
 	}
-	for _, object := range reads.ListObjects(manifest.SourceDomain, manifest.KindHelmRepository) {
-		if object.Named().Namespace == namespace {
-			ids = append(ids, object.Named())
+	for _, object := range listObjects(manifest.SourceDomain, manifest.KindHelmRepository) {
+		if id := object.Named(); id.Namespace == namespace {
+			ids = append(ids, id)
 		}
 	}
 	slices.SortFunc(ids, manifest.NamedResource.Compare)
-	ids = slices.Compact(ids)
-	return ids
+	return slices.Compact(ids)
 }
 
 func dependencyURL(raw string) (string, error) {

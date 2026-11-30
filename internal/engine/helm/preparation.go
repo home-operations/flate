@@ -292,7 +292,7 @@ func (c *Client) PrepareChart(
 
 // AcceptChartDependency consumes the artifact before the acquisition owner closes its handle.
 func (p *Preparation) AcceptChartDependency(ctx context.Context, artifact *store.SourceArtifact) error {
-	if artifact == nil || artifact.FS == nil {
+	if !artifact.Available() {
 		return manifest.NewError(manifest.ErrInput, nil, "chart dependency content unavailable")
 	}
 	input, _, err := source.OperationView(ctx, artifact.FS)

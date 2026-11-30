@@ -109,6 +109,19 @@ func TestOutputEqual_OwnershipLabels(t *testing.T) {
 			assert.Diff(t, docs, originals)
 		})
 	}
+
+	t.Run("empty labels", func(t *testing.T) {
+		t.Parallel()
+		object := &OCIRepository{Name: "chart", Namespace: "apps"}
+		left := map[string]any{"metadata": map[string]any{"name": "chart", "labels": map[string]any{}}}
+		right := map[string]any{"metadata": map[string]any{"name": "chart"}}
+		docs := [2]map[string]any{left, right}
+		equal, err := OutputEqual(object, object, docs)
+		assert.NoError(t, err)
+		assert.Equal(t, equal, true)
+		_, retained := left["metadata"].(map[string]any)["labels"]
+		assert.Equal(t, retained, true)
+	})
 }
 
 func TestOutputEqual_ReleaseEmissionMetadata(t *testing.T) {

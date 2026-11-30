@@ -41,7 +41,7 @@ type document struct {
 	lookup           map[manifest.NamedResource]store.Child
 	pathInputs       map[manifest.NamedResource]manifest.Data
 	plugins          *[]pluginInputs
-	rootApplications map[manifest.NamedResource]rootApplication
+	rootApplications map[manifest.NamedResource]store.ApplicationFacts
 	rootOwners       []selection.RootOwnerFacts
 	rootPeers        [][]manifest.NamedResource
 	selected         bool
@@ -442,11 +442,11 @@ func (r *documentReader) readBuilder(dir string, cachedValue *document) builderD
 	cached.searched = true
 	var found bool
 	var inspected gittree.InspectedFile
-	for file := range kustomizeinput.Builders(dir, func(file string) bool {
+	for file := range kustomizeinput.Builders(dir, func(file string) (bool, bool) {
 		input := r.input(file)
 		info, opened, err := gittree.InspectFile(input.fs, input.name)
 		inspected = opened
-		return kustomizeinput.BuilderFile(info, err)
+		return kustomizeinput.BuilderStat(info, err)
 	}) {
 		if found {
 			cached.recipe &^= recipeResourceOnly

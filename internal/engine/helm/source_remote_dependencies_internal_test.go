@@ -180,6 +180,19 @@ func TestPrepareChart_RemoteDependency(t *testing.T) {
 	assert.NoError(t, err)
 	artifact, err := pending.Fetch(t.Context(), nil)
 	assert.NoError(t, err)
+	marker := &manifest.ConfigMap{Name: "acquisition"}
+	st.AddObject(marker)
+	var stale store.ReadSet
+	stale.Init(st, repository.Named(), nil)
+	defer stale.Close()
+	stale.GetObject(marker.Named())
+	st.AddObject(&manifest.ConfigMap{Name: marker.Name, Data: map[string]any{"changed": true}})
+	assert.Equal(t, stale.Valid(), false)
+	assert.Equal(
+		t,
+		errors.Is(preparation.AcceptChartDependency(t.Context(), artifact.WithReads(&stale)), manifest.ErrInput),
+		true,
+	)
 	assert.NoError(t, preparation.AcceptChartDependency(t.Context(), artifact))
 	if pending.Close != nil {
 		pending.Close()

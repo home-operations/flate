@@ -175,14 +175,16 @@ func TestCaptureRoot_ProspectiveComponentClaim(t *testing.T) {
 func TestCaptureRoot_ApplicationClaimPeers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		prefix  string
-		indexed bool
-		peer    bool
+		name       string
+		prefix     string
+		indexed    bool
+		peer       bool
+		configured bool
 	}{
 		{name: "no claims"},
 		{name: "root claim belongs elsewhere", indexed: true},
 		{name: "matching peers", prefix: "apps/", indexed: true, peer: true},
+		{name: "configured bootstrap uses a different entry origin", configured: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -200,10 +202,21 @@ func TestCaptureRoot_ApplicationClaimPeers(t *testing.T) {
 			}
 			facts := &solverFacts{store: st, index: index}
 			facts.context.Root = root
+			if tc.configured {
+				facts.sources = map[manifest.NamedResource]SourceFacts{
+					manifest.BootstrapSourceID: {ConfiguredInput: &store.SourceArtifact{
+						Provider: store.ProviderInput, LocalPath: root, LocalRoot: t.TempDir(), FS: fstest.MapFS{},
+					}},
+				}
+			}
 			c := solverClosure(t, st, facts)
+			c.context = SourceContext{Root: root, EntryPath: filepath.Join(root, "apps")}
 			evidence := RootEvidence{Identity: application.Named(), Scope: RootScopeFacts{Claims: index.Claims}}
 			c.captureRootApplication(&evidence, application)
 			assert.Equal(t, evidence.Scope.LocalApplication, true)
+			assert.Equal(t, evidence.Scope.InputApplication, true)
+			assert.Equal(t, evidence.Scope.SameEntryOrigin, !tc.configured)
+			assert.Equal(t, evidence.Scope.ClaimCoordinate(), "apps")
 			assert.Equal(t, publicRootPeer(&evidence, peer.Named()), tc.peer)
 		})
 	}

@@ -251,11 +251,13 @@ func TestCollectManifests_IndependentResourceSet(t *testing.T) {
 		Manifests: testutil.DocumentOccurrences([]map[string]any{doc}),
 		Complete:  true,
 	}, nil)
-	manifests, emissions := o.collectCompletedManifests(nil)
+	catalog := l.DetachCatalog()
+	snapshot := o.snapshot(o.index, nil, catalog)
+	manifests, emissions := collectCompletedManifests(&snapshot, nil)
 	expected := map[manifest.NamedResource][]map[string]any{rs.Named(): {doc}}
 	assert.Diff(t, outputByParent(manifests), expected)
 	runs := []Rendered{{Orchestrator: o, Result: &Result{
-		Manifests: manifests, emissions: emissions, catalog: l.DetachCatalog(),
+		Manifests: manifests, emissions: emissions, catalog: catalog,
 	}}}
 	results, failures := Select(runs, nil, []manifest.NamedResource{rs.Named()}, nil)
 	assert.NoError(t, failures.Selected)

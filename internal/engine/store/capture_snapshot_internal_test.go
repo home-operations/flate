@@ -74,6 +74,46 @@ func TestReadSet_MatchesMutableArtifact(t *testing.T) {
 		"%s",
 		"a new mutable artifact was inferred equal from its location",
 	)
+	t.Run("readability", func(t *testing.T) {
+		t.Parallel()
+		id := source.Named()
+		descriptor := &SourceArtifact{LocalPath: "input"}
+		material := &SourceArtifact{LocalPath: "input", FS: fstest.MapFS{}}
+		for _, tc := range []struct {
+			name     string
+			artifact *SourceArtifact
+			stale    bool
+			readable bool
+		}{
+			{name: "missing"},
+			{name: "descriptor", artifact: descriptor},
+			{name: "current", artifact: material, readable: true},
+			{name: "invalidated", artifact: material, stale: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				st := New()
+				artifact := tc.artifact
+				if tc.stale {
+					dependency := &manifest.ConfigMap{Name: "input"}
+					st.AddObject(dependency)
+					var acquisition ReadSet
+					acquisition.Init(st, id, nil)
+					t.Cleanup(acquisition.Close)
+					acquisition.GetObject(dependency.Named())
+					artifact = artifact.WithReads(&acquisition)
+					st.AddObject(&manifest.ConfigMap{Name: dependency.Name, Data: map[string]any{"value": "changed"}})
+				}
+				st.SetArtifact(id, artifact)
+				var read ReadSet
+				read.Init(st, id, nil)
+				defer read.Close()
+				got, readable := read.ReadableSourceArtifact(id, ArtifactContent)
+				assert.Equal(t, got, artifact)
+				assert.Equal(t, readable, tc.readable)
+			})
+		}
+	})
 	for _, read := range []ArtifactRead{ArtifactRevision, ArtifactOrigin} {
 		for _, transition := range []string{"independent", "changed metadata", "nil to present", "present to nil"} {
 			t.Run(fmt.Sprintf("metadata/%d/%s", read, transition), func(t *testing.T) {
@@ -98,7 +138,7 @@ func TestReadSet_MatchesMutableArtifact(t *testing.T) {
 				current.Init(st, ownerID("current"), nil)
 				t.Cleanup(before.Retire)
 				t.Cleanup(current.Retire)
-				before.GetArtifact(id, read)
+				before.ReadableSourceArtifact(id, read)
 				st.SetArtifact(id, replacement)
 				assert.Equal(t, current.Matches(&before), transition == "independent")
 				current.GetArtifact(id, read)
@@ -106,6 +146,30 @@ func TestReadSet_MatchesMutableArtifact(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestReadSet_ProspectiveSourceMaterial(t *testing.T) {
+	t.Parallel()
+	st := New()
+	source := &manifest.GitRepository{Name: "source", Namespace: "apps"}
+	dependency := &manifest.ConfigMap{Name: "input"}
+	st.AddObject(dependency)
+	var acquisition ReadSet
+	acquisition.Init(st, source.Named(), nil)
+	defer acquisition.Close()
+	acquisition.GetObject(dependency.Named())
+	artifact := &SourceArtifact{LocalPath: "input", FS: fstest.MapFS{}, Reads: &acquisition}
+	st.SetArtifact(source.Named(), artifact)
+	st.AddObject(&manifest.ConfigMap{Name: dependency.Name, Data: map[string]any{"value": "changed"}})
+	assert.Equal(t, artifact.Available(), false)
+
+	var parent ReadSet
+	parent.Init(st, ownerID("consumer"), nil)
+	defer parent.Close()
+	parent.Bind(&Emission{Children: []Child{{Obj: source}}})
+	got, readable := parent.ReadableSourceArtifact(source.Named(), ArtifactContent)
+	assert.Equal(t, got, artifact)
+	assert.Equal(t, readable, true)
 }
 
 func TestReadSet_MatchesRawCollection(t *testing.T) {

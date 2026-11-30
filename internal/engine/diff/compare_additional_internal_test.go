@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -315,6 +316,70 @@ func TestCompare_ProducerAfterSuppression(t *testing.T) {
 			out.Reset()
 			assert.NoError(t, structured.Write(&out, nil))
 			assert.Equal(t, strings.Count(out.String(), `"`+tc.nullField+`": null`), 1)
+		})
+	}
+}
+
+func TestCompare_JSONRetainsExactValues(t *testing.T) {
+	t.Parallel()
+	negativeZero := math.Copysign(0, -1)
+	for _, tc := range []struct {
+		name                 string
+		before, after        any
+		extraChange, changed bool
+	}{
+		{name: "next line", before: "left right", after: "left\u0085right", changed: true},
+		{name: "noncharacter", before: "ordinary", after: "\uFFFE", changed: true},
+		{name: "signed zero", before: float64(0), after: negativeZero},
+		{name: "signed zero with another change", before: float64(0), after: negativeZero, extraChange: true, changed: true},
+		{name: "numeric type", before: int64(1), after: float64(1), changed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			id := manifest.NamedResource{Name: "config", Namespace: "apps"}
+			documents := [2]Doc{cmDoc(&Parent{}, id, "", ""), cmDoc(&Parent{}, id, "", "")}
+			values := [2]any{tc.before, tc.after}
+			var data [2]map[string]any
+			for i, value := range values {
+				data[i] = map[string]any{"value": value}
+				if tc.extraChange {
+					data[i]["other"] = [2]string{"before", "after"}[i]
+				}
+				documents[i].Manifest["data"] = manifest.DeepCopyMap(data[i])
+			}
+			snapshots := documentSnapshots(documents[:1], documents[1:], &Options{})
+			comparison, err := Compare(
+				[]Group{{Orig: snapshots[0], Current: snapshots[1]}},
+				Options{Format: FormatJSON},
+			)
+			assert.NoError(t, err)
+			var output bytes.Buffer
+			assert.NoError(t, comparison.Write(&output, nil))
+			var result struct {
+				Changes []Change `json:"changes"`
+			}
+			assert.NoError(t, json.Unmarshal(output.Bytes(), &result))
+			for i := range documents {
+				assert.Diff(t, documents[i].Manifest["data"], data[i])
+			}
+			if !tc.changed {
+				assert.Equal(t, len(result.Changes), 0)
+				return
+			}
+			assert.FatalIf(t, len(result.Changes) != 1, "expected one change, got %s", output.String())
+			change := result.Changes[0]
+			assert.Equal(t, change.Status, ChangeStatus("changed"))
+			for i, body := range [2]json.RawMessage{change.Old, change.New} {
+				var doc struct {
+					Data json.RawMessage `json:"data"`
+				}
+				assert.NoError(t, json.Unmarshal(body, &doc))
+				var compact bytes.Buffer
+				assert.NoError(t, json.Compact(&compact, doc.Data))
+				want, err := json.Marshal(data[i])
+				assert.NoError(t, err)
+				assert.Equal(t, compact.String(), string(want))
+			}
 		})
 	}
 }

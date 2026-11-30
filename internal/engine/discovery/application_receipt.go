@@ -11,6 +11,17 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func (d *Session) readEntryHistory(ctx context.Context, a *Admission, needed bool) error {
+	if !needed {
+		builder, err := d.hasEntryBuilder(d.cfg.Input)
+		if err != nil || builder {
+			return err
+		}
+	}
+	d.entryReceipt(ctx, a, a.Input())
+	return nil
+}
+
 func (d *Session) entryReceipt(ctx context.Context, a *Admission, input *store.SourceArtifact) {
 	q := a.qualification
 	if q.receiptRead {

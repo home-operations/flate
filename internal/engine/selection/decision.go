@@ -220,7 +220,7 @@ func (d *Decision) include(update *Admission, execution bool) (*Decision, []mani
 	var included []manifest.NamedResource
 	next.execution = execution
 	changed := d.execution != execution
-	for _, axis := range [6]struct {
+	for _, axis := range [7]struct {
 		ids  []manifest.NamedResource
 		role uint8
 	}{
@@ -230,6 +230,7 @@ func (d *Decision) include(update *Admission, execution bool) (*Decision, []mani
 		{update.Dirty, dirty},
 		{update.lookups, namedLookup},
 		{update.Fatal, fatal},
+		{update.materializers, promoted},
 	} {
 		if !execution && (axis.role == selected || axis.role == dirty) {
 			continue
@@ -261,7 +262,7 @@ func (d *Decision) includeRole(
 ) (bool, bool) {
 	bucket := maphash.Comparable(d.seed, id) % decisionBuckets
 	previous := next.buckets[bucket][id]
-	roles := previous | role
+	roles := previous | (role &^ promoted)
 	if !d.changedOnly || role != fatal {
 		roles |= needed
 	}
@@ -273,7 +274,8 @@ func (d *Decision) includeRole(
 		committed = d.roles(id)
 	}
 	addsOrdinaryDemand := committed&ordinary == 0 && roles&ordinary != 0
-	if committed&needed != 0 && addsOrdinaryDemand && execution && roles&dirty == 0 {
+	promotesNeeded := execution && committed&needed != 0 && addsOrdinaryDemand
+	if roles&dirty == 0 && (role == promoted || promotesNeeded) {
 		roles |= dirty | promoted
 	}
 	if role == dirty {
@@ -302,7 +304,20 @@ func (d *Decision) setRoles(copied *[decisionBuckets]bool, id manifest.NamedReso
 }
 
 // HasOrdering avoids capturing prior inventories when no ordering edges can be withdrawn.
-func (d *Decision) HasOrdering() bool { return d != nil && len(d.ordering) != 0 }
+func (d *Decision) HasOrdering() bool {
+	if d == nil {
+		return false
+	}
+	if d.changedOnly {
+		return len(d.ordering) != 0
+	}
+	for _, edges := range d.ordering {
+		if len(edges) != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // HasOrderingFor detects a prior edge set that an empty capture must withdraw.
 func (d *Decision) HasOrderingFor(id manifest.NamedResource) bool {
@@ -313,7 +328,7 @@ func (d *Decision) HasOrderingFor(id manifest.NamedResource) bool {
 func (d *Decision) PublishesOrdering(
 	reads *store.ReadSet, pending map[manifest.NamedResource][]store.OrderingEdge,
 ) bool {
-	if !d.restricted() || !reads.OrderingAssessed() {
+	if d == nil || !reads.OrderingAssessed() {
 		return false
 	}
 	id := reads.ID()
@@ -338,7 +353,10 @@ func (d *Decision) updateOrdering(
 	next *Decision, update *Admission, copied *[decisionBuckets]bool,
 	included []manifest.NamedResource,
 ) (bool, []manifest.NamedResource) {
-	if d.unrestricted || len(update.ordering) == 0 && !d.HasOrdering() && len(update.Fatal) == 0 {
+	if d.unrestricted {
+		return next.replaceOrdering(update.ordering), included
+	}
+	if len(update.ordering) == 0 && !d.HasOrdering() && len(update.Fatal) == 0 {
 		return false, included
 	}
 	changed := next.replaceOrdering(update.ordering)
@@ -394,7 +412,8 @@ func (d *Decision) publishReadiness(
 func (d *Decision) replaceOrdering(changes map[manifest.NamedResource][]store.OrderingEdge) bool {
 	changed := false
 	for reader, targets := range changes {
-		if slices.Equal(targets, d.ordering[reader]) {
+		prior, assessed := d.ordering[reader]
+		if (d.changedOnly || assessed) && slices.Equal(targets, prior) {
 			continue
 		}
 		if !changed {
@@ -404,7 +423,8 @@ func (d *Decision) replaceOrdering(changes map[manifest.NamedResource][]store.Or
 			}
 			changed = true
 		}
-		if len(targets) == 0 {
+		// Full lookup MUST distinguish an empty assessment from an unassessed indexed reader.
+		if d.changedOnly && len(targets) == 0 {
 			delete(d.ordering, reader)
 		} else {
 			d.ordering[reader] = targets

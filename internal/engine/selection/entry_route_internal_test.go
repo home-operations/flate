@@ -343,3 +343,90 @@ spec:
 		})
 	}
 }
+
+func TestCompareEntryApplications_DeclarationEvidence(t *testing.T) {
+	t.Parallel()
+	const file = "apps/workload/release.yaml"
+	const ownerFile = "entry/sync.yaml"
+	const sourceFile = "entry/source.yaml"
+	source := &manifest.GitRepository{Name: "self", Namespace: "apps"}
+	owner := &manifest.Kustomization{Name: "sync", Namespace: "apps", Path: "entry"}
+	owner.SourceRef.Kind, owner.SourceRef.Name = manifest.KindGitRepository, source.Name
+	child := (&manifest.Kustomization{Name: "child", Namespace: "apps", Path: "apps/workload"}).Named()
+	release := (&manifest.HelmRelease{Name: "release", Namespace: "apps"}).Named()
+	for _, tc := range []struct {
+		name            string
+		edit            string
+		deferComparison bool
+	}{
+		{name: "descendant"},
+		{name: "producer document", edit: ownerFile, deferComparison: true},
+		{name: "patch input", deferComparison: true},
+		{name: "declaration absent", edit: ownerFile, deferComparison: true},
+		{name: "source document edit", edit: sourceFile, deferComparison: true},
+		{name: "source absent", deferComparison: true},
+		{name: "incomplete descendant", deferComparison: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var projections [2]EntryApplicationProjections
+			for side := range projections {
+				index := &manifest.DiscoveryIndex{
+					Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+						owner.Named(): {File: ownerFile},
+						release: {File: file, Productions: []manifest.Production{{
+							Owner: child, Source: source.Named(), File: file,
+						}}},
+					},
+					Readers: map[string][]manifest.FileReader{
+						"apps": {{Reader: owner.Named(), Source: source.Named()}},
+					},
+					Declarations: map[manifest.NamedResource]map[string]manifest.FileDeclarations{
+						source.Named(): {
+							file: {
+								Present:  true,
+								Complete: true,
+								Objects:  map[manifest.NamedResource]string{release: "observed"},
+							},
+						},
+					},
+				}
+				projection := ProjectedEntryApplication{
+					Owner: owner.Named(), Object: owner, Location: OccurrenceID{File: ownerFile},
+					SourceDocument: source, SourceLocation: OccurrenceID{File: sourceFile}, Patched: true,
+				}
+				projections[side] = EntryApplicationProjections{
+					Index:        index,
+					Applications: []ProjectedEntryApplication{projection},
+				}
+				if side == 0 {
+					switch tc.name {
+					case "patch input":
+						record := index.Records[owner.Named()]
+						record.Inputs = []string{file}
+						index.Records[owner.Named()] = record
+					case "declaration absent":
+						projections[side].Applications = nil
+					case "source document edit", "source absent":
+						projections[side].Applications[0].SourceDocument = nil
+						projections[side].Applications[0].SourceLocation = OccurrenceID{}
+					case "incomplete descendant":
+						delete(index.Declarations[source.Named()], file)
+					}
+				}
+			}
+			edit := tc.edit
+			if edit == "" {
+				edit = file
+			}
+			changes := detectChanges(t, []string{edit}, []string{edit})
+			for range 2 {
+				pair := CompareEntryApplications(changes, projections)
+				session := new(Session)
+				session.DeferEntryComparison(&pair)
+				assert.Equal(t, session.EntryComparisonPending(), tc.deferComparison)
+				projections[0], projections[1] = projections[1], projections[0]
+			}
+		})
+	}
+}

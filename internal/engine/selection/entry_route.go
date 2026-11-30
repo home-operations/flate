@@ -2,9 +2,9 @@ package selection
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
-
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -30,9 +30,12 @@ type EntryRoute struct {
 
 // ProjectedEntryApplication borrows an application and its indexed owner before dispatch.
 type ProjectedEntryApplication struct {
-	Owner   manifest.NamedResource
-	Object  manifest.BaseManifest
-	Patched bool
+	Owner          manifest.NamedResource
+	Object         manifest.BaseManifest
+	Location       OccurrenceID
+	SourceDocument manifest.BaseManifest
+	SourceLocation OccurrenceID
+	Patched        bool
 }
 
 // EntryApplicationProjections retains the discovery records used to compare entry applications.
@@ -60,14 +63,122 @@ func CompareEntryApplications(
 				affected[reader.Reader] = true
 			}
 		}
-		for _, application := range projection.Applications {
+		for i := range projection.Applications {
+			application := &projection.Applications[i]
 			record, _ := projection.Index.Lookup(application.Owner)
-			if affected[application.Owner] || changes.Contains(record.File) {
-				pair[side] = append(pair[side], application)
+			if changes.Contains(record.File) || changes.Contains(application.SourceLocation.File) ||
+				affected[application.Owner] && !application.unchanged(paths, &projections, side) {
+				pair[side] = append(pair[side], *application)
 			}
 		}
 	}
 	return pair
+}
+
+func (a *ProjectedEntryApplication) unchanged(
+	paths []string, projections *[2]EntryApplicationProjections, side int,
+) bool {
+	if a.Location.File == "" {
+		return false
+	}
+	peer := projections[1-side].Applications
+	var b *ProjectedEntryApplication
+	for i := range peer {
+		if peer[i].Owner == a.Owner {
+			b = &peer[i]
+			break
+		}
+	}
+	if b == nil {
+		return false
+	}
+	left, leftOK := manifest.ApplicationFor(a.Object)
+	right, rightOK := manifest.ApplicationFor(b.Object)
+	if !leftOK || !rightOK || !SameEntryApplication(&left, &right) || !a.sameDeclaration(b) {
+		return false
+	}
+	if left.Source != manifest.BootstrapSourceID && !a.sameSource(b) {
+		return false
+	}
+	for _, file := range paths {
+		if file == a.Location.File || file == a.SourceLocation.File ||
+			!descendantEntryInput(projections, a.Owner, left.Source, file) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *ProjectedEntryApplication) sameDeclaration(b *ProjectedEntryApplication) bool {
+	return a.Location == b.Location && manifest.Equal(a.Object, b.Object)
+}
+
+func (a *ProjectedEntryApplication) sameSource(b *ProjectedEntryApplication) bool {
+	return a.SourceLocation.File != "" && a.SourceLocation == b.SourceLocation &&
+		a.SourceDocument != nil && manifest.Equal(a.SourceDocument, b.SourceDocument)
+}
+
+func descendantEntryInput(
+	projections *[2]EntryApplicationProjections, owner, source manifest.NamedResource, file string,
+) bool {
+	var documents [2]manifest.FileDeclarations
+	for side, projection := range projections {
+		record, _ := projection.Index.Lookup(owner)
+		if slices.Contains(record.Inputs, file) || !entrySubtreeRead(projection.Index, owner, source, file) {
+			return false
+		}
+		observation := projection.Index.Declarations[source][file]
+		if !observation.Present || !observation.Complete || len(observation.Objects) == 0 {
+			return false
+		}
+		for id := range observation.Objects {
+			record, _ := projection.Index.Lookup(id)
+			if record.File != file || len(record.Productions) != 1 {
+				return false
+			}
+			production := &record.Productions[0]
+			parent := production.Materializer(id)
+			if !parent.KindInfo().Structural || parent == owner || production.Source != source ||
+				production.File != file {
+				return false
+			}
+		}
+		documents[side] = observation
+	}
+	return maps.EqualFunc(documents[0].Objects, documents[1].Objects, func(_, _ string) bool { return true })
+}
+
+func entrySubtreeRead(index *manifest.DiscoveryIndex, owner, source manifest.NamedResource, file string) bool {
+	if slices.ContainsFunc(index.Readers[file], func(reader manifest.FileReader) bool {
+		return reader.Reader == owner
+	}) {
+		return false
+	}
+	read := false
+	for reader := range index.ReadersOfFile(file) {
+		if reader.Reader != owner {
+			continue
+		}
+		if reader.Source != source || reader.Materialize || reader.Declaration != (manifest.NamedResource{}) {
+			return false
+		}
+		read = true
+	}
+	return read
+}
+
+// SameEntryApplication compares source and normalized package coordinates.
+func SameEntryApplication(a, b *manifest.EntryApplication) bool {
+	return a != nil && b != nil && a.Source == b.Source &&
+		manifest.NormalizeClaimBase(a.Path) == manifest.NormalizeClaimBase(b.Path)
+}
+
+func (r *EntryRoute) ownsApplication(owner manifest.NamedResource, object manifest.BaseManifest) bool {
+	if owner == r.Producer || owner == r.Root {
+		return true
+	}
+	application, ok := manifest.ApplicationFor(object)
+	return ok && SameEntryApplication(&application, r.Application)
 }
 
 // EntryReach binds immutable reach evidence to the current qualification producer.

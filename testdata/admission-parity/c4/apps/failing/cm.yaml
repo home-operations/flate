@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: unrelated-failing, namespace: default}
+data: {value: "${MISSING_VALUE}"}

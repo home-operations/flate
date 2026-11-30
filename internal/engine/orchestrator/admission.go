@@ -321,5 +321,5 @@ func (o *Orchestrator) recordAdmission(result *selection.AdmissionResult) {
 			},
 		)
 	}
-	slog.Debug("orchestrator: changed-only keep set", "needed", result.Needed)
+	slog.Debug("orchestrator: changed-only keep set", "side", o.cfg.Tree.ID.Side, "needed", result.Needed)
 }

@@ -2485,3 +2485,15 @@ The child Kustomization renders a HelmRelease backed by a chart in the same Git 
 The harness commits the original files and edits only a comment under the child.
 Full and changed-only test and build commands produce the same results.
 Both comparisons against the pristine files produce an empty diff.
+
+`admission-parity/` covers declarations and inputs that full and restricted renders reach.
+Each case compares complete stdout, stderr, and exit codes twice at concurrency 2.
+Each invocation uses a separate cache, and each replay starts with empty caches.
+The harness compares each diff with independent full builds of both snapshots.
+
+| Case | Behavior |
+| --- | --- |
+| `admission-parity/entry-generated-input` | An entry with no Flux sync Kustomization supplies a generated ConfigMap. The app keeps the substituted value when a second field changes. |
+| `admission-parity/emitted-ordering-target` | A ResourceSet emits the app's ordering prerequisite. An entry comment yields an empty diff. An app edit after the comment yields a value change. |
+| `admission-parity/ordering-outside-path` | A narrow build waits for a dependency in a sibling directory. The full build shows the dependency's ConfigMap. The narrow build shows the app output. The narrow diff reports only the app edit. |
+| `admission-parity/unchanged-entry` | A full build renders the healthy workload and reports the missing substitution in the failing one. A fresh-cache diff for an entry comment makes zero attempts for either workload on either side. |

@@ -45,8 +45,8 @@ type traversal struct {
 	err            error
 	canceled       bool
 
-	qualificationEntry string
-	qualify            bool
+	qualificationEntry  string
+	qualify, standalone bool
 }
 
 func (w *traversal) proceed(ctx context.Context) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/core/kustpath"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/kustomize"
+	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -133,6 +135,288 @@ spec:
 	}
 	t.Run("source includes", testEnclosingPackageSourceIncludes)
 	t.Run("Windows origin keys", testEnclosingPackageWindowsOrigins)
+	t.Run("ordering demand", testEnclosingPackageOrdering)
+	t.Run("ordering through another inventory", testEnclosingTransitiveOrdering)
+	t.Run("staggered ordering readers", testEnclosingStaggeredOrderingReaders)
+	t.Run("replacement changes ordering target", testEnclosingReplacementOrderingTarget)
+	t.Run("replacement entry covers lookup recipe", testEnclosingReplacementEntryCoverage)
+	t.Run("covered recipe skips owner source resolution", testEnclosingCoveredRecipe)
+	t.Run("ordering preserves required lookup failure", testEnclosingOrderingLookupFailure)
+}
+
+func testEnclosingCoveredRecipe(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for path, content := range map[string]string{
+		"entry/kustomization.yaml":   "resources: [application.yaml]\n",
+		"entry/application.yaml":     testutil.KustomizationYAML("application", "apps", "  path: ./covered\n"),
+		"covered/kustomization.yaml": "resources: [owner.yaml]\n",
+		"covered/owner.yaml": testutil.KustomizationYAML("owner", "apps",
+			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: invalid}\n"),
+	} {
+		testutil.WriteFile(t, root, path, content)
+	}
+	const url = "https://fixture.invalid/checkout"
+	st := store.New()
+	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
+	session, err := Begin(t.Context(), testConfig(t, Config{
+		Store: st, Input: input, RepoRoot: root, Path: filepath.Join(root, "entry"), SelfURLs: []string{url},
+		Selection: selection.Request{Roots: []manifest.NamedResource{testutil.KustomizationID("apps", "")}},
+	}))
+	assert.NoError(t, err)
+	t.Cleanup(session.Close)
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	st.AddObject(&manifest.GitRepository{
+		Name: "invalid", Namespace: "apps", URL: url, Reference: &sourcev1.GitRepositoryRef{Branch: "bad..branch"},
+	})
+
+	registered, err := session.prepareEnclosingPackages(t.Context(), input, "entry", true)
+	assert.NoError(t, err)
+	assert.Equal(t, registered, false)
+	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "covered", manifest.NamedResource{}).Named()
+	assert.Equal(t, session.prepared[owner], nil)
+}
+
+func testEnclosingOrderingLookupFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [missing.yaml]\n")
+	testutil.WriteFile(t, root, "apps/entry/kustomization.yaml", "resources: []\n")
+	st := store.New()
+	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
+	session, err := Begin(t.Context(), testConfig(t, Config{
+		Store: st, Input: input, RepoRoot: root, Path: filepath.Join(root, "apps", "entry"),
+		Selection: selection.Request{Roots: []manifest.NamedResource{testutil.KustomizationID("apps", "")}},
+	}))
+	assert.NoError(t, err)
+	t.Cleanup(session.Close)
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	var ordering store.ReadSet
+	ordering.Init(st, manifest.NamedResource{}, nil)
+	t.Cleanup(ordering.Close)
+	ordering.RequireOrdering(&store.OrderingEdge{Target: testutil.KustomizationID("apps", "support")})
+	published, err := session.prepareEnclosingRecipe(t.Context(), &loader.ApplicationPackage{
+		Path: "apps", RequiresBuild: true,
+	}, &enclosingRecipe{ordering: &ordering, owners: map[string]bool{}}, false)
+	assert.NoError(t, err)
+	assert.Equal(t, published, false)
+
+	var result Result
+	session.finishLookup(&result)
+	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "apps", manifest.NamedResource{}).Named()
+	assert.Diff(t, result.LookupFailures, []manifest.NamedResource{owner})
+	assert.Equal(t, len(result.LookupEvidence), 0)
+}
+
+const enclosingSupportPatch = `patches:
+- target: {kind: Kustomization, name: literal}
+  patch: |-
+    - op: replace
+      path: /metadata/name
+      value: support
+`
+
+func testEnclosingPackageOrdering(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		changed  bool
+		selected bool
+		lookup   bool
+		builds   uint64
+	}{
+		{name: "unrelated indexed reader", changed: true},
+		{name: "required transformed prerequisite", builds: 1},
+		{name: "changed consumer needs transformed prerequisite", changed: true, selected: true, builds: 1},
+		{name: "ordinary membership survives ordering lookup", lookup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			const entry = "apps/entry"
+			resources := "resources: [entry, support.yaml, sibling.yaml]\n"
+			reader := testutil.KustomizationID("apps", "consumer")
+			request := selection.Request{Changed: tc.changed}
+			if tc.lookup {
+				resources = "resources: [entry/consumer.yaml, support.yaml, sibling.yaml]\nsortOptions: {order: fifo}\n"
+				request.Roots = []manifest.NamedResource{reader}
+			}
+			for path, data := range map[string]string{
+				"apps/kustomization.yaml":     resources + enclosingSupportPatch,
+				entry + "/kustomization.yaml": "resources: [consumer.yaml]\n",
+				entry + "/consumer.yaml": testutil.KustomizationYAML("consumer", "apps",
+					"  path: ./workload\n  dependsOn: [{name: support}]\n"+
+						"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n"),
+				"apps/support.yaml":               testutil.KustomizationYAML("literal", "apps", "  path: ./prerequisite\n"),
+				"apps/sibling.yaml":               testutil.KustomizationYAML("sibling", "apps", "  path: ./sibling\n"),
+				"workload/kustomization.yaml":     "resources: []\n",
+				"prerequisite/kustomization.yaml": "resources: []\n",
+			} {
+				testutil.WriteFile(t, root, path, data)
+			}
+			cacheOwner := cachetest.New(t, "", cache.New)
+			var recorder manifest.WorkRecorder
+			work := recorder.Scope()
+			session, err := beginTest(t.Context(), Config{
+				Store:     store.New(),
+				Input:     &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)},
+				Path:      filepath.Join(root, entry),
+				RepoRoot:  root,
+				Selection: request,
+				Cache:     cacheOwner,
+				Trees:     kustomize.NewTreeCache(cacheOwner, nil, task.NewBounded(2)),
+				Work:      work,
+			})
+			assert.NoError(t, err)
+			t.Cleanup(session.Close)
+			_, indexed := session.loader.Index.Lookup(reader)
+			assert.Equal(t, indexed, true)
+			solver := session.loader.Options.Session
+			target := testutil.KustomizationID("apps", "support")
+			if tc.lookup {
+				assertEnclosingLookupMembership(t, session, reader, target)
+				return
+			}
+			if tc.selected {
+				var demand store.ReadSet
+				demand.Init(session.cfg.Store, manifest.NamedResource{}, nil)
+				defer demand.Retire()
+				demand.RequireData(reader)
+				_, committed, err := solver.Admit(t.Context(), selection.AdmissionOptions{
+					Request: selection.PrepareRequest{Reads: &demand}, Stage: selection.Construction,
+				})
+				assert.NoError(t, err)
+				assert.Equal(t, committed, true)
+				assert.Equal(t, solver.Snapshot().OrdinaryDemand(reader), true)
+				assert.Equal(t, solver.Snapshot().ReadinessDemand(target), true)
+				assert.Equal(t, session.cfg.Store.GetDeclaration(target), nil)
+				changed, err := session.refreshEnclosingLookups(t.Context(), root)
+				assert.NoError(t, err)
+				assert.Equal(t, changed, true)
+			}
+			work = work.Source(manifest.BootstrapSourceID)
+			assert.Equal(t, work.RenderWork().Preparation().Counts.OwnerPrepares, tc.builds)
+			if tc.builds == 0 {
+				return
+			}
+			assertEnclosingOrderingReplacement(t, session, work, reader)
+		})
+	}
+}
+
+func assertEnclosingLookupMembership(
+	t *testing.T, session *Session, reader, target manifest.NamedResource,
+) {
+	t.Helper()
+	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "apps", manifest.NamedResource{})
+	_, err := session.prepareLookupPackage(t.Context(), owner, session.cfg.Input, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, session.loader.EntryScope(owner.Named()).Allows(reader), true)
+	frame := session.prepared[owner.Named()]
+
+	var ordering store.ReadSet
+	ordering.Init(session.cfg.Store, manifest.NamedResource{}, nil)
+	defer ordering.Retire()
+	ordering.RequireOrdering(&store.OrderingEdge{Target: target})
+	_, err = session.prepareEnclosingRecipe(t.Context(), &loader.ApplicationPackage{
+		Path: "apps", RequiresBuild: true,
+	}, &enclosingRecipe{ordering: &ordering}, false)
+	assert.NoError(t, err)
+	assert.Equal(t, session.prepared[owner.Named()], frame)
+	scope := session.loader.EntryScope(owner.Named())
+	assert.Equal(t, scope.Allows(reader), true)
+	assert.Equal(t, scope.IncludesDeclaration(target), true)
+	assert.Equal(t, scope.Allows(target), false)
+}
+
+func assertEnclosingOrderingPublication(
+	t *testing.T, session *Session, work manifest.WorkScope,
+) {
+	t.Helper()
+	st := session.cfg.Store
+	id := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "apps", manifest.NamedResource{}).Named()
+	target := testutil.KustomizationID("apps", "support")
+	frame := session.prepared[id]
+	assert.FatalIf(t, frame == nil, "missing preparation for %s", id)
+	assert.Equal(t, session.loader.EntryScope(id).IncludesDeclaration(target), true)
+	assert.Equal(t, session.loader.EntryScope(id).Allows(target), false)
+	var reads store.ReadSet
+	reads.Init(st, id, nil)
+	t.Cleanup(reads.Retire)
+	t.Cleanup(reads.ReleaseCapture)
+	published, current := session.loader.BuiltChildren(
+		filepath.Join(frame.source.LocalPath, frame.owner.Path),
+		id,
+		&reads,
+	)
+	assert.FatalIf(
+		t,
+		!current,
+		"prepared inventory is unavailable (publication %d, support %t)",
+		frame.publication,
+		frame.support.Valid(),
+	)
+	assert.Diff(t, publishedIDs(published), []manifest.NamedResource{target})
+
+	prepares := work.RenderWork().Preparation().Counts.OwnerPrepares
+	_, err := session.preparePendingProducer(t.Context(), frame.owner, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, work.RenderWork().Preparation().Counts.OwnerPrepares, prepares)
+	frame = session.prepared[id]
+	assert.Equal(t, session.loader.EntryScope(id).IncludesDeclaration(target), true)
+	assert.Equal(t, session.loader.EntryScope(id).Allows(target), false)
+
+	solver := session.loader.Options.Session
+	if session.cfg.Selection.Changed {
+		var demand store.ReadSet
+		demand.Init(st, manifest.NamedResource{}, nil)
+		defer demand.Retire()
+		demand.RequireData(id)
+		demand.RequireData(testutil.KustomizationID("apps", "consumer"))
+		_, committed, err := solver.Admit(t.Context(), selection.AdmissionOptions{
+			Request: selection.PrepareRequest{Reads: &demand}, Stage: selection.Execution,
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, committed, true)
+		assert.Equal(t, solver.Snapshot().Output(target), false)
+	}
+	controller := base.New(st, task.NewBounded(2))
+	controller.Configure(base.Options{Index: session.loader.Index, Loader: session.loader, Session: solver})
+	var execution base.Execution
+	execution.Init(controller, id)
+	t.Cleanup(execution.Retire)
+	next := store.Emission{Children: frame.children, Complete: true}
+	assert.NoError(t, execution.Emit(t.Context(), id, &next, nil))
+	_, _, emitted := st.GetEmission(id)
+	defer emitted.Finish()
+	assert.Diff(t, publishedIDs(emitted.Children), []manifest.NamedResource{target})
+
+	replacement := *frame.source
+	replacement.Content = manifest.Fingerprint("replacement source")
+	st.SetArtifact(manifest.BootstrapSourceID, &replacement)
+	scope := session.loader.EntryScope(id)
+	assert.Equal(t, scope.Current(), false)
+	var fresh store.ReadSet
+	fresh.Init(st, id, nil)
+	t.Cleanup(fresh.Retire)
+	t.Cleanup(fresh.ReleaseCapture)
+	fresh.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent)
+	stale := &selection.EntryScope{
+		Prerequisites: scope.Prerequisites,
+		Preparation:   &fresh,
+		Source:        frame.source,
+		SourceID:      manifest.BootstrapSourceID,
+	}
+	session.loader.SetEntryScope(id, stale)
+	assert.Equal(t, stale.IncludesDeclaration(target), false)
+}
+
+func publishedIDs(children []store.Child) []manifest.NamedResource {
+	ids := make([]manifest.NamedResource, 0, len(children))
+	for i := range children {
+		ids = append(ids, children[i].Obj.Named())
+	}
+	return ids
 }
 
 type enclosingPackageOperandsCase struct {

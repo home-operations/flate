@@ -27,7 +27,7 @@ func (c *admissionClosure) applicationDeclaration(id manifest.NamedResource) ([]
 			break
 		}
 		root := c.rootEvidence(id)
-		id = cmp.Or(root.Owner, c.declarationEvidence(id).owner)
+		id = cmp.Or(root.Owner, c.declarationEvidence(id, &root).owner)
 	}
 	return nil, OccurrenceID{}
 }

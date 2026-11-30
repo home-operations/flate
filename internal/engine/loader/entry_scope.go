@@ -23,10 +23,13 @@ func (l *Loader) SetEntryScope(owner manifest.NamedResource, scope *selection.En
 	if scope != nil && scope.Preparation != nil {
 		reads := &store.ReadSet{}
 		reads.Init(l.Store, owner, nil)
-		if scope.Preparation.Valid() && reads.Matches(scope.Preparation) {
-			if scope.Source != nil {
-				reads.GetArtifact(scope.SourceID, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)
-			}
+		current := scope.Preparation.Valid() && reads.Matches(scope.Preparation)
+		if current && scope.Source != nil {
+			const facets = store.ArtifactContent | store.ArtifactRevision | store.ArtifactOrigin
+			source, _ := reads.GetArtifact(scope.SourceID, facets).(*store.SourceArtifact)
+			current = scope.Source.SameMaterial(source, facets)
+		}
+		if current {
 			reads.GetDeclaration(owner)
 			scope.Support = reads
 		} else {

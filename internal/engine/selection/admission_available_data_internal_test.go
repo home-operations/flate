@@ -163,6 +163,60 @@ func TestAdmission_ResolvedInputDoesNotCaptureProducerSettlement(t *testing.T) {
 	}
 }
 
+func TestAdmission_IndexedNativeMaterializerSource(t *testing.T) {
+	t.Parallel()
+	generator := "package/nested/kustomization.yaml"
+	for _, tc := range []struct {
+		name   string
+		source string
+		file   string
+		want   bool
+	}{
+		{name: "matching source", source: "/checkout", file: generator, want: true},
+		{name: "different source", source: "/other", file: generator},
+		{name: "unrecorded generator", source: "/checkout", file: "package/settings.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{LocalPath: tc.source})
+			consumer := (&manifest.HelmRelease{Name: "consumer", Namespace: "apps"}).Named()
+			target := (&manifest.ConfigMap{Name: "settings", Namespace: "apps"}).Named()
+			candidate := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "package", manifest.NamedResource{})
+			facts := &solverFacts{
+				store: st,
+				context: SourceContext{
+					Root:  "/checkout",
+					Roots: []NativeRootFacts{{Path: "package", GeneratorFiles: []string{generator}}},
+				},
+				occurrences: map[manifest.NamedResource]OccurrenceFacts{
+					consumer: {CatalogKnown: true, Declaration: OccurrenceID{Source: "/checkout"}},
+				},
+				index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+					target: {
+						File: tc.file,
+						Productions: []manifest.Production{{
+							Source: manifest.BootstrapSourceID,
+							File:   tc.file,
+						}},
+					},
+				}},
+			}
+			c := solverClosure(t, st, facts)
+			c.context = facts.context
+			ref := &manifest.Reference{NamedResource: target, Content: true}
+			var pending bool
+			materialize := func(demand materializerDemand, owner manifest.NamedResource) bool {
+				pending = c.materializers(demand, owner)
+				return pending
+			}
+			c.materializeReferenceInput(consumer, ref, false, materialize)
+			assert.Equal(t, pending, tc.want)
+			assert.Equal(t, c.role(candidate.Named()).needed, tc.want)
+		})
+	}
+}
+
 func TestAdmission_MaterializerTargetLifetime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

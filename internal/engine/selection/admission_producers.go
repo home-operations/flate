@@ -81,7 +81,7 @@ func (c *admissionClosure) producerWitness(obligation *producerObligation) (stor
 	}
 	// A dependent authored declaration MUST be accepted by its owner before preparation.
 	if object != nil && (!c.isFileIndexed(owner) || Root(*c.capturedRoot(owner)).InitialIndependent ||
-		c.declarationEvidence(owner).accepted) {
+		c.declarationEvidence(owner, nil).accepted) {
 		return store.Child{Obj: object}, true
 	}
 	record, _ := c.facts.SelectionIndex().Lookup(owner)

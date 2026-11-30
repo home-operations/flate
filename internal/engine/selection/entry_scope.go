@@ -12,11 +12,12 @@ import (
 
 // EntryScope MUST hold for the current source and owning declaration before it admits a child.
 type EntryScope struct {
-	Children    map[manifest.NamedResource]bool
-	Support     *store.ReadSet
-	Source      *store.SourceArtifact
-	SourceID    manifest.NamedResource
-	Preparation *store.ReadSet
+	Children      map[manifest.NamedResource]bool
+	Prerequisites map[manifest.NamedResource]bool
+	Support       *store.ReadSet
+	Source        *store.SourceArtifact
+	SourceID      manifest.NamedResource
+	Preparation   *store.ReadSet
 }
 
 // Current requires the owner and material read by the proof to remain current.
@@ -29,12 +30,23 @@ func (s *EntryScope) Same(next *EntryScope) bool {
 	if s == nil || next == nil || s.Preparation != next.Preparation || s.Source != next.Source {
 		return false
 	}
-	return (s.Preparation == nil || s.Current()) && maps.Equal(s.Children, next.Children)
+	return (s.Preparation == nil || s.Current()) && maps.Equal(s.Children, next.Children) &&
+		maps.Equal(s.Prerequisites, next.Prerequisites)
 }
 
 // Allows treats absent scope as unrestricted and pending scope as empty.
 func (s *EntryScope) Allows(child manifest.NamedResource) bool {
 	return s == nil || s.Children[child] && s.Current()
+}
+
+// RetainsPrerequisites identifies a scope with support outside requested output.
+func (s *EntryScope) RetainsPrerequisites() bool {
+	return s != nil && len(s.Prerequisites) != 0
+}
+
+// IncludesDeclaration retains prerequisite evidence outside the requested output.
+func (s *EntryScope) IncludesDeclaration(child manifest.NamedResource) bool {
+	return s == nil || (s.Children[child] || s.Prerequisites[child]) && s.Current()
 }
 
 // EntryScopes MUST remain immutable after publication.
@@ -108,7 +120,9 @@ func (c *entryScopeCapture) current() bool {
 	return true
 }
 
-func (c *admissionClosure) captureEntryScopes(scopes *entryScopeCapture) {
+func (c *admissionClosure) captureEntryScopes(
+	scopes *entryScopeCapture, owner manifest.NamedResource, lookup *EntryScope,
+) {
 	if !c.scopes.current() {
 		//nolint:gocritic // Map values MUST remain independent snapshots until publication.
 		for id, state := range c.states {
@@ -117,4 +131,12 @@ func (c *admissionClosure) captureEntryScopes(scopes *entryScopeCapture) {
 		}
 	}
 	c.scopes = *scopes
+	if lookup != nil {
+		local := make(EntryScopes)
+		if scopes.scopes != nil {
+			maps.Copy(local, *scopes.scopes)
+		}
+		local[owner] = lookup
+		c.scopes.scopes = &local
+	}
 }

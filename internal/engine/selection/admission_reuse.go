@@ -36,7 +36,7 @@ func (p *Preparation) reusable(
 func (p *Preparation) compatibleRequest(request *PrepareRequest, source *SourceFacts) bool {
 	c := &p.closure
 	switch {
-	case len(request.Acquired) != 0, len(request.OrderingCandidates) != 0,
+	case len(request.Acquired) != 0, len(request.OrderingCandidates) != 0, request.LookupScope != nil,
 		request.Changes != p.changes, source.ConfiguredInput != c.configuredInput:
 		return false
 	case !p.sameDiscovery(source.Context.ConstructionRevision), c.session.entry.Load() != p.completed.entry,

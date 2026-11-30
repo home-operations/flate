@@ -24,7 +24,10 @@ func (c *admissionClosure) walk(
 			return err
 		}
 		id := c.queue[cursor]
-		if c.decision.unrestricted && (c.incoming(id).Obj != nil || c.objects.HasDeclaration(id)) {
+		if c.decision.unrestricted && !c.states[id].role.readiness &&
+			(c.incoming(id).Obj != nil || c.objects.HasDeclaration(id)) {
+			object, _ := c.orderingDeclaration(id)
+			c.captureOrdering(id, object)
 			continue
 		}
 		if state := c.states[id]; state.readinessAffected && !state.walkedOnce {
@@ -197,43 +200,6 @@ func (c *admissionClosure) requireSelectorInput(id manifest.NamedResource, dirty
 	c.add(id, admissionRole{needed: true, ordinary: true, dirty: dirty})
 }
 
-func (c *admissionClosure) materializeReferenceInput(
-	id manifest.NamedResource,
-	refValue *manifest.Reference,
-	wasNeeded bool,
-	materializers func(materializerDemand, manifest.NamedResource) bool,
-) {
-	ref := *refValue
-	if ref.Ordering || wasNeeded && (ref.Optional || ref.Acquisition || !ref.ContentInput()) {
-		return
-	}
-	_, indexed := c.facts.SelectionIndex().Lookup(ref.NamedResource)
-	unresolved := !indexed && !c.isFileIndexed(ref.NamedResource) && c.object(ref.NamedResource) == nil
-	if !unresolved || c.objects.GetArtifact(ref.NamedResource, store.ArtifactContent) != nil {
-		return
-	}
-	input := c.objects.ReferenceFacts(ref.NamedResource, c.facts.SelectionIndex(), id)
-	admission := RequiredInput
-	if c.missing != nil {
-		admission = c.missing.Admission(new(ref), new(input))
-	}
-	if admission == AvailableInput {
-		return
-	}
-	requiredContent := !ref.Acquisition && ref.ContentInput()
-	required := requiredContent && admission == RequiredInput && !c.changedInput(id, ref.NamedResource)
-	materializers(
-		materializerDemand{
-			target:   ref.NamedResource,
-			key:      ref.Key,
-			use:      ref.Use,
-			source:   c.declarationSource(id),
-			required: required,
-		},
-		id,
-	)
-}
-
 func (c *admissionClosure) productionOwner(
 	id manifest.NamedResource,
 	pValue *manifest.Production,
@@ -297,18 +263,20 @@ func (c *admissionClosure) walkObject(
 	obj := c.object(id)
 	record := c.record(id)
 	root := c.rootEvidence(id)
-	evidence := c.declarationEvidence(id)
+	evidence := c.declarationEvidence(id, &root)
 	evidence.independent = root.Independent || c.bootstrapPrerequisite(id)
 	evidence.qualification = !role.ordinary && !role.readiness
 	bootstrap := evidence.independent && Root(*c.capturedRoot(id)).InitialIndependent
 	parent := record.Parent
+	var materializeParent bool
 	if !evidence.known() {
 		parent = cmp.Or(root.Owner, parent)
+		materializeParent = role.materialize
 	}
 	evidence.selectorPending = state.selectorInput && len(record.Productions) != 0 &&
 		!c.objects.HasDeclaration(id)
 	if !evidence.selectorPending && !bootstrap && evidence.allowsOwner(parent) {
-		c.add(parent, admissionRole{needed: true, ordinary: true, dirty: c.states[parent].changed})
+		c.requireDeclarationParent(parent, materializeParent)
 	}
 	applicationSource, pathBearing := c.catalogApplicationSource(id)
 	materialized := c.selectProductions(id, &record, role, &evidence)
@@ -343,8 +311,9 @@ func (c *admissionClosure) walkOrderingObject(
 	if prepared || c.retainsStoredDeclaration(id, obj) {
 		return c.walkReferences(id, obj, obj, materializers)
 	}
-	evidence := c.declarationEvidence(id)
-	evidence.independent = c.rootEvidence(id).Independent || c.bootstrapPrerequisite(id)
+	root := c.rootEvidence(id)
+	evidence := c.declarationEvidence(id, &root)
+	evidence.independent = root.Independent || c.bootstrapPrerequisite(id)
 	if evidence.authored || evidence.independent || evidence.built {
 		obj = cmp.Or(c.hydrateDeclaration(ctx, id, nil, &evidence), obj)
 	}
@@ -389,13 +358,6 @@ func (c *admissionClosure) indexedOrderingDeclaration(
 	}
 }
 
-func (c *admissionClosure) needOrderingOwner(id, owner manifest.NamedResource) {
-	if owner == (manifest.NamedResource{}) || owner == id || c.role(owner).ordinary {
-		return
-	}
-	c.add(owner, admissionRole{needed: true, ordinary: true, dirty: c.states[owner].changed})
-}
-
 func (c *admissionClosure) requireOrderingOperand(id manifest.NamedResource) {
 	if id.Name == "" {
 		return
@@ -404,7 +366,7 @@ func (c *admissionClosure) requireOrderingOperand(id manifest.NamedResource) {
 		return
 	}
 	if _, known := c.catalogOccurrence(id); known {
-		c.needOrderingOwner(id, c.declarationEvidence(id).owner)
+		c.needOrderingOwner(id, c.declarationEvidence(id, nil).owner)
 	}
 }
 
@@ -447,7 +409,7 @@ func (c *admissionClosure) walkReferences(
 	// Qualification-only work still owes its ordering prerequisites.
 	orderingDemand := role.needed || role.ordinary || role.readiness
 	evaluationOnly := role.evaluationOnly(c.decision.changedOnly)
-	if orderingDemand && !c.decision.unrestricted {
+	if orderingDemand {
 		if effective := cmp.Or(ordering, c.proposal.orderingDeclarations[id].object); effective != nil {
 			c.captureOrdering(id, effective)
 		}
@@ -495,7 +457,11 @@ func (c *admissionClosure) withdrawOrdering(owner manifest.NamedResource) {
 }
 
 func (c *admissionClosure) captureOrdering(id manifest.NamedResource, obj manifest.BaseManifest) {
+	if obj == nil {
+		return
+	}
 	if obj.ReferenceCapacity().References == 0 && !c.decision.HasOrderingFor(id) && len(c.proposal.ordering[id]) == 0 {
+		c.withdrawInitialLookupOrdering(id)
 		return
 	}
 	// This scratch capture MUST NOT register store reads because the next capture resets it.
@@ -511,6 +477,9 @@ func (c *admissionClosure) captureOrdering(id manifest.NamedResource, obj manife
 
 func (c *admissionClosure) publishCapturedOrdering(reads *store.ReadSet) {
 	if !c.decision.PublishesOrdering(reads, c.proposal.ordering) {
+		if reads.OrderingAssessed() && !reads.HasOrdering() {
+			c.withdrawInitialLookupOrdering(reads.ID())
+		}
 		return
 	}
 	targets := slices.Collect(reads.Ordering())

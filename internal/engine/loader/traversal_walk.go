@@ -260,14 +260,13 @@ func (w *traversal) walkDirectory(
 		w.unknownRecipes++
 	}
 	chart := w.policy == traversalAdmission && hasChartMetadata(inputFile.fs, inputFile.name, entries)
+	includeFiles := !w.qualify || w.standalone || visit.enclosing != ""
 	for _, entry := range entries {
 		w.work.Add(&manifest.WorkCounts{FileEntries: 1})
 		if !w.proceed(ctx) {
 			return false
 		}
-		isDir, name := entry.IsDir(), entry.Name()
-		skipDir := isDir && (visit.entryResources || chartScanSkips(chart, name))
-		if skipDir || !isDir && !isManifestFile(name) {
+		if !directoryEntryVisible(entry, includeFiles, visit.entryResources, chart) {
 			continue
 		}
 		if !w.walkEntry(ctx, visit, directoryEntry{abs: abs, entry: entry}, yield) {
@@ -275,6 +274,13 @@ func (w *traversal) walkDirectory(
 		}
 	}
 	return true
+}
+
+func directoryEntryVisible(entry fs.DirEntry, includeFiles, entryResources, chart bool) bool {
+	if entry.IsDir() {
+		return !entryResources && !chartScanSkips(chart, entry.Name())
+	}
+	return includeFiles && isManifestFile(entry.Name())
 }
 
 func hasChartMetadata(input fs.FS, dir string, entries []fs.DirEntry) bool {

@@ -498,7 +498,9 @@ func TestEnclosingApplications_ResourceMembership(t *testing.T) {
 				files[name] = &fstest.MapFile{Data: []byte(body)}
 			}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: files}
-			standalone, recipes, err := ApplicationPackages(t.Context(), input, ".", entry)
+			standalone, recipes, err := ApplicationPackages(t.Context(), input, ApplicationPackageScope{
+				Root: ".", Exclude: entry, IncludeStandalone: true,
+			})
 			assert.NoError(t, err)
 			assert.Equal(t, len(standalone), 0)
 			assert.FatalIf(t, len(recipes) != len(tc.paths), "enclosing recipes = %v", recipes)
@@ -510,4 +512,23 @@ func TestEnclosingApplications_ResourceMembership(t *testing.T) {
 			}
 		})
 	}
+	t.Run("standalone declarations only when requested", func(t *testing.T) {
+		t.Parallel()
+		files := &declarationReadFS{FS: fstest.MapFS{
+			"standalone.yaml": {Data: []byte(testutil.KustomizationYAML("standalone", "flux-system", reference))},
+		}}
+		input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: files}
+		scope := ApplicationPackageScope{Root: ".", Exclude: entry, IncludeStandalone: true}
+		children, _, err := ApplicationPackages(t.Context(), input, scope)
+		assert.NoError(t, err)
+		assert.FatalIf(t, len(children) != 1, "standalone applications = %v", children)
+		assert.Equal(t, children[0].Obj.Named(), testutil.KustomizationID("flux-system", "standalone"))
+
+		lookupReads := files.opens.Swap(0)
+		scope.IncludeStandalone = false
+		children, _, err = ApplicationPackages(t.Context(), input, scope)
+		assert.NoError(t, err)
+		assert.Equal(t, len(children), 0)
+		assert.Equal(t, files.opens.Load() < lookupReads, true)
+	})
 }

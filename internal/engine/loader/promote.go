@@ -157,7 +157,7 @@ func (l *Loader) RegisterBuilt(
 		scoped = slices.Clone(docs)
 	}
 	for i := range scoped {
-		if !scope.Allows(scoped[i].Obj.Named()) {
+		if !scope.IncludesDeclaration(scoped[i].Obj.Named()) {
 			scoped[i] = store.Child{}
 			allowed--
 		}
@@ -523,6 +523,10 @@ func (l *Loader) removeReplacedRecords(
 ) {
 	input := *inputValue
 	l.removeBuiltBatch(&input, retainedChildren)
+	// Readiness support does not own the authored declarations used by the requested entry.
+	if l.EntryScope(input.Owner).RetainsPrerequisites() {
+		return
+	}
 	//nolint:gocritic // The iterator supplies filtered value snapshots through its callback.
 	for id, record := range l.Index.Files() {
 		if id == input.Owner {

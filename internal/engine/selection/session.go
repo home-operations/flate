@@ -35,9 +35,6 @@ func (s *Session) DeferEntryComparison(pair *EntryApplicationPair) {
 	if s == nil || s.entryComparisonPending || pair == nil {
 		return
 	}
-	if len(pair[0]) == 0 || len(pair[1]) == 0 {
-		return
-	}
 	for _, applications := range pair {
 		if slices.ContainsFunc(
 			applications,
@@ -177,6 +174,7 @@ type Admission struct {
 	producers    []producerObligation
 	lookups      []manifest.NamedResource
 
+	materializers        []manifest.NamedResource
 	producerOwner        *producerObligation
 	ordering             map[manifest.NamedResource][]store.OrderingEdge
 	orderingDeclarations map[manifest.NamedResource]orderingDeclaration
@@ -221,6 +219,8 @@ type PrepareRequest struct {
 	CompleteGeneration bool
 	// AwaitEmission binds child activation to the pending store publication.
 	AwaitEmission bool
+	// LookupScope supplies an unpublished owner scope to a prerequisite proposal.
+	LookupScope *EntryScope
 	// OrderingCandidates asks for changed producer identities without publishing demand.
 	OrderingCandidates []manifest.NamedResource
 	History            map[manifest.NamedResource]struct {
@@ -406,6 +406,26 @@ func (p *Preparation) acquisition(demand *Demand, reads *store.ReadSet) (Acquisi
 	result.Reads, result.Demand.Reads = reads, reads
 	p.acquired[key] = result
 	return result, true
+}
+
+// EntryPrerequisites retain ordering declarations past the proposal without granting render demand.
+func (a *Admission) EntryPrerequisites() map[manifest.NamedResource]bool {
+	var prerequisites map[manifest.NamedResource]bool
+	for i := range a.Request.Generation {
+		child := a.Request.Generation[i].Obj
+		if child == nil {
+			continue
+		}
+		id := child.Named()
+		role := a.preparation.closure.role(id)
+		if role.readiness && !role.ordinary {
+			if prerequisites == nil {
+				prerequisites = make(map[manifest.NamedResource]bool)
+			}
+			prerequisites[id] = true
+		}
+	}
+	return prerequisites
 }
 
 // Demands borrow proposal storage until Retire.

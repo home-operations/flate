@@ -191,7 +191,7 @@ func TestAdmission_HistoricalDeclarationEvidence(t *testing.T) {
 				owner: {child.Named(): {Application: application}},
 			}
 			c.replace = map[manifest.NamedResource]bool{owner: tc.complete}
-			evidence := c.declarationEvidence(child.Named())
+			evidence := c.declarationEvidence(child.Named(), nil)
 			assert.Equal(t, evidence.accepted, tc.accepted)
 			assert.Equal(t, evidence.authored, tc.accepted)
 			assert.Equal(t, evidence.known(), tc.accepted)

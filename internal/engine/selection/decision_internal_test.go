@@ -554,65 +554,6 @@ func TestSession_DiscardConstructionPreservesExecution(t *testing.T) {
 	}
 }
 
-func TestDecision_ReadinessDemand(t *testing.T) {
-	t.Parallel()
-	id := testutil.KustomizationID("apps", "candidate")
-	for _, changed := range []bool{false, true} {
-		name := "full"
-		if changed {
-			name = "changed"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			session, err := New(
-				store.New(),
-				&publicationFacts{},
-				Request{Changed: changed, Roots: []manifest.NamedResource{id}},
-			)
-			assert.NoError(t, err)
-			reader := testutil.KustomizationID("apps", "reader")
-			decision, included := session.Snapshot().include(&Admission{
-				Ordinary: []manifest.NamedResource{reader},
-				ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: {{Target: id}}},
-			}, true)
-			assert.Diff(t, included, []manifest.NamedResource{id, reader})
-			assert.Equal(t, decision.Reconcile(id), !changed)
-			assert.Equal(t, decision.ReadinessDemand(id), true)
-			assert.Equal(t, decision.OrdinaryDemand(id), false)
-			assert.Equal(t, decision.Output(id), false)
-			assert.Equal(t, decision.reportsFailure(id), false)
-
-			want := store.DemandReadiness
-			if changed {
-				want = 0
-			}
-			assert.Equal(t, decision.demand(id), want)
-			assert.Equal(t, decision.demand(id).AuthorizesController(), !changed)
-			assert.Equal(t, decision.EvaluationOnly(id), changed)
-			assert.Equal(t, (admissionRole{readiness: true}).evaluationOnly(changed), changed)
-			assert.Equal(t, decision.ProjectsOrdering(reader), false)
-			assert.Equal(t, decision.ProjectsOrdering(testutil.KustomizationID("apps", "unrequested")), changed)
-			combined, _ := decision.include(&Admission{Ordinary: []manifest.NamedResource{id}}, true)
-			assert.Equal(t, combined.ReadinessDemand(id), true)
-			assert.Equal(t, combined.OrdinaryDemand(id), true)
-			assert.Equal(t, combined.EvaluationOnly(id), false)
-			assert.Equal(t, (admissionRole{readiness: true, ordinary: true}).evaluationOnly(changed), false)
-			assert.Equal(t, combined.demand(id), store.DemandReadiness|store.DemandOrdinary)
-			assert.Equal(t, combined.demand(id).AuthorizesController(), true)
-			withdrawal := &Admission{ordering: map[manifest.NamedResource][]store.OrderingEdge{reader: nil}}
-			withdrawn, _ := combined.include(withdrawal, true)
-			assert.Equal(t, withdrawn.ReadinessDemand(id), false)
-			assert.Equal(t, withdrawn.OrdinaryDemand(id), true)
-			assert.Equal(t, withdrawn.EvaluationOnly(id), false)
-			assert.Equal(t, withdrawn.demand(id), store.DemandOrdinary)
-
-			next, _ := decision.include(&Admission{Fatal: []manifest.NamedResource{id}}, true)
-			assert.Equal(t, next.reportsFailure(id), true)
-			assert.Equal(t, next.Output(id), false)
-		})
-	}
-}
-
 func TestSession_ConstructionPublishesReadySupportWithPendingDemand(t *testing.T) {
 	t.Parallel()
 	session := newPublicationSession(t)

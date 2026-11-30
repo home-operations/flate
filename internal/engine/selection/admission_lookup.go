@@ -4,8 +4,85 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+// CaptureLookupOrdering uses missing declaration evidence when matches is nil.
+func (s *Session) CaptureLookupOrdering(reads *store.ReadSet, matches func(manifest.NamedResource) bool) {
+	if s == nil {
+		return
+	}
+	if matches == nil {
+		matches = s.unlocatedOrderingTarget
+	}
+	var edges []store.OrderingEdge
+	s.visitLookupOrderingEdges(func(edge store.OrderingEdge) {
+		if matches(edge.Target) {
+			edges = append(edges, edge)
+		}
+	})
+	slices.SortFunc(edges, store.OrderingEdge.Compare)
+	for _, edge := range slices.Compact(edges) {
+		reads.RequireOrdering(&edge)
+	}
+}
+
+func (s *Session) unlocatedOrderingTarget(id manifest.NamedResource) bool {
+	if id.Name == "" || s.store.HasDeclaration(id) {
+		return false
+	}
+	occurrence, _ := s.facts.Occurrence(id)
+	return !occurrence.Located || occurrence.Uncertain || !occurrence.Mounted.Available()
+}
+
+func (s *Session) visitLookupOrderingEdges(visit func(store.OrderingEdge)) {
+	decision := s.Snapshot()
+	for reader, targets := range decision.ordering {
+		if !decision.Reconcile(reader) && !decision.OrdinaryDemand(reader) &&
+			!decision.ReadinessDemand(reader) && !decision.Output(reader) {
+			continue
+		}
+		for _, edge := range targets {
+			visit(edge)
+		}
+	}
+	if s.request.Changed {
+		return
+	}
+	for id := range s.facts.SelectionIndex().Files() {
+		if _, assessed := decision.ordering[id]; assessed {
+			continue
+		}
+		for _, gate := range s.initialLookupGates(id) {
+			visit(store.OrderingEdgeFor(&gate))
+		}
+	}
+}
+
+func (s *Session) initialLookupGates(id manifest.NamedResource) []manifest.DependencyRef {
+	if !id.KindInfo().Runnable || !s.request.Matches(id) {
+		return nil
+	}
+	occurrence, _ := s.facts.Occurrence(id)
+	if object := occurrence.EffectiveObject(); object != nil {
+		return store.OrderingGates(object, nil)
+	}
+	return nil
+}
+
+func (c *admissionClosure) withdrawInitialLookupOrdering(id manifest.NamedResource) {
+	if c.decision.changedOnly {
+		return
+	}
+	if _, assessed := c.decision.ordering[id]; assessed {
+		return
+	}
+	if record, indexed := c.facts.SelectionIndex().Lookup(id); indexed && record.File != "" &&
+		len(c.session.initialLookupGates(id)) != 0 {
+		c.setOrdering(id, nil)
+	}
+}
 
 func (c *admissionClosure) qualifySelectionProducers() {
 	request := c.session.request

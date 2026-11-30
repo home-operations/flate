@@ -41,6 +41,7 @@ func (r *scopedPeerReader) ReadDir(name string) ([]fs.DirEntry, error) {
 func TestRenderTrees_AdmittedViews(t *testing.T) {
 	t.Run("prepares_each_side_once", testRenderTreesPreparesEachSideOnce)
 	t.Run("flux_instance_sync_unchanged_root", testRenderTreesFluxInstanceSyncUnchangedRoot)
+	t.Run("transforming_entry", testTransformingEntryComparison)
 	for _, scenario := range []string{"scoped_peer", "equal_selected_alias", "selected_payload_only", "source_declaration_equal", "equal_labels", "synthetic_labels", "authored_pins", "committed_detection", "equal_selected_pin", "unavailable_host_decoy"} {
 		t.Run(scenario, func(t *testing.T) {
 			testRenderTreesAdmittedViewsCase(t, &scenario)

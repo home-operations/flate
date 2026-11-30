@@ -577,8 +577,7 @@ func (e *applicationEvidence) sameAuthoredEntry(l *loader.Loader, id manifest.Na
 	if occurrence.Declaration.File == "" || occurrence.Authored != id || !applies {
 		return false
 	}
-	return authored.Source == e.application.Source &&
-		manifest.NormalizeClaimBase(authored.Path) == manifest.NormalizeClaimBase(e.application.Path)
+	return selection.SameEntryApplication(&authored, &e.application)
 }
 
 // AcceptEntry installs only a proposal whose original support remains current.

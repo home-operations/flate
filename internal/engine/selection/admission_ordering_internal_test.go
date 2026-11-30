@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"slices"
 	"testing"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -226,4 +227,67 @@ func TestCaptureOrdering_WithdrawsIndexedOrdering(t *testing.T) {
 		assert.Equal(t, closure.role(incomingTarget).readiness, true)
 		assert.Diff(t, closure.proposal.ordering[reader], []store.OrderingEdge{{Target: incomingTarget}})
 	})
+}
+
+func TestAdmission_UnrestrictedReadinessTraversal(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	target := testutil.KustomizationID("apps", "prerequisite")
+	reader := &manifest.Kustomization{
+		Name: "reader", Namespace: target.Namespace,
+		DependsOn: []kustomizev1.DependencyReference{{Name: target.Name}},
+	}
+	st.AddDeclaration(store.Declaration{Obj: reader, Role: store.SuppliedDeclaration})
+	session, err := New(st, &solverFacts{store: st}, Request{})
+	assert.NoError(t, err)
+
+	var reads store.ReadSet
+	reads.Init(st, manifest.NamedResource{}, nil)
+	defer reads.Retire()
+	reads.RequireOrdering(&store.OrderingEdge{Target: reader.Named()})
+	result, committed, err := session.admitTest(t.Context(), AdmissionOptions{
+		Request: PrepareRequest{Reads: &reads}, Stage: Construction,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, committed, true)
+	assert.Equal(t, slices.Contains(result.Needed, target), true)
+}
+
+func TestCaptureLookupOrdering_AssessedReaderOverridesIndex(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	reader := &manifest.Kustomization{
+		Name: "reader", Namespace: "apps",
+		DependsOn: []kustomizev1.DependencyReference{{Name: "old"}},
+	}
+	id := reader.Named()
+	facts := &solverFacts{
+		store: st,
+		index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			id: {File: "reader.yaml"},
+		}},
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{
+			id: {Identity: id, Catalog: reader},
+		},
+	}
+	session, err := New(st, facts, Request{})
+	assert.NoError(t, err)
+	capture := func() []store.OrderingEdge {
+		var reads store.ReadSet
+		reads.Init(st, manifest.NamedResource{}, nil)
+		defer reads.Retire()
+		session.CaptureLookupOrdering(&reads, func(manifest.NamedResource) bool { return true })
+		return slices.Collect(reads.Ordering())
+	}
+	assert.Diff(t, capture(), []store.OrderingEdge{{Target: testutil.KustomizationID("apps", "old")}})
+
+	replacement := *reader
+	replacement.DependsOn = nil
+	_, committed, err := session.admitTest(t.Context(), AdmissionOptions{
+		Request: PrepareRequest{Generation: []store.Child{{Obj: &replacement}}},
+		Stage:   Construction,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, committed, true)
+	assert.Equal(t, len(capture()), 0)
 }

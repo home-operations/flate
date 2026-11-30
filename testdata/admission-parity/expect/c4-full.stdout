@@ -1,0 +1,89 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: entry
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 1m
+  ref:
+    branch: main
+  url: https://example.test/repo.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: entry
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: entry
+  namespace: flux-system
+spec:
+  interval: 10m
+  patches:
+  - patch: |
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: unused
+      spec:
+        timeout: 10m
+    target:
+      kind: Kustomization
+  path: ./flux
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  timeout: 10m
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: entry
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: unrelated-failing
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./apps/failing
+  postBuild:
+    substitute:
+      OTHER_VALUE: present
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  timeout: 10m
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: entry
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: unrelated-healthy
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./apps/healthy
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  timeout: 10m
+---
+apiVersion: v1
+data:
+  value: present
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: unrelated-healthy
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: unrelated-healthy
+  namespace: default

@@ -236,6 +236,62 @@ func TestAdmission_ConsumedSourceReplacementInvalidatesPreparation(t *testing.T)
 	defer proposal.Retire()
 	assert.Equal(t, work.Scope().Admission().Counts.OwnerPrepares, before+1)
 	assert.Equal(t, slices.Contains(proposal.Needed, consumer), true)
+	t.Run("indexed ordering evidence", testUnlocatedOrderingSourceReplacement)
+}
+
+func testUnlocatedOrderingSourceReplacement(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	input := &store.SourceArtifact{Provider: store.ProviderInput, FS: fstest.MapFS{}}
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	reader := &manifest.Kustomization{Name: "reader", Namespace: "apps"}
+	reader.DependsOn = []kustomizev1.DependencyReference{{Name: "prerequisite"}}
+	id := reader.Named()
+	target := id
+	target.Name = "prerequisite"
+	var indexedReads store.ReadSet
+	indexedReads.Init(st, target, nil)
+	t.Cleanup(indexedReads.Retire)
+	t.Cleanup(indexedReads.ReleaseCapture)
+	indexedReads.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent)
+	session := newSolverSession(t, st, nil, Request{Roots: []manifest.NamedResource{id}})
+	facts := session.facts.(*solverFacts)
+	facts.index.Records = map[manifest.NamedResource]manifest.DiscoveryRecord{id: {File: "reader.yaml"}}
+	facts.occurrences = map[manifest.NamedResource]OccurrenceFacts{
+		id:     {Identity: id, Object: reader},
+		target: {Identity: target, Located: true, Mounted: input.WithReads(&indexedReads)},
+	}
+	changed, err := New(st, facts, Request{Changed: true, Roots: []manifest.NamedResource{id}})
+	assert.NoError(t, err)
+	decision, _ := changed.Snapshot().include(&Admission{
+		Needed:   []manifest.NamedResource{id},
+		ordering: map[manifest.NamedResource][]store.OrderingEdge{id: {{Target: target}}},
+	}, false)
+	changed.decision.Store(decision)
+	assert.Equal(t, decision.Reconcile(id), true)
+	assert.Equal(t, decision.OrdinaryDemand(id), false)
+	assert.Equal(t, decision.ReadinessDemand(id), false)
+	assert.Equal(t, decision.Output(id), false)
+	assert.Equal(t, st.HasDeclaration(target), false)
+
+	for _, replace := range []bool{false, true} {
+		if replace {
+			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
+				Provider: store.ProviderInput, FS: fstest.MapFS{}, Content: manifest.Fingerprint("replacement"),
+			})
+		}
+		for _, current := range []*Session{session, changed} {
+			var ordering store.ReadSet
+			ordering.Init(st, manifest.NamedResource{}, nil)
+			current.CaptureLookupOrdering(&ordering, nil)
+			got := ordering.RequiresOrdering(target)
+			ordering.Retire()
+			if got != replace {
+				t.Errorf("changed-only=%t, source replaced=%t: requires ordering = %t, want %t",
+					current.request.Changed, replace, got, replace)
+			}
+		}
+	}
 }
 
 func TestAdmission_UnrelatedParentPublicationKeepsPreparation(t *testing.T) {

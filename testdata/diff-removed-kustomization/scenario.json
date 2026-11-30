@@ -1,0 +1,305 @@
+{
+  "source": {
+    "repository": "joryirving/home-ops",
+    "revision": "999374ef177e5933a1bdd2a24b42f0bf70035c39",
+    "paths": [
+      "kubernetes/clusters/main",
+      "kubernetes/apps/main/media",
+      "kubernetes/apps/base/media/tautulli"
+    ],
+    "reductions": "Use a local chart for the FluxInstance and a name prefix for its prerequisite. Use a second local chart and a suspended OCIRepository for the removed application."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.invalid/removal.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "name": "app",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
+    {
+      "name": "removed",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "app"
+      ],
+      "overlay": "removed"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "removed",
+      "directory": "overlays/removed",
+      "operations": [
+        {
+          "delete": "repo/apps/main/media/app.yaml"
+        },
+        {
+          "delete": "repo/apps/base/media/app"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "remove",
+      "description": "Report all four documents that the head removes.",
+      "directory": "@@repo@@",
+      "setup": [
+        {
+          "commit": "removed"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "probeExits": [
+              0,
+              0
+            ],
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/main",
+              "--base",
+              "@@commit:app@@",
+              "-o",
+              "json",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/remove.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "restore",
+      "description": "Report the same four documents as additions.",
+      "directory": "@@repo@@",
+      "setup": [
+        {
+          "commit": "app"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "probeExits": [
+              0,
+              0
+            ],
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "clusters/main",
+              "--base",
+              "@@commit:removed@@",
+              "-o",
+              "json",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/restore.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/apps/base/flux-system/operator/config.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Output of the unchanged bootstrap prerequisite."
+    },
+    {
+      "path": "repo/apps/base/media/app/objects.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The removed HelmRelease and suspended OCIRepository."
+    },
+    {
+      "path": "repo/apps/base/media/sibling/config.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Output that stays in both full builds."
+    },
+    {
+      "path": "repo/apps/main/flux-system/kustomization.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Add the name prefix to the bootstrap prerequisite declaration."
+    },
+    {
+      "path": "repo/apps/main/flux-system/operator.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The declaration of the bootstrap prerequisite."
+    },
+    {
+      "path": "repo/apps/main/media/app.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The removed application declaration."
+    },
+    {
+      "path": "repo/apps/main/media/kustomization.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Import both sibling declarations in the base."
+    },
+    {
+      "path": "repo/apps/main/media/sibling.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The application that survives both sides."
+    },
+    {
+      "path": "repo/charts/app/Chart.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Metadata for the application chart in the local Git source."
+    },
+    {
+      "path": "repo/charts/app/templates/config.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The ConfigMap that disappears with the release."
+    },
+    {
+      "path": "repo/charts/flux/Chart.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Metadata for the bootstrap chart in the local Git source."
+    },
+    {
+      "path": "repo/charts/flux/templates/instance.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Generate the self-applying sync root with a patch."
+    },
+    {
+      "path": "repo/clusters/main/bootstrap.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Apply the bootstrap release after the transformed prerequisite."
+    },
+    {
+      "path": "repo/clusters/main/instance/helmrelease.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Render the bootstrap chart."
+    },
+    {
+      "path": "repo/clusters/main/parent.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Apply the application and sibling declarations."
+    },
+    {
+      "path": "overlays/removed/repo/apps/main/media/kustomization.yaml",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "Keep the remaining sibling in the head package."
+    },
+    {
+      "path": "expect/remove.stdout",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The complete report with four removals."
+    },
+    {
+      "path": "expect/restore.stdout",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The complete report with four additions."
+    },
+    {
+      "path": "expect/quiet.stderr",
+      "cases": [
+        "remove",
+        "restore"
+      ],
+      "purpose": "The optional persistence notice."
+    }
+  ]
+}

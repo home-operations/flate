@@ -1,0 +1,19 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: flux, namespace: flux-system}
+spec:
+  distribution: {version: 2.6.x}
+  sync:
+    kind: GitRepository
+    name: flux-system
+    url: https://example.invalid/removal.git
+    ref: refs/heads/main
+    path: ./clusters/main
+    interval: 10m
+  kustomize:
+    patches:
+      - target: {kind: Kustomization, name: flux-system}
+        patch: |
+          - op: add
+            path: /spec/prune
+            value: true

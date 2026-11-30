@@ -54,6 +54,17 @@ The invalid registry reference keeps the default-root failure offline.
 The case builds and tests the workload by name. It compares the same edit against a committed base, explicit HEAD, and the implicit base.
 All three diffs report the Git and OCI sources outside the checkout.
 
+`diff-removed-kustomization/` removes an application from a parent package and leaves its sibling in place.
+The cluster entry uses a Helm-installed FluxInstance and an unchanged prerequisite with a generated name.
+The fixture reports the application Kustomization, HelmRelease, suspended OCIRepository, and ConfigMap.
+It compares both directions with independent full builds and complete expected output.
+Each direction runs twice with two workers and a fresh cache.
+
+| Case | Behavior |
+| --- | --- |
+| `diff-removed-kustomization/remove` | Report all four removals when the head removes the application. |
+| `diff-removed-kustomization/restore` | Report the same four objects as additions in the reverse direction. |
+
 `resourceset-transitive-reach/` covers a ResourceSet applied by the Kustomization in `seed/sync.yaml`.
 Issue #1716 edits `apps/demo/base/cm.yaml`, which the generated overlay imports.
 Issue #1717 lists, tests, and builds the HelmRelease at the generated application's path.

@@ -318,14 +318,18 @@ func (c *afterPublicationController) ReconcileNode(
 	previous schedule.Result,
 ) *base.Execution {
 	if c.only == (manifest.NamedResource{}) || id == c.only {
-		c.tasks.YieldSlot(func() {
-			select {
-			case <-c.published:
-			case <-ctx.Done():
-			}
-		})
+		waitForPublication(ctx, c.tasks, c.published)
 	}
 	return c.reconcileController.ReconcileNode(ctx, id, level, previous)
+}
+
+func waitForPublication(ctx context.Context, tasks *task.Service, published <-chan struct{}) {
+	tasks.YieldSlot(func() {
+		select {
+		case <-published:
+		case <-ctx.Done():
+		}
+	})
 }
 
 func TestRenderTrees_SourcePublicationKeepsHelmReleasePreparation(t *testing.T) {

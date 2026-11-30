@@ -166,7 +166,10 @@ func (s *payload) Write(data []byte) (int, error) {
 	}
 	n, err := s.writer.Write(data)
 	s.written += int64(n)
-	return n, err //nolint:wrapcheck // payload.Write forwards the staging writer error and byte count to its producer.
+	if err != nil {
+		return n, &Error{err}
+	}
+	return n, nil
 }
 
 func (s *payload) stage() error {

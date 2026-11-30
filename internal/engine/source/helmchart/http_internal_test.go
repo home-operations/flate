@@ -682,22 +682,26 @@ func TestFetchHTTPChart_TruncatedOutcomeReplay(t *testing.T) {
 	for _, status := range []int{0, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		for _, target := range []string{"/index.yaml", "/app-template-1.0.0.tgz"} {
 			for _, attempts := range []int{1, 3} {
-				t.Run(
-					fmt.Sprintf("%s/%d/status-%d", strings.TrimPrefix(target, "/"), attempts, status),
-					func(t *testing.T) {
-						t.Parallel()
-
-						testFetchHTTPChartTruncatedOutcomeReplayCase(
-							t,
-
-							&status,
-							&target,
-							&attempts,
-						)
-					},
-				)
+				name := fmt.Sprintf("%s/%d/status-%d", strings.TrimPrefix(target, "/"), attempts, status)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					testFetchHTTPChartTruncatedOutcomeReplayCase(t, truncatedOutcomeCase{
+						target: target, status: status, attempts: attempts,
+					})
+				})
 			}
 		}
+	}
+
+	for _, status := range []int{0, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprintf("expired/index.yaml/1/status-%d", status), func(t *testing.T) {
+			t.Parallel()
+
+			// The first index and chart outcomes expire after 750 milliseconds.
+			testFetchHTTPChartTruncatedOutcomeReplayCase(t, truncatedOutcomeCase{
+				target: "/index.yaml", status: status, attempts: 1, wait: time.Second,
+			})
+		})
 	}
 }
 

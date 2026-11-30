@@ -13,7 +13,7 @@ import (
 )
 
 type (
-	admissionRole  struct{ needed, selected, dirty, ordinary, readiness, fatal bool }
+	admissionRole  struct{ needed, selected, dirty, ordinary, readiness, fatal, materialize bool }
 	admissionState struct {
 		ordinal, incoming                         int
 		productions, observedProductions          []manifest.Production
@@ -43,8 +43,8 @@ func (r admissionRole) evaluationOnly(changedOnly bool) bool {
 	return evaluationOnly(changedOnly, r.ordinary, r.readiness)
 }
 
-func (r admissionRole) axes() [5]bool {
-	return [5]bool{r.needed, r.selected, r.dirty, r.ordinary, r.fatal}
+func (r admissionRole) axes() [6]bool {
+	return [6]bool{r.needed, r.selected, r.dirty, r.ordinary, r.fatal, r.materialize}
 }
 
 //nolint:containedctx // The input read context is borrowed only during synchronous evaluation.
@@ -86,7 +86,7 @@ type admissionClosure struct {
 	owner              manifest.NamedResource
 	proposal           *Admission
 	states             map[manifest.NamedResource]admissionState
-	counts             [5]int
+	counts             [6]int
 	collecting         bool
 	ownerCandidates    []RootCoveringOwner
 	ownersKnown        bool
@@ -144,7 +144,7 @@ func (l *Session) Prepare(
 	}
 	proposal.scopes.capture(currentSource.EntryScopes)
 	preparation.completed = nil
-	closure.captureEntryScopes(&proposal.scopes)
+	closure.captureEntryScopes(&proposal.scopes, request.Owner, request.LookupScope)
 	proposal.captureReads(l, request.Reads.Work())
 	closure.proposal, closure.objects, closure.deriving, closure.decision = proposal, proposal.reads, false, l.Snapshot()
 	defer func() {
@@ -351,7 +351,7 @@ func (c *admissionClosure) matchesDeclarationContent(
 }
 
 func (c *admissionClosure) resetDemand() {
-	c.counts = [5]int{}
+	c.counts = [6]int{}
 	c.collecting = false
 	c.candidatesKnown = [2]bool{}
 	c.queue = c.queue[:0]
@@ -452,6 +452,7 @@ func (c *admissionClosure) role(id manifest.NamedResource) admissionRole {
 	// Promotion requires reconciliation without proving that input content changed.
 	role.dirty = role.dirty || roles&dirty != 0 && roles&promoted == 0
 	role.ordinary = role.ordinary || roles&ordinary != 0
+	role.materialize = role.materialize || roles&promoted != 0
 	role.readiness = role.readiness || roles&readiness != 0
 	role.fatal = role.fatal || roles&fatal != 0
 	return role
@@ -485,6 +486,7 @@ func (c *admissionClosure) mergeRole(id manifest.NamedResource, role *admissionR
 	role.ordinary = role.ordinary || previous.ordinary || role.selected
 	role.readiness = role.readiness || previous.readiness
 	role.fatal = role.fatal || previous.fatal
+	role.materialize = role.materialize || previous.materialize
 	initialInvocation := c.proposal.Request.Invocation && len(c.generation) == 0
 	if c.decision.execution && previous == *role && !initialInvocation && c.incoming(id).Obj == nil {
 		record := c.record(id)
@@ -600,6 +602,7 @@ func (c *admissionClosure) finishAdmission(
 	slices.SortFunc(c.proposal.Dirty, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Ordinary, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Fatal, manifest.NamedResource.Compare)
+	slices.SortFunc(c.proposal.materializers, manifest.NamedResource.Compare)
 	slices.SortFunc(c.proposal.Objects, func(a, b store.Child) int { return a.Obj.Named().Compare(b.Obj.Named()) })
 	sortProducerObligations(c.proposal.producers)
 	slices.Sort(c.proposal.Blocked)
@@ -635,7 +638,7 @@ func (c *admissionClosure) collectRoles() {
 }
 
 func (c *admissionClosure) collectProducerObligations(id manifest.NamedResource) {
-	evidence := c.declarationEvidence(id)
+	evidence := c.declarationEvidence(id, nil)
 	if evidence.known() && (!id.KindInfo().SourceArtifact || !c.producerPending(id)) {
 		return
 	}
@@ -645,12 +648,15 @@ func (c *admissionClosure) collectProducerObligations(id manifest.NamedResource)
 	}
 }
 
-func (c *admissionClosure) reserveAdmissionRoles() [5]*[]manifest.NamedResource {
-	roles := [5]*[]manifest.NamedResource{
+func (c *admissionClosure) reserveAdmissionRoles() [6]*[]manifest.NamedResource {
+	roles := [6]*[]manifest.NamedResource{
 		&c.proposal.Needed, &c.proposal.Selected, &c.proposal.Dirty,
-		&c.proposal.Ordinary, &c.proposal.Fatal,
+		&c.proposal.Ordinary, &c.proposal.Fatal, &c.proposal.materializers,
 	}
-	total := c.counts[0] + c.counts[1] + c.counts[2] + c.counts[3] + c.counts[4]
+	total := 0
+	for _, count := range c.counts {
+		total += count
+	}
 	if total != 0 {
 		storage := make([]manifest.NamedResource, total)
 		for axis, count := range c.counts {

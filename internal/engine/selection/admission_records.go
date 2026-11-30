@@ -249,8 +249,13 @@ func (c *admissionClosure) generatedDeclarationStability(
 	if route == nil || (!route.ProjectedPatches && !c.session.entryComparisonPending) || !c.session.request.Changed {
 		return declarationStability{}
 	}
-	if !c.session.request.Matches(manifest.NamedResource{}) || object == nil ||
-		!c.role(owner).dirty || c.ownerDeclarationStable(id, owner) {
+	if !c.session.request.Matches(manifest.NamedResource{}) {
+		return declarationStability{}
+	}
+	if c.session.entryComparisonPending && route.ownsApplication(owner, c.object(owner)) {
+		return declarationStability{known: true, stable: true}
+	}
+	if object == nil || !c.role(owner).dirty || c.ownerDeclarationStable(id, owner) {
 		return declarationStability{}
 	}
 	if c.session.entryComparisonPending {
@@ -677,11 +682,11 @@ func (c *admissionClosure) canPromoteReader(id manifest.NamedResource) bool {
 	if !c.context.Frozen || route == nil || route.Producer != (manifest.NamedResource{}) {
 		return true
 	}
-	evidence := c.declarationEvidence(id)
+	evidence := c.declarationEvidence(id, nil)
 	return evidence.accepted || evidence.authored || Root(*c.capturedRoot(id)).InitialIndependent
 }
 
-func (c *admissionClosure) declarationEvidence(id manifest.NamedResource) declarationEvidence {
+func (c *admissionClosure) declarationEvidence(id manifest.NamedResource, root *RootResult) declarationEvidence {
 	record := c.record(id)
 	evidence := declarationEvidence{owner: c.declarationProductionOwner(id, record.Parent)}
 	if incoming := c.incoming(id); incoming.Obj != nil {
@@ -703,7 +708,7 @@ func (c *admissionClosure) declarationEvidence(id manifest.NamedResource) declar
 	}
 	if record.Builder == "" {
 		if evidence.child.Obj == nil {
-			c.classifyAuthoredDeclaration(id, &evidence)
+			c.classifyAuthoredDeclaration(id, &evidence, root)
 		}
 		return evidence
 	}
@@ -721,7 +726,7 @@ func (c *admissionClosure) declarationEvidence(id manifest.NamedResource) declar
 }
 
 func (c *admissionClosure) acceptedDeclaration(id, owner manifest.NamedResource, object manifest.BaseManifest) bool {
-	if c.outsideEntry(owner, id) {
+	if !c.scopes.scopes.Scope(owner).IncludesDeclaration(id) {
 		return false
 	}
 	// A producer MUST not authorize its pending generation with its own previous output.
@@ -758,9 +763,12 @@ func (c *admissionClosure) declarationProductionOwner(id, owner manifest.NamedRe
 func (c *admissionClosure) classifyAuthoredDeclaration(
 	id manifest.NamedResource,
 	evidence *declarationEvidence,
+	root *RootResult,
 ) {
 	occurrence, located := c.occurrence(id)
-	root := c.rootEvidence(id)
+	if root == nil {
+		root = new(c.rootEvidence(id))
+	}
 	scope := &c.capturedRoot(id).Scope
 	sourceNeeded := scope.OutsideInventorySource(id) && c.role(id).needed
 	rawCandidate := sourceNeeded || root.Admitted && !root.Owner.ReportHidden()

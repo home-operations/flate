@@ -1,0 +1,761 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "eaeabec00a1382f91c3e2897bfce58bb28d218b0",
+    "paths": [
+      "plans/mutation-audit/fixtures-B/mini3",
+      "plans/mutation-audit/fixtures-B/mini4"
+    ],
+    "reductions": "Use the audit miniatures and reduce the two external workloads to offline declarations."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "b4"
+    },
+    {
+      "name": "b5",
+      "directory": "b5"
+    },
+    {
+      "name": "b8",
+      "directory": "b8"
+    },
+    {
+      "name": "c4",
+      "directory": "c4"
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "repo-base",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2026-10-15T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main",
+        "HEAD"
+      ]
+    },
+    {
+      "repository": "b5",
+      "name": "b5-base",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2026-10-15T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main",
+        "HEAD"
+      ]
+    },
+    {
+      "repository": "b8",
+      "name": "b8-base",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2026-10-15T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main",
+        "HEAD"
+      ]
+    },
+    {
+      "repository": "c4",
+      "name": "c4-base",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2026-10-15T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main",
+        "HEAD"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "change-app-field",
+      "directory": "overlays/change-app-field"
+    },
+    {
+      "name": "comment-on-sync",
+      "directory": "overlays/comment-on-sync"
+    },
+    {
+      "name": "change-app-value",
+      "directory": "overlays/change-app-value"
+    },
+    {
+      "name": "comment-on-entry",
+      "directory": "overlays/comment-on-entry"
+    },
+    {
+      "name": "change-gatus",
+      "directory": "overlays/change-gatus"
+    }
+  ],
+  "cases": [
+    {
+      "name": "entry-generated-input",
+      "description": "A generated ConfigMap supplies an app in a package without a Flux sync Kustomization.",
+      "setup": [],
+      "directory": "@@repo@@",
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "full"
+            },
+            "expect": {
+              "stdout": "expect/b4-full.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "change-app-field",
+          "edit": {
+            "overlay": "change-app-field"
+          }
+        },
+        {
+          "id": "full-edited",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "full-edited"
+            },
+            "expect": {
+              "stdout": "expect/b4-full-edited.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "diff"
+            },
+            "expect": {
+              "stdout": "expect/b4-diff.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "emitted-ordering-target",
+      "description": "An entry comment and an app edit both retain an ordering target emitted by a ResourceSet.",
+      "setup": [],
+      "directory": "@@repo@@/../b5",
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "full"
+            },
+            "expect": {
+              "stdout": "expect/b5-full.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "comment-on-sync",
+          "edit": {
+            "overlay": "comment-on-sync"
+          }
+        },
+        {
+          "id": "comment-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "comment-diff"
+            },
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "change-app-value",
+          "edit": {
+            "overlay": "change-app-value"
+          }
+        },
+        {
+          "id": "app-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "app-diff"
+            },
+            "expect": {
+              "stdout": "expect/b5-app-diff.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ordering-outside-path",
+      "description": "An ordering prerequisite outside the requested directory contributes readiness only.",
+      "setup": [],
+      "directory": "@@repo@@/../b8",
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "full"
+            },
+            "expect": {
+              "stdout": "expect/b8-full.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "narrow",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "apps/gatus",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "narrow"
+            },
+            "expect": {
+              "stdout": "expect/b8-narrow.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "change-gatus",
+          "edit": {
+            "overlay": "change-gatus"
+          }
+        },
+        {
+          "id": "narrow-diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "apps/gatus",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "narrow-diff"
+            },
+            "expect": {
+              "stdout": "expect/b8-narrow-diff.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "unchanged-entry",
+      "description": "An entry comment skips both unrelated workloads, including the failing one.",
+      "setup": [],
+      "directory": "@@repo@@/../c4",
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "full",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "flux",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@",
+              "--strict-substitutions"
+            ],
+            "cache": {
+              "name": "full"
+            },
+            "expect": {
+              "stdout": "expect/c4-full.stdout",
+              "stderr": "expect/c4-full.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "comment-on-entry",
+          "edit": {
+            "overlay": "comment-on-entry"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "flux",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@",
+              "--strict-substitutions"
+            ],
+            "cache": {
+              "name": "diff"
+            },
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/success.stderr",
+              "code": 0
+            },
+            "probeExits": [
+              1,
+              1
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "b4/c/app/cm.yaml",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b4/c/flux/.vars.env",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b4/c/flux/app.yaml",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b4/c/flux/kustomization.yaml",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b4/c/flux/sync.yaml",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/app/cm.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/base/cm.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/base/kustomization.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/cilium/kustomization.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/flux/sync.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b5/c/platform/rs.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/gatus/app/cm.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/gatus/ks.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/gatus/kustomization.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/storage/app/cm.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/storage/ks.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/apps/storage/kustomization.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/clusters/prod/flux/kustomization.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "b8/clusters/prod/flux/sync.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/apps/failing/cm.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/apps/failing/kustomization.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/apps/healthy/cm.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/cluster/failing.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/cluster/healthy.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/cluster/kustomization.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/flux/kustomization.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "c4/flux/source.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Offline manifest input."
+    },
+    {
+      "path": "expect/b4-diff.stdout",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b4-full-edited.stdout",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b4-full.stdout",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b5-app-diff.stdout",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b5-full.stdout",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b8-full.stdout",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b8-narrow-diff.stdout",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/b8-narrow.stdout",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/c4-full.stderr",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/c4-full.stdout",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/empty.stdout",
+      "cases": [
+        "emitted-ordering-target",
+        "unchanged-entry"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "expect/success.stderr",
+      "cases": [
+        "entry-generated-input",
+        "emitted-ordering-target",
+        "ordering-outside-path",
+        "unchanged-entry"
+      ],
+      "purpose": "Independently specified complete CLI stream."
+    },
+    {
+      "path": "overlays/change-app-field/repo/c/app/cm.yaml",
+      "cases": [
+        "entry-generated-input"
+      ],
+      "purpose": "Reviewed source edit."
+    },
+    {
+      "path": "overlays/change-app-value/b5/c/app/cm.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Reviewed source edit."
+    },
+    {
+      "path": "overlays/change-gatus/b8/apps/gatus/app/cm.yaml",
+      "cases": [
+        "ordering-outside-path"
+      ],
+      "purpose": "Reviewed source edit."
+    },
+    {
+      "path": "overlays/comment-on-entry/c4/flux/source.yaml",
+      "cases": [
+        "unchanged-entry"
+      ],
+      "purpose": "Reviewed source edit."
+    },
+    {
+      "path": "overlays/comment-on-sync/b5/c/flux/sync.yaml",
+      "cases": [
+        "emitted-ordering-target"
+      ],
+      "purpose": "Reviewed source edit."
+    }
+  ]
+}

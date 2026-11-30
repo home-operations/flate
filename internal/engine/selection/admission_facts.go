@@ -152,18 +152,15 @@ func (c *admissionClosure) capturedRoot(id manifest.NamedResource) *RootEvidence
 }
 
 func (c *admissionClosure) isFileIndexed(id manifest.NamedResource) bool {
-	if c.facts.SelectionIndex().IsFileIndexed(id) {
-		return true
-	}
-	record, _ := c.facts.SelectionIndex().Lookup(id)
-	if record.Builder != "" && c.facts.AdmissionCandidate(id).Obj != nil {
-		return true
-	}
-	if occurrence, ok := c.occurrence(id); ok && occurrence.Authored.Namespace == "" && id.Namespace != "" {
-		id.Namespace = ""
-		return c.facts.SelectionIndex().IsFileIndexed(id)
-	}
-	return false
+	index := c.facts.SelectionIndex()
+	record, _ := index.Lookup(id)
+	return c.hasIndexedFile(id, index, &record)
+}
+
+func (c *admissionClosure) hasIndexedFile(
+	id manifest.NamedResource, index *manifest.DiscoveryIndex, record *manifest.DiscoveryRecord,
+) bool {
+	return index.IsFileIndexed(id) || record.Builder != "" && c.facts.AdmissionCandidate(id).Obj != nil
 }
 
 func (c *admissionClosure) fileCoordinate(declaration OccurrenceID) string {

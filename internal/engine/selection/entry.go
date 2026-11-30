@@ -80,20 +80,24 @@ func (c *admissionClosure) rootRequired(root *NativeRootFacts) bool {
 		case c.entryPending[id] || !role.needed || !role.ordinary:
 			continue
 		case id.KindInfo().Runnable:
-			evidence := c.declarationEvidence(id)
+			evidence := c.declarationEvidence(id, nil)
 			if !evidence.known() && evidence.owner == owner {
 				return true
 			}
 		case requested && !generatedInput && len(root.GeneratorFiles) != 0 && c.object(id) == nil:
 			record, _ := c.indexedRecord(id)
-			generatedInput = slices.ContainsFunc(record.Productions, func(p manifest.Production) bool {
-				return p == (manifest.Production{Source: manifest.BootstrapSourceID, File: p.File}) &&
-					slices.Contains(root.GeneratorFiles, p.File)
-			})
+			generatedInput = root.generatesInput(&record)
 		}
 	}
 	// A prerequisite of an unchanged selection must not trigger native construction.
 	return changedSelection && generatedInput
+}
+
+func (r *NativeRootFacts) generatesInput(record *manifest.DiscoveryRecord) bool {
+	return slices.ContainsFunc(record.Productions, func(p manifest.Production) bool {
+		return p == (manifest.Production{Source: manifest.BootstrapSourceID, File: p.File}) &&
+			slices.Contains(r.GeneratorFiles, p.File)
+	})
 }
 
 func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {

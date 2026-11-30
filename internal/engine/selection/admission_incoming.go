@@ -67,7 +67,7 @@ func (c *admissionClosure) selectIncoming(id manifest.NamedResource) error {
 		return nil
 	}
 	eligible := !outside && c.session.request.Matches(id)
-	if c.decision.unrestricted {
+	if c.decision.unrestricted && !outside {
 		c.add(id, admissionRole{needed: true, selected: eligible, dirty: true, ordinary: true})
 		return nil
 	}
@@ -187,7 +187,7 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 			!c.coversDeclaration(new(rootOwnerFact(incoming.Obj, c.rootReader())), target, targetedClaimScope) {
 			continue
 		}
-		evidence := c.declarationEvidence(target)
+		evidence := c.declarationEvidence(target, nil)
 		if evidence.accepted {
 			continue
 		}

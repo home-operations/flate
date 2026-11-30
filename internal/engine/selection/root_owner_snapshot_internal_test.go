@@ -458,12 +458,12 @@ func TestAdmission_AuthoredInputOutsideBootstrapInventory(t *testing.T) {
 			c := solverClosure(t, st, facts)
 			c.states[id] = admissionState{role: admissionRole{needed: tc.needed}}
 			evidence := declarationEvidence{owner: owner}
-			c.classifyAuthoredDeclaration(id, &evidence)
+			c.classifyAuthoredDeclaration(id, &evidence, nil)
 			assert.Equal(t, evidence.authored, tc.want)
 			assert.Equal(t, evidence.owner == (manifest.NamedResource{}), tc.want)
 			if tc.transformed {
 				c.states[id] = admissionState{role: admissionRole{needed: true, ordinary: true}}
-				declaration := c.declarationEvidence(id)
+				declaration := c.declarationEvidence(id, nil)
 				assert.Equal(t, declaration.owner, owner)
 				assert.Equal(t, c.hydrateDeclaration(t.Context(), id, nil, &declaration), nil)
 			}

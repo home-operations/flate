@@ -67,7 +67,7 @@ func TestFinishLookup_ChangedExploratorySupport(t *testing.T) {
 		Store: st, Input: input, Path: path, Trees: testTrees(t), PrepareDocuments: base.PrepareDocuments,
 	})
 	t.Cleanup(session.Close)
-	frame, err := session.lookupInventory(t.Context(), owner, input, exploratoryLookup)
+	frame, _, err := session.lookupInventory(t.Context(), owner, input, exploratoryLookup)
 	assert.NoError(t, err)
 	assert.FatalIf(t, frame.inventoryError() == nil, "expected an inventory error")
 	result := &Result{}
@@ -91,7 +91,7 @@ func TestFinishLookup_ChangedExploratorySupport(t *testing.T) {
 	result = &Result{}
 	session.finishLookup(result)
 	assert.Equal(t, len(result.LookupEvidence), 0)
-	replaced, err := session.lookupInventory(t.Context(), owner, replacement, exploratoryLookup)
+	replaced, _, err := session.lookupInventory(t.Context(), owner, replacement, exploratoryLookup)
 	assert.NoError(t, err)
 	assert.Equal(t, replaced.inventoryReady(), true)
 	session.finishLookup(result)

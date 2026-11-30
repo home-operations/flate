@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gatus, namespace: default}
+data: {value: present}

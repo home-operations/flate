@@ -1,0 +1,34 @@
+package scope_test
+
+import (
+	"testing"
+
+	"github.com/home-operations/flate/test/e2e/internal/harness"
+)
+
+//nolint:paralleltest // cli.Run changes process-wide logging and environment.
+func TestE2E_AdmissionParity(t *testing.T) {
+	const scenario = "admission-parity"
+	testScopeCases(t, scenario, []string{
+		"entry-generated-input",
+		"emitted-ordering-target",
+		"ordering-outside-path",
+	})
+	t.Run("unchanged-entry", func(t *testing.T) {
+		for _, result := range harness.Open(t, scenario, "unchanged-entry").RunWithWork(t) {
+			if result.Step != "diff" {
+				continue
+			}
+			for key, counts := range result.ReconcileWork(t) {
+				if key[2] == "admission" || counts[0] == 0 {
+					continue
+				}
+				switch key[1] {
+				case "Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unrelated-healthy",
+					"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unrelated-failing":
+					t.Errorf("side %s: %s made %d %s attempts", key[0], key[1], counts[0], key[2])
+				}
+			}
+		}
+	})
+}

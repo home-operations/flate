@@ -112,6 +112,7 @@ type Session struct {
 	pendingSources         []manifest.NamedResource
 	pendingMaterializers   []manifest.NamedResource
 	lookupSources          []selection.LookupSource
+	enclosingPlan          enclosingApplicationPlan
 	sourceGroups           map[manifest.NamedResource]*entrySourceGroup
 	loaded                 bool
 	built                  bool

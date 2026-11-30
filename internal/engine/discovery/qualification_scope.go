@@ -72,6 +72,24 @@ func (a *Admission) applicationReach(evidence *applicationEvidence, inventory st
 	return reach.includes(source.ApplicationOrigin(evidence.application.Path), evidence, true)
 }
 
+func (a *Admission) authoredOwnersReachEntry(
+	ctx context.Context, reads *store.ReadSet, owners []store.Child, entry string,
+) (bool, error) {
+	for i := range owners {
+		evidence := applicationEvidence{object: owners[i].Obj, visibleGeneration: true}
+		if _, err := a.readApplication(ctx, a.store, reads, &evidence); err != nil {
+			return false, err
+		}
+		material := evidence.source.artifact
+		origin := material.ApplicationOrigin(evidence.application.Path)
+		unknown := material == nil || material.Provider.Generated()
+		if origin == "" && unknown || kustpath.RelateHost(origin, entry).Overlaps() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type entryReach struct {
 	entry          string
 	targets        []entryTarget
@@ -566,8 +584,17 @@ func (d *Session) installEntryInventory(ctx context.Context, proposal *entryInve
 }
 
 func (d *Session) entryApplicationProjections(patches bool) selection.EntryApplicationProjections {
-	projections := d.loader.SourceFacts(manifest.BootstrapSourceID, nil).Context.TemplateProjections
+	sourceContext := d.loader.SourceFacts(manifest.BootstrapSourceID, nil).Context
+	projections := sourceContext.TemplateProjections
 	evidence := selection.EntryApplicationProjections{Index: d.loader.Index}
+	if patches {
+		admission := d.admission()
+		for _, id := range sourceContext.TransformingProducers {
+			if projection, ok := d.projectTransformingEntry(admission, id); ok {
+				evidence.Applications = append(evidence.Applications, projection)
+			}
+		}
+	}
 	for _, id := range slices.SortedFunc(maps.Keys(projections), manifest.NamedResource.Compare) {
 		for _, object := range projections[id].Objects {
 			if _, application := manifest.ApplicationFor(object); application && !manifest.KindOf(object).Runnable {
@@ -578,4 +605,35 @@ func (d *Session) entryApplicationProjections(patches bool) selection.EntryAppli
 		}
 	}
 	return evidence
+}
+
+func (d *Session) projectTransformingEntry(
+	admission *Admission, id manifest.NamedResource,
+) (selection.ProjectedEntryApplication, bool) {
+	object := d.loader.CatalogObject(id)
+	app, ok := manifest.ApplicationFor(object)
+	if !ok || !admission.reachesEntry(&app) {
+		return selection.ProjectedEntryApplication{}, false
+	}
+	projection := selection.ProjectedEntryApplication{Owner: id, Object: object, Patched: true}
+	source := admission.entryArtifact(app.Source, nil, nil)
+	if !source.CheckoutView() || source.HistoryIdentity().Root != d.loader.SourceRoot {
+		return projection, true
+	}
+	projection.Location = d.entryDeclarationLocation(id)
+	if app.Source != manifest.BootstrapSourceID {
+		projection.SourceDocument = cmp.Or(d.cfg.Store.GetDeclaration(app.Source), d.loader.CatalogObject(app.Source))
+		projection.SourceLocation = d.entryDeclarationLocation(app.Source)
+	}
+	return projection, true
+}
+
+func (d *Session) entryDeclarationLocation(id manifest.NamedResource) selection.OccurrenceID {
+	facts, _ := d.loader.Occurrence(id)
+	location := facts.Declaration
+	if !facts.Located || facts.Uncertain || location.Source != d.loader.SourceRoot {
+		return selection.OccurrenceID{}
+	}
+	location.Source = ""
+	return location
 }

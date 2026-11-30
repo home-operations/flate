@@ -228,23 +228,32 @@ type ApplicationPackage struct {
 	RequiresBuild bool
 }
 
+// ApplicationPackageScope keeps standalone declaration reads opt-in for consumers that need them.
+type ApplicationPackageScope struct {
+	Root, Exclude     string
+	IncludeStandalone bool
+}
+
 // ApplicationPackages follows listed resource edges and retains their enclosing build context.
 func ApplicationPackages(
-	ctx context.Context, input *store.SourceArtifact, root, exclude string,
+	ctx context.Context, input *store.SourceArtifact, scope ApplicationPackageScope,
 ) ([]store.Child, []ApplicationPackage, error) {
 	reader := documentReader{cache: map[string]document{}, intent: manifest.IncidentalDocuments}
 	reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
 	var excluded string
-	if exclude != "" {
-		excluded = filepath.Join(input.LocalPath, exclude)
+	if scope.Exclude != "" {
+		excluded = filepath.Join(input.LocalPath, scope.Exclude)
 	}
-	walk := traversal{documents: reader, policy: traversalScope, qualificationEntry: excluded, qualify: true}
+	walk := traversal{
+		documents: reader, policy: traversalScope, qualificationEntry: excluded,
+		qualify: true, standalone: scope.IncludeStandalone,
+	}
 	var standalone []store.Child
 	var packages []ApplicationPackage
 	indices := map[string]int{}
 	walk.walk(
 		ctx,
-		graphVisit{root: input.LocalPath, dir: root, role: kustomizeinput.Resource},
+		graphVisit{root: input.LocalPath, dir: scope.Root, role: kustomizeinput.Resource},
 		func(visit graphVisit) bool {
 			if visit.enclosing != "" {
 				index, known := indices[visit.enclosing]
@@ -259,7 +268,7 @@ func ApplicationPackages(
 					return true
 				}
 				pkg.Owners = reader.applicationDeclarations(ctx, visit.file, pkg.Owners)
-			} else if visit.readable {
+			} else if scope.IncludeStandalone && visit.readable {
 				standalone = reader.applicationDeclarations(ctx, visit.file, standalone)
 			}
 			return true

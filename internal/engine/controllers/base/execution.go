@@ -248,6 +248,16 @@ func (e *Execution) publish(
 	next *store.Emission,
 	payloads map[manifest.NamedResource]*store.SourceArtifact,
 ) error {
+	if e.loader != nil {
+		if scope := e.loader.EntryScope(id); scope != nil {
+			excluded := func(child store.Child) bool {
+				return child.Obj == nil || !scope.IncludesDeclaration(child.Obj.Named())
+			}
+			if slices.ContainsFunc(next.Children, excluded) {
+				next.Children = slices.DeleteFunc(slices.Clone(next.Children), excluded)
+			}
+		}
+	}
 	if err := e.generatedChildren(ctx, next); err != nil {
 		return err
 	}

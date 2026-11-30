@@ -11,11 +11,11 @@ import (
 )
 
 type materializerDemand struct {
-	target, consumer   manifest.NamedResource
-	key, use           string
-	source             string
-	ordering, required bool
-	lookup             bool
+	target, consumer     manifest.NamedResource
+	key, use             string
+	source, nativePath   string
+	ordering, required   bool
+	lookup, inputChecked bool
 }
 
 func (c *admissionClosure) materializerCandidates(ordering bool) [2][]*OccurrenceFacts {
@@ -69,26 +69,15 @@ func (c *admissionClosure) materializers(
 	// A declared producer can satisfy the input while the consumer's owner refreshes its inventory.
 	pending := c.materializerPending(consumer)
 	target := demand.target
-	ref := manifest.Reference{
-		Kind:      target.Kind,
-		Group:     target.Group,
-		Namespace: target.Namespace,
-		Name:      target.Name,
-		Key:       demand.key,
-		Use:       demand.use,
-	}
-	if !demand.lookup && c.missing != nil &&
-		c.missing.Admission(
-			new(ref),
-			new(c.objects.ReferenceFacts(target, c.facts.SelectionIndex(), consumer)),
-		) == AvailableInput {
+	if !demand.lookup && !demand.inputChecked && c.classifyMaterializerInput(
+		&manifest.Reference{NamedResource: target, Key: demand.key, Use: demand.use}, consumer,
+	) == AvailableInput {
 		c.searched[demand] = pending
 		return pending
 	}
 
-	available := c.materializerCandidates(demand.ordering)
 	candidates := func(yield func(manifest.NamedResource, OccurrenceFacts) bool) {
-		c.yieldMaterializerCandidates(&demand, available, yield)
+		c.yieldMaterializerCandidates(&demand, yield)
 	}
 	var opaque []OccurrenceFacts
 	//nolint:gocritic // The iterator supplies immutable value snapshots.
@@ -120,11 +109,64 @@ func (c *admissionClosure) materializers(
 	return pending
 }
 
+func (c *admissionClosure) materializeReferenceInput(
+	id manifest.NamedResource,
+	refValue *manifest.Reference,
+	wasNeeded bool,
+	materializers func(materializerDemand, manifest.NamedResource) bool,
+) {
+	ref := *refValue
+	if ref.Ordering || wasNeeded && (ref.Optional || ref.Acquisition || !ref.ContentInput()) {
+		return
+	}
+	target := ref.NamedResource
+	index := c.facts.SelectionIndex()
+	record, indexed := index.Lookup(target)
+	var nativePath string
+	if indexed {
+		nativePath = c.materializerNativePath(&record)
+		if nativePath == "" {
+			return
+		}
+	}
+	if c.hasIndexedFile(target, index, &record) || c.object(target) != nil ||
+		c.objects.GetArtifact(target, store.ArtifactContent) != nil {
+		return
+	}
+	admission := c.classifyMaterializerInput(refValue, id)
+	if admission == AvailableInput {
+		return
+	}
+	requiredContent := !ref.Acquisition && ref.ContentInput()
+	required := requiredContent && admission == RequiredInput && !c.changedInput(id, target)
+	demand := materializerDemand{
+		target: target, key: ref.Key, use: ref.Use,
+		source:     c.declarationSource(id),
+		required:   required,
+		nativePath: nativePath, inputChecked: true,
+	}
+	materializers(demand, id)
+}
+
+func (c *admissionClosure) classifyMaterializerInput(
+	ref *manifest.Reference, consumer manifest.NamedResource,
+) InputAdmission {
+	if c.missing == nil {
+		return RequiredInput
+	}
+	input := c.objects.ReferenceFacts(ref.NamedResource, c.facts.SelectionIndex(), consumer)
+	return c.missing.Admission(ref, &input)
+}
+
 func (c *admissionClosure) admitMaterializer(id manifest.NamedResource, demand *materializerDemand) {
-	if demand.required && c.states[demand.target].requested {
+	if demand.nativePath != "" || demand.required && c.states[demand.target].requested {
 		state := c.states[id]
 		state.requested = true
 		c.states[id] = state
+	}
+	if demand.ordering {
+		c.needOrderingOwner(demand.target, id)
+		return
 	}
 	c.add(id, admissionRole{needed: true, ordinary: true, dirty: c.states[id].changed})
 }
@@ -420,24 +462,48 @@ func (c *admissionClosure) materializerPending(consumer manifest.NamedResource) 
 }
 
 func (c *admissionClosure) yieldMaterializerCandidates(
-	demandValue *materializerDemand,
-	snapshot [2][]*OccurrenceFacts,
+	demand *materializerDemand,
 	yield func(manifest.NamedResource, OccurrenceFacts) bool,
 ) {
-	demand := *demandValue
-	{
-		occurrenceValues2 := snapshot[0]
-		for occurrenceIndex2 := range occurrenceValues2 {
-			occurrence := occurrenceValues2[occurrenceIndex2]
-			if !yield(occurrence.Identity, *occurrence) {
-				return
-			}
-		}
-	}
-	if demand.source == "" {
+	if demand.nativePath != "" {
+		source := c.boundSource(manifest.BootstrapSourceID)
+		candidate := manifest.NewEntryKustomization(
+			manifest.BootstrapSourceID, demand.nativePath, manifest.NamedResource{},
+		)
+		id := candidate.Named()
+		yield(id, OccurrenceFacts{
+			Identity:    id,
+			Catalog:     candidate,
+			Declaration: OccurrenceID{Source: source.Origin},
+			Source:      source.Source,
+			Path:        demand.nativePath,
+			HasPath:     true,
+			Targets:     []manifest.ProducerTarget{{NamedResource: demand.target}},
+		})
 		return
 	}
-	c.yieldObjectMaterializerCandidates(&demand, snapshot[1], yield)
+	snapshot := c.materializerCandidates(demand.ordering)
+	for _, occurrence := range snapshot[0] {
+		if !yield(occurrence.Identity, *occurrence) {
+			return
+		}
+	}
+	if demand.source != "" {
+		c.yieldObjectMaterializerCandidates(demand, snapshot[1], yield)
+	}
+}
+
+func (c *admissionClosure) materializerNativePath(record *manifest.DiscoveryRecord) string {
+	if len(record.Productions) == 0 || HasPhysicalDeclaration(record.Path, record.Builder) {
+		return ""
+	}
+	for i := range c.context.Roots {
+		root := &c.context.Roots[i]
+		if !root.Entry && rootConstruction(root) && root.generatesInput(record) {
+			return root.Path
+		}
+	}
+	return ""
 }
 
 func (c *admissionClosure) admitOpaqueMaterializers(
@@ -604,6 +670,25 @@ func (c *admissionClosure) opaqueMaterializerPending(
 		return false
 	}
 	return c.producerInventoryPending(id)
+}
+
+func (c *admissionClosure) requireDeclarationParent(
+	parent manifest.NamedResource, materialize bool,
+) {
+	if parent == (manifest.NamedResource{}) {
+		return
+	}
+	c.add(parent, admissionRole{
+		needed: true, ordinary: true, dirty: c.states[parent].changed,
+		materialize: materialize && c.producerInventoryPending(parent),
+	})
+}
+
+func (c *admissionClosure) needOrderingOwner(id, owner manifest.NamedResource) {
+	if owner == (manifest.NamedResource{}) || owner == id || c.role(owner).materialize {
+		return
+	}
+	c.requireDeclarationParent(owner, true)
 }
 
 func (c *admissionClosure) producerInventoryPending(id manifest.NamedResource) bool {

@@ -160,7 +160,8 @@ func (w *qualificationWalk) matchEntryApplication() manifest.BaseManifest {
 		return nil
 	}
 	for _, applications := range a.entryApplications {
-		for _, application := range applications {
+		for i := range applications {
+			application := &applications[i]
 			if w.projectedApplication(application.Object) {
 				return application.Object
 			}

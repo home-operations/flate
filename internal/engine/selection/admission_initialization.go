@@ -132,31 +132,38 @@ func requiredReadRole(ordering, qualification, changedOnly bool) admissionRole {
 }
 
 func (c *admissionClosure) admitChangedRoots() {
+	if c.context.Frozen {
+		return
+	}
 	var evidence *entryChange
-	for _, root := range c.roots {
-		if c.session.comparisonOnly {
-			if c.rootRequired(root) {
-				c.proposal.Blocked = append(c.proposal.Blocked, root)
-			}
+	for i := range c.context.Roots {
+		root := &c.context.Roots[i]
+		switch {
+		case !Root(RootEvidence{Native: root}).Construction:
+			continue
+		case c.rootRequired(root):
+			c.proposal.Blocked = append(c.proposal.Blocked, root.Path)
+			continue
+		case c.session.comparisonOnly || !root.Entry:
 			continue
 		}
 		entry := c.nativeEntryCoordinate()
-		entryRoot := root == entry.path && c.session.request.Matches(manifest.NamedResource{})
+		entryRoot := root.Path == entry.path && c.session.request.Matches(manifest.NamedResource{})
 		if !c.rootMatches(root) && !entryRoot {
 			continue
 		}
-		if c.rootRequired(root) || !c.session.request.Changed || c.proposal.Request.Changes == nil {
-			c.proposal.Blocked = append(c.proposal.Blocked, root)
+		if !c.session.request.Changed || c.proposal.Request.Changes == nil {
+			c.proposal.Blocked = append(c.proposal.Blocked, root.Path)
 			continue
 		}
 		id := entry.owner
 		if !entryRoot {
-			id = manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
+			id = manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
 		} else {
 			evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
 		}
 		if c.affected(id, c.object(id)) || entryRoot && evidence.literal {
-			c.proposal.Blocked = append(c.proposal.Blocked, root)
+			c.proposal.Blocked = append(c.proposal.Blocked, root.Path)
 		}
 	}
 	c.admitUnboundEntry(evidence)
@@ -165,7 +172,7 @@ func (c *admissionClosure) admitChangedRoots() {
 func (c *admissionClosure) admitUnboundEntry(evidence *entryChange) {
 	route := c.proposal.entry
 	unbound := route != nil && !route.Bound
-	if c.context.Frozen || c.session.comparisonOnly || !c.session.request.Changed || !unbound {
+	if c.session.comparisonOnly || !c.session.request.Changed || !unbound {
 		return
 	}
 	entryPath := c.nativeEntryCoordinate().path
@@ -178,27 +185,6 @@ func (c *admissionClosure) admitUnboundEntry(evidence *entryChange) {
 	if evidence.indexed {
 		c.proposal.Blocked = append(c.proposal.Blocked, entryPath)
 	}
-}
-
-func (c *admissionClosure) rootRequired(root string) bool {
-	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
-	if role := c.role(owner); role.needed && role.ordinary && c.states[owner].requested {
-		return true
-	}
-	for id := range c.states {
-		role := c.role(id)
-		if c.entryPending[id] || !id.KindInfo().Runnable || !role.needed || !role.ordinary {
-			continue
-		}
-		if role.selected && !c.states[id].requested {
-			continue
-		}
-		evidence := c.declarationEvidence(id)
-		if !evidence.known() && evidence.owner == owner {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *admissionClosure) finishStart(

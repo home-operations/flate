@@ -1,6 +1,14 @@
 package loader
 
-import "github.com/home-operations/flate/pkg/manifest"
+import (
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/pkg/manifest"
+)
+
+func declaresGenerators(doc *types.Kustomization) bool {
+	return doc != nil && (len(doc.ConfigMapGenerator) != 0 || len(doc.SecretGenerator) != 0)
+}
 
 func (l *Loader) pinnedProductionOwners() map[manifest.NamedResource]bool {
 	var pinned map[manifest.NamedResource]bool
@@ -19,7 +27,7 @@ func (l *Loader) scanRemainingGenerators(b *selfProduceBuilder, remaining map[st
 	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
 	for dir, doc := range l.documents.cache {
 		b.scanExclusions = b.scanExclusions || doc.scanExcluded
-		if doc.body != nil && !doc.selected && len(doc.body.ConfigMapGenerator)+len(doc.body.SecretGenerator) != 0 {
+		if !doc.selected && declaresGenerators(doc.body) {
 			remaining[dir] = struct{}{}
 		}
 	}

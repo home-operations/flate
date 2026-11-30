@@ -55,12 +55,45 @@ func (c *admissionClosure) nativeEntryCoordinate() entryCoordinate {
 		return proposal.coordinate
 	}
 	relative, _ := filepath.Rel(c.context.Root, c.context.EntryPath)
-	path := filepath.ToSlash(relative)
+	entryPath := filepath.ToSlash(relative)
 	proposal.coordinate = entryCoordinate{
-		owner: manifest.NewEntryKustomization(manifest.BootstrapSourceID, path, manifest.NamedResource{}).Named(),
-		path:  path,
+		owner: manifest.NewEntryKustomization(manifest.BootstrapSourceID, entryPath, manifest.NamedResource{}).Named(),
+		path:  entryPath,
 	}
 	return proposal.coordinate
+}
+
+func (c *admissionClosure) rootRequired(root *NativeRootFacts) bool {
+	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
+	if role := c.role(owner); role.needed && role.ordinary && c.states[owner].requested {
+		return true
+	}
+	var changedSelection, generatedInput bool
+	for id := range c.states {
+		role := c.role(id)
+		changedSelection = changedSelection || role.selected && role.dirty
+		requested := c.states[id].requested
+		if role.selected && !requested {
+			continue
+		}
+		switch {
+		case c.entryPending[id] || !role.needed || !role.ordinary:
+			continue
+		case id.KindInfo().Runnable:
+			evidence := c.declarationEvidence(id)
+			if !evidence.known() && evidence.owner == owner {
+				return true
+			}
+		case requested && !generatedInput && len(root.GeneratorFiles) != 0 && c.object(id) == nil:
+			record, _ := c.indexedRecord(id)
+			generatedInput = slices.ContainsFunc(record.Productions, func(p manifest.Production) bool {
+				return p == (manifest.Production{Source: manifest.BootstrapSourceID, File: p.File}) &&
+					slices.Contains(root.GeneratorFiles, p.File)
+			})
+		}
+	}
+	// A prerequisite of an unchanged selection must not trigger native construction.
+	return changedSelection && generatedInput
 }
 
 func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {

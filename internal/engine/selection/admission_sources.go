@@ -193,10 +193,36 @@ func (c *admissionClosure) seedChangedReader(reader *manifest.FileReader, file s
 	}
 }
 
+func (c *admissionClosure) boundReaderSource(reader *manifest.FileReader, indexed bool) *SourceFacts {
+	evidence := c.boundSource(reader.Source)
+	if evidence.Delta != nil || !indexed || reader.Materialize || !manifest.HasEnvsubstReference(reader.Source.Kind) {
+		return evidence
+	}
+	// A parent can substitute the source kind after discovery observes the checkout read.
+	record := c.record(reader.Reader)
+	if record.Pinned {
+		return evidence
+	}
+	for i := range record.Productions {
+		production := &record.Productions[i]
+		source := production.Source
+		if production.Owner == (manifest.NamedResource{}) || source.Name != reader.Source.Name ||
+			source.Namespace != reader.Source.Namespace {
+			continue
+		}
+		candidate := c.boundSource(source)
+		if candidate.Delta != nil && candidate.Input.CheckoutView() && candidate.Input.Available() &&
+			candidate.Origin == c.context.Root {
+			return candidate
+		}
+	}
+	return evidence
+}
+
 func (c *admissionClosure) changedClaim(readerValue *manifest.FileReader, file string, indexed bool) bool {
 	reader := *readerValue
 
-	evidence := c.boundSource(reader.Source)
+	evidence := c.boundReaderSource(&reader, indexed)
 	delta, input, paired := evidence.Delta, evidence.Input, evidence.Paired
 	if delta == nil {
 		return false
@@ -370,8 +396,7 @@ func (c *admissionClosure) completeChangedClaim(scope *completeChangedClaimState
 			if !(*scope.contentChanged)(*actual) {
 				continue
 			}
-			qualified, _, _ := c.delta(actual.Source)
-			if qualified == (*scope.delta) {
+			if c.boundReaderSource(actual, true).Delta == (*scope.delta) {
 				return true
 			}
 		}

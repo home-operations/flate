@@ -96,7 +96,6 @@ type admissionClosure struct {
 	children           map[manifest.NamedResource]store.Child
 	hydrated           map[manifest.NamedResource]*occurrencePreparation
 	queue              []manifest.NamedResource
-	roots              []string
 	searched           map[materializerDemand]bool
 	entryPending       map[manifest.NamedResource]bool
 	inputScratch       [1]manifest.NamedResource
@@ -355,7 +354,7 @@ func (c *admissionClosure) resetDemand() {
 	c.counts = [5]int{}
 	c.collecting = false
 	c.candidatesKnown = [2]bool{}
-	c.queue, c.roots = c.queue[:0], c.roots[:0]
+	c.queue = c.queue[:0]
 	clear(c.searched)
 	clear(c.entryPending)
 	clear(c.historyProductions)
@@ -369,19 +368,6 @@ func (c *admissionClosure) resetDemand() {
 		state.materializationChecked, state.selectorInput = false, false
 		state.changed, state.rescan, state.requested, state.walkedOnce, state.listed = false, false, false, false, false
 		c.states[id] = state
-	}
-}
-
-func (c *admissionClosure) seedConstruction() {
-	if c.context.Frozen {
-		return
-	}
-	for i := range c.context.Roots {
-		root := &c.context.Roots[i]
-		if Root(RootEvidence{Native: root}).Construction &&
-			(root.Entry && !c.session.comparisonOnly || c.rootRequired(root.Path)) {
-			c.roots = append(c.roots, root.Path)
-		}
 	}
 }
 
@@ -583,7 +569,6 @@ func (c *admissionClosure) finishAdmission(
 	if err := c.walk(ctx, materializers); err != nil {
 		return nil, err
 	}
-	c.seedConstruction()
 	c.admitChangedRoots()
 	if !c.session.comparisonOnly {
 		c.requestEntryReceipt()

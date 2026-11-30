@@ -499,3 +499,107 @@ func TestAdmission_SourceUsesPreparedOwner(t *testing.T) {
 	c.owner, c.generation = incoming, []store.Child{{Obj: child}}
 	assert.Equal(t, c.source(id), other.Source)
 }
+
+func TestAdmission_IndexedReadWithTemplatedSourceKind(t *testing.T) {
+	t.Parallel()
+	const file = "platform/versions.env"
+	owner := manifest.NamedResource{
+		Group: manifest.FluxKustomizeDomain, Kind: manifest.KindKustomization,
+		Namespace: "flux-system", Name: "platform-config",
+	}
+	parent := owner
+	parent.Name = "platform"
+	unchangedSource := manifest.BootstrapSourceID
+	unchangedSource.Kind = manifest.KindOCIRepository
+	for _, tc := range []struct {
+		name                string
+		indexed             bool
+		otherNamespace      bool
+		otherName           bool
+		literalKind         bool
+		firstWithoutChanges bool
+		otherOrigin         bool
+		nonCheckout         bool
+		noParent            bool
+		unavailable         bool
+		materialize         bool
+		pinned              bool
+		paired              bool
+		complete            bool
+		want                bool
+	}{
+		{name: "direct", indexed: true, want: true},
+		{name: "complete with indexed evidence", complete: true, want: true},
+		{name: "ancestor"},
+		{name: "other source namespace", indexed: true, otherNamespace: true},
+		{name: "other source name", indexed: true, otherName: true},
+		{name: "literal source kind", indexed: true, literalKind: true},
+		{name: "first checkout without changes", indexed: true, firstWithoutChanges: true, want: true},
+		{name: "other origin", indexed: true, otherOrigin: true},
+		{name: "non-checkout", indexed: true, nonCheckout: true},
+		{name: "no parent", indexed: true, noParent: true},
+		{name: "unavailable", indexed: true, unavailable: true},
+		{name: "materialization", indexed: true, materialize: true},
+		{name: "pinned", indexed: true, pinned: true},
+		{name: "paired checkout", indexed: true, paired: true, want: true},
+		{name: "pinned paired checkout", indexed: true, paired: true, pinned: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			st := store.New()
+			artifact := &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{},
+			}
+			switch {
+			case tc.otherOrigin:
+				artifact.LocalPath = t.TempDir()
+			case tc.nonCheckout:
+				artifact.Extent = store.ExtentComposed
+			case tc.unavailable:
+				artifact.FS = nil
+			}
+			st.SetArtifact(manifest.BootstrapSourceID, artifact)
+			rawSource := manifest.NamedResource{Kind: "${source_kind}", Namespace: "flux-system", Name: "flux-system"}
+			switch {
+			case tc.otherNamespace:
+				rawSource.Namespace = "other"
+			case tc.otherName:
+				rawSource.Name = "other"
+			case tc.literalKind:
+				rawSource = unchangedSource
+			}
+			production := manifest.Production{Owner: parent, Source: manifest.BootstrapSourceID}
+			if tc.noParent {
+				production.Owner = manifest.NamedResource{}
+			}
+			productions := []manifest.Production{production}
+			if tc.firstWithoutChanges {
+				st.SetArtifact(unchangedSource, artifact)
+				productions = []manifest.Production{{Owner: parent, Source: unchangedSource}, production}
+			}
+			reader := manifest.FileReader{Reader: owner, Materialize: tc.materialize, Source: rawSource}
+			facts := &solverFacts{
+				sources: map[manifest.NamedResource]SourceFacts{manifest.BootstrapSourceID: {Paired: tc.paired}},
+				store:   st, changes: detectChanges(t, []string{file}, []string{file}),
+				context: SourceContext{Root: root},
+				index: manifest.DiscoveryIndex{
+					Records: map[manifest.NamedResource]manifest.DiscoveryRecord{owner: {
+						File: "platform/flux/config.yaml", Productions: productions,
+						Pinned: tc.pinned,
+						ContentRoots: map[manifest.NamedResource][]string{
+							manifest.BootstrapSourceID: {"platform/bootstrap"},
+						},
+					}},
+					Readers: map[string][]manifest.FileReader{file: {reader}},
+				},
+			}
+			c := solverClosure(t, st, facts)
+			c.context = facts.context
+			if tc.complete {
+				reader.Source = manifest.BootstrapSourceID
+			}
+			assert.Equal(t, c.changedClaim(&reader, file, tc.indexed), tc.want)
+		})
+	}
+}

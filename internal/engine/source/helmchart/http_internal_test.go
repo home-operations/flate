@@ -158,7 +158,7 @@ func TestFetchHTTPChart_DigestMismatch(t *testing.T) {
 //nolint:paralleltest // The test replaces the process HTTP transport and restores it afterward.
 //nolint:paralleltest // The test replaces the process HTTP transport and restores it afterward.
 func TestFetchHTTPChart_ChartNotFound(t *testing.T) {
-	helmPipe(t, func(request *http.Request) (*http.Response, error) {
+	testutil.StubHTTPS(t, func(request *http.Request) (*http.Response, error) {
 		return helmReply(request, http.StatusOK, []byte("apiVersion: v1\nentries: {}\n")), nil
 	})
 	repository := httpRepo("https://charts.example.com")

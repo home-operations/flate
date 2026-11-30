@@ -143,7 +143,7 @@ func (d *diffInvocation) renderProducer(
 	if cluster != "" {
 		path = filepath.Join(path, filepath.FromSlash(cluster))
 	}
-	result := d.render(t, command, path)
+	result := d.render(t, command, path, d.inputs[side])
 	groups, err := renderedDocuments(result.Stdout)
 	if cluster != "" && len(groups) == 1 && groups[0].Cluster == "" {
 		groups[0].Cluster = cluster

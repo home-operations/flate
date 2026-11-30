@@ -35,9 +35,10 @@ func TestE2E_SourceCorpus(t *testing.T) {
 		}},
 		{name: "cache-lifecycle", cases: []string{"source-prime-and-warm"}},
 	} {
+		open := harness.Prepare(t, scenario.name)
 		for _, name := range scenario.cases {
 			t.Run(scenario.name+"/"+name, func(t *testing.T) {
-				fixture := harness.Open(t, scenario.name, name)
+				fixture := open(t, name)
 				want := fixture.Want(t)
 				first, second := fixture.Run(t), fixture.Run(t)
 				if !slices.Equal(want, first) {

@@ -24,14 +24,16 @@ type Result struct {
 
 // Case shares one materialization across its ordered invocation steps.
 type Case struct {
-	fixture   *testfixture.Fixture
-	transport *fixtureTransport
+	fixture    *testfixture.Fixture
+	transport  *fixtureTransport
+	probeRoot  string
+	references map[referenceKey]Result
 }
 
 // Open isolates process state before any fixture invokes the CLI.
 func Open(t *testing.T, scenario, caseName string) *Case {
 	t.Helper()
-	return open(t, testfixture.Materialize(t, scenario, caseName))
+	return open(t, testfixture.Prepare(t, scenario).Materialize(t, caseName))
 }
 
 // Prepare shares immutable scenario input among cases in the enclosing test.
@@ -48,7 +50,12 @@ func open(t *testing.T, f *testfixture.Fixture) *Case {
 	t.Helper()
 	isolate(t, f)
 	transport := serve(t, f)
-	return &Case{fixture: f, transport: transport}
+	c := &Case{fixture: f, transport: transport}
+	if f.RepeatableReferences() {
+		c.probeRoot = t.TempDir()
+		c.references = make(map[referenceKey]Result)
+	}
+	return c
 }
 
 // Run starts each replay with the declared fixture and cache state.

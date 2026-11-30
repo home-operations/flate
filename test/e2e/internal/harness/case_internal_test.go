@@ -4,12 +4,15 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/home-operations/flate/internal/cli"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 )
@@ -147,5 +150,239 @@ func TestCase_ContinuesAfterFailure(t *testing.T) {
 	got := fixture.Run(t)
 	if len(got) != 2 || got[0].Step != "failed" || got[0].Code != 1 || got[1] != want[0] {
 		t.Fatalf("failed invocation suppressed or changed later results: %#v", got)
+	}
+}
+
+const cachedReference = "cached reference"
+
+//nolint:paralleltest // CLI invocations change process logging and environment.
+func TestCase_ReferenceReplay(t *testing.T) {
+	open := Prepare(t, "readiness-parity")
+	for _, tc := range []struct {
+		name       string
+		persistent bool
+	}{
+		{name: "disabled"},
+		{name: "persistent", persistent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := open(t, "source-republication")
+			f := fixture.fixture
+			step := f.Plan.Steps[2]
+			invoke := *step.Invoke
+			step.Invoke = &invoke
+			render := func(t *testing.T, flags ...string) renderedSnapshots {
+				t.Helper()
+				inputs := fixture.invocationArgs(t, step.Invoke, flags)
+				if tc.persistent {
+					inputs.args = append(inputs.args, "--cache-dir="+inputs.cache)
+				}
+				return fixture.prepareDiff(t, inputs.args, &step, inputs.cache).renderSnapshots(t)
+			}
+			f.StartReplay(t)
+			first := render(t)
+			for side, result := range first.full {
+				assert.Equal(t, result.Code, 0)
+				assert.Equal(t, first.absent[side], false)
+			}
+			assert.Equal(t, len(fixture.references), 2)
+			markSavedReferences(fixture)
+			f.StartReplay(t)
+			replayed := render(t)
+			for side, result := range replayed.full {
+				assert.Equal(t, result.Step, cachedReference)
+				assert.Equal(t, result.Stdout, first.full[side].Stdout)
+				assert.Equal(t, result.Stderr, first.full[side].Stderr)
+			}
+
+			if !tc.persistent {
+				t.Run("effective-environment", func(t *testing.T) {
+					step.Invoke.Env = map[string]string{"NO_COLOR": "2"}
+					t.Cleanup(func() { step.Invoke.Env = nil })
+					changed := render(t).full[1]
+					assert.Equal(t, changed.Step, "")
+					assert.Equal(t, changed.Code, 0)
+					assert.Equal(t, changed.Stdout, first.full[1].Stdout)
+					assert.Equal(t, len(fixture.references), 4)
+				})
+				t.Run("effective-args", func(t *testing.T) {
+					changed := render(t, "--concurrency=3").full[1]
+					assert.Equal(t, changed.Step, "")
+					assert.Equal(t, changed.Code, 0)
+					assert.Equal(t, changed.Stdout, first.full[1].Stdout)
+					assert.Equal(t, len(fixture.references), 6)
+				})
+				t.Run("response-body", func(t *testing.T) {
+					original := fixture.transport.responses.Load()
+					responses := slices.Clone(*original)
+					const marker = "fixture reference response changed"
+					index := slices.IndexFunc(responses, func(r testfixture.Response) bool {
+						return r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/v2/demo/manifests/sha256:")
+					})
+					assert.FatalIf(t, index < 0, "missing chart manifest response")
+					responses[index].Status = http.StatusBadRequest
+					responses[index].Headers = map[string]string{"Content-Type": "application/json"}
+					responses[index].Body = `{"errors":[{"code":"UNKNOWN","message":"` + marker + `"}]}`
+					fixture.transport.responses.Store(&responses)
+					t.Cleanup(func() { fixture.transport.responses.Store(original) })
+					changed := render(t).full[1]
+					assert.Equal(t, changed.Step, "")
+					assert.Equal(t, changed.Code, 1)
+					assert.ErrorIf(t, !strings.Contains(changed.Stderr, marker), "%s", changed.Stderr)
+					markSavedReferences(fixture)
+					retried := render(t).full[1]
+					assert.Equal(t, retried.Step, "")
+					assert.Equal(t, retried.Code, 1)
+					assert.ErrorIf(t, !strings.Contains(retried.Stderr, marker), "%s", retried.Stderr)
+				})
+			}
+
+			if tc.persistent {
+				marker := filepath.Join(f.CachePath("disabled"), "received")
+				assert.NoError(t, os.WriteFile(marker, []byte("different starting cache"), 0o600))
+				changed := render(t)
+				assert.Equal(t, changed.full[1].Step, "")
+				assert.Equal(t, changed.full[1].Code, 0)
+				assert.Equal(t, changed.full[1].Stdout, first.full[1].Stdout)
+			}
+
+			path := filepath.Join(filepath.Dir(f.Repo), "source-republication", "release", "release.yaml")
+			data, err := os.ReadFile(path)
+			assert.NoError(t, err)
+			updated := strings.ReplaceAll(string(data), "replicas: 2", "replicas: 17")
+			assert.NoError(t, os.WriteFile(path, []byte(updated), 0o600))
+			changed := render(t)
+			assert.Equal(t, changed.full[1].Step, "")
+			assert.Equal(t, changed.full[1].Code, 0)
+			assert.ErrorIf(t, !strings.Contains(changed.full[1].Stdout, `"replicas": 17`), "%s", changed.full[1].Stdout)
+		})
+	}
+}
+
+//nolint:paralleltest // CLI invocations change process logging and environment.
+func TestCase_ReferenceReplayExclusions(t *testing.T) {
+	prepareCase := Prepare(t, "readiness-parity")
+	external := t.TempDir()
+	testutil.WriteFile(t, external, "auth.json", "{}")
+	testutil.WriteFile(t, external, "supply.yaml", `apiVersion: v1
+kind: Secret
+metadata:
+  name: unused
+  namespace: default
+`)
+
+	for _, tc := range []struct {
+		name, flag, probeRoot string
+		planEnv, stepEnv      map[string]string
+	}{
+		{name: "source-root", flag: "--source-root=flux-system/cluster=."},
+		{name: "supply", flag: "--supply=" + filepath.Join(external, "supply.yaml")},
+		{name: "registry-config", flag: "--registry-config=" + filepath.Join(external, "auth.json")},
+		{name: "probe-source-root", probeRoot: "flux-system/cluster=.."},
+		{name: "plan-env", planEnv: map[string]string{"FIXTURE_REFERENCE_TEST": "plan"}},
+		{name: "step-env", stepEnv: map[string]string{"FIXTURE_REFERENCE_TEST": "step"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := prepareCase(t, "source-republication")
+			assert.Equal(t, fixture.references != nil, true)
+			step := fixture.fixture.Plan.Steps[2]
+			invoke := *step.Invoke
+			step.Invoke = &invoke
+			if tc.planEnv != nil {
+				fixture.fixture.Plan.Env = tc.planEnv
+			}
+			invoke.Env = tc.stepEnv
+			invoke.ProbeSourceRoot = tc.probeRoot
+			if tc.flag != "" {
+				invoke.Argv = append(slices.Clone(invoke.Argv), tc.flag)
+			}
+			assertFreshReferences(t, fixture, &step)
+		})
+	}
+
+	t.Run("warm-replay", func(t *testing.T) {
+		f := testfixture.Materialize(t, "readiness-parity", "source-republication")
+		f.Plan.Cache.Repeat = "reuse"
+		fixture := open(t, f)
+		step := &f.Plan.Steps[2]
+		step.Invoke.Argv = append(slices.Clone(step.Invoke.Argv), "--cache-dir=@@cache@@")
+		f.StartReplay(t)
+		assertFreshReference(t, fixture, step)
+		cache := f.CachePath("disabled")
+		testutil.WriteFile(t, cache, "marker", "warm cache")
+		f.StartReplay(t)
+		assertFreshReference(t, fixture, step)
+		data, err := os.ReadFile(filepath.Join(cache, "marker"))
+		assert.NoError(t, err)
+		assert.Equal(t, string(data), "warm cache")
+	})
+
+	t.Run("live-registry", func(t *testing.T) {
+		fixture := Open(t, "helm-oci", "inline-oci-chart")
+		assertFreshReferences(t, fixture, &fixture.fixture.Plan.Steps[2])
+	})
+
+	t.Run("cache-failure", func(t *testing.T) {
+		fixture := Open(t, "scope-orphans", "namespace-terminal-replay")
+		f := fixture.fixture
+		step := f.Plan.Steps[0]
+		inv := *step.Invoke
+		inv.Argv = append([]string{"diff"}, inv.Argv[1:]...)
+		inv.Argv = append(inv.Argv, "--path-orig=@@repo@@/flux", "--cache-dir=")
+		step.Invoke = &inv
+		reference := func(t *testing.T) {
+			t.Helper()
+			f.StartReplay(t)
+			f.Edit(t, f.Plan.Steps[1])
+			assertFreshReference(t, fixture, &step)
+		}
+		reference(t)
+		reference(t)
+	})
+}
+
+func assertFreshReferences(t *testing.T, fixture *Case, step *testfixture.Step) {
+	t.Helper()
+	for range 2 {
+		fixture.fixture.StartReplay(t)
+		assertFreshReference(t, fixture, step)
+	}
+}
+
+func assertFreshReference(t *testing.T, fixture *Case, step *testfixture.Step) {
+	t.Helper()
+	inputs := fixture.invocationArgs(t, step.Invoke, nil)
+	invocation := fixture.prepareDiff(t, inputs.args, step, inputs.cache)
+	assert.NoError(t, invocation.inputErr)
+	assert.Equal(t, invocation.rejected, false)
+	snapshots := invocation.renderSnapshots(t)
+	for side, result := range snapshots.full {
+		assert.Equal(t, snapshots.absent[side], false)
+		assert.FatalIf(t, result.Code != 0, "reference exited %d: %s", result.Code, result.Stderr)
+		assert.Equal(t, result.Step, "")
+	}
+	assert.Equal(t, len(fixture.references), 0)
+}
+
+//nolint:paralleltest // CLI invocations change process logging and environment.
+func TestCase_ReferenceReplaySparseGit(t *testing.T) {
+	fixture := Open(t, "discovery-sparse-git", "added")
+	step := &fixture.fixture.Plan.Steps[0]
+	fixture.fixture.StartReplay(t)
+	inputs := fixture.invocationArgs(t, step.Invoke, nil)
+	first := fixture.prepareDiff(t, inputs.args, step, inputs.cache).renderSnapshots(t)
+	assert.Equal(t, len(fixture.references), 2)
+	markSavedReferences(fixture)
+	fixture.UseSparseGit(t, "git://sparse.fixture.invalid/remote", nil)
+	replayed := fixture.prepareDiff(t, inputs.args, step, inputs.cache).renderSnapshots(t)
+	assert.Equal(t, replayed, first)
+	assert.Equal(t, len(fixture.references), 0)
+	CheckResults(t, fixture.Want(t), fixture.Run(t))
+}
+
+func markSavedReferences(fixture *Case) {
+	for key, result := range fixture.references {
+		result.Step = cachedReference
+		fixture.references[key] = result
 	}
 }

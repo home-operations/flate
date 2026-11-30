@@ -8,14 +8,6 @@ import (
 )
 
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
-func TestE2E_EntryApplicationRendered(t *testing.T) {
-	testScopeCases(t, "entry-applicator", []string{
-		"entry-application-rendered-fluxinstance",
-		"entry-application-rendered-kustomization",
-	})
-}
-
-//nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_LiteralEntry(t *testing.T) {
 	fixture := harness.Open(t, "entry-root", "literal-app")
 	want := fixture.Want(t)

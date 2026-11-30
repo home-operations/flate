@@ -11,10 +11,11 @@ import (
 func TestE2E_ParentRenderedDeclaration(t *testing.T) {
 	for _, scenario := range []string{"path", "identity", "site"} {
 		t.Run(scenario, func(t *testing.T) {
+			open := harness.Prepare(t, "rendered-declaration-"+scenario)
 			var witness []harness.Result
 			for _, name := range []string{"witness", "control"} {
 				t.Run(name, func(t *testing.T) {
-					fixture := harness.Open(t, "rendered-declaration-"+scenario, name)
+					fixture := open(t, name)
 					want := fixture.Want(t)
 					first, second := fixture.Run(t), fixture.Run(t)
 					harness.CheckResults(t, want, first)

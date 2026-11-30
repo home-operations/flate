@@ -9,6 +9,7 @@ import (
 
 //nolint:paralleltest // The CLI fixture changes process-wide state.
 func TestE2E_ResourceSetChildReach(t *testing.T) {
+	open := harness.Prepare(t, "external-artifact-reach")
 	for _, tc := range []struct {
 		name    string
 		readers [][2]string
@@ -30,7 +31,7 @@ func TestE2E_ResourceSetChildReach(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := harness.Open(t, "external-artifact-reach", tc.name)
+			fixture := open(t, tc.name)
 			work := fixture.RunWithWork(t)[0].ReconcileWork(t)
 			maps.DeleteFunc(work, func(key [3]string, _ [2]int) bool {
 				return key[2] != "kustomize" && key[2] != "evaluation"

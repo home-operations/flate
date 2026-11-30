@@ -26,11 +26,19 @@ const (
 	headSide   = "head"
 )
 
+type referenceKey struct {
+	args, environment, directory, inputs, responses string
+}
+
 type diffInvocation struct {
 	fixture     *testfixture.Fixture
 	step        *testfixture.Step
 	config      cli.RunConfig
 	expectCache string
+	references  map[referenceKey]Result
+	responses   string
+	inputs      [2]string
+	refCache    string
 	original    []string
 	full        []string
 	renderFlags []string
@@ -78,14 +86,24 @@ func (c *Case) prepareDiff(t *testing.T, args []string, step *testfixture.Step, 
 		return comparison
 	}
 
-	comparison.resolveInputs(t, cmd, args)
+	var baseDir string
+	if c.references != nil {
+		baseDir = filepath.Join(c.probeRoot, "base")
+	}
+	comparison.resolveInputs(t, cmd, args, baseDir)
+	if comparison.inputs != ([2]string{}) {
+		comparison.responses = manifest.Fingerprint(*c.transport.responses.Load())
+		if comparison.responses != "" {
+			comparison.references = c.references
+		}
+	}
 	if comparison.inputErr == nil {
 		comparison.prepareCommands(t, cmd, positional)
 	}
 	return comparison
 }
 
-func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []string) {
+func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []string, baseDir string) {
 	t.Helper()
 	fs := cmd.Flags()
 	path, _ := fs.GetString("path")
@@ -93,13 +111,34 @@ func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, args []
 	revision, _ := fs.GetString(baseSide)
 	d.output, _ = fs.GetString("output")
 	cache, _ := fs.GetString("cache-dir")
-	d.paths, d.inputErr = d.fixture.DiffSnapshots(t, testfixture.DiffInput{
-		Entry: path, Original: orig, Revision: revision, Implicit: d.step.Invoke.ImplicitBase,
+	externalPaths := fs.Changed("source-root") || fs.Changed("supply") ||
+		fs.Changed("registry-config") || d.step.Invoke.ProbeSourceRoot != ""
+	unsupportedEnv := !referenceEnv(d.fixture.Plan.Env) || !referenceEnv(d.step.Invoke.Env)
+	if externalPaths || unsupportedEnv {
+		baseDir = ""
+	}
+	if baseDir != "" {
+		assert.NoError(t, os.RemoveAll(baseDir))
+		assert.NoError(t, os.Mkdir(baseDir, 0o700))
+	}
+	d.paths, d.inputErr = d.fixture.DiffSnapshots(t, &testfixture.DiffInput{
+		Entry: path, Original: orig, Revision: revision, Implicit: d.step.Invoke.ImplicitBase, BaseDir: baseDir,
 	})
 	if d.inputErr == nil {
-		d.cache = testfixture.CopyCache(t, cache)
+		d.cache = testfixture.CopyCache(t, cache, "")
 		d.original = args
+		if baseDir != "" {
+			d.inputs = d.fixture.ReferenceInputs(d.paths, baseDir, cache)
+			if d.cache != "" {
+				d.refCache = filepath.Join(filepath.Dir(baseDir), "cache")
+			}
+		}
 	}
+}
+
+func referenceEnv(env map[string]string) bool {
+	_, noColor := env["NO_COLOR"]
+	return len(env) == 0 || len(env) == 1 && noColor
 }
 
 func (d *diffInvocation) prepareCommands(t *testing.T, cmd *cobra.Command, positional []string) {
@@ -173,7 +212,7 @@ func (d *diffInvocation) compare(t *testing.T, original Result) {
 		if at < 0 {
 			at = len(args)
 		}
-		args = slices.Insert(args, at, "--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache))
+		args = slices.Insert(args, at, "--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache, ""))
 		report = guardedCLI(t, args, d.config)
 	}
 	snapshots := d.renderSnapshots(t)
@@ -205,7 +244,7 @@ func (d *diffInvocation) renderSnapshots(t *testing.T) renderedSnapshots {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			snapshots.absent[side] = true
 		} else {
-			snapshots.full[side] = d.render(t, d.full, path)
+			snapshots.full[side] = d.render(t, d.full, path, d.inputs[side])
 			snapshots.absent[side] = missingNamedProducer(snapshots.full[side], d.kind, d.name)
 		}
 		if snapshots.absent[side] {
@@ -248,10 +287,9 @@ func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, repo
 	return compareInventories(renders, reports, d, evidence)
 }
 
-func (d *diffInvocation) render(t *testing.T, command []string, path string) Result {
+func (d *diffInvocation) render(t *testing.T, command []string, path, inputs string) Result {
 	t.Helper()
-	args := append(slices.Clone(command), "--path="+path, "--path-orig=", "--base=",
-		"--output=json", "--cache-dir="+testfixture.CopyCache(t, d.cache))
+	args := append(slices.Clone(command), "--path="+path, "--path-orig=", "--base=", "--output=json")
 	if d.step.Invoke.ProbeNamespaceIndependent {
 		args = append(args, "--namespace=")
 	}
@@ -262,7 +300,28 @@ func (d *diffInvocation) render(t *testing.T, command []string, path string) Res
 		}
 		args = append(args, "--source-root="+name+"="+filepath.Join(path, relative))
 	}
-	return guardedCLI(t, args, d.config)
+	if d.references == nil || inputs == "" {
+		cache := testfixture.CopyCache(t, d.cache, "")
+		return guardedCLI(t, append(args, "--cache-dir="+cache), d.config)
+	}
+	args = append(args, "--cache-dir="+d.refCache)
+	directory, err := os.Getwd()
+	assert.NoError(t, err)
+	environment := os.Environ()
+	slices.Sort(environment)
+	key := referenceKey{
+		args: strings.Join(args, "\x00"), environment: strings.Join(environment, "\x00"),
+		directory: directory, inputs: inputs, responses: d.responses,
+	}
+	if result, ok := d.references[key]; ok {
+		return result
+	}
+	testfixture.CopyCache(t, d.cache, d.refCache)
+	result := guardedCLI(t, args, d.config)
+	if result.Code == 0 {
+		d.references[key] = result
+	}
+	return result
 }
 
 func (d *diffInvocation) matchesFailure(t *testing.T, result Result) bool {

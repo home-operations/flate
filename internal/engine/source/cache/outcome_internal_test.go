@@ -460,26 +460,118 @@ func TestOutcome_CanceledCallerIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	c := cachetest.New(t, t.TempDir(), New)
 	ctx, cancel := context.WithCancel(t.Context())
-	_, _, _, err := c.Blob(
+	defer cancel()
+	key := BlobKey{Content: "cancel-record"}
+	generation, _, identity, err := c.Blob(
 		ctx,
-		BlobKey{Content: "cancel-record"},
+		key,
 		&Policy{},
 		func(context.Context, ProducerInput) (ProducerResult, error) {
 			cancel()
 			return ProducerResult{}, connReset()
 		},
 	)
-	assert.FatalIf(t, err == nil, "%s", "want acquisition error")
+	_, producer := errors.AsType[*producerError](err)
+	assert.ErrorIf(t, !producer || !errors.Is(err, context.Canceled) || !errors.Is(err, manifest.ErrFlux),
+		"canceled producer classification: %v", err)
+	assert.ErrorIf(
+		t,
+		generation != nil || identity != "",
+		"canceled blob returned filesystem=%t key=%q",
+		generation != nil,
+		identity,
+	)
 
-	{
-		_, err := c.store.Resolve(
-			t.Context(),
-			manifest.Fingerprint(struct{ Archive, Blob, Git any }{Blob: struct{ Content any }{"cancel-record"}}),
-		)
-		assert.FatalIf(t, !errors.Is(
-			err,
-			errdef.ErrNotFound,
-		), "outcome recorded for canceled caller: %v", err)
+	id := (blobProducer{content: key.Content}).identity()
+	value, ok := c.entries.Load(id)
+	assert.FatalIf(t, !ok, "missing attempted entry: %s", id)
+	entry := value.(*entry)
+	assert.FatalIf(
+		t,
+		entry.outcome != nil || entry.waveErr != nil || entry.waveResult != nil,
+		"canceled outcome retained: outcome=%v waveErr=%v waveResult=%t",
+		entry.outcome,
+		entry.waveErr,
+		entry.waveResult != nil,
+	)
+	_, err = c.store.Resolve(t.Context(), id)
+	assert.FatalIf(t, !errors.Is(err, errdef.ErrNotFound), "outcome recorded for canceled caller: %v", err)
+}
+
+func TestOutcome_CanceledCallerKeepsLocalWriteError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		shortWrite bool
+	}{
+		{name: "path error"},
+		{name: "short write", shortWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := cachetest.New(t, t.TempDir(), New)
+			var writer io.Writer
+			if tc.shortWrite {
+				writer = &frameErrorWriter{remaining: 1, err: io.ErrShortWrite}
+			} else {
+				readOnly, err := c.root.Open(".")
+				assert.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, readOnly.Close()) })
+				writer = readOnly
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			key := BlobKey{Content: "cancel-write"}
+			var written int
+			var writeErr error
+			generation, _, identity, err := c.Blob(ctx, key, &Policy{},
+				func(_ context.Context, input ProducerInput) (ProducerResult, error) {
+					input.payload.writer = writer
+					cancel()
+					written, writeErr = input.Write([]byte("payload"))
+					return ProducerResult{}, fmt.Errorf("write blob: %w", writeErr)
+				},
+			)
+			if tc.shortWrite {
+				assert.Equal(t, written, 1)
+				assert.FatalIf(t, !errors.Is(err, io.ErrShortWrite), "local short write: %v", err)
+			} else {
+				_, pathError := errors.AsType[*fs.PathError](writeErr)
+				assert.FatalIf(t, !pathError, "local file write: %v", writeErr)
+			}
+			_, local := errors.AsType[*Error](writeErr)
+			_, producer := errors.AsType[*producerError](err)
+			assert.FatalIf(t, !local || !producer || !errors.Is(err, writeErr) || !errors.Is(err, manifest.ErrFlux),
+				"local write failure: write=%v acquisition=%v", writeErr, err)
+			assert.FatalIf(
+				t,
+				generation != nil || identity != "",
+				"failed blob returned filesystem=%t key=%q",
+				generation != nil,
+				identity,
+			)
+
+			id := (blobProducer{content: key.Content}).identity()
+			value, ok := c.entries.Load(id)
+			assert.FatalIf(t, !ok, "missing attempted entry: %s", id)
+			entry := value.(*entry)
+			assert.FatalIf(
+				t,
+				entry.outcome != nil || entry.waveErr != nil || entry.waveResult != nil,
+				"local failure retained: outcome=%v waveErr=%v waveResult=%t",
+				entry.outcome,
+				entry.waveErr,
+				entry.waveResult != nil,
+			)
+			_, err = c.store.Resolve(t.Context(), id)
+			assert.FatalIf(
+				t,
+				!errors.Is(err, errdef.ErrNotFound),
+				"local failure recorded for canceled caller: %v",
+				err,
+			)
+		})
 	}
 }
 

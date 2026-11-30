@@ -64,8 +64,7 @@ func (c *Cache) attempt(
 }
 
 func classifyAttemptFailure(err error, attempts int) error {
-	// A joined cleanup failure must retain cache failure attribution.
-	if producer, ok := errors.AsType[*producerError](err); !ok || !errors.Is(producer, err) {
+	if _, ok := topLevelProducerError(err); !ok {
 		return &Error{err}
 	}
 	if _, terminal := errors.AsType[*TerminalError](err); !terminal && retryable(err) && attempts <= 1 {

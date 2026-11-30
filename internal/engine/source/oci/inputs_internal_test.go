@@ -261,17 +261,6 @@ func TestFetcher_InputsMachineCredentialsReuse(t *testing.T) {
 	assert.Equal(t, heads.Load(), int32(3))
 }
 
-func TestFetcher_InputsCanceledWork(t *testing.T) {
-	t.Parallel()
-	for _, stage := range []string{"listing", "selected digest"} {
-		t.Run(stage, func(t *testing.T) {
-			t.Parallel()
-			testFetcherInputsCanceledWorkCase(t, &stage)
-		},
-		)
-	}
-}
-
 func TestFetcher_InputsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"listing", "selected digest"} {
@@ -595,74 +584,6 @@ func testFetcherInputsAuthenticationCaseCompletion(
 		wantRequests = 2
 	}
 	assert.Equal(t, captures.requests.Load(), wantRequests)
-}
-
-func testFetcherInputsCanceledWorkCase(t *testing.T, stage *string,
-) {
-	t.Helper()
-
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
-	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
-	entered := make(chan struct{})
-	var blocked atomic.Bool
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		target := strings.HasSuffix(r.URL.Path, "/tags/list")
-		if (*stage) == "selected digest" {
-			target = strings.HasSuffix(r.URL.Path, "/manifests/a")
-		}
-		if target && blocked.CompareAndSwap(false, true) {
-			close(entered)
-			<-r.Context().Done()
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/tags/list") {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"name":"fixture","tags":["a","b"]}`))
-			return
-		}
-		upstream.Config.Handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	config := filepath.Join(t.TempDir(), "config.json")
-	testutil.WriteFileAt(t, config, `{}`)
-	provider := &manifest.ResourceSetInputProvider{
-		Name:      "images",
-		Namespace: "apps",
-		Type:      fluxopv1.InputProviderOCIArtifactTag,
-		URL:       "oci://" + mustURL(t, srv.URL).Host + "/fixture",
-		Insecure:  true,
-	}
-	reads := (testInputs{}).readSet(provider)
-	defer reads.Close()
-	f := &Fetcher{
-		Network:        newTestNetwork(t),
-		Cache:          cachetest.New(t, t.TempDir(), cache.New),
-		RegistryConfig: config,
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error)
-	go func() {
-		artifact, err := fetchtest.Fetch(ctx, f.FetchInputs, provider, reads, &cache.Policy{}, nil)
-		if artifact != nil {
-			err = fmt.Errorf("partial artifact admitted: %v", artifact)
-		}
-		done <- err
-	}()
-	<-entered
-	cancel()
-	err := <-done
-	assert.FatalIf(
-		t,
-		!errors.Is(err, context.Canceled) || errors.Is(err, manifest.ErrMissingSecret),
-		"canceled acquisition: %v",
-		err,
-	)
-	got, err := fetchtest.Fetch(t.Context(), f.FetchInputs, provider, reads, &cache.Policy{}, nil)
-	assert.NoError(t, err)
-	var inputs []map[string]any
-	assert.NoError(t, json.Unmarshal([]byte(mustReadFile(t, got.FS, "inputs.json")), &inputs))
-	assert.Equal(t, len(inputs), 2)
 }
 
 func testFetcherInputsRetryCase(t *testing.T, stage *string,

@@ -196,13 +196,15 @@ func TestFetcher_InsecureRegistryCanceledMismatch(t *testing.T) {
 	<-entered
 	cancel(mismatch)
 	unblock()
-	if err := <-result; !errors.Is(err, mismatch) || !errors.Is(err, http.ErrSchemeMismatch) ||
+	acquisitionErr := <-result
+	assert.ErrorIf(t, !errors.Is(acquisitionErr, context.Canceled), "cancellation classification: %v", acquisitionErr)
+	if !errors.Is(acquisitionErr, mismatch) || !errors.Is(acquisitionErr, http.ErrSchemeMismatch) ||
 		ctx.Err() != context.Canceled ||
 		plain.Load() != 0 ||
 		connections.Load() != 2 {
 		t.Fatalf(
 			"canceled mismatch: error=%v context=%v HTTP attempts=%d connections=%d",
-			err,
+			acquisitionErr,
 			ctx.Err(),
 			plain.Load(),
 			connections.Load(),

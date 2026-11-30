@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -66,6 +67,50 @@ items:
 		},
 		)
 	}
+	t.Run("staging write failure", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, dir := t.Context(), t.TempDir()
+		testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+		template := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: {{ .Values.probe | quote }}}\n"
+		testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", template)
+		client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
+		probe := make(templateActionProbe, 4)
+		input := RenderOptions{Sources: localChartResolver(t, "chart-repo", "flux-system", dir)}
+		request, err := client.prepareTemplate(ctx, newHR(), map[string]any{"probe": probe}, &input)
+		assert.NoError(t, err)
+		assert.Equal(t, request.key != "", true)
+
+		var closedWriter io.Writer
+		_, _, _, err = client.cache.Blob(ctx, cache.BlobKey{Content: "staging-writer"}, &cache.Policy{},
+			func(_ context.Context, w cache.ProducerInput) (cache.ProducerResult, error) {
+				closedWriter = w.Writer
+				_, payloadErr := io.WriteString(w, "payload")
+				return cache.ProducerResult{}, payloadErr
+			},
+		)
+		assert.NoError(t, err)
+
+		var result templateResult
+		key := cache.BlobKey{Content: request.key, Render: cache.RenderPending}
+		_, _, _, writeErr := client.cache.Blob(ctx, key, &cache.Policy{},
+			func(ctx context.Context, _ cache.ProducerInput) (cache.ProducerResult, error) {
+				return request.produce(ctx, client, &result, cache.ProducerInput{Writer: closedWriter})
+			},
+		)
+		assert.Equal(t, len(result.docs), 1)
+
+		// With valid chart inputs, Helm returns the storage error before a second installation.
+		docs, _, err := request.render(ctx, client, writeErr)
+		assert.Equal(t, len(docs), 0)
+		assert.Equal(t, len(probe), 1)
+		assert.NoError(t, ctx.Err())
+		storageErr, ok := errors.AsType[*cache.Error](err)
+		assert.FatalIf(t, !ok, "expected storage error, got %v", err)
+		pathErr, ok := errors.AsType[*fs.PathError](storageErr.Err)
+		assert.FatalIf(t, !ok || pathErr.Op != "write" || !errors.Is(pathErr, fs.ErrClosed),
+			"expected closed staging file write, got %v", storageErr.Err)
+	})
 	t.Run("empty stream", func(t *testing.T) { t.Parallel(); testTemplateCacheTemplateIntegrationEmptyStream(t) })
 	for _, backing := range []string{"memory", "disk", "acquired"} {
 		t.Run(backing, func(t *testing.T) {

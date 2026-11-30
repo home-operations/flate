@@ -167,6 +167,32 @@ func newProducerError(err error) *producerError {
 	return &producerError{error: err, causes: [2]error{manifest.ErrFlux, err}}
 }
 
+func topLevelProducerError(err error) (*producerError, bool) {
+	// A joined cleanup failure must retain cache failure attribution.
+	producer, ok := errors.AsType[*producerError](err)
+	return producer, ok && errors.Is(producer, err)
+}
+
+func classifyProducerFailure(ctx context.Context, err error) error {
+	producer, ok := topLevelProducerError(err)
+	if !ok {
+		return err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		if _, cacheFailure := errors.AsType[*Error](producer.error); !cacheFailure {
+			cause := context.Cause(ctx)
+			if !errors.Is(cause, context.Canceled) {
+				cause = errors.Join(context.Canceled, cause)
+			}
+			return newProducerError(cause)
+		}
+	}
+	if CredentialsUnavailable(producer.error) {
+		return newProducerError(MachineCredentialErr(producer.error))
+	}
+	return err
+}
+
 // readerError marks a failure of the archive consumer that the producer only observes as a failed write.
 type readerError struct{ error }
 
@@ -623,13 +649,7 @@ func (c *Cache) producePayload(
 		e, err = callbacks.produce(ctx, c, staged)
 	}
 	if err != nil {
-		if producer, ok := errors.AsType[*producerError](
-			err,
-		); ok && errors.Is(producer, err) &&
-			CredentialsUnavailable(producer.error) {
-			err = newProducerError(MachineCredentialErr(producer.error))
-		}
-		return nil, "", err
+		return nil, "", classifyProducerFailure(ctx, err)
 	}
 	if key.policy.Timeout != nil && ctx.Err() != nil {
 		return nil, "", ctx.Err()

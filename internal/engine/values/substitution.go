@@ -83,11 +83,7 @@ func UnreadableValueReferences(inputs []Result) []manifest.Reference {
 	var references []manifest.Reference
 	for i := range inputs {
 		result := &inputs[i]
-		if keyed, _ := result.ref.DataInput(); !keyed || result.effect != Omitted || !result.present {
-			continue
-		}
-		unreadable := !result.materialized && (result.knownKey || !result.complete)
-		if unreadable {
+		if keyed, _ := result.ref.DataInput(); keyed && result.omittedUnreadableKey() {
 			references = append(references, result.ref)
 		}
 	}

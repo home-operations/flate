@@ -351,10 +351,10 @@ Readable siblings, missing keys, kind permission, and supplied precedence retain
 | `unavailable-values/missing-key-allowed` | missing key allowed. |
 | `unavailable-values/missing-key-strict` | missing key strict. |
 | `unavailable-values/missing-key-supply` | Supplied data fills a required missing key in a readable Secret without an omission warning. |
-| `unavailable-values/requested-key-isolation` | Strict and permitted satisfied references omit the encrypted key silently. Supply resolves only the selected key without propagating unrelated encrypted values. |
+| `unavailable-values/requested-key-isolation` | Strict and permitted references omit the selected encrypted key and warn once. Supply resolves that key. Unrequested encrypted keys stay out of the report. |
 | `unavailable-values/missing-secret` | One absent required Helm values Secret uses the dependency form. Build and test assert complete output and exit code 1. |
-| `unavailable-values/encrypted-then-missing` | An encrypted reference before an absent Secret preserves the missing-input report. Build and test assert complete output and exit code 1. |
-| `unavailable-values/missing-then-encrypted` | An encrypted reference after an absent Secret preserves the missing-input report. Build and test assert complete output and exit code 1. |
+| `unavailable-values/encrypted-then-missing` | An encrypted reference before an absent Secret warns and preserves the missing-input report. Build and test assert complete output and exit code 1. |
+| `unavailable-values/missing-then-encrypted` | An encrypted reference after an absent Secret warns and preserves the missing-input report. Build and test assert complete output and exit code 1. |
 | `unavailable-values/two-missing-secrets` | Two absent required Helm values Secrets each get one failure in one run. Build and test assert complete output and exit code 1. |
 
 `component-secret-producer/shared-file-ordered` and `component-secret-producer/shared-file-unordered` model a shared-file parent with and without `dependsOn`.
@@ -1215,6 +1215,7 @@ The U5 cases preserve substitution, supplied inputs, and dependencies. Expected 
 | `substitute-sops/sops-output-diff` | Native changed pairs retain both side warnings. Reversed, normalized, brief, and image-only comparisons use their own output membership. |
 | `substitute-sops/sops-output-shallow` | Shallow history preserves transformed identities and warnings in full and changed-only builds. |
 | `substitute-sops/sops-ciphertext-shallow-history` | Ciphertext-only edits preserve complete full and changed-only output across shallow history and repeated use of an explicit disk cache. |
+| `substitute-sops/sops-committed-base-cache` | Two `build hr --base` calls use the same committed base, two workers, and one disk cache per replay. Both render only the reached release with `token: fallback` and report one warning for its encrypted key. |
 | `substitute-sops/sops-output-absent-side` | Added and removed objects expose warnings only on their present comparison side. |
 | `substitute-sops/sops-output-partial-failure` | A selected failure on both sides preserves strict errors and suppression. Healthy output retains its own encrypted warning causes. |
 | `substitute-sops/sops-output-internal-namespace` | ResourceSet namespaces identify raw child output in build and changed comparisons. Producer namespaces, exclusions, and comparison sides remain separate. |
@@ -2351,7 +2352,7 @@ A separate consumer exposes accidental execution or output selection.
 SDK tests assert admission, execution membership, completed coordinates, and unchanged original files and modes.
 Persistent history is unnecessary for these cold CLI cases.
 
-The encrypted-input expectations retain authored ciphertext and omit the removed encrypted-input warning.
+The encrypted-input expectations retain authored ciphertext. An accepted read of an unreadable input reports a warning for that request.
 The `substitute-sops` cases compare both raw ciphertext diff directions and preserve the consumer projection as empty.
 The strict known-key case now succeeds because a known unreadable variable is defined as empty.
 The `artifact-composition` case uses `sops-changed.stdout` after its authored ciphertext edit.

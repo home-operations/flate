@@ -106,7 +106,19 @@ func TestRender_OfflineFailureBeforePublication(t *testing.T) {
 			} else {
 				assert.Equal(t, strings.Contains(info.Message, "cannot render offline"), false)
 			}
-			assert.Equal(t, len(st.Warnings()), 0)
+			var warnings []manifest.Warning
+			if tc.unreadable {
+				warnings = []manifest.Warning{
+					{
+						Resource: owner.Named(),
+						Subject:  manifest.DiagnosticFor(owner.Named(), owner),
+						Category: manifest.WarnOmittedValues,
+						Message:  `valuesFrom Secret/apps/input omitted from offline render: key "values.yaml" is SOPS-encrypted and unreadable; supply a readable document`,
+						Count:    1,
+					},
+				}
+			}
+			assert.Diff(t, st.Warnings(), warnings)
 		})
 	}
 }

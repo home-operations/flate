@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,9 +117,14 @@ data:
 		"status = %+v, want StatusReady (producer-backed ref omitted, not skipped/failed)",
 		info,
 	)
-	assert.FatalIf(t, slices.ContainsFunc(st.Warnings(), func(w manifest.Warning) bool {
-		return w.Resource == hr.Named() && w.Category == manifest.WarnOmittedValues
-	}), "satisfied producer reference warned: %+v", st.Warnings())
+	const warning = `valuesFrom Secret/default/app-values omitted from offline render: cannot read key "values.yaml" offline because the input is produced in the cluster with unknown data; supply a readable document`
+	assert.Diff(t, st.Warnings(), []manifest.Warning{{
+		Resource: hr.Named(),
+		Subject:  manifest.DiagnosticFor(hr.Named(), hr),
+		Category: manifest.WarnOmittedValues,
+		Message:  warning,
+		Count:    1,
+	}})
 	art, ok := st.GetArtifact(hr.Named(), store.ArtifactContent).(*store.Emission)
 	assert.FatalIf(t, !ok, "%v", "HelmRelease artifact was not written")
 	{
@@ -143,11 +147,16 @@ data:
 		"unreadable reference did not skip the failed render: %+v",
 		info,
 	)
-	if slices.ContainsFunc(st.Warnings(), func(w manifest.Warning) bool {
-		return w.Resource == invalid.Named() && w.Category == manifest.WarnOmittedValues
-	}) {
-		t.Fatalf("satisfied producer reference warned after chart failure: %+v", st.Warnings())
-	}
+	assert.Diff(t, st.Warnings(), []manifest.Warning{
+		{
+			Resource: hr.Named(), Subject: manifest.DiagnosticFor(hr.Named(), hr),
+			Category: manifest.WarnOmittedValues, Message: warning, Count: 1,
+		},
+		{
+			Resource: invalid.Named(), Subject: manifest.DiagnosticFor(invalid.Named(), invalid),
+			Category: manifest.WarnOmittedValues, Message: warning, Count: 1,
+		},
+	})
 }
 
 func TestController_MissingValuesFromNoProducerFailsWithoutFlag(t *testing.T) {

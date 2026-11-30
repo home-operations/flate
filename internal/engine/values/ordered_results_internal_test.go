@@ -96,7 +96,12 @@ func TestExpandPostBuildSubstituteReference_UnreadablePrecedence(t *testing.T) {
 	)
 	assert.Diff(t, later.Snapshot(), canonical)
 	assert.Equal(t, len(inputs[1].warnings), 0)
-	assert.Equal(t, len(inputs[1].diagnostics), 0)
+	assert.Diff(t, inputs[1].diagnostics, []manifest.Warning{
+		{
+			Category: manifest.WarnUnresolvedSubstitution,
+			Message:  "substituteFrom Secret/apps/later has unreadable variables: INLINE, VALUE; supply a readable document",
+		},
+	})
 }
 
 func TestExpandValueReferences_OrderedUnreadableOmissions(t *testing.T) {
@@ -154,7 +159,11 @@ func TestExpandValueReferences_OrderedUnreadableOmissions(t *testing.T) {
 		},
 	)
 	for i := range inputs {
-		assert.Equal(t, len(inputs[i].diagnostics), 0)
+		want := 0
+		if i == 1 || i == 3 {
+			want = 1
+		}
+		assert.Equal(t, len(inputs[i].diagnostics), want)
 	}
 }
 

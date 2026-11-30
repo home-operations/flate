@@ -285,6 +285,13 @@ data:
 		got := renderedConfigMapValue(testutil.DocumentMaps(art.Manifests), "fallback")
 		assert.FatalIf(t, got != "fallback", "rendered fallback = %q, want fallback", got)
 	}
+	producerWarning := manifest.Warning{
+		Resource: hr.Named(),
+		Subject:  manifest.DiagnosticFor(hr.Named(), hr),
+		Category: manifest.WarnOmittedValues,
+		Message:  `valuesFrom Secret/default/app-values omitted from offline render: cannot read key "values.yaml" offline because the input is produced in the cluster with unknown data; supply a readable document`,
+		Count:    1,
+	}
 	assert.Diff(t, st.Warnings(), []manifest.Warning{
 		{
 			Resource: hr.Named(),
@@ -293,6 +300,7 @@ data:
 			Message:  "required valuesFrom ConfigMap/default/runtime-values omitted from offline render",
 			Count:    1,
 		},
+		producerWarning,
 	})
 	warnings := st.Warnings()
 	hr = hr.Clone()
@@ -326,6 +334,7 @@ data:
 			Message:  "required valuesFrom Secret/default/another-values omitted from offline render",
 			Count:    1,
 		},
+		producerWarning,
 	})
 	invalid := hr.Clone()
 	invalid.Name = "invalid"

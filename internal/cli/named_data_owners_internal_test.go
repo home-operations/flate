@@ -173,8 +173,11 @@ func runNamedScopeFailedDataOwnerName(t *testing.T, tc *struct {
 		"producer diagnostic policy violated: %s",
 		stderr,
 	)
-	assert.FatalIf(t, tc.absent && tc.broken && strings.Contains(stderr, "[OmittedValues]"),
-		"satisfied omission produced a warning: %s", stderr)
+	if tc.absent && tc.broken {
+		const warning = `[OmittedValues] HelmRelease apps/selected: valuesFrom Secret/apps/values omitted from offline render: cannot read key "values.yaml" offline because the input is produced in the cluster with unknown data; supply a readable document`
+		assert.Equal(t, strings.Count(stderr, warning), 1)
+		assert.Equal(t, strings.Count(stderr, "[OmittedValues]"), 1)
+	}
 }
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.

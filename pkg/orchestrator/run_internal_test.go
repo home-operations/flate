@@ -483,7 +483,13 @@ func testRunSuppliedDocuments(t *testing.T, scenario string) {
 		assert.NoError(t, readErr)
 		assert.Equal(t, encrypted.Encrypted, true)
 		assert.Equal(t, runValue(t, run.Results[0].Result.Manifests), "-gone")
-		assert.Equal(t, len(run.Results[0].Result.Warnings), 0)
+		assert.Diff(t, run.Results[0].Result.Warnings, []manifest.Warning{
+			{
+				Category: manifest.WarnUnresolvedSubstitution,
+				Message:  "substituteFrom ConfigMap/apps/settings has unreadable variables: VALUE; supply a readable document",
+				Count:    1,
+			},
+		})
 		return
 	}
 	assert.NoError(t, err)

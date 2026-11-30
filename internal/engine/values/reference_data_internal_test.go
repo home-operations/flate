@@ -140,7 +140,16 @@ func TestStoreProvider_OfflineSourceAndRealDataInvalidateCapture(t *testing.T) {
 	assert.NoError(t, err)
 	classified.ReportWarnings(&reads)
 	reads.Accept(store.AssessmentReconciled)
-	assert.Equal(t, len(st.Warnings()), 0)
+	warnings = st.Warnings()
+	assert.Equal(t, len(warnings), 1)
+	if len(warnings) == 1 {
+		assert.Equal(t, warnings[0].Category, manifest.WarnUnresolvedSubstitution)
+		assert.Equal(
+			t,
+			warnings[0].Message,
+			"substituteFrom ConfigMap/apps/input has unreadable variables: ALPHA, ZULU; supply a readable document",
+		)
+	}
 	assert.Diff(t, classified.UnreadableKeys(), []string{"ALPHA", "ZULU"})
 
 	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{Content: "new-source"})

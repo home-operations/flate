@@ -291,7 +291,13 @@ func TestAwaitData_EncryptedSubstitutionProjection(t *testing.T) {
 			assert.Equal(t, resumed, true)
 			assert.Equal(t, len(st.Warnings()), 0)
 			e.Reads.Accept(store.AssessmentReconciled)
-			assert.Equal(t, len(st.Warnings()), 0)
+			assert.Diff(t, st.Warnings(), []manifest.Warning{
+				{
+					Category: manifest.WarnUnresolvedSubstitution,
+					Message:  "substituteFrom Secret/apps/input has unreadable variables: ALPHA, ZETA; supply a readable document",
+					Count:    1,
+				},
+			})
 			assert.Equal(t, inputs[0].Result.Effect(), values.Used)
 			assert.Diff(t, inputs[0].Result.UnreadableKeys(), []string{"ALPHA", "ZETA"})
 		})

@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+data:
+  message: after
+  token: fallback
+kind: ConfigMap
+metadata:
+  labels:
+    helm.toolkit.fluxcd.io/name: reached
+    helm.toolkit.fluxcd.io/namespace: apps
+  name: reached-cm
+  namespace: apps

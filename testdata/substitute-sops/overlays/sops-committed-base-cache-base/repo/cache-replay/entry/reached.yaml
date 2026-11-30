@@ -1,0 +1,11 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: reached, namespace: apps}
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: cache-replay/charts/reached
+      sourceRef: {kind: GitRepository, name: checkout}
+  valuesFrom:
+    - {kind: Secret, name: settings, valuesKey: token, targetPath: token}

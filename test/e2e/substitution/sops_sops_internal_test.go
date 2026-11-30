@@ -37,6 +37,7 @@ func TestE2E_SOPSOutputMembership(t *testing.T) {
 		"sops-output-diff",
 		"sops-output-shallow",
 		"sops-ciphertext-shallow-history",
+		"sops-committed-base-cache",
 		"sops-output-absent-side",
 		"sops-output-partial-failure",
 		"sops-output-internal-namespace",

@@ -129,7 +129,7 @@
     },
     {
       "name": "no-supply",
-      "description": "no-supply admission collision control.",
+      "description": "The encrypted key warns on both snapshots when no readable value is supplied.",
       "setup": [
         {
           "commit": "head"
@@ -160,7 +160,7 @@
             ],
             "expect": {
               "stdout": "expect/no-supply.stdout",
-              "stderr": "expect/notice.stderr",
+              "stderr": "expect/no-supply.stderr",
               "code": 0
             }
           }
@@ -472,13 +472,19 @@
       "path": "expect/notice.stderr",
       "cases": [
         "reported",
-        "no-supply",
         "unchanged",
         "no-parent",
         "build",
         "reversed"
       ],
       "purpose": "Authored input or complete expected output for the collision and its controls."
+    },
+    {
+      "path": "expect/no-supply.stderr",
+      "cases": [
+        "no-supply"
+      ],
+      "purpose": "Complete warnings for the unreadable Helm values key on both snapshots."
     },
     {
       "path": "overlays/head/repo/velero/helmrelease.yaml",

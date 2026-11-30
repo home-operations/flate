@@ -530,7 +530,7 @@
     },
     {
       "name": "requested-key-isolation",
-      "description": "A satisfied encrypted key is omitted silently. Other encrypted keys do not reach the consumer. Supply resolves only the selected key.",
+      "description": "The selected encrypted key is omitted with one warning. Supply resolves that key. Unrequested encrypted keys stay out of the report.",
       "setup": [
         {
           "commit": "base"
@@ -673,7 +673,7 @@
     },
     {
       "name": "encrypted-then-missing",
-      "description": "An encrypted reference before an absent Secret preserves the missing-input report.",
+      "description": "An encrypted reference before an absent Secret warns and preserves the missing-input report.",
       "setup": [
         {
           "commit": "base"
@@ -705,7 +705,7 @@
             },
             "expect": {
               "stdout": "expect/missing-empty.stdout",
-              "stderr": "expect/one-missing.stderr",
+              "stderr": "expect/encrypted-and-missing.stderr",
               "code": 1
             }
           }
@@ -729,7 +729,7 @@
             },
             "expect": {
               "stdout": "expect/one-missing-test.stdout",
-              "stderr": "expect/missing-test.stderr",
+              "stderr": "expect/encrypted-and-missing-test.stderr",
               "code": 1
             }
           }
@@ -738,7 +738,7 @@
     },
     {
       "name": "missing-then-encrypted",
-      "description": "An encrypted reference after an absent Secret preserves the missing-input report.",
+      "description": "An encrypted reference after an absent Secret warns and preserves the missing-input report.",
       "setup": [
         {
           "commit": "base"
@@ -770,7 +770,7 @@
             },
             "expect": {
               "stdout": "expect/missing-empty.stdout",
-              "stderr": "expect/one-missing.stderr",
+              "stderr": "expect/encrypted-and-missing.stderr",
               "code": 1
             }
           }
@@ -794,7 +794,7 @@
             },
             "expect": {
               "stdout": "expect/one-missing-test.stdout",
-              "stderr": "expect/missing-test.stderr",
+              "stderr": "expect/encrypted-and-missing-test.stderr",
               "code": 1
             }
           }
@@ -1415,8 +1415,6 @@
       "path": "expect/missing-test.stderr",
       "cases": [
         "missing-secret",
-        "encrypted-then-missing",
-        "missing-then-encrypted",
         "two-missing-secrets"
       ],
       "purpose": "Hand-authored complete output for missing-input dependency reports."
@@ -1424,11 +1422,25 @@
     {
       "path": "expect/one-missing.stderr",
       "cases": [
-        "missing-secret",
+        "missing-secret"
+      ],
+      "purpose": "Hand-authored complete output for missing-input dependency reports."
+    },
+    {
+      "path": "expect/encrypted-and-missing.stderr",
+      "cases": [
         "encrypted-then-missing",
         "missing-then-encrypted"
       ],
-      "purpose": "Hand-authored complete output for missing-input dependency reports."
+      "purpose": "Complete stderr for a missing-input failure and an encrypted-key omission."
+    },
+    {
+      "path": "expect/encrypted-and-missing-test.stderr",
+      "cases": [
+        "encrypted-then-missing",
+        "missing-then-encrypted"
+      ],
+      "purpose": "Complete stderr for a missing-input failure and an encrypted-key omission."
     },
     {
       "path": "expect/one-missing-test.stdout",

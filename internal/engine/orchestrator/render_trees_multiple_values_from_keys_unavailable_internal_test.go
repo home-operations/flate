@@ -121,14 +121,24 @@ func unavailableValuesBytes(t *testing.T, run Rendered, state string) []byte {
 		wantKeep = "fallback"
 	}
 	assert.Diff(t, docs[0]["data"], map[string]any{"value": wantValue, "keep": wantKeep})
-	omissions := 0
+	var omissions []string
 	for i := range run.Result.Warnings {
 		warning := &run.Result.Warnings[i]
 		if warning.Resource == consumer && warning.Category == manifest.WarnOmittedValues {
-			omissions++
+			omissions = append(omissions, warning.Message)
+			assert.Equal(t, warning.Count, 1)
 		}
 	}
-	assert.Equal(t, omissions, 0)
+	const prefix = "valuesFrom Secret/apps/input omitted from offline render: "
+	var wantOmissions []string
+	switch state {
+	case "encrypted":
+		wantOmissions = []string{prefix + `key "value" is SOPS-encrypted and unreadable; supply a readable document`}
+	case "produced":
+		const cause = " offline because the input is produced in the cluster with unknown data; supply a readable document"
+		wantOmissions = []string{prefix + `cannot read key "keep"` + cause, prefix + `cannot read key "value"` + cause}
+	}
+	assert.Diff(t, omissions, wantOmissions)
 	result, err := json.Marshal(docs)
 	assert.NoError(t, err)
 	return result

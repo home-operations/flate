@@ -340,6 +340,15 @@
       "author": "fixture",
       "email": "fixture@example.test",
       "time": "2000-01-01T00:00:02Z"
+    },
+    {
+      "repository": "repo",
+      "name": "sops-committed-base-cache-base",
+      "overlay": "sops-committed-base-cache-base",
+      "parents": [],
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z"
     }
   ],
   "overlays": [
@@ -643,6 +652,14 @@
     {
       "name": "output-scope-shallow-ciphertext",
       "directory": "overlays/output-scope-shallow-ciphertext"
+    },
+    {
+      "name": "sops-committed-base-cache-base",
+      "directory": "overlays/sops-committed-base-cache-base"
+    },
+    {
+      "name": "sops-committed-base-cache-current",
+      "directory": "overlays/sops-committed-base-cache-current"
     }
   ],
   "inputs": "inputs",
@@ -2985,6 +3002,75 @@
           }
         }
       ]
+    },
+    {
+      "name": "sops-committed-base-cache",
+      "description": "Cold and warm changed-only builds select one chart and report its unreadable input.",
+      "setup": [
+        {
+          "commit": "sops-committed-base-cache-base"
+        },
+        {
+          "overlay": "sops-committed-base-cache-current"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "cold",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "--path",
+              "@@repo@@/cache-replay/entry",
+              "--base",
+              "@@commit:sops-committed-base-cache-base@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/sops-committed-base-cache.stdout",
+              "stderr": "expect/sops-committed-base-cache.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "warm",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "--path",
+              "@@repo@@/cache-replay/entry",
+              "--base",
+              "@@commit:sops-committed-base-cache-base@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "cache": {
+              "name": "default"
+            },
+            "expect": {
+              "stdout": "expect/sops-committed-base-cache.stdout",
+              "stderr": "expect/sops-committed-base-cache.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -4826,6 +4912,97 @@
         "sops-output-diff"
       ],
       "purpose": "Independently authored raw ciphertext difference after metadata normalization."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/entry/checkout.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Explicit GitRepository resolves to the local fixture checkout."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/entry/settings.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unchanged encrypted input reached by the selected HelmRelease."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/entry/reached.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unchanged HelmRelease declaration that shares the explicit source."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/reached/Chart.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Separate chart path in the shared checkout."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/reached/templates/configmap.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unique output makes each release observable."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/entry/sibling.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unchanged HelmRelease declaration that shares the explicit source."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/sibling/Chart.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Separate chart path in the shared checkout."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/sibling/templates/configmap.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unique output makes each release observable."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/reached/values.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Committed chart defaults for the reached release."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-base/repo/cache-replay/charts/sibling/values.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Unchanged chart input for the sibling release."
+    },
+    {
+      "path": "overlays/sops-committed-base-cache-current/repo/cache-replay/charts/reached/values.yaml",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Only edit between the committed base and current input."
+    },
+    {
+      "path": "expect/sops-committed-base-cache.stdout",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Only the reached release renders, with chart defaults for the unreadable value."
+    },
+    {
+      "path": "expect/sops-committed-base-cache.stderr",
+      "cases": [
+        "sops-committed-base-cache"
+      ],
+      "purpose": "Complete warning output requested for both the cold and warm run."
     }
   ]
 }

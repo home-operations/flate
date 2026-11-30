@@ -42,25 +42,88 @@ func TestExpandPostBuildSubstituteReference_CapturedFailure(t *testing.T) {
 
 func TestResolve_DiagnosticsAcceptedOnce(t *testing.T) {
 	t.Parallel()
-	st := store.New()
-	owner := &manifest.Kustomization{Name: "consumer", Namespace: "apps"}
-	st.AddObject(owner)
-	ref := manifest.Reference{Kind: manifest.KindSecret, Namespace: "apps", Name: "missing", Use: "substituteFrom"}
-	result := Resolve(&ResolveRequest{Reference: ref, Permission: testPermissions{manifest.KindSecret}})
-	assert.Equal(t, result.Effect(), Omitted)
-	var reads store.ReadSet
-	reads.Init(st, owner.Named(), nil)
-	defer reads.Retire()
-	result.ReportWarnings(&reads)
-	result.ReportWarnings(&reads)
-	assert.Equal(t, len(st.Warnings()), 0)
-	reads.Accept(store.AssessmentReconciled)
-	warnings := st.Warnings()
-	assert.Equal(t, len(warnings), 1)
-	if len(warnings) == 1 {
-		assert.Equal(t, warnings[0].Resource, manifest.NamedResource{})
-		assert.Equal(t, warnings[0].Subject, manifest.DiagnosticIdentity{})
-		assert.Equal(t, warnings[0].Count, 1)
-		assert.Equal(t, warnings[0].Category, manifest.WarnUnresolvedSubstitution)
+	const cipher = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
+	input := &manifest.Secret{
+		Name:       "input",
+		Namespace:  "apps",
+		Data:       nil,
+		StringData: map[string]any{"ZULU": cipher, "ALPHA": cipher},
 	}
+	provider := &sliceProvider{Secrets: []*manifest.Secret{input}}
+	imports := []kustomizev1.SubstituteReference{
+		{Kind: manifest.KindSecret, Name: input.Name},
+		{Kind: manifest.KindSecret, Name: input.Name, Optional: true},
+	}
+	refs := []manifest.ValuesReference{
+		{Kind: manifest.KindSecret, Name: input.Name, ValuesKey: "ZULU", TargetPath: "first"},
+		{Kind: manifest.KindSecret, Name: input.Name, ValuesKey: "ZULU", TargetPath: "second", Optional: true},
+		{Kind: manifest.KindSecret, Name: input.Name, ValuesKey: "ALPHA"},
+	}
+	first := &manifest.HelmRelease{Name: "first", Namespace: "apps", ValuesFrom: refs}
+	second := &manifest.HelmRelease{Name: "second", Namespace: "apps", ValuesFrom: refs[:1]}
+	consumers := []manifest.BaseManifest{
+		second,
+		&manifest.Kustomization{Name: "with-missing", Namespace: "apps", PostBuild: &kustomizev1.PostBuild{
+			SubstituteFrom: append([]kustomizev1.SubstituteReference{
+				{Kind: manifest.KindSecret, Name: "missing"},
+			}, imports...),
+		}},
+		first,
+		&manifest.Kustomization{Name: "other", Namespace: "apps", PostBuild: &kustomizev1.PostBuild{
+			SubstituteFrom: imports,
+		}},
+	}
+	st := store.New()
+	for _, consumer := range consumers {
+		st.AddObject(consumer)
+		results := resolveInputsForTest(consumer, provider, testPermissions{manifest.KindSecret})
+		for range 2 {
+			previous := st.Warnings()
+			var reads store.ReadSet
+			reads.Init(st, consumer.Named(), nil)
+			t.Cleanup(reads.Retire)
+			for i := range results {
+				results[i].ReportWarnings(&reads)
+				results[i].ReportWarnings(&reads)
+			}
+			assert.Diff(t, st.Warnings(), previous)
+			reads.Accept(store.AssessmentReconciled)
+		}
+	}
+	const prefix = "valuesFrom Secret/apps/input omitted from offline render: "
+	const suffix = " is SOPS-encrypted and unreadable; supply a readable document"
+	assert.Diff(t, st.Warnings(), []manifest.Warning{
+		{
+			Resource: first.Named(),
+			Subject:  manifest.DiagnosticFor(first.Named(), first),
+			Category: manifest.WarnOmittedValues,
+			Message:  prefix + `key "ALPHA"` + suffix,
+			Count:    1,
+		},
+		{
+			Resource: first.Named(),
+			Subject:  manifest.DiagnosticFor(first.Named(), first),
+			Category: manifest.WarnOmittedValues,
+			Message:  prefix + `key "ZULU"` + suffix,
+			Count:    1,
+		},
+		{
+			Resource: second.Named(),
+			Subject:  manifest.DiagnosticFor(second.Named(), second),
+			Category: manifest.WarnOmittedValues,
+			Message:  prefix + `key "ZULU"` + suffix,
+			Count:    1,
+		},
+		{
+			Category: manifest.WarnUnresolvedSubstitution,
+			Message: "substituteFrom Secret \"missing\" could not be read offline; its variables are unavailable, " +
+				"so their ${VAR} references may remain unsubstituted or resolve to defaults or empty values",
+			Count: 1,
+		},
+		{
+			Category: manifest.WarnUnresolvedSubstitution,
+			Message:  "substituteFrom Secret/apps/input has unreadable variables: ALPHA, ZULU; supply a readable document",
+			Count:    2,
+		},
+	})
 }

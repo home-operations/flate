@@ -181,23 +181,31 @@ func (c *Controller) assertUnavailableValuesState(
 			omissions = append(omissions, *warning)
 		}
 	}
-	wantOmissions := 0
-	if state == "absent" {
-		wantOmissions = 1
+	var messages []string
+	switch state {
+	case "absent":
+		messages = []string{"required valuesFrom Secret/apps/input omitted from offline render"}
+	case "encrypted":
+		messages = []string{
+			`valuesFrom Secret/apps/input omitted from offline render: key "value" is SOPS-encrypted and unreadable; supply a readable document`,
+		}
+	case "produced":
+		const prefix = "valuesFrom Secret/apps/input omitted from offline render: "
+		const cause = " offline because the input is produced in the cluster with unknown data; supply a readable document"
+		if mixed {
+			messages = append(messages, prefix+`cannot read key "keep"`+cause)
+		}
+		messages = append(messages, prefix+`cannot read key "value"`+cause)
 	}
-	assert.FatalIf(
-		t,
-		len(omissions) != wantOmissions,
-		"state=%s omissions=%+v, want %d",
-		state,
-		omissions,
-		wantOmissions,
-	)
-	if len(omissions) != 0 {
-		assert.Equal(t, omissions[0].Message,
-			"required valuesFrom Secret/apps/input omitted from offline render")
-		assert.Equal(t, len(omissions[0].Detail), 0)
-		assert.Equal(t, len(omissions[0].Related), 0)
+	assert.FatalIf(t, len(omissions) != len(messages), "warnings = %+v, want %v", omissions, messages)
+	for i, message := range messages {
+		assert.Diff(t, omissions[i], manifest.Warning{
+			Resource: hr.Named(),
+			Subject:  manifest.DiagnosticFor(hr.Named(), hr),
+			Category: manifest.WarnOmittedValues,
+			Message:  message,
+			Count:    1,
+		})
 	}
 	previous := c.PreviousRender(t.Context(), hr, schedule.Result{})
 	assert.Equal(t, previous.Complete, persistent)

@@ -1,0 +1,6 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: checkout, namespace: apps}
+spec:
+  url: https://example.test/cluster.git
+  ref: {branch: main}

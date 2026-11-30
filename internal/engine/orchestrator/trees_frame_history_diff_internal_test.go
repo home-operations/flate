@@ -257,7 +257,11 @@ func observeFrameHistoryDiffSide(t *testing.T, run *Rendered, changed, reused bo
 		)
 	}
 	assert.Equal(t, configMapNames(run.Result)["cfg-b"], !changed)
-	assert.Equal(t, len(run.Result.Warnings), 0)
+	assert.Diff(t, run.Result.Warnings, []manifest.Warning{{
+		Category: manifest.WarnUnresolvedSubstitution,
+		Message:  "substituteFrom Secret/flux-system/vars has unreadable variables: TOKEN; supply a readable document",
+		Count:    1,
+	}})
 	if reused {
 		assert.Equal(t, workCounts(run.Result.Work, app, manifest.WorkKustomize).Attempts, uint64(0))
 		assert.ErrorIf(

@@ -77,9 +77,9 @@ func TestController_OmittedValuesAfterWait(t *testing.T) {
 		{name: "chart wait, materialized", materialized: true, wantGreeting: "supplied"},
 		{name: "chart failed", fail: true},
 		{name: "optional unreadable values file", unreadable: true, wantGreeting: "fallback"},
-		{name: "duplicate omitted ref", duplicate: true, wantGreeting: "fallback"},
+		{name: "distinct omitted keys", duplicate: true, wantGreeting: "fallback"},
 		{name: "mixed encrypted and readable duplicate positions", unreadable: true, mixed: true, wantGreeting: "readable"},
-		{name: "optional absent values", optional: true, wantGreeting: "fallback"},
+		{name: "optional producer-backed values", optional: true, wantGreeting: "fallback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,22 +215,32 @@ data:
 	}
 	st.UpdateStatus(src.Named(), store.StatusInfo{Status: status, Reason: "", Message: "chart source"})
 	assert.Equal(t, reconcileFixture(t, c, hr.Named()).Status, status)
-	assert.Equal(t, len(st.Warnings()), 0)
+	const prefix = "valuesFrom Secret/default/app-values omitted from offline render: "
+	var messages []string
+	switch {
+	case tc.materialized:
+	case tc.unreadable:
+		messages = []string{prefix + `key "values.yaml" is SOPS-encrypted and unreadable; supply a readable document`}
+	default:
+		const cause = " offline because the input is produced in the cluster with unknown data; supply a readable document"
+		if tc.duplicate {
+			messages = append(messages, prefix+`cannot read key "other.yaml"`+cause)
+		}
+		messages = append(messages, prefix+`cannot read key "values.yaml"`+cause)
+	}
+	warnings := st.Warnings()
+	assert.FatalIf(t, len(warnings) != len(messages), "warnings = %+v, want %v", warnings, messages)
+	for i, message := range messages {
+		assert.Diff(t, warnings[i], manifest.Warning{
+			Resource: hr.Named(),
+			Subject:  manifest.DiagnosticFor(hr.Named(), hr),
+			Category: manifest.WarnOmittedValues,
+			Message:  message,
+			Count:    1,
+		})
+	}
 	if tc.mixed {
 		assert.Equal(t, len(hr.ValuesFrom), 4)
-		var omissions []manifest.Warning
-		warnings := st.Warnings()
-		for i := range warnings {
-			warning := &warnings[i]
-			if warning.Category == manifest.WarnOmittedValues {
-				omissions = append(omissions, *warning)
-			}
-		}
-		assert.Diff(t, omissions, []manifest.Warning(nil))
-	}
-	for valueIndex := range st.Warnings() {
-		warning := st.Warnings()[valueIndex]
-		assert.Equal(t, warning.Count, 1)
 	}
 	if tc.fail {
 		return

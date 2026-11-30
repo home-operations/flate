@@ -244,7 +244,7 @@ spec:
 			warnings = append(warnings, warning)
 		}
 	}
-	assert.Diff(t, warnings, []manifest.Warning(nil))
+	assert.Diff(t, warnings, []manifest.Warning{want})
 }
 
 func testRenderScanAndPathWarningsCase(t *testing.T, testCaseInput *struct {

@@ -207,8 +207,13 @@ func (r *Result) resolveDemand(request *ResolveRequest, demand Demand, allowed b
 		return
 	}
 	switch demand {
-	case ObjectDemand, SubstitutionDemand:
+	case ObjectDemand:
 		r.effect = Used
+	case SubstitutionDemand:
+		r.effect = Used
+		if request.Facts.Generated && r.data == nil && !r.ref.Optional {
+			r.missingWarning(demand)
+		}
 	case HelmDemand:
 		switch {
 		case r.materialized:

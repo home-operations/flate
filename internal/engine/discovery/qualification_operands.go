@@ -61,7 +61,9 @@ func (w *qualificationWalk) advanceOperands(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		w.admitOperandPackage(ranked)
+		if err := w.admitOperandPackage(ctx, ranked); err != nil {
+			return err
+		}
 	}
 	q.packages = nil
 	if len(q.active) > before {
@@ -367,7 +369,7 @@ func (a *Admission) generatorInventories(ctx context.Context) ([]*declarationRen
 }
 
 // Physical package members start work without publishing an aggregate.
-func (w *qualificationWalk) admitOperandPackage(operands []selection.OccurrenceFacts) {
+func (w *qualificationWalk) admitOperandPackage(ctx context.Context, operands []selection.OccurrenceFacts) error {
 	decision := w.q.loader.Options.Session.Snapshot()
 	for i := range operands {
 		operand := &operands[i]
@@ -380,13 +382,29 @@ func (w *qualificationWalk) admitOperandPackage(operands []selection.OccurrenceF
 		if !hasPackageEvidence && decision.EvaluationOnly(id) && len(w.q.loader.ProjectedObjects(obj)) == 0 {
 			continue
 		}
-		if w.store.GetDeclaration(id) == nil {
-			w.reads.AdmitOperand(obj, manifest.BootstrapSourceID)
+		child := store.Child{Obj: obj}
+		unpublished := w.store.GetDeclaration(id) == nil
+		input, consumesDocument := obj.(interface {
+			ReconcileInput(map[string]any) manifest.ReconcileMetadata
+		})
+		if unpublished && operand.Declaration.File != "" && consumesDocument && input.ReconcileInput(nil).Consumes {
+			var err error
+			child, err = w.q.loader.OccurrenceObject(ctx, operand, w.admission.input)
+			if err != nil {
+				return err
+			}
+		}
+		if child.Obj == nil {
+			continue
+		}
+		if unpublished {
+			w.reads.AdmitOperand(&child, manifest.BootstrapSourceID)
 		}
 		if manifest.KindOf(obj).Parent {
 			w.q.active = append(w.q.active, id)
 		}
 	}
+	return nil
 }
 
 func (p *entryPlanner) followReferences(ctx context.Context, root *clusterRoot, application *rootApplication) error {

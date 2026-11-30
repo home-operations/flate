@@ -1,0 +1,358 @@
+{
+  "source": {
+    "repository": "onedr0p/home-ops",
+    "revision": "64bed1349c205eb1c2874d90d4b376466779662e",
+    "paths": [
+      "kubernetes/apps"
+    ],
+    "reductions": "A direct Namespace patch and a cross-namespace dependency on flux-operator."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://fixture.invalid/namespace-patch-cross-namespace"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "head",
+      "overlay": "interval",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:01:00Z",
+      "parents": [
+        "base"
+      ],
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "interval",
+      "directory": "overlays/interval"
+    }
+  ],
+  "cases": [
+    {
+      "name": "namespace-patch-cross-namespace",
+      "description": "A direct Namespace patch and a cross-namespace dependency on flux-operator.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "env": {
+        "FLATE_PATH": "./kubernetes/apps"
+      },
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-before",
+          "invoke": {
+            "argv": [
+              "test",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "images-before",
+          "invoke": {
+            "argv": [
+              "get",
+              "images",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/images.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "interval-edit",
+          "edit": {
+            "commit": "head"
+          }
+        },
+        {
+          "id": "test-after",
+          "invoke": {
+            "argv": [
+              "test",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "images-after",
+          "invoke": {
+            "argv": [
+              "get",
+              "images",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/images.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "images",
+              "--base",
+              "HEAD~1",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/diff.stderr",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/full.stderr",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/images.stdout",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "overlays/interval/repo/kubernetes/apps/default/sonarr/app/helmrelease.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Change only the Sonarr HelmRelease interval."
+    },
+    {
+      "path": "repo/charts/bootstrap/Chart.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/charts/bootstrap/templates/instance.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/charts/workload/Chart.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/charts/workload/templates/deployment.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/beta/app/helmrelease.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/beta/app/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/beta/ks.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/namespace.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/sonarr/app/helmrelease.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/sonarr/app/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/sonarr/ks.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/flux-operator/app/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/flux-operator/app/operator.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/flux-operator/instance/helmrelease.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/flux-operator/instance/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/flux-operator/ks.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/generator.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/kustomization.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/namespace.yaml",
+      "cases": [
+        "namespace-patch-cross-namespace"
+      ],
+      "purpose": "Local source for the fixture repository."
+    }
+  ]
+}

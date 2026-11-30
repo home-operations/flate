@@ -381,30 +381,45 @@ func (s *Store) retireMembersLocked(
 }
 
 func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectRegion) {
+	aliasesBootstrap := false
+	source := proposal.binding.artifact
+	if proposal.inputHead.owner != nil && source.CheckoutView() && source.LocalRoot != "" {
+		bootstrap, _ := s.shardFor(manifest.BootstrapSourceID).artifacts[manifest.BootstrapSourceID].effective.(*SourceArtifact)
+		aliasesBootstrap = bootstrap.CheckoutView() && source.LocalRoot == bootstrap.LocalRoot
+	}
 	for i := range proposal.entries {
 		entry := &proposal.entries[i]
 		target := entry.child.Obj.Named()
 		sh := s.shardFor(target)
 		cell := sh.cells[target]
-		if cell.static == nil || cell.retired {
+		switch {
+		case cell.static == nil, cell.retired:
 			continue
-		}
-		if cell.operand {
+		case cell.operand:
 			// Physical support stays live while the emission supplies the effective declaration.
 			cell.rooted, cell.retired = false, true
 			sh.cells[target] = cell
+			continue
+		case cell.rooted:
 			continue
 		}
 		record, _ := s.index.Load().Lookup(target)
 		sourceBound := cell.classified && cell.binding != nil &&
 			cell.binding.Ref.NamedResource == proposal.binding.source
-		if cell.rooted || !sourceBound && !bootstrapSeed(record.Productions) {
+		if !sourceBound && !bootstrapSeed(record.Productions) {
 			continue
 		}
 		position, _ := region.position(target)
 		physical := region.states[position].supportsProducer && cell.bound()
-		if physical &&
-			reconcileEqual(Child{Obj: cell.static, Doc: cell.document, Warnings: cell.warnings}, entry.child) {
+		checkoutRoot := aliasesBootstrap && cell.binding == nil && cell.reconcile && entry.independent &&
+			record.File != "" && manifest.KindOf(entry.child.Obj).Parent
+		unchanged := (physical || checkoutRoot) &&
+			reconcileEqual(Child{Obj: cell.static, Doc: cell.document, Warnings: cell.warnings}, entry.child)
+		switch {
+		case unchanged && checkoutRoot:
+			// An emitted application cannot retire an unchanged checkout producer that can publish independently.
+			continue
+		case unchanged && physical:
 			sh.installObjectHeadLocked(&cell)
 			cell.links.retained.Store(true)
 			sh.cells[target] = cell

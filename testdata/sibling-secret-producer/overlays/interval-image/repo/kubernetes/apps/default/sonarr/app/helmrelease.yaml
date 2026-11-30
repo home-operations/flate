@@ -1,0 +1,13 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarr
+  namespace: default
+  annotations: {fixture.example/decoded: '${EXAMPLE}'}
+spec:
+  interval: 2h
+  chart:
+    spec:
+      chart: ./charts/workload
+      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
+  values: {image: ghcr.io/home-operations/sonarr:4.0.1}

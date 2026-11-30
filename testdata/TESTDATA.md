@@ -133,9 +133,12 @@ Both scenarios run twice through `cli.Run` with two workers and a private cache.
 | `bootstrap-sibling-sources/ssh-origin` | Render each HelmRepository from its sibling cluster and the workload from a separate Git source. Render one edited workload in changed-only mode. |
 | `bootstrap-local-artifact/local-generator` | Omit external source warnings before any change. Show the generated ConfigMap diff after an input change. |
 | `namespace-patch-cross-namespace/namespace-patch-cross-namespace` | Retain the GitRepository input when a Namespace patch and a cross-namespace ordering dependency occur together. |
+| `namespace-patch-cross-namespace/namespace-patch-cross-namespace-image` | Report the edited Sonarr image across a namespace dependency. |
 | `sibling-secret-producer/sibling-secret-producer` | Warn when an ExternalSecret publishes a substitution input whose data is unavailable offline. |
+| `sibling-secret-producer/sibling-secret-producer-image` | Report the edited Sonarr image when a sibling supplies the substitution input. |
 
-Both issue #1736 cases change only the Sonarr HelmRelease interval. Each uses two workers, disables disk caching, and resets the fixture state between replays. The full builds render Sonarr and Beta, and their images stay the same.
+The two original issue #1736 cases change only the Sonarr HelmRelease interval. Each uses two workers, disables disk caching, and resets the fixture state between replays. The full builds render Sonarr and Beta, and their images stay the same.
+The companion cases also change the Sonarr image tag. Each compares both directions with full renders and reports only the destination Sonarr image.
 
 
 `nested-namespace-patches/` covers issue #1721.

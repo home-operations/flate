@@ -41,12 +41,27 @@
       "refs": [
         "refs/heads/main"
       ]
+    },
+    {
+      "repository": "repo",
+      "name": "image-head",
+      "overlay": "interval-image",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:02:00Z",
+      "parents": [
+        "base"
+      ]
     }
   ],
   "overlays": [
     {
       "name": "interval",
       "directory": "overlays/interval"
+    },
+    {
+      "name": "interval-image",
+      "directory": "overlays/interval-image"
     }
   ],
   "cases": [
@@ -169,13 +184,142 @@
           }
         }
       ]
+    },
+    {
+      "name": "sibling-secret-producer-image",
+      "description": "Report the edited Sonarr image when a sibling supplies the substitution input.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "env": {
+        "FLATE_PATH": "./kubernetes/apps"
+      },
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "images-before",
+          "invoke": {
+            "argv": [
+              "get",
+              "images",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/images.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "interval-image-edit",
+          "edit": {
+            "commit": "image-head"
+          }
+        },
+        {
+          "id": "images-after",
+          "invoke": {
+            "argv": [
+              "get",
+              "images",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/images-after.stdout",
+              "stderr": "expect/full.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff-forward",
+          "invoke": {
+            "argv": [
+              "diff",
+              "images",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff-forward.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "restore-base",
+          "edit": {
+            "commit": "base"
+          }
+        },
+        {
+          "id": "diff-reverse",
+          "invoke": {
+            "argv": [
+              "diff",
+              "images",
+              "--base",
+              "@@commit:image-head@@",
+              "-o",
+              "json",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff-reverse.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
     {
+      "path": "expect/diff-forward.stdout",
+      "cases": [
+        "sibling-secret-producer-image"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/diff-reverse.stdout",
+      "cases": [
+        "sibling-secret-producer-image"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
       "path": "expect/diff.stderr",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Complete authored command output."
     },
@@ -189,14 +333,23 @@
     {
       "path": "expect/full.stderr",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
+      ],
+      "purpose": "Complete authored command output."
+    },
+    {
+      "path": "expect/images-after.stdout",
+      "cases": [
+        "sibling-secret-producer-image"
       ],
       "purpose": "Complete authored command output."
     },
     {
       "path": "expect/images.stdout",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Complete authored command output."
     },
@@ -208,6 +361,13 @@
       "purpose": "Complete authored command output."
     },
     {
+      "path": "overlays/interval-image/repo/kubernetes/apps/default/sonarr/app/helmrelease.yaml",
+      "cases": [
+        "sibling-secret-producer-image"
+      ],
+      "purpose": "Change the Sonarr HelmRelease interval and image tag."
+    },
+    {
       "path": "overlays/interval/repo/kubernetes/apps/default/sonarr/app/helmrelease.yaml",
       "cases": [
         "sibling-secret-producer"
@@ -217,154 +377,176 @@
     {
       "path": "repo/charts/bootstrap/Chart.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/charts/bootstrap/templates/instance.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/charts/workload/Chart.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/charts/workload/templates/deployment.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/beta/app/helmrelease.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/beta/app/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/beta/ks.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/namespace.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/sonarr/app/helmrelease.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/sonarr/app/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/sonarr/ks.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/sonarr/secret/externalsecret.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/default/sonarr/secret/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-operator/app/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-operator/app/operator.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-operator/instance/helmrelease.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-operator/instance/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-operator/ks.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/generator.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/kustomization.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/namespace.yaml",
       "cases": [
-        "sibling-secret-producer"
+        "sibling-secret-producer",
+        "sibling-secret-producer-image"
       ],
       "purpose": "Local source for the fixture repository."
     }

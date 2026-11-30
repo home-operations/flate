@@ -25,8 +25,8 @@ func TestE2E_BootstrapDiff(t *testing.T) {
 		{name: "bootstrap-source-declaration", cases: []string{"mirror-url"}},
 		{name: "bootstrap-sibling-sources", cases: []string{"ssh-origin"}},
 		{name: "diff-root-runaway", cases: []string{"diff-root-runaway"}},
-		{name: "namespace-patch-cross-namespace", cases: []string{"namespace-patch-cross-namespace"}},
-		{name: "sibling-secret-producer", cases: []string{"sibling-secret-producer"}},
+		{name: "namespace-patch-cross-namespace", cases: []string{"namespace-patch-cross-namespace", "namespace-patch-cross-namespace-image"}},
+		{name: "sibling-secret-producer", cases: []string{"sibling-secret-producer", "sibling-secret-producer-image"}},
 	} {
 		open := harness.Prepare(t, scenario.name)
 		for _, name := range scenario.cases {

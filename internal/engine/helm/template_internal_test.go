@@ -542,22 +542,26 @@ func TestChartValuesCacheKey_DistinctInputs(t *testing.T) {
 
 func TestOCIChartContent_DistinctInputs(t *testing.T) {
 	t.Parallel()
-	initial := ociChartContent{Digest: "xy", Revision: "z"}
+	initial := chartRevisionContent{Digest: "xy", Revision: "z"}
 	for _, tc := range []struct {
 		name string
-		next ociChartContent
+		next chartRevisionContent
 	}{
-		{"digest revision boundary", ociChartContent{Digest: "x", Revision: "yz"}},
-		{"digest", ociChartContent{Digest: "x", Revision: "z"}},
-		{"revision", ociChartContent{Digest: "xy", Revision: "zz"}},
-		{"tracking", ociChartContent{Digest: "xy", Revision: "z", DisableTracking: true}},
+		{"digest revision boundary", chartRevisionContent{Digest: "x", Revision: "yz"}},
+		{"digest", chartRevisionContent{Digest: "x", Revision: "z"}},
+		{"revision", chartRevisionContent{Digest: "xy", Revision: "zz"}},
+		{"tracking", chartRevisionContent{Digest: "xy", Revision: "z", DisableTracking: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ch := minimalChart()
-			first := chartDescription{chart: ch, fingerprint: chartFixtureDescription(t, ch).fingerprint, oci: &initial}
+			first := chartDescription{
+				chart:       ch,
+				fingerprint: chartFixtureDescription(t, ch).fingerprint,
+				revision:    &initial,
+			}
 			second := first
-			second.oci = &tc.next
+			second.revision = &tc.next
 			assert.Equal(
 				t,
 				computeTemplateKey(

@@ -6,6 +6,7 @@ import (
 
 	"helm.sh/helm/v4/pkg/chart/common"
 
+	"github.com/home-operations/flate/internal/core/chartrevision"
 	"github.com/home-operations/flate/internal/engine/helm/chartinput"
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -99,7 +100,8 @@ func (c *Client) prepareTemplate(
 	}
 	if reusable && artifact.Content != "" && !previous.loaded.remote {
 		input.Work.Fingerprint(previous.key)
-		previous.bindSource(hr, artifact, input)
+		policy := hr.HistoryPolicy()
+		previous.bindSource(hr, artifact, input, &policy)
 		return previous.request(hr, input), nil
 	}
 	loaded, err := c.preparedChart(ctx, hr, artifact, previous)
@@ -111,8 +113,10 @@ func (c *Client) prepareTemplate(
 		work.Finish(err)
 		return nil, err
 	}
-	if hr.TracksDigest() {
-		loaded.oci = &ociChartContent{
+	policy := hr.HistoryPolicy()
+	declared := policy.DeclaredChart
+	if chartrevision.Tracks(declared.Group, declared.Kind, &loaded.artifact.Revision) {
+		loaded.revision = &chartRevisionContent{
 			Digest:          loaded.artifact.Digest,
 			Revision:        loaded.artifact.Revision,
 			DisableTracking: opts.DisableChartDigestTracking,
@@ -129,7 +133,7 @@ func (c *Client) prepareTemplate(
 		loaded.valuesErr == nil &&
 		previous.loaded.valuesErr == nil {
 		input.Work.Fingerprint(previous.key)
-		previous.bindSource(hr, artifact, input)
+		previous.bindSource(hr, artifact, input, &policy)
 		return previous.request(hr, input), nil
 	}
 	if previous != nil {
@@ -152,7 +156,7 @@ func (c *Client) prepareTemplate(
 		key:           key,
 		values:        hrValues,
 	}
-	prepared.bindSource(hr, artifact, input)
+	prepared.bindSource(hr, artifact, input, &policy)
 	if input.Preparation != nil {
 		*input.Preparation = prepared
 	}
@@ -200,9 +204,14 @@ func (d *chartDescription) requireDependencies(
 	return unresolvedDependency(dep)
 }
 
-func (p *Preparation) bindSource(hr *manifest.HelmRelease, artifact *store.SourceArtifact, input *RenderOptions) {
+func (p *Preparation) bindSource(
+	hr *manifest.HelmRelease,
+	artifact *store.SourceArtifact,
+	input *RenderOptions,
+	policy *manifest.HelmReleaseHistoryPolicy,
+) {
 	binding := cache.RenderBinding[templatePolicy]{
-		Policy: templatePolicy{Release: hr.HistoryPolicy(), Options: input.Options},
+		Policy: templatePolicy{Release: *policy, Options: input.Options},
 	}
 	binding.Refresh(p.key, hr.ChartSource(), artifact)
 

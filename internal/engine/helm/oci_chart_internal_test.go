@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -49,7 +50,7 @@ func TestOCIChartVersion_RevisionSemantics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ociChartVersion(tc.version, tc.revision)
+			got, err := revisionChartVersion(tc.version, tc.revision)
 			if tc.want == "" {
 				assert.FatalIf(
 					t,
@@ -126,6 +127,40 @@ func TestTemplate_OCIInvalidChartVersion(t *testing.T) {
 				)
 				assert.FatalIf(t, !errors.Is(err, manifest.ErrInput) ||
 					!errors.Is(err, manifest.ErrFlux), "invalid chart version bypassed validation: %v", err)
+			}
+		})
+	}
+}
+
+func TestTemplate_TrackedRevisionErrors(t *testing.T) {
+	t.Parallel()
+	const digest = "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
+	for _, tc := range []struct {
+		name, kind, revision, cause string
+	}{
+		{"empty OCI revision", manifest.KindOCIRepository, "", "invalid artifact revision"},
+		{"malformed ExternalArtifact revision", manifest.KindExternalArtifact, digest + ":extra", "invalid artifact revision"},
+		{"short ExternalArtifact digest", manifest.KindExternalArtifact, "sha256:short", "invalid artifact revision"},
+		{"ExternalArtifact version mismatch", manifest.KindExternalArtifact, "6.14.0@" + digest, "does not match chart version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st, hr, dir := ociRenderFixture(t)
+			hr = hr.Clone()
+			hr.ChartRef.Kind = tc.kind
+			hr.Chart.Source.Kind = tc.kind
+			st.SetArtifact(hr.ChartSource(), &store.SourceArtifact{
+				Kind: tc.kind, FS: chartFixtureFS(hr, os.DirFS(dir)), Revision: tc.revision,
+			})
+			client := NewClient(cachetest.New(t, "", sourcecache.New), nil)
+			for _, disabled := range []bool{false, true} {
+				_, _, err := client.Template(t.Context(), hr, nil, RenderOptions{
+					Sources: NewSources(st, nil), DisableChartDigestTracking: disabled,
+				})
+				assert.FatalIf(t, !errors.Is(err, manifest.ErrInput) || !errors.Is(err, manifest.ErrFlux),
+					"tracking disabled=%t: want ErrInput and ErrFlux, got %v", disabled, err)
+				assert.FatalIf(t, !strings.Contains(err.Error(), tc.cause),
+					"tracking disabled=%t: want %q, got %v", disabled, tc.cause, err)
 			}
 		})
 	}

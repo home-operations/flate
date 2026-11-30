@@ -10,6 +10,16 @@
   },
   "repositories": [
     {
+      "name": "external-chart",
+      "directory": "",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.com/repo.git"
+        }
+      ]
+    },
+    {
       "name": "repo",
       "directory": ""
     },
@@ -55,6 +65,18 @@
     }
   ],
   "commits": [
+    {
+      "name": "external-chart-base",
+      "repository": "external-chart",
+      "overlay": "external-chart-base",
+      "author": "Fixture",
+      "email": "fixture@example.com",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
     {
       "name": "kustomize-error",
       "repository": "repo",
@@ -182,6 +204,18 @@
     }
   ],
   "overlays": [
+    {
+      "name": "external-chart-base",
+      "directory": "overlays/external-chart-base"
+    },
+    {
+      "name": "external-chart-root",
+      "directory": "overlays/external-chart-root"
+    },
+    {
+      "name": "external-chart-edit",
+      "directory": "overlays/external-chart-edit"
+    },
     {
       "name": "generator-base",
       "directory": "overlays/generator-base"
@@ -317,6 +351,127 @@
   ],
   "cases": [
     {
+      "name": "external-chart-directory",
+      "description": "Load a chart under its top-level directory.",
+      "setup": [
+        {
+          "commit": "external-chart-base"
+        }
+      ],
+      "directory": "@@repo@@/../external-chart",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "--path",
+              "clusters/demo",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/external-chart-directory.stdout",
+              "stderr": "expect/external-chart-directory.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "external-chart-root",
+      "description": "Reject a chart at the artifact root.",
+      "setup": [
+        {
+          "commit": "external-chart-base"
+        }
+      ],
+      "directory": "@@repo@@/../external-chart",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "external-chart-root"
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "--path",
+              "clusters/demo",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/external-chart-root.stdout",
+              "stderr": "expect/external-chart-root.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "external-chart-template-diff",
+      "description": "Compare a template edit against the committed chart.",
+      "setup": [
+        {
+          "commit": "external-chart-base"
+        }
+      ],
+      "directory": "@@repo@@/../external-chart",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit",
+          "edit": {
+            "overlay": "external-chart-edit"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "hr",
+              "--path",
+              "clusters/demo",
+              "--base",
+              "HEAD",
+              "-o",
+              "diff",
+              "--concurrency=2",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/external-chart-template-diff.stdout",
+              "stderr": "expect/external-chart-template-diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "kustomize-error",
       "description": "Report the malformed YAML file within the artifact.",
       "directory": "@@repo@@",
@@ -354,7 +509,7 @@
     },
     {
       "name": "chart-error",
-      "description": "Reject invalid chart metadata at the artifact root.",
+      "description": "Reject invalid chart metadata in the archive chart directory.",
       "directory": "@@repo@@",
       "cache": {
         "repeat": "reset"
@@ -1414,6 +1569,71 @@
     }
   ],
   "files": [
+    {
+      "path": "overlays/external-chart-base/external-chart/charts/app/Chart.yaml",
+      "cases": ["external-chart-directory", "external-chart-root", "external-chart-template-diff"],
+      "purpose": "Name the chart and declare its vendored library."
+    },
+    {
+      "path": "overlays/external-chart-base/external-chart/charts/app/templates/configmap.yaml",
+      "cases": ["external-chart-directory", "external-chart-root", "external-chart-template-diff"],
+      "purpose": "Render the chart version and output from the library."
+    },
+    {
+      "path": "overlays/external-chart-base/external-chart/charts/app/charts/common/Chart.yaml",
+      "cases": ["external-chart-directory", "external-chart-root", "external-chart-template-diff"],
+      "purpose": "Declare the vendored library chart."
+    },
+    {
+      "path": "overlays/external-chart-base/external-chart/charts/app/charts/common/templates/_helpers.tpl",
+      "cases": ["external-chart-directory", "external-chart-root", "external-chart-template-diff"],
+      "purpose": "Define the library template that the app calls."
+    },
+    {
+      "path": "overlays/external-chart-base/external-chart/clusters/demo/flux.yaml",
+      "cases": ["external-chart-directory", "external-chart-root", "external-chart-template-diff"],
+      "purpose": "Declare the chart generator and the release that references its artifact."
+    },
+    {
+      "path": "overlays/external-chart-root/external-chart/clusters/demo/flux.yaml",
+      "cases": ["external-chart-root"],
+      "purpose": "Change only the generated chart destination to the artifact root."
+    },
+    {
+      "path": "overlays/external-chart-edit/external-chart/charts/app/templates/configmap.yaml",
+      "cases": ["external-chart-template-diff"],
+      "purpose": "Edit only the parent template after the base commit."
+    },
+    {
+      "path": "expect/external-chart-directory.stdout",
+      "cases": ["external-chart-directory"],
+      "purpose": "Record all expected standard output."
+    },
+    {
+      "path": "expect/external-chart-directory.stderr",
+      "cases": ["external-chart-directory"],
+      "purpose": "Record all expected diagnostics."
+    },
+    {
+      "path": "expect/external-chart-root.stdout",
+      "cases": ["external-chart-root"],
+      "purpose": "Record all expected standard output."
+    },
+    {
+      "path": "expect/external-chart-root.stderr",
+      "cases": ["external-chart-root"],
+      "purpose": "Record all expected diagnostics."
+    },
+    {
+      "path": "expect/external-chart-template-diff.stdout",
+      "cases": ["external-chart-template-diff"],
+      "purpose": "Record all expected standard output."
+    },
+    {
+      "path": "expect/external-chart-template-diff.stderr",
+      "cases": ["external-chart-template-diff"],
+      "purpose": "Record all expected diagnostics."
+    },
     {
       "path": "overlays/chart-generated/repo/flux/kustomization.yaml",
       "cases": ["chart-generated-source", "chart-unrelated-in-generated-source"],

@@ -2471,10 +2471,13 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/bound-entry-imported` | Edit a Provider that the generated sync entry imports from outside its path. |
 | `external-artifact-reach/bound-entry-unread` | Edit an unread sibling of that Provider and report an empty diff. |
 | `external-artifact-reach/removed-import` | Compare the full builds and report only accepted removals. |
+| `external-artifact-reach/external-chart-directory` | Load the generated archive under `app/`. Render the vendored library and the version with the generated digest prefix. |
+| `external-artifact-reach/external-chart-root` | Change only the copy destination. Reject `Chart.yaml` at the artifact root. |
+| `external-artifact-reach/external-chart-template-diff` | Edit only the parent template. Show the new value and version in the changed-only diff. |
 | `external-artifact-reach/chart-library-only` | Edit only the generated release's library dependency. |
 | `external-artifact-reach/chart-root-values` | Edit a values file at the source root. |
 | `external-artifact-reach/chart-generated-source` | Edit values copied into the artifact that supplies the chart. |
-| `external-artifact-reach/chart-error` | Reject invalid chart metadata at the generated artifact root. |
+| `external-artifact-reach/chart-error` | Reject invalid chart metadata inside the chart directory of the generated archive. |
 | `external-artifact-reach/kustomize-error` | Report the malformed YAML file within the generated artifact. |
 | `external-artifact-reach/chart-unrelated` | Leave Helm work empty after an unrelated local chart edit. |
 | `external-artifact-reach/chart-unrelated-in-generated-source` | Leave Helm work empty after another generated artifact changes. |

@@ -401,14 +401,14 @@ func chartValuesCacheKey(loaded *chartDescription, names []string, ignoreMissing
 		inputs = ""
 	}
 	return manifest.Fingerprint(struct {
-		Chart         string           `json:"Chart"`
-		OCI           *ociChartContent `json:"OCI"`
-		Names         []string         `json:"Names"`
-		IgnoreMissing bool             `json:"IgnoreMissing"`
-		Source        bool             `json:",omitempty"`
-		Pin           string           `json:",omitempty"`
-		Inputs        string           `json:",omitempty"`
-	}{loaded.fingerprint, loaded.oci, names, ignoreMissing, loaded.valuesFS != nil, loaded.valuesPin, inputs})
+		Chart         string                `json:"Chart"`
+		OCI           *chartRevisionContent `json:"OCI"`
+		Names         []string              `json:"Names"`
+		IgnoreMissing bool                  `json:"IgnoreMissing"`
+		Source        bool                  `json:",omitempty"`
+		Pin           string                `json:",omitempty"`
+		Inputs        string                `json:",omitempty"`
+	}{loaded.fingerprint, loaded.revision, names, ignoreMissing, loaded.valuesFS != nil, loaded.valuesPin, inputs})
 }
 
 func releaseManifest(rel *release.Release, disableHooks, skipTests bool) string {
@@ -452,10 +452,10 @@ func (r *templateRequest) render(
 		return nil, nil, decodeChartErr
 	}
 	var trackedVersion string
-	if r.release.TracksDigest() {
-		version, ociChartVersionErr := ociChartVersion(r.loaded.chart.Metadata.Version, r.loaded.artifact.Revision)
-		if ociChartVersionErr != nil {
-			return nil, nil, fmt.Errorf("track oci chart version: %w", ociChartVersionErr)
+	if r.loaded.revision != nil {
+		version, versionErr := revisionChartVersion(r.loaded.chart.Metadata.Version, r.loaded.artifact.Revision)
+		if versionErr != nil {
+			return nil, nil, fmt.Errorf("track chart version: %w", versionErr)
 		}
 		if !r.input.Options.DisableChartDigestTracking {
 			trackedVersion = version
@@ -566,8 +566,8 @@ func (r *templateRequest) validateRecord(
 				return false, err
 			}
 		}
-		if r.loaded.oci != nil {
-			if _, err := ociChartVersion(header.Analysis.Version, r.loaded.artifact.Revision); err != nil {
+		if r.loaded.revision != nil {
+			if _, err := revisionChartVersion(header.Analysis.Version, r.loaded.artifact.Revision); err != nil {
 				return false, err
 			}
 		}

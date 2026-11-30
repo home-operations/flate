@@ -2,7 +2,6 @@ package helm
 
 import (
 	"os"
-	"strconv"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -15,24 +14,33 @@ import (
 
 func TestSources_SelectedRevision(t *testing.T) {
 	t.Parallel()
-	for _, tracked := range []bool{false, true} {
-		t.Run(strconv.FormatBool(tracked), func(t *testing.T) {
+	const digest = "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
+	for _, tc := range []struct {
+		kind, initial, next, later string
+		tracked                    bool
+	}{
+		{manifest.KindOCIRepository, "6.15.0@" + digest, "6.16.0", "6.17.0", true},
+		{manifest.KindHelmChart, "6.15.0@" + digest, "6.16.0", "6.17.0", false},
+		{manifest.KindExternalArtifact, "plain", "6.15.0@" + digest, "plain", true},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()
 			st, hr, dir := ociRenderFixture(t)
 			hr = hr.Clone()
-			if !tracked {
-				hr.ChartRef = nil
+			hr.ChartRef.Kind = tc.kind
+			if tc.kind == manifest.KindExternalArtifact {
+				hr.Chart.Source.Kind = tc.kind
 			}
 			owner := cachetest.New(t, "", cache.New)
 			client := NewClient(owner, nil)
 			input := acquireChartFS(t, owner, chartFixtureFS(hr, os.DirFS(dir)))
 			artifact := &store.SourceArtifact{
-				Kind:     manifest.KindOCIRepository,
+				Kind:     hr.ChartSource().Kind,
 				FS:       input,
 				Key:      "chart",
 				Content:  cache.AcquisitionIdentity(input),
-				Digest:   "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8",
-				Revision: "6.15.0@sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8",
+				Digest:   digest,
+				Revision: tc.initial,
 			}
 			st.SetArtifact(hr.ChartSource(), artifact)
 			var reads store.ReadSet
@@ -43,10 +51,10 @@ func TestSources_SelectedRevision(t *testing.T) {
 			)
 			assert.NoError(t, err)
 			next := *artifact
-			next.Revision = "6.16.0"
+			next.Revision = tc.next
 			next.Metadata = map[string]string{"org.opencontainers.image.revision": "next"}
 			st.SetArtifact(hr.ChartSource(), &next)
-			assert.Equal(t, reads.Valid(), !tracked)
+			assert.Equal(t, reads.Valid(), !tc.tracked)
 			var fresh store.ReadSet
 			fresh.Init(st, hr.Named(), nil)
 			defer fresh.Close()
@@ -54,9 +62,9 @@ func TestSources_SelectedRevision(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, loaded.artifact.Revision, next.Revision)
 			later := next
-			later.Revision = "6.17.0"
+			later.Revision = tc.later
 			st.SetArtifact(hr.ChartSource(), &later)
-			assert.Equal(t, fresh.Valid(), !tracked)
+			assert.Equal(t, fresh.Valid(), !tc.tracked)
 		})
 	}
 }

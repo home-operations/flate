@@ -39,6 +39,7 @@ func TestHelmRelease_TracksDigest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, refKind, repoKind, apiVersion string
+		inline                              bool
 		want                                bool
 	}{
 		{name: "missing"},
@@ -46,6 +47,10 @@ func TestHelmRelease_TracksDigest(t *testing.T) {
 		{name: "explicit source OCI", refKind: KindOCIRepository, apiVersion: SourceDomain + "/v1", want: true},
 		{name: "explicit core OCI", refKind: KindOCIRepository, apiVersion: "v1"},
 		{name: "foreign OCI", refKind: KindOCIRepository, apiVersion: "foreign.example/v1"},
+		{name: "inline OCI", repoKind: KindOCIRepository, inline: true, want: true},
+		{name: "direct ExternalArtifact", refKind: KindExternalArtifact, want: true},
+		{name: "explicit source ExternalArtifact", refKind: KindExternalArtifact, apiVersion: SourceDomain + "/v1", want: true},
+		{name: "foreign ExternalArtifact", refKind: KindExternalArtifact, apiVersion: "foreign.example/v1"},
 		{name: "other ref", refKind: KindHelmChart, repoKind: KindOCIRepository},
 		{name: "synthesized OCI", repoKind: KindOCIRepository},
 	} {
@@ -58,6 +63,9 @@ func TestHelmRelease_TracksDigest(t *testing.T) {
 					Kind:       tc.refKind,
 					Name:       "chart",
 				}
+			}
+			if tc.inline {
+				hr.HelmReleaseSpec.Chart = &helmv2.HelmChartTemplate{Kind: tc.repoKind}
 			}
 			assert.Equal(t, hr.TracksDigest(), tc.want)
 		})

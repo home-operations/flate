@@ -25,7 +25,7 @@ func BenchmarkOCIChartVersion_DirectReference(b *testing.B) {
 	const revision = "6.15.0@sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := ociChartVersion("6.15.0", revision); err != nil {
+		if _, err := revisionChartVersion("6.15.0", revision); err != nil {
 			b.Fatal(err)
 		}
 	}

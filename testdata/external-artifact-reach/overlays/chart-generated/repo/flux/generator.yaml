@@ -7,7 +7,7 @@ spec:
   - name: generated-charts
     copy:
     - from: "@repo/content/charts/app/**"
-      to: "@artifact/"
+      to: "@artifact/app/"
   - name: other-charts
     copy:
     - from: "@repo/content/charts/other/**"

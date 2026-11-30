@@ -37,7 +37,7 @@ type renderRecord struct {
 	accepted *cache.RenderFrame
 }
 
-type ociChartContent struct {
+type chartRevisionContent struct {
 	Digest          string `json:"Digest"`
 	Revision        string `json:"Revision"`
 	DisableTracking bool   `json:"DisableTracking"`
@@ -116,14 +116,14 @@ func computeTemplateKey(
 		EnableDNS   bool   `json:"EnableDNS"`
 	}
 	return manifest.Fingerprint(struct {
-		Chart   string             `json:"Chart"`
-		OCI     *ociChartContent   `json:"OCI"`
-		Inputs  *string            `json:"Inputs"`
-		Values  map[string]any     `json:"Values"`
-		Options keyOptions         `json:"Options"`
-		Release templateReleaseKey `json:"Release"`
+		Chart   string                `json:"Chart"`
+		OCI     *chartRevisionContent `json:"OCI"`
+		Inputs  *string               `json:"Inputs"`
+		Values  map[string]any        `json:"Values"`
+		Options keyOptions            `json:"Options"`
+		Release templateReleaseKey    `json:"Release"`
 	}{
-		Chart: loaded.fingerprint, OCI: loaded.oci, Inputs: inputs, Values: releaseValues,
+		Chart: loaded.fingerprint, OCI: loaded.revision, Inputs: inputs, Values: releaseValues,
 		Options: keyOptions{opts.SkipCRDs, opts.SkipTests, opts.KubeVersion, opts.APIVersions, opts.EnableDNS},
 		Release: templateReleaseFor(hr),
 	})

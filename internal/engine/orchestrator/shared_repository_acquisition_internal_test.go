@@ -2,12 +2,16 @@ package orchestrator
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
+	"net/http"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -16,6 +20,7 @@ import (
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"github.com/google/go-cmp/cmp"
+	"github.com/opencontainers/go-digest"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -29,15 +34,14 @@ import (
 )
 
 type sharedRepositoryFetcher struct {
-	mu      sync.Mutex
-	calls   map[manifest.NamedResource]int
-	observe func(context.Context, manifest.BaseManifest, *store.ReadSet)
+	mu    sync.Mutex
+	calls map[manifest.NamedResource]int
 }
 
 func (f *sharedRepositoryFetcher) Fetch(
 	_ context.Context,
 	obj manifest.BaseManifest,
-	reads *store.ReadSet,
+	_ *store.ReadSet,
 	_ *sourcecache.Policy,
 ) (src.PreparedFetch, error) {
 	return src.PreparedFetch{
@@ -49,9 +53,6 @@ func (f *sharedRepositoryFetcher) Fetch(
 			f.mu.Lock()
 			f.calls[obj.Named()]++
 			f.mu.Unlock()
-			if f.observe != nil {
-				f.observe(ctx, obj, reads)
-			}
 			return &store.SourceArtifact{Kind: manifest.KindHelmChart, Key: "chart", FS: fstest.MapFS{
 				"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
 				"chart/templates/configmap.yaml": {
@@ -62,7 +63,69 @@ func (f *sharedRepositoryFetcher) Fetch(
 	}, nil
 }
 
-//nolint:paralleltest // The acquisition witness replaces the process-wide logger inside synctest.
+type sharedRepositoryChartFetcher struct {
+	chartFetcher src.Fetcher
+	entered      chan sharedRepositoryAcquisition
+
+	mu     sync.Mutex
+	calls  map[manifest.NamedResource]int
+	active map[manifest.NamedResource]*manifest.HelmChartSource
+	first  sync.Once
+}
+
+func (f *sharedRepositoryChartFetcher) Fetch(
+	ctx context.Context,
+	obj manifest.BaseManifest,
+	reads *store.ReadSet,
+	policy *sourcecache.Policy,
+) (src.PreparedFetch, error) {
+	chart, ok := obj.(*manifest.HelmChartSource)
+	if !ok {
+		f.mu.Lock()
+		f.calls[obj.Named()]++
+		f.mu.Unlock()
+		return src.PreparedFetch{}, errors.New("existence-only repository reached the fetcher")
+	}
+	prepared, err := f.chartFetcher.Fetch(ctx, chart, reads, policy)
+	if err != nil {
+		return prepared, err
+	}
+	fetch := prepared.Fetch
+	prepared.Fetch = func(ctx context.Context, local *store.SourceArtifact) (*store.SourceArtifact, error) {
+		if local != nil {
+			return fetch(ctx, local)
+		}
+		id := chart.Named()
+		acquisition := sharedRepositoryAcquisition{reads: reads, id: id, chart: chart}
+		f.mu.Lock()
+		f.calls[id]++
+		f.active[id] = chart
+		f.mu.Unlock()
+		f.first.Do(func() { f.entered <- acquisition })
+		defer func() {
+			f.mu.Lock()
+			delete(f.active, id)
+			f.mu.Unlock()
+		}()
+		return fetch(ctx, nil)
+	}
+	return prepared, nil
+}
+
+func (f *sharedRepositoryChartFetcher) assertOverlap(t *testing.T, first *sharedRepositoryAcquisition) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, other := range f.active {
+		if id != first.id && cmp.Equal(other.Content(), first.chart.Content()) {
+			t.Logf("chart %s entered the same acquisition as %s while its archive response was paused", id, first.id)
+			return
+		}
+	}
+	t.Fatalf("no second chart entered the acquisition for %s before its archive response", first.id)
+}
+
+//nolint:paralleltest // The acquisition witness replaces the process-wide logger and HTTP transport.
 func TestDAGDispatch_SharedHelmRepositoryAcquisition(t *testing.T) {
 	for _, workers := range []int{2, 4} {
 		for _, scenario := range []string{"unchanged", "effective_input_change", "withdrawal_reanchor"} {
@@ -106,6 +169,7 @@ func testSharedRepositoryAcquisitionArrival(
 	documents *[][]map[string]any,
 ) {
 	t.Helper()
+	t.Logf("arrival=%s", arrival)
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(
@@ -114,6 +178,10 @@ func testSharedRepositoryAcquisitionArrival(
 	defer slog.SetDefault(previous)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	fetchPermit := make(chan struct{})
+	releaseFetch := sync.OnceFunc(func() { close(fetchPermit) })
+	defer releaseFetch()
+	requests := serveSharedRepository(t, fetchPermit)
 	dir := t.TempDir()
 	o, err := newTestOrchestrator(
 		t,
@@ -124,20 +192,33 @@ func testSharedRepositoryAcquisitionArrival(
 	defer func() {
 		o.stop()
 	}()
-	f := &sharedRepositoryFetcher{calls: map[manifest.NamedResource]int{}}
+	configureSourceFetchers(o.src, &o.cfg.Config, o.ksc.Trees)
+	f := &sharedRepositoryChartFetcher{
+		chartFetcher: o.src.Fetchers[manifest.KindHelmChart],
+		entered:      make(chan sharedRepositoryAcquisition, 1),
+		calls:        map[manifest.NamedResource]int{},
+		active:       map[manifest.NamedResource]*manifest.HelmChartSource{},
+	}
 	o.src.Fetchers[manifest.KindHelmRepository] = f
 	o.src.Fetchers[manifest.KindHelmChart] = f
 	s := o.store
 	p := testutil.KustomizationID("flux-system", "publisher")
 	s.AddObject(&manifest.Kustomization{Name: p.Name, Namespace: p.Namespace})
 	doc, children, original, repo := sharedRepositorySource(t, o, p)
+	nextDoc := sharedRepositoryPublication(doc, p, testCaseInput)
+	effectiveURL := nextDoc["spec"].(map[string]any)["url"].(string)
 	releases := make(sharedRepositoryConsumers, 0, 3)
+	charts := make([]manifest.NamedResource, 0, 3)
 	permits := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	releaseConsumers := make(sharedRepositoryReleases, 0, 3)
 	for i := range 3 {
 		hr := sharedRepositoryConsumer(i, repo)
+		targets, targetErr := hr.GeneratedTargets()
+		assert.NoError(t, targetErr)
+		assert.FatalIf(t, len(targets) != 1, "release %s has %d generated targets, want 1", hr.Named(), len(targets))
 		s.AddObject(hr)
 		releases = append(releases, hr.Named())
+		charts = append(charts, targets[0].NamedResource)
 		releaseConsumers = append(releaseConsumers, sync.OnceFunc(func() { close(permits[i]) }))
 	}
 	releaseConsumers[0]()
@@ -146,16 +227,19 @@ func testSharedRepositoryAcquisitionArrival(
 	o.ksc.StartLifecycle()
 	o.hrc.StartLifecycle()
 	publishPermit, published := make(chan struct{}), make(chan struct{})
-	fetchPermit, accepted := make(chan struct{}), make(chan struct{})
+	chartPublished := make(chan struct{}, 1)
+	firstChart := charts[0]
+	assert.Equal(t, firstChart, manifest.NamedResource{
+		Group: manifest.SourceDomain, Kind: manifest.KindHelmChart, Namespace: "apps", Name: "apps-consumer-0",
+	})
+	unsubscribe := watchSharedRepositoryArtifact(s, repo, firstChart, chartPublished)
+	defer unsubscribe()
 	assessmentPermit := make(chan struct{})
 	withdrawalObserved := make(chan struct{})
 	releaseWithdrawal := sync.OnceFunc(func() { close(withdrawalObserved) })
 	releasePublisher := sync.OnceFunc(func() { close(publishPermit) })
-	releaseFetch := sync.OnceFunc(func() { close(fetchPermit) })
 	releaseAssessment := sync.OnceFunc(func() { close(assessmentPermit) })
-	signalAccepted := sync.OnceFunc(func() { close(accepted) })
 	publish := sync.OnceFunc(func() {
-		nextDoc := sharedRepositoryPublication(doc, p, testCaseInput)
 		_, _, next := s.GetEmission(p)
 		defer next.Finish()
 		parseChildrenForTestResult1 := parseChildrenForTest(
@@ -177,22 +261,12 @@ func testSharedRepositoryAcquisitionArrival(
 		initial.Finish()
 	}
 
-	entered := make(chan sharedRepositoryAcquisition, 1)
-	var firstFetch atomic.Bool
-	f.observe = func(ctx context.Context, obj manifest.BaseManifest, reads *store.ReadSet) {
-		chart := obj.(*manifest.HelmChartSource)
-		r, ok := sharedRepositoryBacking(t, chart, reads)
-		if ok && firstFetch.CompareAndSwap(false, true) {
-			entered <- sharedRepositoryAcquisition{reads: reads, url: r.URL, id: chart.Named()}
-			waitSharedRepositoryBarrier(ctx, fetchPermit)
-		}
-	}
 	captured := make(chan *base.Execution, 1)
 	var firstRepository sync.Once
 	d := dagDispatcher{o}
 	dispatch := fixtureDispatcher{
 		store: s,
-		dispatch: func(ctx context.Context, id schedule.NodeID, level manifest.DrainLevel, _ schedule.Result) schedule.Result {
+		dispatch: func(ctx context.Context, id schedule.NodeID, level manifest.DrainLevel, previous schedule.Result) schedule.Result {
 			if id == p {
 				o.tasks.YieldSlot(func() {
 					waitSharedRepositoryBarrier(ctx, publishPermit)
@@ -219,7 +293,7 @@ func testSharedRepositoryAcquisitionArrival(
 			releases.waitFor(ctx, o.tasks, id, permits)
 			hidden := hiddenSharedRepositoryDeclaration(s, id, repo)
 
-			result := d.Dispatch(ctx, id, level, schedule.Result{})
+			result := d.Dispatch(ctx, id, level, previous)
 			if testCaseInput.changesRepository(id, repo) {
 				firstRepository.Do(func() {
 					execution := result.Assessment.(*base.Execution)
@@ -245,7 +319,6 @@ func testSharedRepositoryAcquisitionArrival(
 				}
 				publish()
 			}
-			signalSharedRepositoryAcceptance(id, result, signalAccepted)
 			return result
 		},
 	}
@@ -253,9 +326,16 @@ func testSharedRepositoryAcquisitionArrival(
 	unwatch := o.watchDAG(sched)
 	defer unwatch()
 	sched.Seed(append([]schedule.NodeID{repo, p}, releases...))
-	done := make(chan error, 1)
-	go func() { done <- sched.Run(ctx) }()
-	joined := false
+	done := make(chan struct{})
+	var schedulerErr error
+	go func() {
+		schedulerErr = sched.Run(ctx)
+		close(done)
+	}()
+	join := sync.OnceValue(func() error {
+		<-done
+		return schedulerErr
+	})
 	defer func() {
 		cancel()
 		releaseWithdrawal()
@@ -263,15 +343,12 @@ func testSharedRepositoryAcquisitionArrival(
 		releaseAssessment()
 		releaseFetch()
 		releaseConsumers.releaseAll()
-		joinSharedRepositoryScheduler(joined, done)
+		_ = join()
 		o.tasks.BlockTillDone()
 	}()
-	await := func(signal <-chan struct{}) {
-		t.Helper()
-		awaitSharedRepositorySignal(t, signal, done, &joined)
-	}
+	scheduler := sharedRepositoryScheduler{done: done, join: join}
 	if (*testCaseInput.scenario) == "effective_input_change" {
-		initial := initialSharedRepositoryAssessment(t, captured, done, &joined)
+		initial := awaitSharedRepository(t, scheduler, captured, "original URL assessment")
 		synctest.Wait()
 		assert.FatalIf(
 			t,
@@ -280,7 +357,7 @@ func testSharedRepositoryAcquisitionArrival(
 			"initial assessment was already superseded",
 		)
 		releasePublisher()
-		await(published)
+		awaitSharedRepository(t, scheduler, published, "repository publication")
 		assert.ErrorIf(
 			t,
 			initial.Reads.Valid(),
@@ -289,34 +366,49 @@ func testSharedRepositoryAcquisitionArrival(
 		)
 		releaseAssessment()
 	}
-	first := firstSharedRepositoryAcquisition(t, entered, done, &joined)
+	first := awaitSharedRepository(t, scheduler, f.entered, "chart fetch entry")
 	synctest.Wait()
+	assert.Equal(t, first.id, firstChart)
 	assert.FatalIf(t, !first.reads.Valid(), "%v", "initial acquisition was already superseded")
-	releaseConsumers.beforeReturn(t, arrival, first.reads)
+	assert.Equal(t, requests.count(effectiveURL, sharedRepositoryArchivePath), 1)
+	releaseConsumers.beforeReturn(t, arrival, f, &first)
 	if (*testCaseInput.scenario) != "effective_input_change" {
-		assertSharedRepositoryInitialURL(t, first.url, original)
 		releasePublisher()
-		await(published)
+		awaitSharedRepository(t, scheduler, published, "repository publication")
 		synctest.Wait()
 	}
 	releaseFetch()
-	await(accepted)
 	synctest.Wait()
+	if arrival == "before_return" && *testCaseInput.scenario == "effective_input_change" {
+		scheduler.assertCompleted(t)
+	}
+	awaitSharedRepository(t, scheduler, chartPublished, "first chart artifact publication")
+	firstArtifact := sharedRepositoryArtifact(s, firstChart, effectiveURL)
+	assert.FatalIf(t, firstArtifact == nil, "first chart has no current artifact for %s", effectiveURL)
 	releaseConsumers.afterAcceptance(arrival)
-	err = <-done
-	joined = true
+	err = join()
 	o.tasks.BlockTillDone()
 	assert.FatalIf(t, err != nil, "%v", err)
-	finalChart := finalSharedRepositoryChart(t, s, repo, &first)
+	final, ok := s.Get[*manifest.HelmRepository](repo)
+	assert.FatalIf(t, !ok, "%v", "final repository is absent")
+	assert.Equal(t, final.URL, effectiveURL)
 	completions := sharedRepositoryCompletions(t, &logs, f, s)
-	completions.assertFetches(t, f, repo, finalChart)
+	completions.assertFetches(t, f, repo, firstChart)
+	requests.assertTransfers(t, original.URL, effectiveURL)
+	for _, id := range charts {
+		artifact := sharedRepositoryArtifact(s, id, effectiveURL)
+		assert.FatalIf(t, artifact == nil, "missing usable artifact for %s", id)
+		_, err := fs.Stat(artifact.FS, src.HelmChartArchiveFilename)
+		assert.NoError(t, err)
+		assert.Equal(t, artifact.Key, firstArtifact.Key)
+	}
 	releases.appendOutputs(t, s, documents)
 }
 
 func sharedRepositoryCompletions(
 	t *testing.T,
 	logs *bytes.Buffer,
-	f *sharedRepositoryFetcher,
+	f *sharedRepositoryChartFetcher,
 	s *store.Store,
 ) sharedRepositoryCompletionCounts {
 	t.Helper()
@@ -348,7 +440,7 @@ type sharedRepositoryCompletionCounts map[manifest.NamedResource]int
 
 func (cc sharedRepositoryCompletionCounts) assertFetches(
 	t *testing.T,
-	f *sharedRepositoryFetcher,
+	f *sharedRepositoryChartFetcher,
 	repo, finalChart manifest.NamedResource,
 ) {
 	t.Helper()
@@ -406,31 +498,39 @@ func waitSharedRepositoryBarrier(ctx context.Context, signal <-chan struct{}) {
 	}
 }
 
-func awaitSharedRepositorySignal(t *testing.T, signal <-chan struct{}, done <-chan error, joined *bool) {
+type sharedRepositoryScheduler struct {
+	done <-chan struct{}
+	join func() error
+}
+
+func (s sharedRepositoryScheduler) assertCompleted(t *testing.T) {
 	t.Helper()
 	select {
-	case <-signal:
-	case localErr := <-done:
-		*joined = true
-		t.Fatalf("scheduler stopped before barrier: %v", localErr)
+	case <-s.done:
+		t.Logf("scheduler result ready after the archive response: %v", s.join())
+	default:
+		t.Fatal("scheduler did not converge after the archive response and release of all consumers")
 	}
 }
 
-func initialSharedRepositoryAssessment(
-	t *testing.T,
-	captured <-chan *base.Execution,
-	done <-chan error,
-	joined *bool,
-) *base.Execution {
+func awaitSharedRepository[T any](
+	t *testing.T, scheduler sharedRepositoryScheduler, signal <-chan T, barrier string,
+) T {
 	t.Helper()
-	var initial *base.Execution
+	synctest.Wait()
 	select {
-	case initial = <-captured:
-	case innerLocalErr := <-done:
-		*joined = true
-		t.Fatalf("scheduler stopped before capturing the original URL: %v", innerLocalErr)
+	case value := <-signal:
+		return value
+	default:
 	}
-	return initial
+	select {
+	case <-scheduler.done:
+		t.Fatalf("scheduler stopped before %s: %v", barrier, scheduler.join())
+	default:
+		t.Fatalf("scheduler waiting without reaching %s", barrier)
+	}
+	var zero T
+	return zero
 }
 
 func sharedRepositorySource(
@@ -490,7 +590,9 @@ func (rs sharedRepositoryReleases) releaseAll() {
 	}
 }
 
-func (rs sharedRepositoryReleases) beforeReturn(t *testing.T, arrival string, reads *store.ReadSet) {
+func (rs sharedRepositoryReleases) beforeReturn(
+	t *testing.T, arrival string, fetcher *sharedRepositoryChartFetcher, first *sharedRepositoryAcquisition,
+) {
 	t.Helper()
 	if arrival == "before_return" {
 		rs[1]()
@@ -499,10 +601,11 @@ func (rs sharedRepositoryReleases) beforeReturn(t *testing.T, arrival string, re
 		synctest.Wait()
 		assert.ErrorIf(
 			t,
-			!reads.Valid(),
+			!first.reads.Valid(),
 			"%v",
 			"another release invalidated an independent generated chart acquisition",
 		)
+		fetcher.assertOverlap(t, first)
 	}
 }
 
@@ -511,12 +614,6 @@ func (rs sharedRepositoryReleases) afterAcceptance(arrival string) {
 		rs[1]()
 		synctest.Wait()
 		rs[2]()
-	}
-}
-
-func joinSharedRepositoryScheduler(joined bool, done <-chan error) {
-	if !joined {
-		<-done
 	}
 }
 
@@ -533,13 +630,6 @@ func sharedRepositoryPublication(
 		nextDoc["spec"].(map[string]any)["url"] = "https://changed.example"
 	}
 	return nextDoc
-}
-
-func signalSharedRepositoryAcceptance(id schedule.NodeID, result schedule.Result, signalAccepted func()) {
-	if id.Kind == manifest.KindHelmChart && result.Assessment.Valid() &&
-		result.Assessment.Outcome() == schedule.Terminal {
-		signalAccepted()
-	}
 }
 
 func (cs sharedRepositoryConsumers) waitFor(
@@ -572,81 +662,171 @@ func (in testDAGDispatchSharedHelmRepositoryAcquisitionCaseInputs) reanchorsRepo
 	return hidden && (*in.scenario) == "withdrawal_reanchor"
 }
 
-func firstSharedRepositoryAcquisition(
-	t *testing.T,
-	entered <-chan sharedRepositoryAcquisition,
-	done <-chan error,
-	joined *bool,
-) sharedRepositoryAcquisition {
-	t.Helper()
-	var first sharedRepositoryAcquisition
-	select {
-	case first = <-entered:
-	case innerInnerLocalErr := <-done:
-		*joined = true
-		t.Fatalf("scheduler stopped before fetch entry: %v", innerInnerLocalErr)
-	}
-	return first
-}
-
-func finalSharedRepositoryChart(
-	t *testing.T,
-	s *store.Store,
-	repo manifest.NamedResource,
-	firstValue *sharedRepositoryAcquisition,
-) manifest.NamedResource {
-	t.Helper()
-	first := *firstValue
-	final, ok := s.Get[*manifest.HelmRepository](repo)
-	assert.FatalIf(t, !ok, "%v", "final repository is absent")
-	finalChart := manifest.NamedResource{
-		Group:     manifest.SourceDomain,
-		Kind:      manifest.KindHelmChart,
-		Namespace: final.Namespace,
-		Name:      "apps-consumer-0",
-	}
-	if first.id != finalChart || first.url != final.URL {
-		t.Errorf(
-			"captured chart acquisition=%s URL=%s, want %s URL=%s",
-			first.id,
-			first.url,
-			finalChart,
-			final.URL,
-		)
-	}
-	return finalChart
-}
-
-func assertSharedRepositoryInitialURL(t *testing.T, got string, original *manifest.HelmRepository) {
-	t.Helper()
-	if got != original.URL {
-		t.Errorf("initial fetch URL=%q, want %q", got, original.URL)
-	}
-}
-
 type sharedRepositoryAcquisition struct {
 	reads *store.ReadSet
-	url   string
 	id    manifest.NamedResource
+	chart *manifest.HelmChartSource
 }
 
-func sharedRepositoryBacking(
-	t *testing.T,
-	chart *manifest.HelmChartSource,
-	reads *store.ReadSet,
-) (*manifest.HelmRepository, bool) {
-	t.Helper()
-	r, ok := reads.Get[*manifest.HelmRepository](
-		manifest.NamedResource{
-			Group:     manifest.SourceDomain,
-			Kind:      manifest.KindHelmRepository,
-			Namespace: chart.Namespace,
-			Name:      chart.SourceRef.Name,
-		},
-	)
-	if !ok {
-		t.Error("fetch did not capture its backing repository")
-		return nil, false
+const (
+	sharedRepositoryIndexPath   = "/index.yaml"
+	sharedRepositoryArchivePath = "/demo.tgz"
+)
+
+func sharedRepositoryArtifact(s *store.Store, id manifest.NamedResource, repoURL string) *store.SourceArtifact {
+	artifact, _ := s.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
+	if !artifact.Available() || artifact.Key == "" || artifact.URL != repoURL+sharedRepositoryArchivePath {
+		return nil
 	}
-	return r, true
+	return artifact
+}
+
+func watchSharedRepositoryArtifact(
+	s *store.Store, repo, chart manifest.NamedResource, published chan<- struct{},
+) func() {
+	return s.AddListener(store.EventArtifactUpdated, func(id manifest.NamedResource, value any) {
+		if id != chart {
+			return
+		}
+		r, ok := s.Get[*manifest.HelmRepository](repo)
+		artifact, _ := value.(*store.SourceArtifact)
+		if !ok || artifact == nil || artifact != sharedRepositoryArtifact(s, id, r.URL) {
+			return
+		}
+		select {
+		case published <- struct{}{}:
+		default:
+		}
+	}, false)
+}
+
+//nolint:paralleltest // These publications share one watcher and must arrive in order.
+func TestWatchSharedRepositoryArtifact_RejectsInvalidPublication(t *testing.T) {
+	s := store.New()
+	original := &manifest.HelmRepository{Name: "shared", Namespace: "apps", URL: "https://old.example"}
+	current := &manifest.HelmRepository{
+		Name: original.Name, Namespace: original.Namespace, URL: "https://current.example",
+	}
+	repo := original.Named()
+	chart := manifest.NamedResource{
+		Group:     manifest.SourceDomain,
+		Kind:      manifest.KindHelmChart,
+		Namespace: "apps",
+		Name:      "first",
+	}
+	other := chart
+	other.Name = "other"
+	s.AddObject(original)
+	var stale store.ReadSet
+	stale.Init(s, chart, nil)
+	defer stale.Close()
+	stale.GetDeclaration(repo)
+	s.AddObject(current)
+	assert.Equal(t, stale.Valid(), false)
+
+	published := make(chan struct{}, 1)
+	defer watchSharedRepositoryArtifact(s, repo, chart, published)()
+	seen := 0
+	defer s.AddListener(store.EventArtifactUpdated, func(manifest.NamedResource, any) { seen++ }, false)()
+	url := current.URL + sharedRepositoryArchivePath
+	archive := fstest.MapFS{}
+	for _, tc := range []struct {
+		name     string
+		id       manifest.NamedResource
+		artifact *store.SourceArtifact
+	}{
+		{"wrong chart", other, &store.SourceArtifact{Key: "other", URL: url, FS: archive}},
+		{"stale URL", chart, &store.SourceArtifact{Key: "old-url", URL: original.URL + sharedRepositoryArchivePath, FS: archive}},
+		{"unavailable", chart, &store.SourceArtifact{Key: "no-fs", URL: url}},
+		{"stale reads", chart, &store.SourceArtifact{Key: "stale", URL: url, FS: archive, Reads: &stale}},
+		{"missing key", chart, &store.SourceArtifact{URL: url, FS: archive}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := seen
+			s.SetArtifact(tc.id, tc.artifact)
+			assert.Equal(t, seen, before+1)
+			assert.Equal(t, len(published), 0)
+		})
+	}
+	s.SetArtifact(chart, &store.SourceArtifact{Key: "current", URL: url, FS: archive})
+	assert.FatalIf(t, len(published) != 1, "valid artifact did not signal publication")
+	<-published
+
+	t.Run("withdrawal", func(t *testing.T) {
+		before := seen
+		s.SetArtifact(chart, nil)
+		assert.Equal(t, seen, before+1)
+		assert.Equal(t, len(published), 0)
+	})
+}
+
+type sharedRepositoryRequests struct {
+	index         []byte
+	chart         []byte
+	archivePermit <-chan struct{}
+
+	mu   sync.Mutex
+	hits map[string]map[string]int
+}
+
+func (r *sharedRepositoryRequests) count(url, path string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hits[url][path]
+}
+
+func (r *sharedRepositoryRequests) assertTransfers(t *testing.T, oldURL, effectiveURL string) {
+	t.Helper()
+	t.Logf("HTTP requests by repository and path: %v", r.hits)
+	assert.Equal(t, r.count(effectiveURL, sharedRepositoryIndexPath), 1)
+	assert.Equal(t, r.count(effectiveURL, sharedRepositoryArchivePath), 1)
+	if oldURL != effectiveURL {
+		assert.Equal(t, r.count(oldURL, sharedRepositoryIndexPath), 0)
+		assert.Equal(t, r.count(oldURL, sharedRepositoryArchivePath), 0)
+	}
+}
+
+func serveSharedRepository(t *testing.T, permit <-chan struct{}) *sharedRepositoryRequests {
+	t.Helper()
+	chart := testutil.TarGz(t, map[string]string{
+		"demo/Chart.yaml":               "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		"demo/templates/configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-output\n",
+	}, 0o644, gzip.DefaultCompression)
+	index := fmt.Appendf(nil, "apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 1.0.0\n"+
+		"      digest: %s\n      urls: [demo.tgz]\n", digest.FromBytes(chart).Encoded())
+	requests := &sharedRepositoryRequests{
+		index:         index,
+		chart:         chart,
+		archivePermit: permit,
+		hits:          make(map[string]map[string]int),
+	}
+	testutil.StubHTTPS(t, requests.serve)
+	return requests
+}
+
+func (r *sharedRepositoryRequests) serve(request *http.Request) (*http.Response, error) {
+	url := "https://" + request.Host
+	path := request.URL.Path
+	r.mu.Lock()
+	if r.hits[url] == nil {
+		r.hits[url] = make(map[string]int)
+	}
+	r.hits[url][path]++
+	r.mu.Unlock()
+
+	status := http.StatusOK
+	var body []byte
+	switch path {
+	case sharedRepositoryIndexPath:
+		body = r.index
+	case sharedRepositoryArchivePath:
+		waitSharedRepositoryBarrier(request.Context(), r.archivePermit)
+		body = r.chart
+	default:
+		status = http.StatusNotFound
+	}
+	return &http.Response{
+		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)),
+	}, nil
 }

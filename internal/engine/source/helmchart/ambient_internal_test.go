@@ -1,7 +1,6 @@
 package helmchart
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -75,61 +73,6 @@ func helmLogin(t *testing.T, entries ...*repo.Entry) string {
 	path := filepath.Join(root, "repositories.yaml")
 	testutil.WriteFileAt(t, path, string(data))
 	return path
-}
-
-type helmPipeConn struct {
-	net.Conn
-
-	cancel context.CancelFunc
-}
-
-func (c *helmPipeConn) Close() error {
-	err := c.Conn.Close()
-	c.cancel()
-	return err
-}
-
-func helmPipe(t *testing.T, handle func(*http.Request) (*http.Response, error)) {
-	t.Helper()
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
-		t.Setenv(key, "")
-	}
-	old := http.DefaultTransport
-	transport := old.(*http.Transport).Clone()
-	transport.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		client, server := net.Pipe()
-		// Only client teardown may cancel the server request, after transport cancellation is recorded.
-		ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		conn := &helmPipeConn{Conn: client, cancel: cancel}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer server.Close()
-			request, err := http.ReadRequest(bufio.NewReader(server))
-			if err != nil {
-				return
-			}
-			defer request.Body.Close()
-			response, err := handle(request.WithContext(ctx))
-			if err != nil {
-				return
-			}
-			response.Close = true
-			_ = response.Write(server)
-		}()
-		t.Cleanup(func() {
-			_ = conn.Close()
-			<-done
-		})
-		return conn, nil
-	}
-	http.DefaultTransport = transport
-	t.Cleanup(
-		func() {
-			transport.CloseIdleConnections()
-			http.DefaultTransport = old
-		},
-	)
 }
 
 func helmReply(r *http.Request, status int, data []byte) *http.Response {
@@ -205,7 +148,7 @@ func TestFetcher_LocalHelmContinuation(t *testing.T) {
 	var requests atomic.Int32
 	var username string
 	var rejected bool
-	helmPipe(t, func(r *http.Request) (*http.Response, error) {
+	testutil.StubHTTPS(t, func(r *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		user, password, auth := r.BasicAuth()
 		assert.ErrorIf(
@@ -410,7 +353,7 @@ func testFetcherLocalHelmAuthenticatedRequestsCase(
 		},
 	)
 	var indexRequests, signedCharts atomic.Int32
-	helmPipe(t, func(req *http.Request) (*http.Response, error) {
+	testutil.StubHTTPS(t, func(req *http.Request) (*http.Response, error) {
 		_, _, signed := req.BasicAuth()
 		if req.Host == "charts.invalid" {
 			indexRequests.Add(1)
@@ -469,7 +412,7 @@ func testFetcherLocalHelmAcquisitionFailuresCase(
 	defer cancel()
 	entered := make(chan struct{})
 	var requests atomic.Int32
-	helmPipe(t, func(req *http.Request) (*http.Response, error) {
+	testutil.StubHTTPS(t, func(req *http.Request) (*http.Response, error) {
 		return testFetcherLocalHelmAcquisitionFailuresCaseCallback(
 			req,
 			testFetcherLocalHelmAcquisitionFailuresCaseCallbackInputs{

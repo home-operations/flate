@@ -2,7 +2,6 @@ package e2e_test
 
 import (
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +20,7 @@ func TestE2E_ImplicitEntryComponentReach(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, "external-artifact-reach", tc.name)
 			work := fixture.RunWithWork(t)[0].ReconcileWork(t)
+			fixture.Check(t, "--namespace", "default")
 			maps.DeleteFunc(
 				work,
 				func(key [3]string, _ [2]int) bool { return key[2] != "kustomize" && key[2] != "helm" },
@@ -33,9 +33,6 @@ func TestE2E_ImplicitEntryComponentReach(t *testing.T) {
 			if !maps.Equal(work, want) {
 				t.Errorf("work got %v, want %v", work, want)
 			}
-			if got, want := fixture.Run(t, "--namespace", "default"), fixture.Want(t); !slices.Equal(got, want) {
-				t.Fatalf("namespace default: want %#v, got %#v", want, got)
-			}
 		})
 	}
 }
@@ -45,8 +42,8 @@ func TestE2E_BoundEntryComponentReach(t *testing.T) {
 	for _, name := range []string{"bound-entry-imported", "bound-entry-unread"} {
 		t.Run(name, func(t *testing.T) {
 			fixture := harness.Open(t, "external-artifact-reach", name)
-			want := fixture.Want(t)
 			result := fixture.RunWithWork(t)[0]
+			fixture.Check(t, "--namespace", "flux-system")
 			if name == "bound-entry-unread" {
 				work := result.ReconcileWork(t)
 				maps.DeleteFunc(
@@ -61,9 +58,6 @@ func TestE2E_BoundEntryComponentReach(t *testing.T) {
 				if attempts != 0 {
 					t.Errorf("unread sibling edit triggered %d builds or renders", attempts)
 				}
-			}
-			if got := fixture.Run(t, "--namespace", "flux-system"); !slices.Equal(got, want) {
-				t.Fatalf("namespace flux-system: want %#v, got %#v", want, got)
 			}
 		})
 	}

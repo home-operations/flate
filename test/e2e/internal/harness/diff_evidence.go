@@ -63,7 +63,7 @@ func suppressionClaims(t *testing.T, stderr string) []suppressionClaim {
 
 func (d *diffInvocation) suppressionEvidence(
 	t *testing.T, stderr string, renders [2][]renderGroup[document],
-) map[suppressionID]suppressedDocuments {
+) (map[suppressionID]suppressedDocuments, error) {
 	t.Helper()
 	notes := map[suppressionID]suppressedDocuments{}
 	for _, claim := range suppressionClaims(t, stderr) {
@@ -82,13 +82,13 @@ func (d *diffInvocation) suppressionEvidence(
 			}
 			note.sides[healthy] = d.suppressedOccurrences(docs, claim.key.cluster)
 			if observed := len(note.sides[healthy]); observed != claim.count {
-				t.Errorf("independent suppression evidence for %s %s on %s: %d documents, want %d",
+				return nil, fmt.Errorf("independent suppression evidence for %s %s on %s: %d documents, want %d",
 					claim.key.producer, claim.key.path, claim.key.side, observed, claim.count)
 			}
 		}
 		notes[claim.key] = note
 	}
-	return notes
+	return notes, nil
 }
 
 func (d *diffInvocation) suppressedOccurrences(groups []renderGroup[document], cluster string) []occurrence {

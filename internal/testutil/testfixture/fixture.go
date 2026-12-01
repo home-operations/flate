@@ -35,7 +35,7 @@ type Fixture struct {
 	Responses          []Response
 	root               string
 	dir                string
-	schema             *scenario
+	schema             *Schema
 	commits            map[string]plumbing.Hash
 	repositories       map[string]*git.Repository
 	remoteRepositories map[string]string
@@ -43,6 +43,7 @@ type Fixture struct {
 	commitOrigins      map[string]map[string]string
 	registries         map[string]*testutil.ChartRegistry
 	prepared           *Fixture
+	referenceSnapshot  referenceSnapshot
 	firstReady         bool
 	runs               int
 }
@@ -50,14 +51,20 @@ type Fixture struct {
 // Scenario owns prepared input for the lifetime of its enclosing test.
 type Scenario struct {
 	dir      string
-	schema   *scenario
+	schema   *Schema
 	prepared *Fixture
 }
 
 // Prepare builds reusable scenario input before the enclosing test opens its cases.
 func Prepare(tb testing.TB, scenarioName string) *Scenario {
 	tb.Helper()
-	return prepare(tb, scenarioPath(tb, scenarioName))
+	return prepare(tb, scenarioPath(tb, scenarioName), authored)
+}
+
+// PrepareGenerated selects relational validation for a fixture from the writer directory.
+func PrepareGenerated(tb testing.TB, dir string) *Scenario {
+	tb.Helper()
+	return prepare(tb, dir, generated)
 }
 
 // Materialize locates scenarios independently of the current working directory.
@@ -80,12 +87,12 @@ func scenarioPath(tb testing.TB, scenarioName string) string {
 
 func materialize(tb testing.TB, dir, variant string) *Fixture {
 	tb.Helper()
-	return loadScenario(tb, dir).Materialize(tb, variant)
+	return loadScenario(tb, dir, authored).Materialize(tb, variant)
 }
 
-func prepare(tb testing.TB, dir string) *Scenario {
+func prepare(tb testing.TB, dir string, mode fixtureMode) *Scenario {
 	tb.Helper()
-	sc := loadScenario(tb, dir)
+	sc := loadScenario(tb, dir, mode)
 	s := sc.schema
 	if len(s.Commits) > 0 && s.canShareHistory() {
 		sc.prepared = sc.newFixture(tb, s)
@@ -94,20 +101,20 @@ func prepare(tb testing.TB, dir string) *Scenario {
 	return sc
 }
 
-func loadScenario(tb testing.TB, dir string) *Scenario {
+func loadScenario(tb testing.TB, dir string, mode fixtureMode) *Scenario {
 	tb.Helper()
-	s, err := load(dir)
+	s, err := load(dir, mode)
 	must(tb, err)
 	return &Scenario{dir: dir, schema: s}
 }
 
-func (s *scenario) canShareHistory() bool {
+func (s *Schema) canShareHistory() bool {
 	pathDependent := func(value string) bool {
 		return strings.Contains(value, "@@repo@@") || strings.Contains(value, "@@baseline@@") ||
 			strings.Contains(value, "@@inputs@@")
 	}
 	for _, r := range s.Repositories {
-		if slices.ContainsFunc(r.Remotes, func(r remote) bool { return pathDependent(r.URL) }) {
+		if slices.ContainsFunc(r.Remotes, func(r Remote) bool { return pathDependent(r.URL) }) {
 			return false
 		}
 	}
@@ -116,9 +123,9 @@ func (s *scenario) canShareHistory() bool {
 	}
 	for _, o := range s.Overlays {
 		// Chmod can prevent copying.
-		if slices.ContainsFunc(o.Operations, func(op operation) bool {
+		if slices.ContainsFunc(o.Operations, func(op Operation) bool {
 			return op.usesCaseState() || op.Chmod != nil
-		}) && slices.ContainsFunc(s.Commits, func(c commit) bool { return c.Overlay == o.Name }) {
+		}) && slices.ContainsFunc(s.Commits, func(c Commit) bool { return c.Overlay == o.Name }) {
 			return false
 		}
 	}
@@ -144,7 +151,7 @@ func (s *Scenario) Materialize(tb testing.TB, variant string) *Fixture {
 	return nil
 }
 
-func (s *Scenario) newFixture(tb testing.TB, schema *scenario) *Fixture {
+func (s *Scenario) newFixture(tb testing.TB, schema *Schema) *Fixture {
 	tb.Helper()
 	root, err := filepath.EvalSymlinks(tb.TempDir())
 	must(tb, err)
@@ -157,6 +164,11 @@ func (s *Scenario) newFixture(tb testing.TB, schema *scenario) *Fixture {
 		Home:      filepath.Join(root, "home"),
 		Responses: schema.Transport,
 	}
+}
+
+// Generated reports whether preparation selected relational validation.
+func (f *Fixture) Generated() bool {
+	return f.schema.mode == generated
 }
 
 // StartReplay uses the initial preparation if no edit or replay consumed it.
@@ -181,9 +193,9 @@ func (f *Fixture) RepeatableReferences() bool {
 	if f.Plan.Cache.Repeat != resetReplay {
 		return false
 	}
-	usesCaseState := func(op operation) bool { return op.usesCaseState() }
+	usesCaseState := func(op Operation) bool { return op.usesCaseState() }
 	return !slices.ContainsFunc(f.Plan.Setup, usesCaseState) &&
-		!slices.ContainsFunc(f.schema.Overlays, func(o overlay) bool {
+		!slices.ContainsFunc(f.schema.Overlays, func(o Overlay) bool {
 			return slices.ContainsFunc(o.Operations, usesCaseState)
 		})
 }
@@ -350,7 +362,7 @@ func (f *Fixture) Read(tb testing.TB, path, cache string) string {
 	return f.Resolve(tb, string(body), cache)
 }
 
-func (f *Fixture) copyRepository(tb testing.TB, r repository, target string) {
+func (f *Fixture) copyRepository(tb testing.TB, r Repository, target string) {
 	tb.Helper()
 	f.forgetOrigins(target)
 	if r.Directory == "" {

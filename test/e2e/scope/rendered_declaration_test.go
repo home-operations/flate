@@ -16,11 +16,7 @@ func TestE2E_ParentRenderedDeclaration(t *testing.T) {
 			for _, name := range []string{"witness", "control"} {
 				t.Run(name, func(t *testing.T) {
 					fixture := open(t, name)
-					want := fixture.Want(t)
-					first, second := fixture.Run(t), fixture.Run(t)
-					harness.CheckResults(t, want, first)
-					harness.CheckResults(t, want, second)
-					harness.CheckResults(t, first, second)
+					first := fixture.Check(t)
 					if name == "witness" {
 						witness = first
 					} else {
@@ -42,11 +38,7 @@ func TestE2E_NestedNamespacePatches(t *testing.T) {
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
 func TestE2E_ParentRenderedDeclarationHelm(t *testing.T) {
 	fixture := harness.Open(t, "rendered-declaration-helm", "witness")
-	want := fixture.Want(t)
-	first, second := fixture.Run(t), fixture.Run(t)
-	harness.CheckResults(t, want, first)
-	harness.CheckResults(t, want, second)
-	harness.CheckResults(t, first, second)
+	fixture.Check(t)
 }
 
 //nolint:paralleltest // cli.Run changes process-global logging and environment.
@@ -60,11 +52,7 @@ func TestE2E_DeclarationReadiness(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			scenario, _, _ := strings.Cut(name, "-")
 			fixture := harness.Open(t, "declaration-readiness-"+scenario, name)
-			want := fixture.Want(t)
-			first, second := fixture.Run(t), fixture.Run(t)
-			harness.CheckResults(t, want, first)
-			harness.CheckResults(t, want, second)
-			harness.CheckResults(t, first, second)
+			fixture.Check(t)
 		})
 	}
 }

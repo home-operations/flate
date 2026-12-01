@@ -1,7 +1,6 @@
 package e2e_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/test/e2e/internal/harness"
@@ -39,25 +38,14 @@ func TestE2E_GitRepositoryIncludeEntry(t *testing.T) {
 
 func testIncludeCase(t *testing.T, name string, fixture *harness.Case) {
 	t.Helper()
-	want := fixture.Want(t)
 	if name == "independent-diff" {
-		if ordinary := fixture.Run(t); !slices.Equal(ordinary, want) {
-			t.Fatalf("ordinary fetch:\nwant %#v\ngot %#v", want, ordinary)
-		}
 		const witness = "kubernetes/components/cnpg-common/backup-values.yaml"
-		fixture.UseSparseGit(t, "git://input.fixture.invalid/repo", map[string]string{
+		first := fixture.CheckWithSparseGit(t, "git://input.fixture.invalid/repo", map[string]string{
 			"remote-before": witness,
 			"remote-after":  witness,
 		})
+		harness.CheckResults(t, first, fixture.Run(t))
+		return
 	}
-	first, second := fixture.Run(t), fixture.Run(t)
-	if !slices.Equal(first, want) {
-		t.Fatalf("first sequence:\nwant %#v\ngot %#v", want, first)
-	}
-	if !slices.Equal(second, want) {
-		t.Fatalf("second sequence:\nwant %#v\ngot %#v", want, second)
-	}
-	if !slices.Equal(first, second) {
-		t.Fatalf("sequences differ:\nfirst %#v\nsecond %#v", first, second)
-	}
+	fixture.Check(t)
 }

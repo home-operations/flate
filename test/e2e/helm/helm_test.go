@@ -65,22 +65,7 @@ func TestE2E_HelmCorpus(t *testing.T) {
 	} {
 		t.Run(tc.scenario+"/"+tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, tc.scenario, tc.name)
-			want := fixture.Want(t)
-			for range 2 {
-				got := fixture.Run(t)
-				if len(got) != len(want) {
-					t.Fatalf("sequence length: want %d, got %d", len(want), len(got))
-				}
-				for i := range got {
-					if got[i] != want[i] {
-						t.Errorf(
-							"step %s: code want %d, got %d\nstdout want:\n%s\ngot:\n%s\nstderr want:\n%s\ngot:\n%s",
-							got[i].Step, want[i].Code, got[i].Code,
-							want[i].Stdout, got[i].Stdout, want[i].Stderr, got[i].Stderr,
-						)
-					}
-				}
-			}
+			fixture.Check(t)
 		})
 	}
 }

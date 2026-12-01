@@ -28,6 +28,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/fluxgen"
 )
 
 type workBenchValidation struct {
@@ -267,7 +268,7 @@ func workBenchEdits() []struct {
 }
 
 func workBenchCases() []workBenchCase {
-	base := workBenchFiles(16)
+	base := fluxgen.WorkBenchmark(16)
 	cases := workBenchScopeCases(base)
 	cases = append(cases, workBenchDiffCases(base)...)
 	historyBefore := maps.Clone(base)
@@ -300,10 +301,8 @@ func workBenchCases() []workBenchCase {
 		cases,
 
 		workBenchCase{
-			name: "full/large",
-			files: workBenchFiles(
-				1000,
-			),
+			name:  "full/large",
+			files: fluxgen.WorkBenchmark(1000),
 			argv: []string{
 				"build",
 				"all",
@@ -482,7 +481,7 @@ func workBenchOutputDigest(command string, stream []byte) [sha256.Size]byte {
 func workBenchComplexityCases() []workBenchCase {
 	cases := make([]workBenchCase, 0, 4)
 	for _, count := range []int{100, 200} {
-		before := workBenchFiles(1)
+		before := fluxgen.WorkBenchmark(1)
 		var inputs strings.Builder
 		inputs.WriteString("components: [../shared]\nconfigMapGenerator:\n  - name: file-inputs\n    files:\n")
 		for i := range count {
@@ -611,52 +610,6 @@ func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 		}
 	}
 	return workBenchPreparation{args: args, reset: reset}
-}
-
-func workBenchFiles(count int) map[string]string {
-	files := map[string]string{
-		"flux/kustomization.yaml": "resources: [owner.yaml, release.yaml, set.yaml, vars.yaml]\n",
-
-		"flux/owner.yaml": testutil.KustomizationYAML(
-			"app",
-			"apps",
-			"  interval: 1h\n  path: ./app\n  sourceRef: {kind: GitRepository, name: c"+
-				"luster}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: vars}"+
-				"]\n",
-		),
-
-		"flux/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name" +
-			": release, namespace: apps}\nspec:\n  interval: 1h\n  chart:\n    spec:\n" +
-			"      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: cl" +
-			"uster}\n  values: {value: old}\n",
-
-		"flux/set.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name" +
-			": set, namespace: apps}\nspec:\n  inputs: [{name: one, value: old}]\n  re" +
-			"sources:\n    - apiVersion: v1\n      kind: ConfigMap\n      metadata: {n" +
-			"ame: 'set-<< inputs.name >>', namespace: apps}\n      data: {value: '<< i" +
-			"nputs.value >>'}\n",
-
-		"flux/vars.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: apps}\ndata: {VALUE: old}\n",
-
-		"charts/demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-
-		"charts/demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: release-output, namespa" +
-			"ce: apps}\ndata: {value: {{ .Values.value | quote }}}\n",
-
-		"shared/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonAnnotations: {shared: old}\n",
-	}
-	var resources strings.Builder
-	for i := range count {
-		name := fmt.Sprintf("cm-%04d.yaml", i)
-		fmt.Fprintf(&resources, "- %s\n", name)
-		files["app/"+name] = fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output-%04d, namespace:"+
-				" apps}\ndata: {value: '${VALUE}', image: 'busybox:1'}\n",
-			i,
-		)
-	}
-	files["app/kustomization.yaml"] = "components: [../shared]\nresources:\n" + resources.String()
-	return files
 }
 
 func workBenchRemoteServer(b *testing.B, cleanup func(func())) string {

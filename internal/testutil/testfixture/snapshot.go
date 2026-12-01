@@ -38,19 +38,68 @@ func CopyCache(tb testing.TB, cache, target string) string {
 // DiffInput records the independently resolved command inputs for a fixture.
 type DiffInput struct {
 	Entry, Original, Revision, Implicit string
-	BaseDir                             string
+	BaseDir, Cache                      string
 }
 
-// DiffSnapshots resolves the full-build inputs without running baseline selection.
-func (f *Fixture) DiffSnapshots(tb testing.TB, input *DiffInput) ([2]string, error) {
+// DiffSnapshot contains the base and head paths and their reference input identities.
+type DiffSnapshot struct {
+	Paths, Inputs [2]string
+}
+
+type referenceSnapshot struct {
+	input     DiffInput
+	directory string
+	snapshot  DiffSnapshot
+}
+
+func (s *referenceSnapshot) matches(input *DiffInput, head, directory, worktree string) bool {
+	return s.input == *input && s.snapshot.Paths[1] == head &&
+		s.directory == directory && s.snapshot.Inputs[1] == worktree
+}
+
+// DiffSnapshots resolves full-build inputs independently of CLI baseline selection.
+func (f *Fixture) DiffSnapshots(tb testing.TB, input *DiffInput) (DiffSnapshot, error) {
 	tb.Helper()
 	head, err := filepath.Abs(input.Entry)
 	if err != nil {
-		return [2]string{}, fmt.Errorf("head entry: %w", err)
+		return DiffSnapshot{}, fmt.Errorf("head entry: %w", err)
 	}
 	if resolved, resolveErr := filepath.EvalSymlinks(head); resolveErr == nil {
 		head = resolved
 	}
+	if input.BaseDir == "" {
+		paths, pathErr := f.diffPaths(tb, head, input)
+		return DiffSnapshot{Paths: paths}, pathErr
+	}
+
+	var worktree string
+	if input.Cache == "" || kustpath.RelateHost(f.root, input.Cache).Contains() {
+		worktree = referenceFiles(f.root)
+	}
+	directory, err := os.Getwd()
+	must(tb, err)
+	saved := &f.referenceSnapshot
+	if worktree != "" && saved.matches(input, head, directory, worktree) {
+		fingerprints := f.referenceInputs(saved.snapshot.Paths, input.BaseDir, worktree)
+		if fingerprints[0] != "" && fingerprints == saved.snapshot.Inputs {
+			return saved.snapshot, nil
+		}
+	}
+
+	must(tb, os.RemoveAll(input.BaseDir))
+	must(tb, os.Mkdir(input.BaseDir, 0o700))
+	paths, err := f.diffPaths(tb, head, input)
+	if err != nil {
+		*saved = referenceSnapshot{}
+		return DiffSnapshot{Paths: paths}, err
+	}
+	snapshot := DiffSnapshot{Paths: paths, Inputs: f.referenceInputs(paths, input.BaseDir, worktree)}
+	*saved = referenceSnapshot{input: *input, directory: directory, snapshot: snapshot}
+	return snapshot, nil
+}
+
+func (f *Fixture) diffPaths(tb testing.TB, head string, input *DiffInput) ([2]string, error) {
+	tb.Helper()
 	if input.Original != "" && input.Revision != "" {
 		return [2]string{}, errors.New("conflicting baseline arguments")
 	}
@@ -62,16 +111,26 @@ func (f *Fixture) DiffSnapshots(tb testing.TB, input *DiffInput) ([2]string, err
 	return [2]string{base, head}, err
 }
 
-// ReferenceInputs includes the working files, Git stores, and local inputs used by a probe.
-func (f *Fixture) ReferenceInputs(paths [2]string, baseDir, cache string) [2]string {
+func (f *Fixture) referenceInputs(paths [2]string, baseDir, worktree string) [2]string {
+	if worktree == "" {
+		return [2]string{}
+	}
 	for _, path := range paths {
 		if !kustpath.RelateHost(f.root, path).Contains() && !kustpath.RelateHost(baseDir, path).Contains() {
 			return [2]string{}
 		}
 	}
-	if cache != "" && !kustpath.RelateHost(f.root, cache).Contains() {
-		return [2]string{}
+	if !kustpath.RelateHost(baseDir, paths[0]).Contains() {
+		return [2]string{worktree, worktree}
 	}
+	base := referenceFiles(baseDir)
+	if base == "" {
+		return [2]string{"", worktree}
+	}
+	return [2]string{manifest.Fingerprint([2]string{worktree, base}), worktree}
+}
+
+func referenceFiles(root string) string {
 	type file struct {
 		Path  string
 		Mode  fs.FileMode
@@ -105,18 +164,10 @@ func (f *Fixture) ReferenceInputs(paths [2]string, baseDir, cache string) [2]str
 		files = append(files, input)
 		return nil
 	}
-	if filepath.WalkDir(f.root, collect) != nil {
-		return [2]string{}
+	if filepath.WalkDir(root, collect) != nil {
+		return ""
 	}
-	// The temporary checkout belongs only to the base probe. The head still sees all fixture inputs.
-	worktree := manifest.Fingerprint(files)
-	if !kustpath.RelateHost(baseDir, paths[0]).Contains() {
-		return [2]string{worktree, worktree}
-	}
-	if filepath.WalkDir(baseDir, collect) != nil {
-		return [2]string{"", worktree}
-	}
-	return [2]string{manifest.Fingerprint(files), worktree}
+	return manifest.Fingerprint(files)
 }
 
 func referenceIndex(root string) (*index.Index, error) {

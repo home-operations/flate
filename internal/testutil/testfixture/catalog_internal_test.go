@@ -32,7 +32,7 @@ func TestScenario_Catalog(t *testing.T) {
 		t.Run(filepath.Base(filepath.Dir(path)), func(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Dir(path)
-			s, err := load(dir)
+			s, err := load(dir, authored)
 			must(t, err)
 			for _, c := range s.Cases {
 				if !strings.Contains(string(catalog), "`"+filepath.Base(dir)+"/"+c.Name+"`") {
@@ -45,7 +45,7 @@ func TestScenario_Catalog(t *testing.T) {
 	}
 }
 
-func assertScenarioFiles(t *testing.T, dir string, s *scenario) map[string]bool {
+func assertScenarioFiles(t *testing.T, dir string, s *Schema) map[string]bool {
 	t.Helper()
 	files := s.Files
 	missing := make(map[string]bool)
@@ -93,7 +93,7 @@ type packageObservation struct {
 	complete        map[string]bool
 }
 
-func assertScenarioPackages(t *testing.T, dir string, s *scenario, missing map[string]bool) {
+func assertScenarioPackages(t *testing.T, dir string, s *Schema, missing map[string]bool) {
 	t.Helper()
 	complete := assertRawPackages(t, dir, s.Files, missing)
 	observations := make([]packageObservation, len(s.Cases))
@@ -131,7 +131,7 @@ func assertRawPackages(t *testing.T, dir string, files []fileUse, missing map[st
 	return complete
 }
 
-func (s *scenario) assertPackageCoverage(
+func (s *Schema) assertPackageCoverage(
 	t *testing.T,
 	missing, complete map[string]bool,
 	observations []packageObservation,
@@ -169,7 +169,7 @@ func packageObserved(file *fileUse, cases []Case, missing bool, observations []p
 	return false
 }
 
-func (s *scenario) assertCasePackages(t *testing.T, dir string, c *Case, observation *packageObservation) {
+func (s *Schema) assertCasePackages(t *testing.T, dir string, c *Case, observation *packageObservation) {
 	t.Helper()
 	f := materialize(t, dir, c.Name)
 	files := make(map[string]fileUse, len(s.Files))

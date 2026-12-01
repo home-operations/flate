@@ -14,20 +14,7 @@ func TestE2E_FluxInstanceNamedBuild(t *testing.T) {
 	for _, name := range []string{"named", "named-restore", "named-oci"} {
 		t.Run(name, func(t *testing.T) {
 			fixture := open(t, name)
-			want := fixture.Want(t)
-			for _, cache := range []string{"cold", "reused"} {
-				t.Run(cache, func(t *testing.T) {
-					got := fixture.Run(t)
-					if len(got) != len(want) {
-						t.Fatalf("got %d results, want %d", len(got), len(want))
-					}
-					for i := range want {
-						if got[i] != want[i] {
-							t.Errorf("%s:\nwant %+v\ngot %+v", want[i].Step, want[i], got[i])
-						}
-					}
-				})
-			}
+			fixture.Check(t)
 		})
 	}
 }
@@ -35,14 +22,9 @@ func TestE2E_FluxInstanceNamedBuild(t *testing.T) {
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_FluxInstanceNamedBuildValuesFrom(t *testing.T) {
 	fixture := harness.Open(t, "flux-instance-root", "named-oci-valuesfrom")
-	got, want := fixture.Run(t), fixture.Want(t)
-	if len(got) != 2 || len(want) != 2 {
-		t.Fatalf("expected two CLI runs, got %d results and %d expectations", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("%s:\nwant %+v\ngot %+v", want[i].Step, want[i], got[i])
-		}
+	got := fixture.Check(t)
+	if len(got) != 2 {
+		t.Fatalf("expected two CLI results, got %d", len(got))
 	}
 	full := patchedPlexDocument(t, got[0])
 	named := patchedPlexDocument(t, got[1])

@@ -1,7 +1,6 @@
 package e2e_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/test/e2e/internal/harness"
@@ -32,12 +31,7 @@ func TestE2E_BootstrapDiff(t *testing.T) {
 		for _, name := range scenario.cases {
 			t.Run(name, func(t *testing.T) {
 				fixture := open(t, name)
-				want := fixture.Want(t)
-				for range 2 {
-					if got := fixture.Run(t); !slices.Equal(got, want) {
-						t.Fatalf("want %#v\ngot  %#v", want, got)
-					}
-				}
+				fixture.Check(t)
 			})
 		}
 	}

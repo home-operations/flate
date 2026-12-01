@@ -19,7 +19,7 @@ import (
 //nolint:paralleltest // CLI invocations replace process-wide state.
 func TestCase_TerminalReplayKeepsNonAttemptClassification(t *testing.T) {
 	fixture := Open(t, "scope-orphans", "namespace-terminal-replay")
-	want := fixture.Want(t)
+	want := fixture.expectations(t)
 	repository := &manifest.HelmRepository{}
 	repository.URL = "https://charts.example.invalid"
 	chart := &manifest.HelmChartSource{}

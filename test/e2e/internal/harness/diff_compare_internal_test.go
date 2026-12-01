@@ -153,7 +153,8 @@ func TestSnapshots_UnexpectedFullRenderFailure(t *testing.T) {
 	t.Run("images", func(t *testing.T) {
 		t.Parallel()
 		invocation := diffInvocation{step: &testfixture.Step{Invoke: &testfixture.Invocation{}}}
-		expectComparison(t, invocation.compareImages(t, &full, Result{Stdout: "[]"}), "snapshot 0) exited 1, want 0")
+		err := invocation.compareImages(t, &full, Result{Stdout: "[]"}, "")
+		expectComparison(t, err, "snapshot 0) exited 1, want 0")
 	})
 }
 
@@ -225,7 +226,8 @@ func TestSuppressionClaims_GroupedIdenticalProducer(t *testing.T) {
 	stderr := "[DiffSuppressed] east: HelmRelease apps/shared: 0 objects withheld; diff suppressed (failed)\n" +
 		"[DiffSuppressed] west: HelmRelease apps/shared: 0 objects withheld; diff suppressed (failed)"
 	invocation := &diffInvocation{}
-	notes := invocation.suppressionEvidence(t, stderr, [2][]renderGroup[document]{})
+	notes, err := invocation.suppressionEvidence(t, stderr, [2][]renderGroup[document]{})
+	expectComparison(t, err, "")
 	if len(notes) != 2 {
 		t.Fatalf("expected two cluster suppression claims, got %+v", notes)
 	}
@@ -238,6 +240,14 @@ func TestSuppressionClaims_GroupedIdenticalProducer(t *testing.T) {
 			t.Errorf("missing suppression for %s", cluster)
 		}
 	}
+}
+
+func TestSuppressionEvidence_UnsupportedCount(t *testing.T) {
+	t.Parallel()
+	invocation := &diffInvocation{fixture: &testfixture.Fixture{}}
+	stderr := `[DiffSuppressed] entry path "flux": 1 object not rendered on the current side; diff suppressed`
+	_, err := invocation.suppressionEvidence(t, stderr, [2][]renderGroup[document]{})
+	expectComparison(t, err, "0 documents, want 1")
 }
 
 func TestCorrespondingProducer_ScopesMoveToCluster(t *testing.T) {

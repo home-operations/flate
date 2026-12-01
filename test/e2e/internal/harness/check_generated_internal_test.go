@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/fluxgen"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestGeneratedDiagnostic_Rerun(t *testing.T) {
@@ -100,4 +102,117 @@ func TestCompareBuildAndTest_ExitSuccess(t *testing.T) {
 			expectComparison(t, compareBuildAndTest(Result{Code: tc.build}, Result{Code: tc.test}), tc.wantError)
 		})
 	}
+}
+
+func TestCompareConflictWarnings_Category(t *testing.T) {
+	t.Parallel()
+	const warning = "  ⚠ warnings (2)\n" +
+		"    [ConflictingProducers] ConfigMap apps/shared-output: unequal output\n" +
+		"      [ConflictingProducers] appears in detail\n" +
+		"    [Other] mentions [ConflictingProducers] in the message\n"
+	for _, tc := range []struct {
+		name, stderr string
+		want         int
+		error        string
+	}{
+		{name: "no category", stderr: "    [ConflictingProducers] outside the block\n"},
+		{name: "exact field", stderr: warning, want: 1},
+		{name: "missing warning", stderr: warning, want: 2, error: "observed 1, want 2"},
+		{name: "unexpected warning", stderr: warning, error: "observed 1, want 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectComparison(t, compareConflictWarnings(tc.stderr, tc.want), tc.error)
+		})
+	}
+}
+
+func TestCheckGeneratedWork_Bounds(t *testing.T) {
+	t.Parallel()
+	spec := fluxgen.Generate(105, fluxgen.Single)
+	allowed := spec.MayRender(fluxgen.Head)[0].String()
+	const source = "ExternalArtifact.source.toolkit.fluxcd.io/apps/shared"
+	const sibling = "Kustomization.kustomize.toolkit.fluxcd.io/apps/sibling"
+	local := testutil.ReconcileRecord{
+		Tree: manifest.TreeID{Side: manifest.TreeHead}, Owner: allowed, Source: source, Input: "first",
+		Phase: manifest.WorkAcquisition, Counts: manifest.WorkCounts{LocalAcquisitions: 1},
+	}
+	served := testutil.ReconcileRecord{
+		Tree: manifest.TreeID{Side: manifest.TreeHead}, Owner: sibling, Source: source, Input: "second",
+		Phase: manifest.WorkAcquisition, Counts: manifest.WorkCounts{CacheService: 1},
+	}
+	remote := served
+	remote.Counts = manifest.WorkCounts{RemoteTransfers: 1}
+	baseLocal, baseRemote := local, remote
+	baseLocal.Tree.Side, baseRemote.Tree.Side = manifest.TreeBase, manifest.TreeBase
+	otherSource := local
+	otherSource.Source = "ExternalArtifact.source.toolkit.fluxcd.io/apps/other"
+	anonymous := remote
+	anonymous.Source = "/"
+	anonymous.Counts.LocalAcquisitions = 2
+	prepared := remote
+	prepared.Phase = manifest.WorkPreparation
+	render := testutil.ReconcileRecord{
+		Tree: manifest.TreeID{Side: manifest.TreeHead}, Owner: allowed, Input: "first",
+		Phase: manifest.WorkKustomize, Counts: manifest.WorkCounts{Attempts: 1},
+	}
+	entryDiscovery := render
+	entryDiscovery.Owner = "/"
+	secondRender := render
+	secondRender.Phase, secondRender.Input = manifest.WorkHelm, "second"
+	unrelated := render
+	unrelated.Owner = sibling
+
+	for _, tc := range []struct {
+		name, step string
+		rows       ReconcileRows
+		error      string
+	}{
+		{
+			name: "cache service and excluded rows", step: "diff",
+			rows: ReconcileRows{local, served, anonymous, prepared, entryDiscovery, render},
+		},
+		{name: "one acquisition on each side", step: "diff", rows: ReconcileRows{baseLocal, remote}},
+		{name: "independent sources on head", step: "diff", rows: ReconcileRows{local, otherSource}},
+		{
+			name: "duplicate on head across callers", step: "diff", rows: ReconcileRows{local, remote},
+			error: "step diff side head source " + source + " local acquisitions+remote transfers: observed 2, bound 1",
+		},
+		{
+			name: "duplicate on base across callers", step: "diff", rows: ReconcileRows{baseLocal, baseRemote},
+			error: "step diff side base source " + source + " local acquisitions+remote transfers: observed 2, bound 1",
+		},
+		{
+			name: "duplicate render across inputs", step: "diff", rows: ReconcileRows{render, secondRender},
+			error: "step diff side head owner " + allowed + " kustomize+helm attempts: observed 2, bound 1",
+		},
+		{
+			name: "unrelated render", step: "diff", rows: ReconcileRows{unrelated},
+			error: "step diff side head owner " + sibling + " kustomize+helm attempts: observed 1, bound 0",
+		},
+		{
+			name: "restored tree", step: "noop", rows: ReconcileRows{render},
+			error: "step noop side head owner " + allowed + " kustomize+helm attempts: observed 1, bound 0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectComparison(t, checkGeneratedWork(tc.step, tc.rows, &spec), tc.error)
+		})
+	}
+
+	noEdit := fluxgen.Generate(170, fluxgen.Single)
+	expectComparison(t, checkGeneratedWork("diff", ReconcileRows{render}, &noEdit),
+		"step diff side head owner "+allowed+" kustomize+helm attempts: observed 1, bound 0")
+
+	t.Run("restored repository snapshot", func(t *testing.T) {
+		t.Parallel()
+		const repository = "GitRepository.source.toolkit.fluxcd.io/flux-system/cluster"
+		headAcquisition := local
+		headAcquisition.Source = repository
+		baseAcquisition := headAcquisition
+		baseAcquisition.Tree.Side = manifest.TreeBase
+		rows := ReconcileRows{baseAcquisition, headAcquisition}
+		assert.NoError(t, checkGeneratedWork("noop", rows, &noEdit))
+	})
 }

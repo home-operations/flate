@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -253,7 +255,7 @@ const cachedReference = "cached reference"
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ReferenceReplay(t *testing.T) {
-	open := Prepare(t, "readiness-parity")
+	prepareCase := Prepare(t, "readiness-parity")
 	for _, tc := range []struct {
 		name       string
 		persistent bool
@@ -262,7 +264,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 		{name: "persistent", persistent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := open(t, "source-republication")
+			fixture := prepareCase(t, "source-republication")
 			f := fixture.fixture
 			step := f.Plan.Steps[2]
 			invoke := *step.Invoke
@@ -360,6 +362,78 @@ func TestCase_ReferenceReplay(t *testing.T) {
 			assert.ErrorIf(t, !strings.Contains(changed.full[1].Stdout, `"replicas": 17`), "%s", changed.full[1].Stdout)
 		})
 	}
+
+	const seed = 174
+	spec := fluxgen.Generate(seed, fluxgen.Pair)
+	spec.Edit.MissingInput = true
+	spec.Exits = fluxgen.Exits{ProbeExits: [2]int{0, 1}, Diff: 1}
+	t.Run("generated-work", func(t *testing.T) {
+		unrelated := spec
+		testGeneratedWorkReplay(t, &unrelated)
+	})
+	t.Run("affected-owner", func(t *testing.T) {
+		spec.Edit.Owner = spec.Placements[0].Subject
+		prepared := testfixture.PrepareGenerated(t, spec.Write(t))
+		f := prepared.Materialize(t, fluxgen.CaseName)
+		steps := f.Plan.Steps
+		index := slices.IndexFunc(steps, func(step testfixture.Step) bool {
+			return step.ID == "scoped"
+		})
+		assert.FatalIf(t, index < 0, "missing scoped diff")
+		invoke := steps[index].Invoke
+		assert.FatalIf(t, invoke == nil || invoke.Expect.Code == nil, "missing scoped diff exit")
+		assert.Equal(t, *invoke.Expect.Code, 1)
+		assert.Equal(t, invoke.ProbeExits, [2]int{0, 1})
+
+		f.Plan.Steps = slices.DeleteFunc(slices.Clone(steps), func(step testfixture.Step) bool {
+			return step.Invoke != nil && step.ID != "scoped"
+		})
+		results := open(t, "affected-owner", f).Run(t)
+		assert.FatalIf(t, len(results) != 1, "expected scoped diff: %v", results)
+		assert.Equal(t, results[0].Step, "scoped")
+		assert.Equal(t, results[0].Code, 1)
+	})
+}
+
+func testGeneratedWorkReplay(t *testing.T, spec *fluxgen.Spec) {
+	t.Helper()
+	placement := spec.Placements[0]
+	for i := range spec.Owners {
+		if i != placement.Subject && i != placement.Peer {
+			spec.Edit.Owner = i
+			break
+		}
+	}
+	prepared := testfixture.PrepareGenerated(t, spec.Write(t))
+	c := open(t, "generated-work", prepared.Materialize(t, fluxgen.CaseName))
+	normal := c.Check(t)
+	want := slices.DeleteFunc(slices.Clone(normal), func(result Result) bool {
+		return result.Step != "diff" && result.Step != "scoped" && result.Step != "noop"
+	})
+	assert.FatalIf(t, len(want) != 3, "expected diff, scoped, and noop: %v", want)
+	assert.Equal(t, want[0].Code, 1)
+	assert.Equal(t, want[1].Step, "scoped")
+	assert.Equal(t, want[1].Code, 0)
+	assert.Equal(t, want[2].Code, 0)
+
+	debugFlags := []string{"--log-level", "debug"}
+	references := len(c.references)
+	debug := c.run(t, debugFlags, measuredReplay, "diff", "noop")
+	assert.FatalIf(t, len(debug) != 2, "expected diff and noop: %v", debug)
+	for i, index := range [...]int{0, 2} {
+		assert.Equal(t, debug[i].Step, want[index].Step)
+		assert.Equal(t, debug[i].Code, want[index].Code)
+		assert.Equal(t, debug[i].Stdout, want[index].Stdout)
+
+		// Keep the cache across replays so only the measured step can clear the marker.
+		c.fixture.Plan.Cache.Repeat = "reuse"
+		marker := filepath.Join(c.fixture.CachePath("default"), "before-"+debug[i].Step)
+		testutil.WriteFileAt(t, marker, "must clear before invoking the CLI")
+		c.run(t, debugFlags, measuredReplay, debug[i].Step)
+		_, err := os.Stat(marker)
+		assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
+	}
+	assert.Equal(t, len(c.references), references)
 }
 
 //nolint:paralleltest // CLI invocations change process logging and environment.

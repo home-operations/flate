@@ -379,15 +379,16 @@ func (tc *workBenchCase) validateColdArtifactWork(b *testing.B, diagnostic strin
 	generatorName := workBenchGeneratorName(workBenchEditedOutput / workBenchOutputsPerGenerator)
 	generator := "ArtifactGenerator.source.extensions.fluxcd.io/apps/" + generatorName
 	const consumerPrefix = "Kustomization.kustomize.toolkit.fluxcd.io/apps/"
-	for _, row := range work.Records {
-		if row.Completed == 0 || row.Failures != 0 || row.Input == "" {
+	for i := range work.Records {
+		row := &work.Records[i]
+		if row.Counts.Completed == 0 || row.Counts.Failures != 0 || row.Input == "" {
 			continue
 		}
-		side := row.Side[0] - '0'
+		side := row.Tree.Side
 		switch {
-		case row.Phase == "evaluation" && row.Owner == generator:
+		case row.Phase == manifest.WorkEvaluation && row.Owner == generator:
 			evaluated[side][row.Input] = true
-		case row.Phase == "kustomize" && strings.HasPrefix(row.Owner, consumerPrefix):
+		case row.Phase == manifest.WorkKustomize && strings.HasPrefix(row.Owner, consumerPrefix):
 			apps[side][strings.TrimPrefix(row.Owner, consumerPrefix)] = true
 		}
 	}

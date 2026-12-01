@@ -10,85 +10,162 @@ import (
 )
 
 const (
-	sourceURL  = "https://example.test/generated.git"
-	system     = "flux-system"
-	sourceName = "cluster"
-	kustFile   = "kustomization.yaml"
+	sourceURL = "https://example.test/generated.git"
+	system    = "flux-system"
+	kustFile  = "kustomization.yaml"
 )
+
+func repositorySource() manifest.NamedResource {
+	return manifest.NamedResource{
+		Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: system, Name: "cluster",
+	}
+}
+
+type layout struct {
+	files   map[string]string
+	readers map[string][]manifest.NamedResource
+	reaches map[manifest.NamedResource][]manifest.NamedResource
+	outputs []contribution
+}
+
+func (l *layout) reads(input string, reader manifest.NamedResource) {
+	l.readers[input] = append(l.readers[input], reader)
+}
+
+func (l *layout) links(from, to manifest.NamedResource) {
+	l.reaches[from] = append(l.reaches[from], to)
+}
+
+func (o *Owner) identity() manifest.NamedResource {
+	return manifest.NamedResource{
+		Group: manifest.FluxKustomizeDomain, Kind: manifest.KindKustomization, Namespace: o.Namespace, Name: o.Name,
+	}
+}
 
 // Files renders a fresh tree from the recorded choices.
 func (s *Spec) Files(side Side) map[string]string {
-	files := make(map[string]string)
-	edited := side != Base
-	value := s.Value
-	if edited && s.Edit.Value != "" {
-		value = s.Edit.Value
-	}
+	return s.layout(side).files
+}
 
+func (s *Spec) layout(side Side) *layout {
+	l := &layout{
+		files: make(map[string]string), readers: make(map[string][]manifest.NamedResource),
+		reaches: make(map[manifest.NamedResource][]manifest.NamedResource),
+	}
 	entry, definitions := s.Entry, s.Entry
+	repository := repositorySource()
+	var publisher manifest.NamedResource
 	var entryFiles []string
-	switch s.Feature { //nolint:exhaustive // Other features use the declaration directory directly.
-	case RootKS:
-		definitions = "definitions"
-		entryFiles = append(entryFiles, "root.yaml")
-		root := Owner{Name: "root", Namespace: system, Path: definitions}
-		ref := manifest.NamedResource{Kind: "GitRepository", Name: sourceName, Namespace: system}
-		files[path.Join(entry, "root.yaml")] = kustomization(&root, ref, "")
-	case FluxInstanceRoot:
-		entryFiles = append(entryFiles, "instance.yaml")
-		files[path.Join(entry, "instance.yaml")] = fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
+	var generatedSource bool
+	for _, placement := range s.Placements {
+		switch placement.Feature { //nolint:exhaustive // Other placements do not change the entry point.
+		case RootKS:
+			definitions = "definitions"
+			root := Owner{Name: "root", Namespace: system, Path: definitions}
+			publisher = root.identity()
+			entryFiles = append(entryFiles, "root.yaml")
+			l.files[path.Join(entry, "root.yaml")] = kustomization(&root, repository, "")
+		case FluxInstanceRoot:
+			generatedSource = true
+			publisher = (&Owner{Name: repository.Name, Namespace: repository.Namespace}).identity()
+			entryFiles = append(entryFiles, "instance.yaml")
+			l.files[path.Join(entry, "instance.yaml")] = fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
 kind: FluxInstance
 metadata: {name: flux, namespace: %s}
 spec:
   distribution: {version: 2.6.x}
-  sync: {name: %s, kind: GitRepository, url: %s, ref: refs/heads/main, path: ./%s}
-`, system, sourceName, sourceURL, entry)
+  sync: {name: %s, kind: %s, url: %s, ref: refs/heads/main, path: ./%s}
+`, repository.Namespace, repository.Name, repository.Kind, sourceURL, entry)
+		}
 	}
-	if s.Feature != FluxInstanceRoot {
+	if !generatedSource {
 		entryFiles = append(entryFiles, "source.yaml")
-		files[path.Join(entry, "source.yaml")] = fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
+		l.files[path.Join(entry, "source.yaml")] = fmt.Sprintf(`apiVersion: %s/v1
+kind: %s
 metadata: {name: %s, namespace: %s}
 spec: {url: %s, ref: {branch: main}}
-`, sourceName, system, sourceURL)
+`, repository.Group, repository.Kind, repository.Name, repository.Namespace, sourceURL)
 	}
 
-	resources := s.writeOwners(files, definitions, value, edited)
+	resources := s.writeOwners(l, definitions, publisher, side != Base)
 	if definitions == entry {
 		entryFiles = append(entryFiles, resources...)
 	} else {
-		files[path.Join(definitions, kustFile)] = kustResources(resources)
+		l.files[path.Join(definitions, kustFile)] = kustResources(resources)
 	}
-	files[path.Join(entry, kustFile)] = kustResources(entryFiles)
-	return files
+	l.files[path.Join(entry, kustFile)] = kustResources(entryFiles)
+	return l
 }
 
-func (s *Spec) writeOwners(files map[string]string, dir, value string, edited bool) []string {
+func (s *Spec) writeOwners(l *layout, dir string, publisher manifest.NamedResource, edited bool) []string {
 	resources := make([]string, 0, len(s.Owners)+1)
 	for i := range s.Owners {
 		owner := &s.Owners[i]
+		id := owner.identity()
 		filename := owner.Name + ".yaml"
-		parent := dir
-		if s.Feature == Nested && i == s.Peer {
-			parent = s.Owners[s.Subject].Path
-		} else {
+		parent, enclosing := dir, publisher
+		for _, p := range s.Placements {
+			if p.Feature == Nested && i == p.Peer {
+				subject := s.Owners[p.Subject]
+				parent, enclosing = subject.Path, subject.identity()
+				l.links(enclosing, id)
+			}
+		}
+		declaration := path.Join(parent, filename)
+		if parent == dir {
 			resources = append(resources, filename)
 		}
+		if enclosing.Name != "" {
+			l.links(id, enclosing)
+		}
+		l.reads(declaration, id)
+		l.reads(owner.Path+"/", id)
 		workloads := s.workloads(i, edited)
-		files[path.Join(parent, filename)] = s.ownerDeclaration(i, edited, value, workloads[0].Name)
-		annotation, input := s.packageInputs(files, i, edited, value)
+		l.files[declaration] = s.ownerDeclaration(i, edited, workloads[0].Name)
+		annotation, input := s.packageInputs(l, i, edited)
 		packageFiles := make([]string, 0, len(workloads)+len(input.resources))
 		for _, item := range workloads {
-			files[path.Join(owner.Path, item.File)] = deployment(item, owner.Namespace, annotation)
+			l.files[path.Join(owner.Path, item.File)] = deployment(item, owner.Namespace, annotation)
 			packageFiles = append(packageFiles, item.File)
 		}
-		files[path.Join(owner.Path, kustFile)] = kustResources(append(packageFiles, input.resources...)) + input.config
+		l.files[path.Join(owner.Path, kustFile)] = kustResources(
+			append(packageFiles, input.resources...),
+		) + input.config
+
+		for j := range input.outputs {
+			output := &input.outputs[j]
+			output.id = manifest.Resolve(output.id, input.namespace, "")
+		}
+		l.outputs = append(l.outputs, input.outputs...)
 	}
-	if s.Feature == ArtifactFanout {
-		resources = append(resources, "artifact.yaml")
-		files[path.Join(dir, "artifact.yaml")] = s.artifactGenerator()
+	for _, p := range s.Placements {
+		switch p.Feature { //nolint:exhaustive // Only placements that connect owner packages add edges here.
+		case DependsOn, DependsOnXNS, SubstituteFromProduced, Conflict:
+			subject, peer := &s.Owners[p.Subject], &s.Owners[p.Peer]
+			l.links(subject.identity(), peer.identity())
+			l.links(peer.identity(), subject.identity())
+		case ArtifactFanout:
+			resources = append(resources, "artifact.yaml")
+			l.writeArtifact(path.Join(dir, "artifact.yaml"), &s.Owners[p.Subject], &s.Owners[p.Peer])
+		}
 	}
 	return resources
+}
+
+func (l *layout) writeArtifact(declaration string, subject, peer *Owner) {
+	artifact := artifactSource(subject)
+	inputs := [2]string{subject.Path + "/", peer.Path + "/"}
+	l.files[declaration] = artifactGenerator(artifact, inputs)
+	generator := manifest.NamedResource{
+		Group: manifest.SourceExtensionsDomain, Kind: manifest.KindArtifactGenerator,
+		Namespace: subject.Namespace, Name: "generator",
+	}
+	l.reads(declaration, generator)
+	for _, input := range inputs {
+		l.reads(input, generator)
+	}
+	l.links(generator, subject.identity())
+	l.links(generator, peer.identity())
 }
 
 func (s *Spec) workloads(i int, edited bool) []Workload {
@@ -101,7 +178,7 @@ func (s *Spec) workloads(i int, edited bool) []Workload {
 				return []Workload{base, edit.Workload}
 			}
 		case Rename, EditInput, EditValues:
-			if edited && !edit.PatchConsumer {
+			if edited && !edit.PatchConsumer && edit.Workload.File != "" {
 				return []Workload{edit.Workload}
 			}
 		case NoOp:

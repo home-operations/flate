@@ -379,8 +379,13 @@ func testFinalizeIndexGeneratorDataCase1Tail(t *testing.T, inputs *testFinalizeI
 		assert.NoError(t, result.Err())
 		result.ReportWarnings(&reads)
 		reads.Accept(store.AssessmentReconciled)
-		warnings := (*inputs.st).Warnings()
-		assert.Equal(t, len(warnings), 0)
+		assert.Diff(t, (*inputs.st).Warnings(), []manifest.Warning{
+			{
+				Category: manifest.WarnUnresolvedSubstitution,
+				Message:  "substituteFrom " + inputs.id.String() + " has unreadable variables: ALPHA, VALUE, ZULU; supply a readable document",
+				Count:    1,
+			},
+		})
 		value, err := obj.Value("VALUE")
 		assert.NoError(t, err)
 		assert.Equal(t, value, manifest.DataValue{Found: true, Encrypted: true})

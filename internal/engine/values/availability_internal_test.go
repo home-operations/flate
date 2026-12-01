@@ -20,6 +20,7 @@ type selectedEvidenceCase struct {
 	unreadable        []string
 	cause             string
 	malformed         bool
+	diagnostic        string
 }
 
 func TestResolve_SelectedEvidence(t *testing.T) {
@@ -45,6 +46,14 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 		return &manifest.ConfigMap{Name: id.Name, Namespace: id.Namespace, Data: m}
 	}
 	const cipher = "ENC[AES256_GCM,data:opaque,iv:x,tag:y,type:str]"
+	omission := "valuesFrom " + id.String() + " omitted from offline render: "
+	substitution := "substituteFrom " + id.String() + " has unreadable variables"
+	encryptedWarning := omission + `key "encrypted" is SOPS-encrypted and unreadable; supply a readable document`
+	opaqueWarning := omission + `cannot read key "plain" offline because the input has encrypted keys with unknown names; supply a readable document`
+	producerWarning := omission + `cannot read key "missing" offline because the input is produced in the cluster with unknown data; supply a readable document`
+	mixedWarning := substitution + ": encrypted, zeta; supply a readable document"
+	wholeWarning := "substituteFrom " + kind +
+		` "input" could not be read offline; its variables are unavailable, so their ${VAR} references may remain unsubstituted or resolve to defaults or empty values`
 	parsed, err := manifest.ParseDoc(
 		map[string]any{
 			"apiVersion": "v1",
@@ -65,6 +74,8 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			"zeta":      "ENC[AES256_GCM,data:zeta,iv:x,tag:y,type:str]",
 		},
 	)
+	partial := mixed.WithSupplied(data(map[string]any{"encrypted": ""})).Data
+	opaqueMixed := opaque.WithSupplied(mixed).Data
 	malformed := data(map[string]any{"broken": []any{"invalid"}})
 	actual := func(d manifest.Data) store.ReferenceFacts {
 		return store.ReferenceFacts{Declared: true, Data: d, Original: d}
@@ -77,8 +88,15 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 		{name: "optional absent", demand: ObjectDemand, optional: true, effect: Omitted},
 		{name: "permitted absent", demand: ObjectDemand, allowed: true, effect: Omitted},
 		{name: "absent substitution", demand: SubstitutionDemand, effect: Failed, cause: "not found"},
-		{name: "permitted absent substitution", demand: SubstitutionDemand, allowed: true, effect: Omitted},
+		{
+			name:       "permitted absent substitution",
+			demand:     SubstitutionDemand,
+			allowed:    true,
+			effect:     Omitted,
+			diagnostic: wholeWarning,
+		},
 		{name: "optional absent substitution", demand: SubstitutionDemand, optional: true, effect: Omitted},
+		{name: "optional absent key", key: "plain", optional: true, effect: Omitted},
 		{
 			name:    "empty whole object",
 			input:   actual(empty),
@@ -102,6 +120,7 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:     Used,
 			present:    true,
 			unreadable: []string{"encrypted", "zeta"},
+			diagnostic: mixedWarning,
 		},
 		{
 			name:       "permitted mixed substitution",
@@ -111,13 +130,24 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:     Used,
 			present:    true,
 			unreadable: []string{"encrypted", "zeta"},
+			diagnostic: mixedWarning,
 		},
 		{
-			name:    "unknown producer substitution",
-			input:   produced(manifest.KeySet{}),
-			demand:  SubstitutionDemand,
-			effect:  Used,
-			present: true,
+			name:       "supplied substitution leaves remaining unreadable binding",
+			input:      store.ReferenceFacts{Data: partial, Original: mixed},
+			demand:     SubstitutionDemand,
+			effect:     Used,
+			present:    true,
+			unreadable: []string{"zeta"},
+			diagnostic: substitution + ": zeta; supply a readable document",
+		},
+		{
+			name:       "unknown producer substitution",
+			input:      produced(manifest.KeySet{}),
+			demand:     SubstitutionDemand,
+			effect:     Used,
+			present:    true,
+			diagnostic: wholeWarning,
 		},
 		{
 			name:       "known producer substitution",
@@ -126,6 +156,7 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:     Used,
 			present:    true,
 			unreadable: []string{"encrypted", "zeta"},
+			diagnostic: wholeWarning,
 		},
 		{
 			name:    "readable",
@@ -138,12 +169,21 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 		},
 		{name: "readable empty", input: actual(readable), key: "empty", effect: Used, present: true, certain: true},
 		{
+			name:    "supplied empty replaces encrypted value",
+			input:   store.ReferenceFacts{Data: partial, Original: mixed},
+			key:     "encrypted",
+			effect:  Used,
+			present: true,
+			certain: true,
+		},
+		{
 			name:       "encrypted",
 			input:      actual(mixed),
 			key:        "encrypted",
 			effect:     Omitted,
 			present:    true,
 			unreadable: []string{"encrypted"},
+			diagnostic: encryptedWarning,
 		},
 		{
 			name:       "optional encrypted",
@@ -153,6 +193,7 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:     Omitted,
 			present:    true,
 			unreadable: []string{"encrypted"},
+			diagnostic: encryptedWarning,
 		},
 		{
 			name:    "missing key",
@@ -189,20 +230,22 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 		},
 		{name: "opaque encrypted keys", input: actual(opaque), key: "plain", effect: Failed, present: true},
 		{
-			name:    "permitted opaque encrypted keys",
-			input:   actual(opaque),
-			key:     "plain",
-			allowed: true,
-			effect:  Omitted,
-			present: true,
+			name:       "permitted opaque encrypted keys",
+			input:      actual(opaque),
+			key:        "plain",
+			allowed:    true,
+			effect:     Omitted,
+			present:    true,
+			diagnostic: opaqueWarning,
 		},
 		{
-			name:     "optional opaque encrypted keys",
-			input:    actual(opaque),
-			key:      "plain",
-			optional: true,
-			effect:   Omitted,
-			present:  true,
+			name:       "optional opaque encrypted keys",
+			input:      actual(opaque),
+			key:        "plain",
+			optional:   true,
+			effect:     Omitted,
+			present:    true,
+			diagnostic: opaqueWarning,
 		},
 		{
 			name:    "opaque producer output stays strict",
@@ -211,7 +254,23 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:  Failed,
 			present: true,
 		},
-		{name: "opaque substitution", input: actual(opaque), demand: SubstitutionDemand, effect: Used, present: true},
+		{
+			name:       "opaque substitution",
+			input:      actual(opaque),
+			demand:     SubstitutionDemand,
+			effect:     Used,
+			present:    true,
+			diagnostic: substitution + "; encrypted data hides variable names; supply a readable document",
+		},
+		{
+			name:       "opaque substitution with visible unreadable bindings",
+			input:      store.ReferenceFacts{Data: opaqueMixed, Original: opaque},
+			demand:     SubstitutionDemand,
+			effect:     Used,
+			present:    true,
+			unreadable: []string{"encrypted", "zeta"},
+			diagnostic: substitution + ": encrypted, zeta; encrypted data hides variable names; supply a readable document",
+		},
 		{
 			name:       "known produced key",
 			input:      produced(manifest.KeySet{Names: []string{"plain"}, Complete: true}),
@@ -219,6 +278,7 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			effect:     Omitted,
 			present:    true,
 			unreadable: []string{"plain"},
+			diagnostic: omission + `cannot read key "plain" offline because the input is produced in the cluster with unknown data; supply a readable document`,
 		},
 		{
 			name:    "complete produced empty",
@@ -255,18 +315,20 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			cause:   `key "missing" not found`,
 		},
 		{
-			name:    "unknown produced key",
-			input:   produced(manifest.KeySet{}),
-			key:     "missing",
-			effect:  Omitted,
-			present: true,
+			name:       "unknown produced key",
+			input:      produced(manifest.KeySet{}),
+			key:        "missing",
+			effect:     Omitted,
+			present:    true,
+			diagnostic: producerWarning,
 		},
 		{
-			name:    "incomplete nonempty producer",
-			input:   produced(manifest.KeySet{Names: []string{"plain"}}),
-			key:     "missing",
-			effect:  Omitted,
-			present: true,
+			name:       "incomplete nonempty producer",
+			input:      produced(manifest.KeySet{Names: []string{"plain"}}),
+			key:        "missing",
+			effect:     Omitted,
+			present:    true,
+			diagnostic: producerWarning,
 		},
 		{
 			name:    "readable original excludes producer key",
@@ -293,11 +355,12 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			present: true,
 		},
 		{
-			name:    "partial supplied production",
-			input:   store.ReferenceFacts{Generated: true, Data: readable},
-			key:     "missing",
-			effect:  Omitted,
-			present: true,
+			name:       "partial supplied production",
+			input:      store.ReferenceFacts{Generated: true, Data: readable},
+			key:        "missing",
+			effect:     Omitted,
+			present:    true,
+			diagnostic: producerWarning,
 		},
 		{
 			name:      "malformed consumed",
@@ -380,6 +443,12 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 			if demand == 0 {
 				demand = HelmDemand
 			}
+			if demand == SubstitutionDemand {
+				ref.Use = "substituteFrom"
+			}
+			if demand == SourceDemand {
+				ref.Use = "secretRef"
+			}
 			result := Resolve(
 				&ResolveRequest{Reference: ref, Facts: tc.input, Permission: permission, Demand: demand},
 			)
@@ -413,6 +482,15 @@ func (tc *selectedEvidenceCase) assertResult(t *testing.T, id manifest.NamedReso
 	if tc.effect == Omitted || tc.effect == Used {
 		assert.Equal(t, len(result.warnings), 0)
 	}
+	var diagnostics []manifest.Warning
+	if tc.diagnostic != "" {
+		category := manifest.WarnOmittedValues
+		if tc.demand == SubstitutionDemand {
+			category = manifest.WarnUnresolvedSubstitution
+		}
+		diagnostics = []manifest.Warning{{Category: category, Message: tc.diagnostic}}
+	}
+	assert.Diff(t, result.diagnostics, diagnostics)
 }
 
 func TestResolve_PrivateEncryptedAuthority(t *testing.T) {
@@ -467,7 +545,11 @@ func TestResolve_PrivateEncryptedAuthority(t *testing.T) {
 			result.ReportWarnings(&reads)
 			assert.Equal(t, len(st.Warnings()), 0)
 			reads.Accept(store.AssessmentReconciled)
-			assert.Equal(t, len(st.Warnings()), 0)
+			if tc.present {
+				assert.Equal(t, len(st.Warnings()), 1)
+			} else {
+				assert.Equal(t, len(st.Warnings()), 0)
+			}
 		})
 	}
 }

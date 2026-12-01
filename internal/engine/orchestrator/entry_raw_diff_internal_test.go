@@ -121,7 +121,15 @@ spec:
 				output := outputByParent(run.Result.Manifests)[child]
 				assert.FatalIf(t, len(output) != 1, "changed descendant output: %+v", run.Result.Manifests)
 				assert.Diff(t, output[0]["data"], map[string]any{"value": []string{"before", "after"}[side]})
-				assert.Equal(t, len(run.Result.Warnings), 0)
+				assert.FatalIf(
+					t,
+					len(run.Result.Warnings) != 1,
+					"warnings = %+v, want one unreadable import",
+					run.Result.Warnings,
+				)
+				assert.Equal(t, run.Result.Warnings[0].Category, manifest.WarnUnresolvedSubstitution)
+				assert.Equal(t, run.Result.Warnings[0].Message,
+					"substituteFrom Secret/apps/vars has unreadable variables: TOKEN; supply a readable document")
 			}
 		})
 	}

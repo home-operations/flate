@@ -195,7 +195,7 @@ func (r *Result) resolveDemand(request *ResolveRequest, demand Demand, allowed b
 		case r.ref.Optional, allowed:
 			r.effect = Omitted
 			if !r.ref.Optional {
-				r.missingWarning(demand)
+				r.inputWarning(demand, true)
 			}
 		case demand == SourceDemand && request.Ambient:
 			r.effect = Deferred
@@ -212,12 +212,15 @@ func (r *Result) resolveDemand(request *ResolveRequest, demand Demand, allowed b
 	case SubstitutionDemand:
 		r.effect = Used
 		if request.Facts.Generated && r.data == nil && !r.ref.Optional {
-			r.missingWarning(demand)
+			r.inputWarning(demand, true)
+		} else if !r.certain {
+			r.inputWarning(demand, false)
 		}
 	case HelmDemand:
 		switch {
 		case r.materialized:
 			r.effect = Used
+			return
 		case r.ref.Optional, r.knownKey:
 			r.effect = Omitted
 		case r.complete:
@@ -226,6 +229,9 @@ func (r *Result) resolveDemand(request *ResolveRequest, demand Demand, allowed b
 			r.effect = Omitted
 		default:
 			r.err = r.failure(false)
+		}
+		if r.omittedUnreadableKey() {
+			r.inputWarning(demand, false)
 		}
 	case SourceDemand:
 		switch {
@@ -386,32 +392,55 @@ func (r *Result) failure(absent bool) error {
 		r.ref.Use, r.ref.Kind, r.ref.Namespace, r.ref.Name, cause))
 }
 
-func (r *Result) missingWarning(demand Demand) {
-	var warning manifest.Warning
+func (r *Result) omittedUnreadableKey() bool {
+	return r.effect == Omitted && r.present && !r.materialized && (r.knownKey || !r.complete)
+}
+
+func (r *Result) inputWarning(demand Demand, wholeInput bool) {
+	var category, message string
 	switch demand {
 	case SubstitutionDemand:
-		warning = manifest.Warning{
-			Category: manifest.WarnUnresolvedSubstitution,
-			Message: fmt.Sprintf(
+		category = manifest.WarnUnresolvedSubstitution
+		if wholeInput {
+			message = fmt.Sprintf(
 				"substituteFrom %s %q could not be read offline; its variables are unavailable, so their ${VAR} references may remain unsubstituted or resolve to defaults or empty values",
 				r.ref.Kind,
 				r.ref.Name,
-			),
+			)
+			break
 		}
+		opaque := r.data != nil && !r.data.KeysKnown()
+		if len(r.unreadable) == 0 && !opaque {
+			return
+		}
+		message = "substituteFrom " + r.ref.NamedResource.String() + " has unreadable variables"
+		if len(r.unreadable) != 0 {
+			message += ": " + strings.Join(r.unreadable, ", ")
+		}
+		if opaque {
+			message += "; encrypted data hides variable names"
+		}
+		message += "; supply a readable document"
 	case HelmDemand:
-		warning = manifest.Warning{
-			Category: manifest.WarnOmittedValues,
-			Message: fmt.Sprintf(
+		category = manifest.WarnOmittedValues
+		if wholeInput {
+			message = fmt.Sprintf(
 				"required valuesFrom %s/%s/%s omitted from offline render",
 				r.ref.Kind,
 				r.ref.Namespace,
 				r.ref.Name,
-			),
+			)
+			break
 		}
+		cause := r.cause
+		if !r.knownKey || cause == producedCause {
+			cause = fmt.Sprintf("cannot read key %q offline because the input %s", r.ref.Key, cause)
+		}
+		message = "valuesFrom " + r.ref.NamedResource.String() + " omitted from offline render: " + cause
 	case ObjectDemand, SourceDemand:
 		return
 	}
-	r.diagnostics = []manifest.Warning{warning}
+	r.diagnostics = []manifest.Warning{{Category: category, Message: message}}
 }
 
 // Effect MUST be consumed without deriving permission again.

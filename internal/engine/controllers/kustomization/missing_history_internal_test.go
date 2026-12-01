@@ -354,6 +354,18 @@ func (tc *unreadableSecretCase) assertWarnings(
 	t *testing.T, warnings, beforeWarnings []manifest.Warning, input manifest.NamedResource,
 ) {
 	t.Helper()
+	if tc.mixed {
+		keys := "VALUE"
+		if !tc.optional && len(tc.allowed) == 0 {
+			keys = "OTHER, VALUE"
+		}
+		assert.Diff(t, warnings, append(slices.Clone(beforeWarnings), manifest.Warning{
+			Category: manifest.WarnUnresolvedSubstitution,
+			Message:  "substituteFrom " + input.String() + " has unreadable variables: " + keys + "; supply a readable document",
+			Count:    1,
+		}))
+		return
+	}
 	if tc.optional || tc.object != nil {
 		assert.Diff(t, warnings, beforeWarnings)
 		return

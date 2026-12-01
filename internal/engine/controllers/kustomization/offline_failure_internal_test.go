@@ -91,7 +91,11 @@ metadata: {name: '${TOKEN}'}
 		controllertest.Dispatch{Tasks: c.Tasks, Store: st, ID: dependent.Named(), ReconcileNode: c.ReconcileNode},
 	)
 	assert.FatalIf(t, dependentInfo.Outcome() != store.OutcomePassed, "dependent=%+v", dependentInfo)
-	assert.Equal(t, len(st.Warnings()), 0)
+	assert.Diff(t, st.Warnings(), []manifest.Warning{{
+		Category: manifest.WarnUnresolvedSubstitution,
+		Message:  "substituteFrom Secret/flux-system/input has unreadable variables: TOKEN; supply a readable document",
+		Count:    1,
+	}})
 	assert.Equal(t, c.Tasks.Failures(), int64(0))
 }
 

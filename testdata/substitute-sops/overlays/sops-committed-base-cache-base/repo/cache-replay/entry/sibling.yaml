@@ -1,0 +1,9 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: sibling, namespace: apps}
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: cache-replay/charts/sibling
+      sourceRef: {kind: GitRepository, name: checkout}

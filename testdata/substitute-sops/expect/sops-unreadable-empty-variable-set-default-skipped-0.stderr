@@ -1,4 +1,4 @@
-<PERSISTENCE:|
-  ⚠ warnings (1)
-    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
->
+
+  ⚠ warnings (<PERSISTENCE:1|2>)
+<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>    [UnresolvedSubstitution] substituteFrom Secret/apps/input has unreadable variables: VALUE; supply a readable document

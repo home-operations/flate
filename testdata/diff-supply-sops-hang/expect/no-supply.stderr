@@ -1,0 +1,5 @@
+
+  ⚠ warnings (<PERSISTENCE:2|3>)
+<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>    [OmittedValues] orig snapshot: HelmRelease velero/velero: valuesFrom Secret/velero/velero-s3-credentials omitted from offline render: key "cloud" is SOPS-encrypted and unreadable; supply a readable document
+    [OmittedValues] current snapshot: HelmRelease velero/velero: valuesFrom Secret/velero/velero-s3-credentials omitted from offline render: key "cloud" is SOPS-encrypted and unreadable; supply a readable document

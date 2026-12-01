@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -165,10 +166,26 @@ spec:
 func (tc *offlineRenderFailureCase) assertStreams(t *testing.T, input string, got [2]string, code int) {
 	t.Helper()
 	glyph, verdict, counts, reason, wantCode := "‒", "✓", "0 passed · 1 skipped", tc.cause, 0
+	var warnings []string
+	if disabled := sourcecache.RenderPersistenceDisabledReason(); disabled != "" {
+		warnings = append(
+			warnings,
+			"[RenderPersistenceDisabled] render persistence is disabled: "+disabled+"; source caching remains available",
+		)
+	}
 	if input == "encrypted" {
 		use := "substituteFrom"
 		if tc.resource == "hr" {
 			use = "valuesFrom"
+			warnings = append(
+				warnings,
+				`[OmittedValues] HelmRelease apps/consumer: valuesFrom Secret/apps/input omitted from offline render: key "values.yaml" is SOPS-encrypted and unreadable; supply a readable document`,
+			)
+		} else {
+			warnings = append(
+				warnings,
+				"[UnresolvedSubstitution] substituteFrom Secret/apps/input has unreadable variables: TOKEN; supply a readable document",
+			)
 		}
 		reason = "cannot render offline: unreadable inputs " + use + " Secret apps/input key \"" + tc.key + "\" (reference 1): " + tc.cause
 	} else {
@@ -176,8 +193,13 @@ func (tc *offlineRenderFailureCase) assertStreams(t *testing.T, input string, go
 	}
 	want := "\n  " + glyph + "  " + tc.kind + "  apps/consumer  " + reason + "\n\n  " + verdict + " " + counts + "   <DUR>\n"
 	wantStderr := ""
-	if reason := sourcecache.RenderPersistenceDisabledReason(); reason != "" {
-		wantStderr = "\n  ⚠ warnings (1)\n    [RenderPersistenceDisabled] render persistence is disabled: " + reason + "; source caching remains available\n"
+	if len(warnings) != 0 {
+		wantStderr = "\n  ⚠ warnings (" + strconv.Itoa(
+			len(warnings),
+		) + ")\n    " + strings.Join(
+			warnings,
+			"\n    ",
+		) + "\n"
 	}
 	assert.Equal(t, code, wantCode)
 	assert.Equal(t, got[0], want)

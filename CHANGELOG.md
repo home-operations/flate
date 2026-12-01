@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.8.2](https://github.com/home-operations/flate/compare/v0.8.1...v0.8.2) (2026-12-01)
+
+
+### Features
+
+* **resourceset:** apply copyFrom and checksumFrom from rendered sources ([#1761](https://github.com/home-operations/flate/issues/1761)) ([a2096fe](https://github.com/home-operations/flate/commit/a2096fe0a36844a37fa056fe8db5043f2b35c183))
+
+
+### Bug Fixes
+
+* **diff:** follow an env file edit through its generated ConfigMap and ResourceSet input ([#1742](https://github.com/home-operations/flate/issues/1742)) ([5a6efc7](https://github.com/home-operations/flate/commit/5a6efc70ca155d103ba19e4c6d9d356203b2019a))
+* **diff:** keep a root-wide changed-only diff bounded on a HelmRelease bootstrap layout ([#1740](https://github.com/home-operations/flate/issues/1740)) ([5bf014d](https://github.com/home-operations/flate/commit/5bf014d61394e1c5e07fe8cd0b27199c9074fed1))
+* **diff:** report every object of a Kustomization the head removes ([#1739](https://github.com/home-operations/flate/issues/1739)) ([62e5199](https://github.com/home-operations/flate/commit/62e519904aa35118e950453bfa8258378b6795eb))
+* **discovery:** resolve a FluxInstance sync source that is not named flux-system ([#1763](https://github.com/home-operations/flate/issues/1763)) ([73737ec](https://github.com/home-operations/flate/commit/73737ec48bc80a6a9bea8c308f6a4c840b1d1a0a))
+* **helmchart:** replay a truncated index outcome without a second request ([#1751](https://github.com/home-operations/flate/issues/1751)) ([d3b9b67](https://github.com/home-operations/flate/commit/d3b9b6785b0b88fe03ecded580a13e69e4a49ded))
+* **helm:** load ExternalArtifact charts as Helm archives ([#1758](https://github.com/home-operations/flate/issues/1758)) ([09a9ce5](https://github.com/home-operations/flate/commit/09a9ce51b6eb78ba6142df80f1bf732968af1dbc))
+* **oci:** report canceled input work as canceled ([#1745](https://github.com/home-operations/flate/issues/1745)) ([f433c17](https://github.com/home-operations/flate/commit/f433c17ffb32a7295d5ac2b6b047213f68b90767))
+* **orchestrator:** force the conflict winner test's order with no gap ([#1747](https://github.com/home-operations/flate/issues/1747)) ([4003b6c](https://github.com/home-operations/flate/commit/4003b6c23a60e9593641aa4e0d7ac919777d46fc))
+* **orchestrator:** keep the entry application conflict winner stable under load ([#1741](https://github.com/home-operations/flate/issues/1741)) ([bc8fb24](https://github.com/home-operations/flate/commit/bc8fb24b096326f13b227081368a432a155bed6d))
+* **orchestrator:** keep the shared HelmRepository acquisition test from stopping before its barrier ([#1750](https://github.com/home-operations/flate/issues/1750)) ([a7e62f3](https://github.com/home-operations/flate/commit/a7e62f3692dce5b78093967ed1a8807807d6ee7c))
+* **selection:** admit in a changed-only or narrow run exactly what the full build admits ([#1749](https://github.com/home-operations/flate/issues/1749)) ([7f8781e](https://github.com/home-operations/flate/commit/7f8781e0290eb6b325ad8a259114426ab8bac998))
+* **selection:** demand every producer a changed-only diff needs ([#1744](https://github.com/home-operations/flate/issues/1744)) ([a0dd53e](https://github.com/home-operations/flate/commit/a0dd53e3ca1c7b57d2979c45c6bad8dbba156236))
+* **values:** warn when a requested valuesFrom key is unreadable ([#1756](https://github.com/home-operations/flate/issues/1756)) ([42f30af](https://github.com/home-operations/flate/commit/42f30afe28a30e97a979985faceb4c13473f013b))
+
+
+### Performance Improvements
+
+* **selection:** stop rerunning admission on every emit in changed-only diffs ([#1738](https://github.com/home-operations/flate/issues/1738)) ([e8d8574](https://github.com/home-operations/flate/commit/e8d857418aa767bae66ed7a46c5ad54b49124cb7))
+
+
+### Code Refactoring
+
+* **depwait:** decide readiness, ordering and demand in one place ([#1723](https://github.com/home-operations/flate/issues/1723)) ([eaeabec](https://github.com/home-operations/flate/commit/eaeabec00a1382f91c3e2897bfce58bb28d218b0))
+* **selection:** decide projection, pairing and reference questions in one place ([#1737](https://github.com/home-operations/flate/issues/1737)) ([5ba9468](https://github.com/home-operations/flate/commit/5ba9468bbb5bcfed864fc2b3ad3552e79b72b8c8))
+
+
+### Tests
+
+* **cli:** benchmark a large generated tree ([#1743](https://github.com/home-operations/flate/issues/1743)) ([1bbc6b8](https://github.com/home-operations/flate/commit/1bbc6b8231e7785d75ecf057af5c39b9dc75aeca))
+* **e2e:** bring the e2e packages well under the per-package test deadline ([#1748](https://github.com/home-operations/flate/issues/1748)) ([f639424](https://github.com/home-operations/flate/commit/f63942401515e0e4e887732a97f53c676f88b198))
+* **e2e:** cover the corpus layouts with offline fixtures and a changed-only check ([#1734](https://github.com/home-operations/flate/issues/1734)) ([3987a7c](https://github.com/home-operations/flate/commit/3987a7c9c39bfa915655c2b5dbeddb1906efcce2))
+* **e2e:** drop duplicate cases and make two expectations independent of VCS stamping ([#1754](https://github.com/home-operations/flate/issues/1754)) ([e0c672a](https://github.com/home-operations/flate/commit/e0c672a510606b3c6fa294535c3a30e4d9effe24))
+* **e2e:** generate Flux layouts by seed and check them against full builds ([#1765](https://github.com/home-operations/flate/issues/1765)) ([adf3ba7](https://github.com/home-operations/flate/commit/adf3ba712a2ddaefafdd6ab2c4ab18ef1e1add8e))
+* **e2e:** pin past fixes that only had package tests ([#1762](https://github.com/home-operations/flate/issues/1762)) ([bdd2f34](https://github.com/home-operations/flate/commit/bdd2f343b3f148a52b9ea73eb732845dbf2240ca))
+* **e2e:** prove the issue 1736 fixtures select the edited app ([#1746](https://github.com/home-operations/flate/issues/1746)) ([4f89a5d](https://github.com/home-operations/flate/commit/4f89a5d7fbf38528d63f6088f7a63ad6d8d96baa))
+* **orchestrator:** wait for the sync source before the conflict test's first assessment ([#1759](https://github.com/home-operations/flate/issues/1759)) ([d41cc5d](https://github.com/home-operations/flate/commit/d41cc5d6bb9b5097b602062c7d0cd19da860b469))
+* **store:** check WorkSnapshot lifetime allocations in a benchmark ([#1757](https://github.com/home-operations/flate/issues/1757)) ([f781c13](https://github.com/home-operations/flate/commit/f781c1350f40d086d4067dd6d1babea3d87c8c58))
+* **testfixture:** check the symlinked temp case resolves through the link ([#1755](https://github.com/home-operations/flate/issues/1755)) ([89690d6](https://github.com/home-operations/flate/commit/89690d63afe46308faf5eccd2916f3fe1bc0b367))
+
+
+### Continuous Integration
+
+* **goreleaser:** drop lefthook from the release job installs ([#1764](https://github.com/home-operations/flate/issues/1764)) ([35f9c79](https://github.com/home-operations/flate/commit/35f9c79016d007bf1f57e5357cc5fd5fdfa05d14))
+* **goreleaser:** install only go in the release jobs ([#1760](https://github.com/home-operations/flate/issues/1760)) ([cb511d8](https://github.com/home-operations/flate/commit/cb511d88ef885ba0f98e973ac84c3bf211d41841))
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action jdx/mise-action (v5.3.0 → v5.4.0) ([#1767](https://github.com/home-operations/flate/issues/1767)) ([8e6e142](https://github.com/home-operations/flate/commit/8e6e142a4b88facc5ff3d89d66b8496337767b58))
+
 ## [0.8.1](https://github.com/home-operations/flate/compare/v0.8.0...v0.8.1) (2026-11-29)
 
 

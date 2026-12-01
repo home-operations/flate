@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -125,7 +126,16 @@ spec:
 			return losingSyncPublished
 		},
 	}
+	source := (&manifest.GitRepository{Name: "self", Namespace: "apps"}).Named()
+	releaseSource := make(chan struct{})
+	o.controllers.Source = &afterPublicationController{
+		reconcileController: o.src,
+		published:           releaseSource,
+		only:                source,
+		tasks:               o.tasks,
+	}
 	var firstAssessment sync.Once
+	var prerequisiteAssessment sync.Once
 	o.controllers.Kustomization = &entryPublicationController{
 		reconcileController: &entryPublicationController{
 			reconcileController: o.ksc,
@@ -146,6 +156,14 @@ spec:
 		},
 		after: func(execution *base.Execution) {
 			firstAssessment.Do(func() {
+				assert.Equal(t, execution.Outcome(), schedule.Blocked)
+				assert.Diff(t, execution.Blocked, []manifest.NamedResource{source, prerequisite})
+				close(releaseSource)
+			})
+			if slices.Contains(execution.Blocked, source) {
+				return
+			}
+			prerequisiteAssessment.Do(func() {
 				assert.Equal(t, execution.Outcome(), schedule.Blocked)
 				assert.Diff(t, execution.Blocked, []manifest.NamedResource{prerequisite})
 				assert.Equal(t, o.store.HasInventory(syncID), false)
@@ -181,7 +199,8 @@ spec:
 			name string
 			done <-chan struct{}
 		}{
-			{name: "first apps/self assessment", done: releasePrerequisite},
+			{name: "first apps/self assessment", done: releaseSource},
+			{name: "prerequisite-only apps/self assessment", done: releasePrerequisite},
 			{name: "completed apps/self inventory", done: losingInventory},
 		} {
 			select {

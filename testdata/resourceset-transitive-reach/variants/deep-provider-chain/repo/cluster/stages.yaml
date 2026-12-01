@@ -1,0 +1,679 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-00, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "0"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-01, namespace: flux-system, labels: {stage: "1"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-01, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "1"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-02, namespace: flux-system, labels: {stage: "2"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-02, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "2"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-03, namespace: flux-system, labels: {stage: "3"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-03, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "3"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-04, namespace: flux-system, labels: {stage: "4"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-04, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "4"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-05, namespace: flux-system, labels: {stage: "5"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-05, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "5"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-06, namespace: flux-system, labels: {stage: "6"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-06, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "6"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-07, namespace: flux-system, labels: {stage: "7"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-07, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "7"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-08, namespace: flux-system, labels: {stage: "8"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-08, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "8"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-09, namespace: flux-system, labels: {stage: "9"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-09, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "9"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-10, namespace: flux-system, labels: {stage: "10"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-10, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "10"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-11, namespace: flux-system, labels: {stage: "11"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-11, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "11"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-12, namespace: flux-system, labels: {stage: "12"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-12, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "12"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-13, namespace: flux-system, labels: {stage: "13"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-13, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "13"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-14, namespace: flux-system, labels: {stage: "14"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-14, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "14"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-15, namespace: flux-system, labels: {stage: "15"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-15, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "15"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-16, namespace: flux-system, labels: {stage: "16"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-16, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "16"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-17, namespace: flux-system, labels: {stage: "17"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-17, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "17"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-18, namespace: flux-system, labels: {stage: "18"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-18, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "18"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-19, namespace: flux-system, labels: {stage: "19"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-19, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "19"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-20, namespace: flux-system, labels: {stage: "20"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-20, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "20"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-21, namespace: flux-system, labels: {stage: "21"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-21, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "21"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-22, namespace: flux-system, labels: {stage: "22"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-22, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "22"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-23, namespace: flux-system, labels: {stage: "23"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-23, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "23"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-24, namespace: flux-system, labels: {stage: "24"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-24, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "24"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-25, namespace: flux-system, labels: {stage: "25"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-25, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "25"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-26, namespace: flux-system, labels: {stage: "26"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-26, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "26"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-27, namespace: flux-system, labels: {stage: "27"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-27, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "27"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-28, namespace: flux-system, labels: {stage: "28"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-28, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "28"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-29, namespace: flux-system, labels: {stage: "29"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-29, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "29"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-30, namespace: flux-system, labels: {stage: "30"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-30, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "30"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-31, namespace: flux-system, labels: {stage: "31"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-31, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "31"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-32, namespace: flux-system, labels: {stage: "32"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-32, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "32"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-33, namespace: flux-system, labels: {stage: "33"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-33, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "33"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-34, namespace: flux-system, labels: {stage: "34"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-34, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "34"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-35, namespace: flux-system, labels: {stage: "35"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-35, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "35"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-36, namespace: flux-system, labels: {stage: "36"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-36, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "36"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-37, namespace: flux-system, labels: {stage: "37"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-37, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "37"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-38, namespace: flux-system, labels: {stage: "38"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-38, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "38"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: ResourceSetInputProvider
+    metadata: {name: provider-39, namespace: flux-system, labels: {stage: "39"}}
+    spec: {type: Static, defaultValues: {value: ready}}
+    << end >>
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: stage-39, namespace: flux-system}
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels: {stage: "39"}
+  resourcesTemplate: |
+    << if inputs >>
+    apiVersion: v1
+    kind: ConfigMap
+    metadata: {name: provider-chain-complete, namespace: flux-system}
+    data: {value: ready}
+    << end >>

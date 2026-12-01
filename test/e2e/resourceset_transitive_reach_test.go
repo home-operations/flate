@@ -36,3 +36,8 @@ func TestE2E_ResourceSetHelmReleaseReach(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // The CLI fixture changes process-wide state.
+func TestE2E_ResourceSetDeepProviderChain(t *testing.T) {
+	harness.Open(t, "resourceset-transitive-reach", "deep-provider-chain").Check(t)
+}

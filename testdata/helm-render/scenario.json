@@ -36,6 +36,20 @@
   ],
   "overlays": [
     {
+      "name": "post-render-patch",
+      "directory": "overlays/post-render-patch"
+    },
+    {
+      "name": "named-release-ignores-unrelated-failure",
+      "directory": "overlays/named-release-ignores-unrelated-failure",
+      "operations": []
+    },
+    {
+      "name": "deterministic-template-helpers",
+      "directory": "overlays/deterministic-template-helpers",
+      "operations": []
+    },
+    {
       "name": "list-secret",
       "directory": "overlays/list-secret",
       "operations": []
@@ -59,9 +73,187 @@
       "name": "typed-child",
       "directory": "overlays/typed-child",
       "operations": []
+    },
+    {
+      "name": "post-render-recovers-panic",
+      "directory": "overlays/post-render-recovers-panic",
+      "operations": []
     }
   ],
   "cases": [
+    {
+      "name": "post-render-patch",
+      "description": "Apply a HelmRelease postRenderer patch to a chart ConfigMap.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "post-render-patch"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/post-render-patch.stdout",
+              "stderr": "expect/post-render-patch.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "named-release-ignores-unrelated-failure",
+      "description": "A named HelmRelease build succeeds when a sibling Kustomization fails.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "named-release-ignores-unrelated-failure"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "aggregate",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/named-release-isolation.stdout",
+              "stderr": "expect/unrelated-kustomization-fails.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "named",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/named-release-isolation.stdout",
+              "stderr": "expect/named-release-isolation.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "deterministic-template-helpers",
+      "description": "A local chart uses sorted keys, seeded bcrypt and htpasswd, and fixed-clock date helpers.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "deterministic-template-helpers"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/deterministic-template-helpers.stdout",
+              "stderr": "expect/deterministic-template-helpers.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "post-render-recovers-panic",
+      "description": "Attribute a recovered post-render panic to the named HelmRelease.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "post-render-recovers-panic"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "hr",
+              "demo",
+              "-p",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/post-render-recovers-panic.stdout",
+              "stderr": "expect/post-render-recovers-panic.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "buildhr-secret-excluded",
       "description": "buildhr secret excluded",
@@ -369,6 +561,84 @@
   ],
   "files": [
     {
+      "path": "expect/post-render-patch.stdout",
+      "cases": [
+        "post-render-patch"
+      ],
+      "purpose": "Require the patched value in the chart's ConfigMap."
+    },
+    {
+      "path": "expect/post-render-patch.stderr",
+      "cases": [
+        "post-render-patch"
+      ],
+      "purpose": "Require empty stderr for the successful post-render patch."
+    },
+    {
+      "path": "overlays/post-render-patch/repo/cluster/release.yaml",
+      "cases": [
+        "post-render-patch"
+      ],
+      "purpose": "Patch the data field after the chart renders."
+    },
+    {
+      "path": "overlays/deterministic-template-helpers/repo/charts/mychart/templates/configmap.yaml",
+      "cases": [
+        "deterministic-template-helpers"
+      ],
+      "purpose": "A chart template that exposes each deterministic helper result."
+    },
+    {
+      "path": "expect/deterministic-template-helpers.stdout",
+      "cases": [
+        "deterministic-template-helpers"
+      ],
+      "purpose": "The reviewed key, bcrypt-shaped values, timestamp, and intervals."
+    },
+    {
+      "path": "expect/deterministic-template-helpers.stderr",
+      "cases": [
+        "deterministic-template-helpers"
+      ],
+      "purpose": "Require empty standard error on both renders."
+    },
+    {
+      "path": "expect/named-release-isolation.stdout",
+      "cases": [
+        "named-release-ignores-unrelated-failure"
+      ],
+      "purpose": "Complete ConfigMap output for the aggregate and named builds."
+    },
+    {
+      "path": "expect/unrelated-kustomization-fails.stderr",
+      "cases": [
+        "named-release-ignores-unrelated-failure"
+      ],
+      "purpose": "Diagnostic for the unrelated Kustomization and the aggregate failure count."
+    },
+    {
+      "path": "expect/named-release-isolation.stderr",
+      "cases": [
+        "named-release-ignores-unrelated-failure"
+      ],
+      "purpose": "Empty diagnostics for the successful named build."
+    },
+    {
+      "path": "overlays/named-release-ignores-unrelated-failure/repo/cluster/unrelated.yaml",
+      "cases": [
+        "named-release-ignores-unrelated-failure"
+      ],
+      "purpose": "Unrelated Flux Kustomization that uses the same GitRepository as the release."
+    },
+    {
+      "path": "overlays/named-release-ignores-unrelated-failure/repo/broken/kustomization.yaml",
+      "cases": [
+        "named-release-ignores-unrelated-failure"
+      ],
+      "purpose": "Kustomize package that requires a missing manifest.",
+      "package": "failure"
+    },
+    {
       "path": "expect/bad-crd-included.stderr",
       "cases": [
         "malformed-chartcrd-included"
@@ -499,12 +769,15 @@
     {
       "path": "repo/charts/mychart/Chart.yaml",
       "cases": [
+        "deterministic-template-helpers",
         "buildhr-secret-excluded",
         "buildhr-secret-included",
         "malformed-chartcrd-omitted",
         "malformed-chartcrd-included",
         "malformed-chart-fails-producer-duplicate-keys",
-        "malformed-chart-fails-producer-typed-child"
+        "malformed-chart-fails-producer-typed-child",
+        "named-release-ignores-unrelated-failure",
+        "post-render-recovers-panic"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
     },
@@ -516,45 +789,83 @@
         "malformed-chartcrd-omitted",
         "malformed-chartcrd-included",
         "malformed-chart-fails-producer-duplicate-keys",
-        "malformed-chart-fails-producer-typed-child"
+        "malformed-chart-fails-producer-typed-child",
+        "named-release-ignores-unrelated-failure",
+        "post-render-recovers-panic"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
     },
     {
       "path": "repo/charts/mychart/values.yaml",
       "cases": [
+        "deterministic-template-helpers",
         "buildhr-secret-excluded",
         "buildhr-secret-included",
         "malformed-chartcrd-omitted",
         "malformed-chartcrd-included",
         "malformed-chart-fails-producer-duplicate-keys",
-        "malformed-chart-fails-producer-typed-child"
+        "malformed-chart-fails-producer-typed-child",
+        "named-release-ignores-unrelated-failure",
+        "post-render-recovers-panic"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
     },
     {
       "path": "repo/cluster/release.yaml",
       "cases": [
+        "deterministic-template-helpers",
         "buildhr-secret-excluded",
         "buildhr-secret-included",
         "malformed-chartcrd-omitted",
         "malformed-chartcrd-included",
         "malformed-chart-fails-producer-duplicate-keys",
-        "malformed-chart-fails-producer-typed-child"
+        "malformed-chart-fails-producer-typed-child",
+        "named-release-ignores-unrelated-failure"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
     },
     {
       "path": "repo/cluster/source.yaml",
       "cases": [
+        "deterministic-template-helpers",
         "buildhr-secret-excluded",
         "buildhr-secret-included",
         "malformed-chartcrd-omitted",
         "malformed-chartcrd-included",
         "malformed-chart-fails-producer-duplicate-keys",
-        "malformed-chart-fails-producer-typed-child"
+        "malformed-chart-fails-producer-typed-child",
+        "named-release-ignores-unrelated-failure",
+        "post-render-recovers-panic"
       ],
       "purpose": "Chart input, authored regression control, or independently specified complete result for the named cases."
+    },
+    {
+      "path": "overlays/post-render-recovers-panic/repo/cluster/release.yaml",
+      "cases": [
+        "post-render-recovers-panic"
+      ],
+      "purpose": "A patch targets the malformed chart object by name."
+    },
+    {
+      "path": "overlays/post-render-recovers-panic/repo/charts/mychart/templates/invalid.yaml",
+      "cases": [
+        "post-render-recovers-panic"
+      ],
+      "purpose": "Use the malformed identity from the package regression."
+    },
+    {
+      "path": "expect/post-render-recovers-panic.stdout",
+      "cases": [
+        "post-render-recovers-panic"
+      ],
+      "purpose": "Require empty output when post-rendering fails."
+    },
+    {
+      "path": "expect/post-render-recovers-panic.stderr",
+      "cases": [
+        "post-render-recovers-panic"
+      ],
+      "purpose": "Require the recovered panic and the HelmRelease identity."
     }
   ]
 }

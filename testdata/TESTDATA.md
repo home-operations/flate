@@ -81,6 +81,7 @@ Each run compares complete output and exit status at concurrency two.
 | `resourceset-transitive-reach/generated-helm` | Find, build, and test the HelmRelease through the generated Kustomization. |
 | `resourceset-transitive-reach/plain-helm` | Perform the same HelmRelease commands through an authored Kustomization. |
 | `resourceset-transitive-reach/top-helm` | Perform the same HelmRelease commands when the ResourceSet starts at the entry. |
+| `resourceset-transitive-reach/deep-provider-chain` | Run the ConfigMap-only build with two workers and caching disabled. Match the terminal ConfigMap after 40 selector-fed stages (#1029). |
 
 `flux-source-membership/` reproduces the source file audit through `cli.Run`.
 Each case compares stdout, stderr, and exit status with two workers.
@@ -108,6 +109,8 @@ The expected streams follow the authored resources and the output format.
 | `custom-bootstrap-source/root` | Build the same tree from the checkout root. |
 | `custom-bootstrap-source/canonical` | Build from the cluster directory with the canonical source name. |
 | `custom-bootstrap-source/diff` | Report the version edit without an external-source warning on either snapshot. |
+| `custom-bootstrap-source/explicit-plain-baseline` | Compare against a snapshot without Git metadata. The baseline source resolves through the working checkout origin. |
+| `custom-bootstrap-source/explicit-distinct-origin-baseline` | Compare against a checkout with its own origin. The diff uses its working version, which differs from the committed version. |
 
 `diff-root-runaway/diff-root-runaway` adapts the removed Kustomization fixture from `d70672ada`.
 The checkout declares its own GitRepository. A local chart renders the bootstrap FluxInstance.
@@ -235,7 +238,7 @@ The Flux expectation retains the real HelmRelease reference edits.
 
 | Case | Behavior |
 | --- | --- |
-| `diff-generator-pairing/bare-configmap` | Reproduce the issue ConfigMap edit. |
+| `diff-generator-pairing/bare-configmap` | Pair a generated ConfigMap edit in native, JSON, and unified output (#1206). |
 | `diff-generator-pairing/bare-secret` | Pair a synthetic Secret edit. |
 | `diff-generator-pairing/flux` | Retain generated values, local Helm output, and real reference edits. |
 
@@ -269,7 +272,7 @@ Each case runs twice with two workers and a fresh private cache at the start of 
 | Case | Behavior |
 | --- | --- |
 | `producer-moves/resourceset` | Move the five podinfo kinds from ResourceSet `default/podinfo` to Kustomization `flux-system/podinfo`. The old reporting Kustomization is `flux-system/reporter`. |
-| `producer-moves/kustomizations` | Show one move in each format. Compare both a full directory diff and a changed-only Git diff. |
+| `producer-moves/kustomizations` | Show one producer move in native, JSON, and unified output (#1231). Compare both a full directory diff and a changed-only Git diff. |
 | `producer-moves/content-edits` | Keep the Deployment replica count and unrelated label edits in both comparison modes. |
 | `producer-moves/clusters` | Move the shared identity only in `main` and retain an independent addition in `other`. |
 | `producer-moves/partial` | Keep the healthy move, the missing-path error, and the failing exit code. |
@@ -402,6 +405,11 @@ Two runs use fresh caches and two workers.
 
 `gitignored-working-tree/ignored-working-tree` keeps ignored untracked desktop files and Flux declarations out of local Git inputs.
 Two replays compare complete full-selection, changed-only, and diff output with fresh caches and two workers.
+
+The `gitignored-working-tree/tracked-executable-mode` case changes only a tracked manifest's executable bit against its commit.
+The changed-only build prints the selected ConfigMap, and the YAML diff is empty.
+The `gitignored-working-tree/tracked-generator-dotfile` case changes a tracked dotfile against its commit and reports the generated ConfigMap value.
+Both cases run twice with two workers and disk caching disabled.
 
 - `bootstrap-credentials/build-and-diff` compares complete build and diff output before and after a bootstrap source gains unavailable authentication and verification references.
   Both replays use two workers and fresh caches.
@@ -895,6 +903,11 @@ Both sequence replays start with empty caches.
 
 | Scenario / case | Behavior | Cache regime |
 | --- | --- | --- |
+| `helm-render/named-release-ignores-unrelated-failure` | `build all -p <entry>` renders the ConfigMap and exits 1 for the unrelated Kustomization. `build hr demo -p <entry>` renders the same ConfigMap and exits 0 with empty stderr (#1039, fixed by #1052). | Disk cache disabled. Both commands run twice with two workers. |
+| `helm-render/deterministic-template-helpers` | A named HelmRelease uses reverse-ordered dictionaries, seeded bcrypt and htpasswd, and a fixed clock (#1074, #1109, #1213). | Two builds use two workers and fresh memory caches. |
+| `helm-schema-failure/helm-schema-failure` | Build, test, and diff report both invalid chart values in field order and exit 1 (#1348). Build and diff retain healthy output. | Two replays use two workers and reset the cache at the start of each replay. |
+| `helm-render/post-render-recovers-panic` | A named build reports the recovered post-render panic and exits 1 (#1489). | Two builds use two workers and fresh memory caches. |
+| `helm-render/post-render-patch` | A HelmRelease patch replaces the greeting in the chart ConfigMap. | Two builds use two workers and fresh memory caches. |
 | `helm-render/buildhr-secret-excluded` | buildhr secret excluded. | Reuse within sequence; reset on replay. |
 | `helm-render/buildhr-secret-included` | buildhr secret included. | Reuse within sequence; reset on replay. |
 | `helm-render/malformed-chartcrd-omitted` | malformed chartcrd omitted. | Reuse within sequence; reset on replay. |
@@ -912,6 +925,7 @@ Both sequence replays start with empty caches.
 | `chart-inputs/helm-source-root-values-files-changed-only-chartref-add` | helm source root values files changed only chartref add. | Reuse within sequence; reset on replay. |
 | `chart-inputs/helm-source-root-values-files-changed-only-chartref-delete` | helm source root values files changed only chartref delete. | Reuse within sequence; reset on replay. |
 | `chart-inputs/helm-source-root-values-files-changed-only-chartref-strict-delete` | helm source root values files changed only chartref strict delete. | Reuse within sequence; reset on replay. |
+| `chart-inputs/explicit-helmchart-reference` | A HelmRelease renders the ConfigMap unique to its HelmChart. | Two builds use two workers and fresh memory caches. |
 | `helm-identity/gethr-yaml-exposes-projected-fields-target-namespace` | gethr yaml exposes projected fields target namespace. | Reuse within sequence; reset on replay. |
 | `helm-identity/gethr-yaml-exposes-projected-fields-explicit-override` | gethr yaml exposes projected fields explicit override. | Reuse within sequence; reset on replay. |
 | `helm-identity/helm-release-target-namespace-identity` | helm release target namespace identity. | Reuse within sequence; reset on replay. |
@@ -1127,6 +1141,11 @@ Its declared command is `build ks cluster-tenants`.
 
 The U5 cases preserve substitution, supplied inputs, and dependencies. Expected documents follow Flux rendering and ownership rules. Selection and unreadable-data behavior follow flate policy. Each case compares complete streams and exit codes on two replays.
 
+The `substitute-values/empty-postbuild*` fixtures cover the two empty forms of `spec.postBuild`.
+Each runs `build all --path <entry> --concurrency 2 --no-progress --cache-dir=` with caching disabled.
+Both replays must exit 0 with empty stderr and preserve `${X:=d}` in the ConfigMap.
+PR #1072 restored this behavior after PR #1018 enabled default expansion with an empty map.
+
 | Case | Preserved behavior |
 | --- | --- |
 | `substitute-cycles/substitution-producer-cycle-concurrency-1` | `TestE2E_SubstitutionProducerCycle/concurrency_1` |
@@ -1165,7 +1184,10 @@ The U5 cases preserve substitution, supplied inputs, and dependencies. Expected 
 | `supplied-inputs/data-reader--string-data-precedence` | `TestE2E_DataReader_StringDataPrecedence` |
 | `supplied-inputs/data-reader--supplied-source-produces-credential` | `TestE2E_DataReader_SuppliedSourceProducesCredential` |
 | `supplied-inputs/data-reader--cluster-advisories-on-both-base-sides` | `TestE2E_DataReader_ClusterAdvisoriesOnBothBaseSides` |
+| `substitute-values/empty-postbuild` | `TestE2E_EmptyPostBuild/empty-postbuild` |
+| `substitute-values/empty-postbuild-substitute` | `TestE2E_EmptyPostBuild/empty-postbuild-substitute` |
 | `substitute-values/required-missing-secret` | `TestE2E_SubstitutionRequiredMissing/required-missing-secret` |
+| `substitute-values/warning-replay` | `TestE2E_SubstitutionRequiredMissing/warning-replay` |
 | `substitute-values/required-missing-configmap` | `TestE2E_SubstitutionRequiredMissing/required-missing-configmap` |
 | `substitute-values/parent-patches-propagate-to-children` | `TestE2E_ParentPatchesPropagateToChildren` |
 | `substitute-values/substitute-disabled-annotation` | `TestE2E_SubstituteDisabledAnnotation` |
@@ -1294,7 +1316,7 @@ The fixture provides chart responses in memory.
 | `output-formats/test-commands` | `test -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test all -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test ks -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test ks app -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test hr -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test hr app -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test kustomization app -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test kustomizations app -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test helmrelease app -p @@repo@@/cluster --concurrency 2 --no-progress`<br>`test helmreleases app -p @@repo@@/cluster --concurrency 2 --no-progress` |
 | `output-formats/diff-commands` | `diff -p @@repo@@/cluster --concurrency 2 --no-progress -o human --base base`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress -o json --base base`<br>`diff ks -p @@repo@@/cluster --concurrency 2 --no-progress -o github --base base`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress -o diff --base base`<br>`diff hr -p @@repo@@/cluster --concurrency 2 --no-progress -o gitlab --base base`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress -o gitea --base base`<br>`diff kustomization app -p @@repo@@/cluster --concurrency 2 --no-progress -o html --base base`<br>`diff kustomizations app -p @@repo@@/cluster --concurrency 2 --no-progress -o brief --base base`<br>`diff helmrelease app -p @@repo@@/cluster --concurrency 2 --no-progress -o human --base base`<br>`diff helmreleases app -p @@repo@@/cluster --concurrency 2 --no-progress -o json --base base` |
 | `output-formats/diff-all-changes` | `diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o human`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o github`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o diff`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o html`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o brief`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitlab`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitea`<br>`diff all -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o json` |
-| `output-formats/diff-ks-changes` | `diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o human`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o github`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o diff`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o html`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o brief`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitlab`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitea`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o json` |
+| `output-formats/diff-ks-changes` | `diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o human`<br>`CLICOLOR_FORCE=1 NO_COLOR= COLORTERM= TERM=xterm diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o human` (#1481)<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o github`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o diff`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o html`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o brief`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitlab`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitea`<br>`diff ks app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o json` |
 | `output-formats/diff-hr-changes` | `diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o human`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o github`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o diff`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o html`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o brief`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitlab`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o gitea`<br>`diff hr app -p @@repo@@/cluster --concurrency 2 --no-progress --base base -o json` |
 | `output-formats/filter-defaults` | `build ks app -p @@repo@@/cluster --concurrency 2 --no-progress` |
 | `output-formats/filter-empty-skip` | `build ks app -p @@repo@@/cluster --concurrency 2 --no-progress --skip-kinds ` |
@@ -1526,6 +1548,11 @@ Named symlink operations supply their synthetic paths to the catalog without req
 
 `entry-membership/selected-root-nested-owner`: selected root nested owner.
 
+`entry-membership/spec-images` replaces the Deployment image name and tag through `spec.images`.
+
+`entry-membership/helm-inflation-disabled` supplies a local chart and pins the generator error, empty stdout, and exit 1.
+Each build runs twice with two workers and a fresh memory cache.
+
 `entry-membership/selected-diff-referenced-patch`: selected diff referenced patch.
 
 `entry-membership/selected-diff-resource-removed`: selected diff resource removed.
@@ -1682,6 +1709,8 @@ Named symlink operations supply their synthetic paths to the catalog without req
 
 `scope-namespaces/bootstrap-sibling-projection`: bootstrap sibling projection
 
+`scope-namespaces/self-produced-transformer` lists one transformed child and builds its leaf once.
+
 
 ### scope-orphans
 
@@ -1694,6 +1723,12 @@ Named symlink operations supply their synthetic paths to the catalog without req
 `scope-orphans/namespace-shared`: namespace shared
 
 `scope-orphans/namespace-terminal-replay`: namespace terminal replay
+
+`scope-orphans/shared-synthetic-chart`: Run the ConfigMap-only build with eight workers and a fresh cache.
+Match both releases' ConfigMaps from the same synthetic HelmChart (#1075).
+
+`scope-orphans/helm-self-replay`: Run the ConfigMap-only build with two workers and a fresh cache.
+Match the shared values and the workload from a chart that emits its own HelmRelease (#1022).
 
 `scope-orphans/namespace-failing-owner-2`: namespace failing owner 2
 
@@ -1823,8 +1858,10 @@ Named symlink operations supply their synthetic paths to the catalog without req
 `scope-inputs-optional-changed-committed/optional-changed-committed`: optional changed committed.
 
 `scope-inputs-optional-sides-appear/optional-sides-appear`: optional sides appear.
+`scope-inputs-optional-sides-appear/optional-sides-appear-committed` compares the unchanged consumer against a commit with the opposite optional input state.
 
 `scope-inputs-optional-sides-remove/optional-sides-remove`: optional sides remove.
+`scope-inputs-optional-sides-remove/optional-sides-remove-committed` compares the unchanged consumer against a commit with the opposite optional input state.
 
 `scope-inputs-optional-sides-projected-appear/optional-sides-projected-appear`: optional sides projected appear.
 
@@ -2398,6 +2435,7 @@ The case then points the link into the separate baseline repository. Build repor
 | Case | Behavior |
 | --- | --- |
 | `helm-dependencies/source-siblings-build-diff` | Both sibling charts render, and a server template edit appears in the diff. |
+| `emitted-chart-switch/emitted-chart-source-switch` | A Kustomization emits the same HelmRelease against distinct chart sources. The obsolete source points to a missing local Git repository on the current side. The committed diff exits 0 with the new chart value and empty stderr. The full current render reports the missing source. |
 | `helm-dependencies/source-siblings-escape` | A local dependency outside the artifact fails. |
 | `helm-dependencies/source-siblings-missing` | A missing sibling fails and names its path. |
 | `helm-dependencies/source-siblings-vendored` | Vendored children retain complete output bytes. |

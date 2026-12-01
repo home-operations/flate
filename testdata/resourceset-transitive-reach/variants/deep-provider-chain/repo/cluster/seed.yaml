@@ -1,0 +1,4 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata: {name: provider-00, namespace: flux-system, labels: {stage: "0"}}
+spec: {type: Static, defaultValues: {value: ready}}

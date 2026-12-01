@@ -2,6 +2,7 @@
   ✗  HelmRelease  apps/typed  helm template: values don't meet the specifications of the schema(s) in the following chart(s):
          typed:
          - at '/count': got string, want integer
+         - at '/enabled': got array, want boolean
 <PERSISTENCE:|
   ⚠ warnings (1)
     [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available

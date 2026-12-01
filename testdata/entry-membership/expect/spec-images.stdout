@@ -1,0 +1,20 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: image-replacement
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: app
+spec:
+  selector:
+    matchLabels:
+      app: image-replacement
+  template:
+    metadata:
+      labels:
+        app: image-replacement
+    spec:
+      containers:
+      - image: mirror.example.test/app:v2
+        name: app

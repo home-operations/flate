@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-cm
+  namespace: {{ .Release.Namespace }}
+data:
+  greeting: {{ .Values.greeting | quote }}
+  replicas: "{{ .Values.replicas }}"
+  first-key: {{ keys (dict "zulu" 1) (dict "alpha" 2) | first | quote }}
+  bcrypt: {{ bcrypt "first-password" | quote }}
+  htpasswd: {{ htpasswd "demo" "second-password" | quote }}
+  now: {{ now | date "2006-01-02T15:04:05Z07:00" | quote }}
+  rounded-now: {{ now | durationRound | quote }}
+  rounded-past: {{ now | dateModify "-2h" | durationRound | quote }}

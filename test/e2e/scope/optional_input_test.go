@@ -32,4 +32,9 @@ func TestE2E_OptionalInputDiffSides(t *testing.T) {
 			testScopeCase(t, "scope-inputs-"+name, name)
 		})
 	}
+	for _, name := range []string{"optional-sides-appear", "optional-sides-remove"} {
+		t.Run(name+"-committed", func(t *testing.T) {
+			testScopeCase(t, "scope-inputs-"+name, name+"-committed")
+		})
+	}
 }

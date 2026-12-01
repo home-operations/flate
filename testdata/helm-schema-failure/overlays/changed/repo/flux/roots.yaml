@@ -16,4 +16,4 @@ spec:
     spec:
       chart: ./chart
       sourceRef: {kind: GitRepository, name: local}
-  values: {count: wrong}
+  values: {count: wrong, enabled: [true]}

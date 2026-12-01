@@ -1,0 +1,229 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "d17fd09bb4253a4d741d998afcc190f08a51b151",
+    "paths": [
+      "pkg/change/filter_test.go"
+    ],
+    "reductions": "Replace the emitted release through a committed comparison with local chart sources."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.test/cluster.git"
+        }
+      ]
+    },
+    {
+      "name": "old",
+      "directory": "old",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://old.fixture.invalid/chart"
+        }
+      ]
+    },
+    {
+      "name": "new",
+      "directory": "new",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://new.fixture.invalid/chart"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
+    {
+      "repository": "old",
+      "name": "old-chart",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:01Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
+    {
+      "repository": "new",
+      "name": "new-chart",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:02Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "switch",
+      "directory": "overlays/switch"
+    }
+  ],
+  "cases": [
+    {
+      "name": "emitted-chart-source-switch",
+      "description": "Render each side through the source named by its emitted HelmRelease.",
+      "setup": [
+        {
+          "commit": "old-chart"
+        },
+        {
+          "commit": "new-chart"
+        },
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "switch"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "switch",
+          "invoke": {
+            "probeExits": [
+              0,
+              1
+            ],
+            "argv": [
+              "diff",
+              "hr",
+              "--path",
+              "@@repo@@/flux",
+              "--base",
+              "@@commit:base@@",
+              "-o",
+              "diff",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--cache-dir="
+            ],
+            "expect": {
+              "stdout": "expect/switch.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/flux/parent.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The local Kustomization emits the same namespaced release on both sides."
+    },
+    {
+      "path": "repo/flux/old.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The baseline chart source provides the old chart."
+    },
+    {
+      "path": "repo/flux/new.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "A different Git source provides the new chart."
+    },
+    {
+      "path": "repo/app/kustomization.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The parent emits the authored HelmRelease."
+    },
+    {
+      "path": "repo/app/release.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The baseline release points to the old source."
+    },
+    {
+      "path": "overlays/switch/repo/app/release.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The replacement keeps the release name and switches sources."
+    },
+    {
+      "path": "overlays/switch/repo/flux/old.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The obsolete source points to a missing local Git repository on the current side."
+    },
+    {
+      "path": "old/chart/Chart.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The source serves a distinct chart."
+    },
+    {
+      "path": "old/chart/templates/configmap.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The chart identifies the source selected for rendering."
+    },
+    {
+      "path": "new/chart/Chart.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The source serves a distinct chart."
+    },
+    {
+      "path": "new/chart/templates/configmap.yaml",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The chart identifies the source selected for rendering."
+    },
+    {
+      "path": "expect/switch.stdout",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The release renders both chart versions under the same output identity."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "emitted-chart-source-switch"
+      ],
+      "purpose": "The current render succeeds without an obsolete-source diagnostic."
+    }
+  ]
+}

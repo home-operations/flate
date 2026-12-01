@@ -5,7 +5,7 @@
     "paths": [
       "kubernetes/flux/cluster"
     ],
-    "reductions": "Replace the chart and values with a synthetic local chart and an invalid integer value."
+    "reductions": "Replace the chart and values with a synthetic local chart and two values of the wrong type."
   },
   "repositories": [
     {
@@ -42,7 +42,7 @@
   "cases": [
     {
       "name": "helm-schema-failure",
-      "description": "Keep the error and healthy partial output when a local chart receives a value of the wrong type.",
+      "description": "Keep the error and healthy partial output when a local chart receives two values of the wrong type. Both diagnostics appear in field order.",
       "setup": [
         {
           "commit": "base"
@@ -232,7 +232,7 @@
       "cases": [
         "helm-schema-failure"
       ],
-      "purpose": "The chart requires an integer value."
+      "purpose": "The chart requires an integer count and accepts an optional boolean."
     },
     {
       "path": "repo/chart/templates/output.yaml",
@@ -246,7 +246,7 @@
       "cases": [
         "helm-schema-failure"
       ],
-      "purpose": "Set a string where the schema requires an integer."
+      "purpose": "Set a string for the integer and an array for the boolean."
     },
     {
       "path": "overlays/changed/repo/healthy/cm.yaml",
@@ -288,7 +288,7 @@
       "cases": [
         "helm-schema-failure"
       ],
-      "purpose": "The local chart rejects a string value."
+      "purpose": "The local chart reports both invalid values in field order."
     },
     {
       "path": "expect/diff.stdout",

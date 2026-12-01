@@ -1345,6 +1345,36 @@
           }
         },
         {
+          "id": "diff-ks-changes-human-color",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "app",
+              "-p",
+              "@@repo@@/cluster",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--base",
+              "base",
+              "-o",
+              "human"
+            ],
+            "expect": {
+              "stdout": "expect/diff-ks-changes-human-color.stdout",
+              "stderr": "expect/diff-ks-changes-human.stderr",
+              "code": 0
+            },
+            "env": {
+              "CLICOLOR_FORCE": "1",
+              "NO_COLOR": "",
+              "COLORTERM": "",
+              "TERM": "xterm"
+            }
+          }
+        },
+        {
           "id": "diff-ks-changes-github",
           "invoke": {
             "argv": [
@@ -5310,6 +5340,13 @@
         "failed-orig"
       ],
       "purpose": "Declared materialized repository, overlay, or input."
+    },
+    {
+      "path": "expect/diff-ks-changes-human-color.stdout",
+      "cases": [
+        "diff-ks-changes"
+      ],
+      "purpose": "Compare forced ANSI color on both changed fields."
     }
   ]
 }

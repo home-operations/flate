@@ -35,6 +35,10 @@
   "commits": [],
   "overlays": [
     {
+      "name": "self-produced-transformer",
+      "directory": "overlays/self-produced-transformer"
+    },
+    {
       "name": "child-bare",
       "directory": "overlays/child-bare",
       "operations": []
@@ -146,6 +150,70 @@
     }
   ],
   "cases": [
+    {
+      "name": "self-produced-transformer",
+      "description": "List the reencountered child once under its transformed identity.",
+      "setup": [
+        {
+          "overlay": "self-produced-transformer"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "get",
+          "invoke": {
+            "argv": [
+              "get",
+              "ks",
+              "--path",
+              "@@repo@@/apps",
+              "-o",
+              "json",
+              "--concurrency",
+              "8",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/self-produced-transformer-get.stdout",
+              "stderr": "expect/empty-cached.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "child",
+              "--namespace",
+              "apps",
+              "--path",
+              "@@repo@@/apps",
+              "-o",
+              "json",
+              "--concurrency",
+              "8",
+              "--no-progress",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/self-produced-transformer-build.stdout",
+              "stderr": "expect/empty-cached.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "child-bare",
       "description": "child bare",
@@ -1328,6 +1396,83 @@
     }
   ],
   "files": [
+    {
+      "path": "overlays/self-produced-transformer/repo/apps/parent.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Render the package that contains the child's scanned declaration."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/apps/apps/kustomization.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Load the child and the nested namespace transformer."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/apps/apps/namespace.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Declare the transformed namespace."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/apps/apps/apps/ks.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Declare the child without an authored namespace."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/apps/apps/transformers/kustomization.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Set the namespace on the shared transformer."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/transformers/kustomization.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Load the shared namespace transformer."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/transformers/transformer.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Apply the namespace to the child and to its target namespace."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/leaf/kustomization.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Load the child's leaf."
+    },
+    {
+      "path": "overlays/self-produced-transformer/repo/leaf/cm.yaml",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Make duplicate child output observable."
+    },
+    {
+      "path": "expect/self-produced-transformer-get.stdout",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Require exactly one transformed child."
+    },
+    {
+      "path": "expect/self-produced-transformer-build.stdout",
+      "cases": [
+        "self-produced-transformer"
+      ],
+      "purpose": "Require exactly one leaf in the transformed namespace."
+    },
     {
       "path": "expect/bootstrap-sibling-projection-build.stdout",
       "cases": [
@@ -2561,6 +2706,7 @@
     {
       "path": "expect/empty-cached.stderr",
       "cases": [
+        "self-produced-transformer",
         "bootstrap-sibling-projection",
         "child-authored",
         "child-authored-insert01-remove0",

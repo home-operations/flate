@@ -4,5 +4,9 @@ import "testing"
 
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_GitIgnoredWorkingTree(t *testing.T) {
-	testScopeCase(t, "gitignored-working-tree", "ignored-working-tree")
+	testScopeCases(t, "gitignored-working-tree", []string{
+		"ignored-working-tree",
+		"tracked-executable-mode",
+		"tracked-generator-dotfile",
+	})
 }

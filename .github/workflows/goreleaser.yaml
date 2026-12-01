@@ -39,7 +39,7 @@ jobs:
         with:
           cache: false
           experimental: true
-          install_args: --locked go lefthook
+          install_args: --locked go
 
       # Keyed per GOOS: GOCACHE entries differ per target. cache-poisoning
       # rationale in .github/zizmor.yml.
@@ -92,7 +92,7 @@ jobs:
         with:
           cache: false
           experimental: true
-          install_args: --locked go lefthook
+          install_args: --locked go
 
       - name: Install Syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4

@@ -19,16 +19,16 @@ func TestE2E_ImplicitEntryComponentReach(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, "external-artifact-reach", tc.name)
-			work := fixture.RunWithWork(t)[0].ReconcileWork(t)
+			work := fixture.RunWithWork(t)[0].ReconcileWork(t).ByOwner()
 			fixture.Check(t, "--namespace", "default")
 			maps.DeleteFunc(
 				work,
-				func(key [3]string, _ [2]int) bool { return key[2] != "kustomize" && key[2] != "helm" },
+				func(key [3]string, _ [2]uint64) bool { return key[2] != "kustomize" && key[2] != "helm" },
 			)
-			want := make(map[[3]string][2]int)
+			want := make(map[[3]string][2]uint64)
 			if tc.reached {
-				want[[3]string{"0", "/", "kustomize"}] = [2]int{1, 0}
-				want[[3]string{"1", "/", "kustomize"}] = [2]int{1, 0}
+				want[[3]string{"0", "/", "kustomize"}] = [2]uint64{1, 0}
+				want[[3]string{"1", "/", "kustomize"}] = [2]uint64{1, 0}
 			}
 			if !maps.Equal(work, want) {
 				t.Errorf("work got %v, want %v", work, want)
@@ -45,10 +45,10 @@ func TestE2E_BoundEntryComponentReach(t *testing.T) {
 			result := fixture.RunWithWork(t)[0]
 			fixture.Check(t, "--namespace", "flux-system")
 			if name == "bound-entry-unread" {
-				work := result.ReconcileWork(t)
+				work := result.ReconcileWork(t).ByOwner()
 				maps.DeleteFunc(
 					work,
-					func(key [3]string, _ [2]int) bool { return key[2] != "kustomize" && key[2] != "helm" },
+					func(key [3]string, _ [2]uint64) bool { return key[2] != "kustomize" && key[2] != "helm" },
 				)
 				if len(work) != 0 {
 					t.Errorf("work got %v, want no Kustomize or Helm attempts", work)

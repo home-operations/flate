@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 // WorkBenchmark builds the file map used by the CLI work benchmarks.
 func WorkBenchmark(count int) map[string]string {
 	const entry, owner, namespace, renderPath, value = "flux", "app", "apps", "app", "old"
+	const sourceName = "cluster"
 	files := map[string]string{
 		path.Join(entry, kustFile): "resources: [owner.yaml, release.yaml, set.yaml, vars.yaml]\n",
 		path.Join(entry, "owner.yaml"): testutil.KustomizationYAML(
@@ -26,7 +28,8 @@ func WorkBenchmark(count int) map[string]string {
 	}
 	helm := localHelm{
 		name: "release", namespace: namespace, interval: "1h", release: path.Join(entry, "release.yaml"),
-		source: sourceName, chart: "charts/demo", template: "cm.yaml", output: "release-output",
+		source: manifest.NamedResource{Kind: manifest.KindGitRepository, Name: sourceName},
+		chart:  "charts/demo", template: "cm.yaml", output: "release-output",
 		values: "  values: {value: " + value + "}\n",
 	}
 	helm.write(files)

@@ -19,14 +19,17 @@ func TestE2E_AdmissionParity(t *testing.T) {
 			if result.Step != "diff" {
 				continue
 			}
-			for key, counts := range result.ReconcileWork(t) {
-				if key[2] == "admission" || counts[0] == 0 {
+			work := result.ReconcileWork(t)
+			for i := range work {
+				row := &work[i]
+				if row.Phase == "admission" || row.Counts.Attempts == 0 {
 					continue
 				}
-				switch key[1] {
+				switch row.Owner {
 				case "Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unrelated-healthy",
 					"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unrelated-failing":
-					t.Errorf("side %s: %s made %d %s attempts", key[0], key[1], counts[0], key[2])
+					t.Errorf("side %d: %s made %d %s attempts",
+						row.Tree.Side, row.Owner, row.Counts.Attempts, row.Phase)
 				}
 			}
 		}

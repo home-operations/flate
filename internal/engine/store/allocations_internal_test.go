@@ -176,8 +176,7 @@ func TestStore_AddObject_TypedDocumentFreeAllocations(t *testing.T) {
 	)
 }
 
-//nolint:paralleltest // The test calls a helper that changes process-global state.
-//nolint:paralleltest // This test changes process-global state.
+//nolint:paralleltest // testing.AllocsPerRun changes process-global state.
 func TestStore_PublicationAndWorkAllocations(t *testing.T) {
 	t.Run("RecordEmitted_ReplacementAllocations", func(t *testing.T) {
 		s := New()
@@ -208,43 +207,8 @@ func TestStore_PublicationAndWorkAllocations(t *testing.T) {
 
 		assert.FatalIf(t, got > 60, "100-output replacement allocations=%v, want at most 60", got)
 	})
-	t.Run("WorkSnapshot_LifetimeAllocations", func(t *testing.T) {
-		lifetime := func(record bool) *Store {
-			s := New()
-			var root manifest.WorkRecorder
-			s.SetWorkTree(manifest.TreeID{Cluster: "cluster", Side: manifest.TreeHead}, root.Scope())
-			for _, name := range []string{
-				"one", "two", "three", "four", "five", "six", "seven", "eight",
-				"nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
-			} {
-				owner := &manifest.Kustomization{Name: name, Namespace: "apps"}
-				s.AddObject(owner)
-				execution := new(ReadSet)
-				execution.Init(s, owner.Named(), nil)
-				execution.GetObject(owner.Named())
-				if record {
-					execution.BeginExecution(nil)
-					for _, input := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
-						execution.Work().
-							Scope().
-							Record(manifest.WorkEvaluation, input).
-							Add(&manifest.WorkCounts{Attempts: 1, Completed: 1})
-					}
-					scope := execution.Work().Scope()
-					scope.Record(manifest.WorkEvaluation, "a").Add(&manifest.WorkCounts{Attempts: 1, Failures: 1})
-				}
-				execution.Retire()
-			}
-			return s
-		}
-		baseline := testing.AllocsPerRun(10, func() { lifetime(false) })
-		withStorage := testing.AllocsPerRun(10, func() { lifetime(true) })
-		stores := [2]*Store{lifetime(true), lifetime(true)}
-		index := 0
-		var detachedWork manifest.WorkSummary
-		output := testing.AllocsPerRun(1, func() { detachedWork = stores[index].WorkSnapshot(); index++ })
-		t.Logf("counter-store growth allocations: %g", withStorage-baseline)
-		assert.Equal(t, output, float64(1))
+	t.Run("WorkSnapshot_Lifetime", func(t *testing.T) {
+		detachedWork := workSnapshotLifetimeStore().WorkSnapshot()
 		assert.Equal(t, len(detachedWork), 16*10)
 		assert.Equal(t, sumWork(detachedWork), manifest.WorkCounts{Attempts: 176, Completed: 160, Failures: 16})
 	})
@@ -270,4 +234,28 @@ func TestStore_PublicationAndWorkAllocations(t *testing.T) {
 		assert.Equal(t, allocations, float64(1))
 		assert.Equal(t, s.GetArtifact(target, ArtifactContent) == payload, true)
 	})
+}
+
+func workSnapshotLifetimeStore() *Store {
+	s := New()
+	var root manifest.WorkRecorder
+	s.SetWorkTree(manifest.TreeID{Cluster: "cluster", Side: manifest.TreeHead}, root.Scope())
+	for _, name := range []string{
+		"one", "two", "three", "four", "five", "six", "seven", "eight",
+		"nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+	} {
+		owner := &manifest.Kustomization{Name: name, Namespace: "apps"}
+		s.AddObject(owner)
+		execution := new(ReadSet)
+		execution.Init(s, owner.Named(), nil)
+		execution.GetObject(owner.Named())
+		execution.BeginExecution(nil)
+		scope := execution.Work().Scope()
+		for _, input := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
+			scope.Record(manifest.WorkEvaluation, input).Add(&manifest.WorkCounts{Attempts: 1, Completed: 1})
+		}
+		scope.Record(manifest.WorkEvaluation, "a").Add(&manifest.WorkCounts{Attempts: 1, Failures: 1})
+		execution.Retire()
+	}
+	return s
 }

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -20,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/source/oci"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
+	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -113,7 +115,7 @@ func (c *execution) collect(ctx context.Context, rs *manifest.ResourceSet, level
 		}
 		c.next++
 	}
-	return c.render(ctx, rs)
+	return c.render(ctx, rs, level)
 }
 
 func (c *execution) acquireProvider(
@@ -160,24 +162,27 @@ func (c *execution) acquireProvider(
 		level)
 }
 
-func (c *execution) render(ctx context.Context, rs *manifest.ResourceSet) error {
+func (c *execution) render(ctx context.Context, rs *manifest.ResourceSet, level manifest.DrainLevel) error {
 	id := rs.Named()
-	var attempt store.Emission
-	defer attempt.Finish()
-	handled := false
-	docs, warnings, err := resourceset.Render(rs, c.inputs, func(content any) (bool, error) {
+	var content any
+	var early store.Emission
+	defer early.Finish()
+	var fingerprint string
+	var handled, deduped bool
+	docs, warnings, err := resourceset.Render(rs, c.inputs, func(admissionContent any) (bool, error) {
 		if c.run.AdmitQualification(func() bool { return c.entryPrecondition(rs) }) {
 			return true, nil
 		}
-		dedup, err := c.run.FingerprintDedup(ctx, id, content, &attempt)
-		fp, hit := dedup.Fingerprint, dedup.Reused
-		handled = hit
-		if hit || err != nil {
-			return hit, err
+		content = admissionContent
+		var known bool
+		fingerprint, known = c.run.KnownRender(id, admissionContent, &early)
+		empty := len(c.inputs) == 0 && len(rs.InputsFrom) != 0 && len(rs.Inputs) == 0
+		if !known && !empty {
+			return false, c.run.Checkpoint()
 		}
-		_, _, attempt = c.run.Reads.GetEmission(id)
-		attempt.Fingerprint = fp
-		return false, nil
+		dedup, err := c.run.FingerprintDedupPrepared(ctx, fingerprint, admissionContent, &early)
+		fingerprint, handled, deduped = dedup.Fingerprint, dedup.Reused, true
+		return handled, err
 	}, c.run.Reads.Work().Scope().Record(manifest.WorkEvaluation, ""))
 	if c.run.Disposition == store.AssessmentQualificationSettled && err == nil {
 		return nil
@@ -188,19 +193,161 @@ func (c *execution) render(ctx context.Context, rs *manifest.ResourceSet) error 
 	if err != nil {
 		return err
 	}
-	if !handled {
-		base.PrepareDocuments(rs, docs)
-		parseChildrenResult2 := c.run.ParseChildren(
-			rs,
-			docs,
-			manifest.ParseDocOptions{},
-		)
-		attempt.Children, attempt.Manifests, attempt.Failures = parseChildrenResult2.Children, parseChildrenResult2.Visible, parseChildrenResult2.Failures
-		attempt.Complete = true
-		if err := c.run.Emit(ctx, id, &attempt, nil); err != nil {
+	if handled {
+		return c.recordInventory(ctx, id, &early)
+	}
+	base.PrepareDocuments(rs, docs)
+	operations, err := resourcesetinput.CollectDataOperations(len(docs), func(i int) map[string]any {
+		return docs[i].Document
+	}, false)
+	if err != nil {
+		return manifest.NewError(manifest.ErrInput, err, "")
+	}
+	if len(operations.Copies) == 0 && len(operations.Checksums) == 0 {
+		return c.emit(ctx, &renderAdmission{
+			declaration: rs,
+			docs:        docs,
+			content:     content,
+			fingerprint: fingerprint,
+			deduped:     deduped,
+		}, &early)
+	}
+	return c.awaitData(
+		ctx,
+		&pendingDataRender{declaration: rs, docs: docs, operations: operations, content: content},
+		level,
+	)
+}
+
+type pendingDataRender struct {
+	declaration *manifest.ResourceSet
+	docs        []manifest.DocOccurrence
+	operations  resourcesetinput.DataOperations
+	content     any
+}
+
+func (c *execution) awaitData(
+	ctx context.Context, render *pendingDataRender, level manifest.DrainLevel,
+) error {
+	var references []manifest.Reference
+	for key := range render.operations.External() {
+		references = append(references, dataReference(key))
+	}
+	resume := func(ctx context.Context, _ manifest.DrainLevel, inputs []values.Result) error {
+		if err := c.run.Checkpoint(); err != nil {
 			return err
 		}
+		return c.applyData(ctx, render, inputs)
 	}
+	if len(references) == 0 {
+		return resume(ctx, level, nil)
+	}
+	inputs, err := c.run.DataInputs(ctx, render.declaration, c.run.Data(), references...)
+	if err != nil {
+		return err
+	}
+	return c.run.AwaitData(ctx, base.DataWait{Inputs: inputs, Resume: resume}, level)
+}
+
+type dataFingerprint struct {
+	ID     manifest.NamedResource
+	Effect values.Effect
+	Fields *values.SourceData
+}
+
+func (c *execution) applyData(
+	ctx context.Context, render *pendingDataRender, inputs []values.Result,
+) error {
+	var fields []dataFingerprint
+	var external map[resourcesetinput.ResourceKey]*values.SourceData
+	if len(inputs) != 0 {
+		fields = make([]dataFingerprint, 0, len(inputs))
+		external = make(map[resourcesetinput.ResourceKey]*values.SourceData, len(inputs))
+	}
+	for i := range inputs {
+		input := &inputs[i]
+		id, material := input.ID(), input.WholeData()
+		fields = append(fields, dataFingerprint{ID: id, Effect: input.Effect(), Fields: material})
+		external[resourcesetinput.ResourceKey{Kind: id.Kind, Namespace: id.Namespace, Name: id.Name}] = material
+	}
+	content := struct {
+		Declaration any
+		Data        []dataFingerprint
+	}{Declaration: render.content, Data: fields}
+	documents := make([]map[string]any, len(render.docs))
+	for i := range render.docs {
+		documents[i] = render.docs[i].Document
+	}
+	omitted, err := resourceset.ApplyDataOperations(documents, &render.operations, external)
+	if err != nil {
+		return err
+	}
+	for _, id := range omitted {
+		if material, external := external[id]; external && material == nil {
+			continue
+		}
+		result := values.Resolve(&values.ResolveRequest{Reference: dataReference(id), Permission: c.Missing})
+		if err := result.Err(); err != nil {
+			return err
+		}
+		result.ReportWarnings(&c.run.Reads)
+	}
+	var attempt store.Emission
+	defer attempt.Finish()
+	return c.emit(ctx, &renderAdmission{declaration: render.declaration, docs: render.docs, content: content}, &attempt)
+}
+
+func dataReference(key resourcesetinput.ResourceKey) manifest.Reference {
+	return manifest.Reference{
+		Kind: key.Kind, Namespace: key.Namespace, Name: key.Name,
+		Use: resourcesetinput.DataUse, Content: true,
+	}
+}
+
+type renderAdmission struct {
+	declaration *manifest.ResourceSet
+	docs        []manifest.DocOccurrence
+	content     any
+	fingerprint string
+	deduped     bool
+}
+
+func (c *execution) emit(ctx context.Context, admission *renderAdmission, attempt *store.Emission) error {
+	rs, docs := admission.declaration, admission.docs
+	id := rs.Named()
+	fingerprint := admission.fingerprint
+	if !admission.deduped {
+		dedup, err := c.run.FingerprintDedupPrepared(ctx, fingerprint, admission.content, attempt)
+		if err != nil {
+			// Invalid reads can retire admission while the finalized documents remain reusable.
+			if fingerprint != "" && !c.run.Reads.Valid() {
+				c.prepareOutput(rs, docs, attempt, fingerprint)
+			}
+			return err
+		}
+		if dedup.Reused {
+			return c.recordInventory(ctx, id, attempt)
+		}
+		fingerprint = dedup.Fingerprint
+	}
+	_, _, *attempt = c.run.Reads.GetEmission(id)
+	c.prepareOutput(rs, docs, attempt, fingerprint)
+	if err := c.run.Emit(ctx, id, attempt, nil); err != nil {
+		return err
+	}
+	return c.recordInventory(ctx, id, attempt)
+}
+
+func (c *execution) prepareOutput(
+	rs *manifest.ResourceSet, docs []manifest.DocOccurrence, attempt *store.Emission, fingerprint string,
+) {
+	children := c.run.ParseChildren(rs, docs, manifest.ParseDocOptions{})
+	attempt.Fingerprint = fingerprint
+	attempt.Children, attempt.Manifests, attempt.Failures = children.Children, children.Visible, children.Failures
+	attempt.Complete = true
+}
+
+func (c *execution) recordInventory(ctx context.Context, id manifest.NamedResource, attempt *store.Emission) error {
 	if c.cache == nil || !c.cache.CanPersistRenders() {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("context: %w", err)

@@ -11,16 +11,21 @@ func (e *Emission) SourcePaths() []manifest.SourceEvidence {
 	if e == nil || !e.accepted || e.OutputReads == nil || !e.HasCurrentInventory() {
 		return nil
 	}
-	if record, _ := e.family.Lookup(e.origin); record.StaticOutput && !e.origin.ReportHidden() && e.Render == nil {
-		data := false
-		for ref := range manifest.References(e.input, manifest.ReferenceRelations) {
-			data = data || ref.Content && ref.NamedResource.KindInfo().Data
-		}
-		if !data {
-			return nil
+	record, _ := e.family.Lookup(e.origin)
+	if !record.StaticOutput || e.origin.ReportHidden() || e.Render != nil {
+		return e.sources
+	}
+	for ref := range manifest.References(e.input, manifest.ReferenceRelations) {
+		if ref.Content && ref.NamedResource.KindInfo().Data {
+			return e.sources
 		}
 	}
-	return e.sources
+	for id := range e.OutputReads.Inputs() {
+		if id.KindInfo().Data {
+			return e.sources
+		}
+	}
+	return nil
 }
 
 // ChildSourcePaths projects the source paths of a complete discovery batch.

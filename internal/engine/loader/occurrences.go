@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
@@ -154,6 +155,13 @@ func (f *occurrenceFacts) compactOccurrence(
 		f.refs = append(f.refs, ref.Clone())
 		if ref.AffectedInput() {
 			f.reverse = append(f.reverse, ref.NamedResource)
+		}
+	}
+	for i := range projection.Inputs {
+		input := &projection.Inputs[i]
+		if input.Reader == obj.Named() && input.Reference.Use == resourcesetinput.DataUse && !input.UnresolvedPath {
+			f.refs = append(f.refs, input.Reference)
+			f.reverse = append(f.reverse, input.Reference.NamedResource)
 		}
 	}
 	id := obj.Named()

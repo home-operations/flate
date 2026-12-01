@@ -40,8 +40,8 @@ const (
 	// WarnStaleValues: a HelmRelease sets top-level values no chart template
 	// references (#744). Detail = the unused keys.
 	WarnStaleValues = "StaleValues"
-	// WarnOmittedValues: a required HelmRelease valuesFrom reference was
-	// unavailable offline, so the release rendered with the remaining values.
+	// WarnOmittedValues reports unavailable HelmRelease or ResourceSet data.
+	// ResourceSet omissions are reported once per source.
 	WarnOmittedValues = "OmittedValues"
 	// WarnIncompleteInputCoverage reports statically opaque Kustomize configuration inputs.
 	WarnIncompleteInputCoverage = "IncompleteInputCoverage"

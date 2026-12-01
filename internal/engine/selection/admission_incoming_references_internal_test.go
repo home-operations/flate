@@ -2,10 +2,12 @@ package selection
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -376,4 +378,51 @@ func TestReferences_EarlyStop(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReferences_IncomingRetiresResourceSetData(t *testing.T) {
+	t.Parallel()
+	initial := &manifest.ResourceSet{Name: "reader", Namespace: "apps"}
+	initial.ResourcesTemplate = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: copy
+  annotations:
+    fluxcd.controlplane.io/copyFrom: shared/before
+`
+	incoming := *initial
+	incoming.ResourcesTemplate = strings.Replace(initial.ResourcesTemplate, "shared/before", "shared/after", 1)
+	id := initial.Named()
+	before := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "shared", Name: "before"}
+	after := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "shared", Name: "after"}
+	ref := manifest.Reference{NamedResource: before, Use: resourcesetinput.DataUse, Content: true}
+	projection, _ := manifest.ProjectProducer(&incoming, nil)
+	facts := &solverFacts{
+		index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			id: {Declaration: initial},
+		}},
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{
+			id: {
+				Identity:     id,
+				Object:       initial,
+				CatalogKnown: true,
+				Refs:         []manifest.Reference{ref},
+				Reverse:      []manifest.NamedResource{before},
+			},
+		},
+		producers: map[manifest.BaseManifest]ProducerFacts{
+			&incoming: {Declaration: &incoming, Occurrence: OccurrenceFacts{TemplateInputs: projection.Inputs}},
+		},
+	}
+	closure := solverClosure(t, store.New(), facts)
+	closure.states[before] = admissionState{role: admissionRole{dirty: true}}
+	assert.Equal(t, closure.reverseInputRole(id, admissionRole{}, true).dirty, true)
+	closure.generation = []store.Child{{Obj: &incoming}}
+	closure.states[id] = admissionState{incoming: 1}
+	current := slices.Collect(closure.references(id, &incoming))
+	assert.FatalIf(t, len(current) != 1, "incoming data references = %v", current)
+	assert.Equal(t, current[0].NamedResource, after)
+	assert.Equal(t, closure.reverseInputRole(id, admissionRole{}, true).dirty, false)
+	closure.states[after] = admissionState{role: admissionRole{dirty: true}}
+	assert.Equal(t, closure.reverseInputRole(id, admissionRole{}, true).dirty, true)
 }

@@ -1,6 +1,10 @@
 package store
 
-import "github.com/home-operations/flate/pkg/manifest"
+import (
+	"sync/atomic"
+
+	"github.com/home-operations/flate/pkg/manifest"
+)
 
 // The inline registration and first block cover all three artifact facets.
 const minRegistrationBlock = 2
@@ -53,9 +57,9 @@ func (in *Input) cell(kind facet) *registration {
 	return nil
 }
 
-func (r *ReadSet) registration(input *Input, kind facet) *registration {
-	if cell := input.cell(kind); cell != nil {
-		return cell
+func (r *ReadSet) newRegistration(input *Input, kind facet) *registration {
+	if kind == objectFacet {
+		return &input.object
 	}
 	cell := &r.localRegistration
 	if r.localRegistered {
@@ -69,16 +73,28 @@ func (r *ReadSet) registration(input *Input, kind facet) *registration {
 	} else {
 		r.localRegistered = true
 	}
-	if kind == producerFacet {
-		input.production.Store(cell)
-	} else {
-		index := kind - conditionFacet
-		if kind > producerFacet {
-			index--
-		}
-		r.details(input).cells[index].Store(cell)
-	}
 	return cell
+}
+
+func (r *ReadSet) publishRegistration(input *Input, kind facet, cell *registration) {
+	if slot := r.registrationSlot(input, kind); slot != nil {
+		slot.Store(cell)
+	}
+}
+
+// A bound input can already have readers when it gains another authority facet.
+func (r *ReadSet) registrationSlot(input *Input, kind facet) *atomic.Pointer[registration] {
+	if kind == objectFacet {
+		return nil
+	}
+	if kind == producerFacet {
+		return &input.production
+	}
+	index := kind - conditionFacet
+	if kind > producerFacet {
+		index--
+	}
+	return &r.details(input).cells[index]
 }
 
 func (r *ReadSet) reserve(count int) {

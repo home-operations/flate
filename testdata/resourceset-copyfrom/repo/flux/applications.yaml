@@ -1,0 +1,73 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata: {name: cluster-settings, namespace: flux-system}
+spec:
+  type: Static
+  defaultValues:
+    source: flux-system/shared
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: applications, namespace: flux-system}
+spec:
+  inputsFrom:
+  - kind: ResourceSetInputProvider
+    name: cluster-settings
+  resources:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: settings
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/copyFrom: << inputs.source >>
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: settings
+      namespace: backend
+      annotations:
+        fluxcd.controlplane.io/copyFrom: << inputs.source >>
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: missing
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/copyFrom: flux-system/absent
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: deferred
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/convertKubeConfigFrom: flux-system/workload-kubeconfig
+    data:
+      value: unconverted
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: defer-checksum
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/checksumFrom: ConfigMap/frontend/deferred
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: frontend
+      namespace: frontend
+      annotations:
+        fluxcd.controlplane.io/checksum: authored
+        fluxcd.controlplane.io/checksumFrom: ConfigMap/frontend/deferred,ConfigMap/<< inputs.source >>,ConfigMap/frontend/deferred
+    spec:
+      selector:
+        matchLabels: {app: frontend}
+      template:
+        metadata:
+          labels: {app: frontend}
+          annotations:
+            fluxcd.controlplane.io/checksumFrom: ConfigMap/<< inputs.source >>
+        spec:
+          containers:
+          - name: app
+            image: example.invalid/app:v1

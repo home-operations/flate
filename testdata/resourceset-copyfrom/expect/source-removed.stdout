@@ -1,0 +1,45 @@
+--- ConfigMap backend/settings (flux)
++++ ConfigMap backend/settings (flux)
+@@ -1,6 +1,4 @@
+ apiVersion: v1
+-data:
+-  value: before
+ kind: ConfigMap
+ metadata:
+   annotations:
+
+--- ConfigMap frontend/settings (flux)
++++ ConfigMap frontend/settings (flux)
+@@ -1,6 +1,4 @@
+ apiVersion: v1
+-data:
+-  value: before
+ kind: ConfigMap
+ metadata:
+   annotations:
+
+--- Deployment frontend/frontend (flux)
++++ Deployment frontend/frontend (flux)
+@@ -15,7 +15,6 @@
+   template:
+     metadata:
+       annotations:
+-        fluxcd.controlplane.io/checksum: sha256:c489c3cdd840e25a22507e1b37bc1888a81b2b4fff4b07a0b8291b448a807bc4
+         fluxcd.controlplane.io/checksumFrom: ConfigMap/flux-system/shared
+       labels:
+         app: frontend
+
+--- ConfigMap flux-system/shared (shared)
++++ ConfigMap flux-system/shared (shared)
+@@ -1,11 +1 @@
+-apiVersion: v1
+-data:
+-  value: before
+-kind: ConfigMap
+-metadata:
+-  labels:
+-    kustomize.toolkit.fluxcd.io/name: shared
+-    kustomize.toolkit.fluxcd.io/namespace: flux-system
+-  name: shared
+-  namespace: flux-system
+ 

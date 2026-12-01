@@ -13,6 +13,7 @@ import (
 	"helm.sh/helm/v4/pkg/strvals"
 	"sigs.k8s.io/yaml"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -162,7 +163,7 @@ func ExpandValueReferences(hr *manifest.HelmRelease, inputs []Result, cache *Cac
 // DataReference selects named data inputs, including optional references.
 func DataReference(ref *manifest.Reference) (keyed, included bool) { //nolint:nonamedreturns // Distinguish booleans.
 	keyed, data := ref.DataInput()
-	return keyed, data && ref.Name != ""
+	return keyed, data && ref.Name != "" || ref.Use == resourcesetinput.DataUse
 }
 
 func validateResults(obj manifest.BaseManifest, inputs []Result) error {

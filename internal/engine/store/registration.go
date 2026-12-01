@@ -222,7 +222,12 @@ func (e *Emission) publication() uint64 {
 }
 
 func (r *ReadSet) activate(input *Input, kind facet, generation uint64) {
-	cell := r.registration(input, kind)
+	cell := input.cell(kind)
+	var slot *atomic.Pointer[registration]
+	if cell == nil {
+		cell = r.newRegistration(input, kind)
+		slot = r.registrationSlot(input, kind)
+	}
 	cell.generation.Store(generation)
 	cell.owner = r
 	key := headKey{input.Ref.NamedResource, kind}
@@ -249,6 +254,9 @@ func (r *ReadSet) activate(input *Input, kind facet, generation uint64) {
 	} else if cell.head.result == nil && cell.head.first.Load() == nil &&
 		!cell.head.detached.Load() {
 		cell.head.generation.Store(head.generation)
+	}
+	if slot != nil {
+		slot.Store(cell)
 	}
 	cell.link()
 	if kind == reconciliationFacet && cell.head.stamp() != generation {
@@ -319,7 +327,7 @@ func (in *Input) supportCurrent() bool {
 	if details == nil {
 		return true
 	}
-	if in.view.composed && details.artifactRead != 0 && !details.sourceGuard.Valid() {
+	if in.view.composed && details.artifactRead != 0 && !details.sourceGuard.Load().Valid() {
 		return false
 	}
 	if details.inventory != nil {
@@ -347,7 +355,7 @@ func (in *Input) sourceCurrent() bool {
 			return false
 		}
 	}
-	return details.sourceGuard.Valid()
+	return details.sourceGuard.Load().Valid()
 }
 
 func (in *Input) productionCurrent() bool {

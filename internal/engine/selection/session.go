@@ -202,13 +202,14 @@ type LookupSource struct {
 
 // PrepareRequest describes the evidence and selection intent for an admission proposal.
 type PrepareRequest struct {
-	construction  bool
-	Preparation   **Preparation
-	ReadHistory   func(context.Context, *Demand) (iter.Seq2[manifest.NamedResource, manifest.DiscoveryRecord], bool)
-	Changes       *change.Set
-	HistoryOwners map[manifest.NamedResource][]manifest.SourceEvidence
-	LookupSources []LookupSource
-	Acquired      []Acquisition
+	construction      bool
+	Preparation       **Preparation
+	ContentReferences []manifest.Reference
+	ReadHistory       func(context.Context, *Demand) (iter.Seq2[manifest.NamedResource, manifest.DiscoveryRecord], bool)
+	Changes           *change.Set
+	HistoryOwners     map[manifest.NamedResource][]manifest.SourceEvidence
+	LookupSources     []LookupSource
+	Acquired          []Acquisition
 	// Missing MUST retain one immutable policy pointer across proposal retries.
 	Missing missingPolicy
 	// Generation MUST remain immutable until its preparation retires.

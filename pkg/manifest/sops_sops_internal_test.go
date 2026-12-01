@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/core/sopsdata"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -111,8 +112,8 @@ func TestEncryptedValue_Ciphertext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := encryptedValue(tc.value, tc.encoding, tc.secretData); got != (tc.want == token) {
-				t.Fatalf("encryptedValue(%q) = %t, want %t", tc.value, got, tc.want == token)
+			if got := sopsdata.Encrypted(tc.value, tc.encoding, tc.secretData); got != (tc.want == token) {
+				t.Fatalf("sopsdata.Encrypted(%q) = %t, want %t", tc.value, got, tc.want == token)
 			}
 		})
 	}
@@ -125,7 +126,7 @@ func TestEncryptedValue_ClearEncodedAllocationFree(t *testing.T) {
 	)
 	var got bool
 	allocs := testing.AllocsPerRun(100, func() {
-		got = encryptedValue(value, base64.StdEncoding, true)
+		got = sopsdata.Encrypted(value, base64.StdEncoding, true)
 	})
 	assert.Equal(t, got, false)
 	assert.FatalIf(t, allocs != 0,

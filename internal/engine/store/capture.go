@@ -80,7 +80,7 @@ type inputDetails struct {
 	gates            *readinessGate
 	orderingExprs    []string
 	inventory        *[shardCount]registration
-	sourceGuard      *ReadSet
+	sourceGuard      atomic.Pointer[ReadSet]
 	binding          *ReadSet
 	artifactRead     ArtifactRead
 	acquisition      *acceptedAssessment
@@ -145,8 +145,7 @@ func (r *ReadSet) Init(s *Store, id manifest.NamedResource, inputs []Input) {
 }
 
 func (r *ReadSet) observe(input *Input, kind facet, generation uint64) {
-	cell := r.registration(input, kind)
-	if cell.head != nil {
+	if cell := input.cell(kind); cell != nil && cell.head != nil {
 		if kind != producerFacet && cell.generation.Load() != generation {
 			r.invalid.Store(true)
 		}
@@ -386,7 +385,7 @@ func (r *ReadSet) GetArtifact(id manifest.NamedResource, read ArtifactRead) Arti
 			r.observe(input, acquisitionFacet, acquisition)
 		}
 		details.artifact = nil
-		details.sourceGuard = nil
+		details.sourceGuard.Store(nil)
 	}
 	input.derived |= capturedArtifact
 	if id == r.id && input.view.composed {
@@ -423,7 +422,7 @@ func (r *ReadSet) captureArtifact(input *Input, details *inputDetails) uint64 {
 	if id == r.id && input.view.composed {
 		if input.view.payload != nil {
 			details.artifact = input.view.payload
-			details.sourceGuard = input.view.payload.Reads
+			details.sourceGuard.Store(input.view.payload.Reads)
 		}
 		return 0
 	}
@@ -444,7 +443,7 @@ func (r *ReadSet) captureArtifact(input *Input, details *inputDetails) uint64 {
 		details.artifact = nil
 	}
 	if source, ok := details.artifact.(*SourceArtifact); ok {
-		details.sourceGuard = source.Reads
+		details.sourceGuard.Store(source.Reads)
 	}
 	return acquisition
 }
@@ -636,25 +635,31 @@ func (r *ReadSet) bindAuthority(input *Input, first, last facet) *Input {
 	bound := details.binding.input(input.Ref.NamedResource)
 	details.binding.details(bound)
 	if first == contentFacet && (bound.cell(contentFacet) == nil || bound.cell(contentFacet).head == nil) {
-		bound.details.Load().sourceGuard = details.sourceGuard
+		bound.details.Load().sourceGuard.Store(details.sourceGuard.Load())
 	}
 	for kind := first; kind <= last; kind++ {
 		before := input.cell(kind)
 		if before == nil || before.head == nil {
 			continue
 		}
-		after := details.binding.registration(bound, kind)
-		if after.head != nil {
+		after := bound.cell(kind)
+		if after != nil && after.head != nil {
 			continue
 		}
 		if before.absent != nil {
-			bound.producer = input.producer
+			if kind == producerFacet {
+				bound.producer = input.producer
+			}
 			details.binding.activate(bound, kind, 0)
-		} else {
-			after.head = before.head
-			after.generation.Store(before.generation.Load())
+			continue
 		}
+		if after == nil {
+			after = details.binding.newRegistration(bound, kind)
+		}
+		after.head = before.head
+		after.generation.Store(before.generation.Load())
 		after.retain()
+		details.binding.publishRegistration(bound, kind, after)
 	}
 	return bound
 }

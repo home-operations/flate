@@ -695,6 +695,7 @@ func peerDocumentScopeSnapshot(tc *peerDocumentScopeCase, name string, peer bool
 func TestProject_BatchIdentityMembership(t *testing.T) {
 	t.Parallel()
 	t.Run("entry membership follows the emitter on both sides", testProjectEntryBatchMembership)
+	t.Run("data warning follows its own side", testProjectBatchWarningMembership)
 	t.Run("descendant entry owns the document through a different batch", func(t *testing.T) {
 		t.Parallel()
 		reporting := &manifest.Kustomization{Name: "reporting", Namespace: "apps"}

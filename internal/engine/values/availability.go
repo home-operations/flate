@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -31,6 +32,7 @@ const (
 	SubstitutionDemand
 	HelmDemand
 	SourceDemand
+	ResourceSetDemand
 )
 
 // Settlement MUST capture terminal causes without retaining scheduler state.
@@ -61,6 +63,7 @@ type Result struct {
 	err          error
 	materialErr  error
 	data         manifest.Data
+	whole        *SourceData
 	value        string
 	variables    map[string]string
 	unreadable   []string
@@ -82,6 +85,10 @@ type Result struct {
 func Resolve(request *ResolveRequest) Result {
 	r := Result{ref: request.Reference, effect: Failed, data: request.Facts.Data, warnings: request.Facts.Warnings}
 	r.resolve(request)
+	if r.ref.Use == resourcesetinput.DataUse {
+		r.required = !request.Facts.Private && r.effect != Omitted
+		return r
+	}
 	required := !r.ref.Optional && !request.Facts.Private
 	if required && r.effect == Failed {
 		r.required = true
@@ -99,13 +106,18 @@ func (r *Result) resolve(request *ResolveRequest) {
 		declared := input.Declared || input.Generated
 		r.present = declared || input.Original != nil || input.Data != nil
 	}
-	allowed := request.Permission != nil && request.Permission.AllowsKind(ref.Kind)
+	demand := request.Demand
+	if demand == 0 {
+		demand = referenceDemand(ref)
+	}
+	allowed := demand == ResourceSetDemand && ref.Kind == manifest.KindConfigMap ||
+		request.Permission != nil && request.Permission.AllowsKind(ref.Kind)
 	r.admitted = r.present || ref.Optional || allowed
 	if request.Failure != nil {
 		r.err, r.materialErr = request.Failure, request.Failure
 		return
 	}
-	if request.Demand == SourceDemand && request.Unavailable != nil {
+	if demand == SourceDemand && request.Unavailable != nil {
 		r.acquisition(request, private, allowed)
 		return
 	}
@@ -113,10 +125,6 @@ func (r *Result) resolve(request *ResolveRequest) {
 		r.err = manifest.NewError(manifest.ErrInvalidValuesReference, nil, fmt.Sprintf("unsupported kind %s", ref.Kind))
 		r.materialErr = r.err
 		return
-	}
-	demand := request.Demand
-	if demand == 0 {
-		demand = referenceDemand(ref)
 	}
 	if private {
 		r.data = nil
@@ -140,6 +148,8 @@ func referenceDemand(ref *manifest.Reference) Demand {
 		return SubstitutionDemand
 	}
 	switch ref.Use {
+	case resourcesetinput.DataUse:
+		return ResourceSetDemand
 	case "secretRef", "certSecretRef", "proxySecretRef":
 		return SourceDemand
 	default:
@@ -233,6 +243,8 @@ func (r *Result) resolveDemand(request *ResolveRequest, demand Demand, allowed b
 		if r.omittedUnreadableKey() {
 			r.inputWarning(demand, false)
 		}
+	case ResourceSetDemand:
+		r.resolveResourceSetData(allowed)
 	case SourceDemand:
 		switch {
 		case r.materialized:
@@ -256,6 +268,8 @@ func (r *Result) capture(input *store.ReferenceFacts, demand Demand) error {
 		return r.captureVariables(input)
 	case HelmDemand, SourceDemand:
 		return r.captureKey(input)
+	case ResourceSetDemand:
+		return r.captureResourceSetData()
 	}
 	return nil
 }
@@ -397,6 +411,7 @@ func (r *Result) omittedUnreadableKey() bool {
 }
 
 func (r *Result) inputWarning(demand Demand, wholeInput bool) {
+	var source manifest.NamedResource
 	var category, message string
 	switch demand {
 	case SubstitutionDemand:
@@ -437,10 +452,16 @@ func (r *Result) inputWarning(demand Demand, wholeInput bool) {
 			cause = fmt.Sprintf("cannot read key %q offline because the input %s", r.ref.Key, cause)
 		}
 		message = "valuesFrom " + r.ref.NamedResource.String() + " omitted from offline render: " + cause
+	case ResourceSetDemand:
+		source = r.ref.NamedResource
+		category = manifest.WarnOmittedValues
+		message = fmt.Sprintf(
+			"ResourceSet input %s/%s/%s omitted from offline render", source.Kind, source.Namespace, source.Name,
+		)
 	case ObjectDemand, SourceDemand:
 		return
 	}
-	r.diagnostics = []manifest.Warning{{Category: category, Message: message}}
+	r.diagnostics = []manifest.Warning{{Resource: source, Category: category, Message: message}}
 }
 
 // Effect MUST be consumed without deriving permission again.
@@ -518,6 +539,9 @@ func (r *Result) KeysComplete() bool { return r.complete }
 //nolint:ireturn // The data owner preserves lazy decoding across manifest implementations.
 func (r *Result) Data() manifest.Data { return r.data }
 
+// WholeData retains the decoded fields of an accepted ResourceSet input.
+func (r *Result) WholeData() *SourceData { return r.whole }
+
 // ReportWarnings MUST publish only through an accepted consuming assessment.
 func (r *Result) ReportWarnings(reads *store.ReadSet) {
 	if r.effect != Used && r.effect != Omitted {
@@ -530,7 +554,9 @@ func (r *Result) ReportWarnings(reads *store.ReadSet) {
 	}
 	for i := range r.diagnostics {
 		warning := r.diagnostics[i]
-		if keyed, data := r.ref.DataInput(); !data || keyed {
+		if r.ref.Use == resourcesetinput.DataUse {
+			warning.Related = []manifest.NamedResource{reads.ID()}
+		} else if keyed, data := r.ref.DataInput(); !data || keyed {
 			warning.Resource = reads.ID()
 		}
 		reads.AddWarning(warning)

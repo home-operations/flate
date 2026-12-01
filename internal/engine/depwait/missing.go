@@ -3,6 +3,7 @@ package depwait
 import (
 	"slices"
 
+	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/values"
@@ -27,13 +28,17 @@ func (p *MissingPolicy) Admission(ref *manifest.Reference, input *store.Referenc
 		}
 		return selection.RequiredInput
 	}
+	demand := values.ObjectDemand
+	if ref.Use == resourcesetinput.DataUse {
+		demand = 0
+	}
 	result := values.Resolve(
-		&values.ResolveRequest{Reference: *ref, Facts: *input, Permission: p, Demand: values.ObjectDemand},
+		&values.ResolveRequest{Reference: *ref, Facts: *input, Permission: p, Demand: demand},
 	)
-	if result.Present() {
+	if demand == 0 && result.Materialized() || demand != 0 && result.Present() {
 		return selection.AvailableInput
 	}
-	if result.Admitted() {
+	if demand == 0 && result.Effect() == values.Omitted || demand != 0 && result.Admitted() {
 		return selection.OptionalInput
 	}
 	return selection.RequiredInput

@@ -20,6 +20,7 @@ import (
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/kustomize/api/resource"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/core/application"
 	"github.com/home-operations/flate/internal/core/keylock"
@@ -286,6 +287,7 @@ func (r *ResourceSet) templateProjection(_ bool) TemplateProjection {
 		return projection
 	}
 	docs, complete := r.evaluateTemplates()
+	projection.addResourceSetDataInputs(r, docs)
 	seen := make(map[NamedResource]struct{})
 	for _, doc := range docs {
 		parsed, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: r.Namespace})
@@ -306,15 +308,61 @@ func (r *ResourceSet) templateProjection(_ bool) TemplateProjection {
 	if len(steps) == 0 {
 		steps = []fluxopv1.ResourceSetStep{{Resources: r.Resources, ResourcesTemplate: r.ResourcesTemplate}}
 	}
+	var drafts []map[string]any
 	for i := range steps {
 		for _, resource := range steps[i].Resources {
 			if resource != nil {
-				projection.addResourceSetDraft(resource.Raw, r.Namespace, seen)
+				if converted, err := yaml.JSONToYAML(resource.Raw); err == nil {
+					drafts = projection.addResourceSetDraft(converted, r.Namespace, seen, drafts)
+				}
 			}
 		}
-		projection.addResourceSetDraft([]byte(steps[i].ResourcesTemplate), r.Namespace, seen)
+		drafts = projection.addResourceSetDraft([]byte(steps[i].ResourcesTemplate), r.Namespace, seen, drafts)
 	}
+	projection.addResourceSetDataInputs(r, drafts)
 	return projection
+}
+
+func (p *TemplateProjection) addResourceSetDataInputs(r *ResourceSet, docs []map[string]any) {
+	if r.CommonMetadata != nil {
+		policy := r.EmissionPolicy()
+		for _, doc := range docs {
+			stampDocument(&policy, doc)
+		}
+	}
+	operations, _ := resourcesetinput.CollectDataOperations(
+		len(docs),
+		func(i int) map[string]any { return docs[i] },
+		true,
+	)
+	add := func(id NamedResource, unresolved bool) {
+		reader := r.Named()
+		for i := range p.Inputs {
+			input := &p.Inputs[i]
+			if input.Reader == reader && input.Reference.Use == resourcesetinput.DataUse &&
+				input.Reference.NamedResource == id && input.UnresolvedPath == unresolved {
+				return
+			}
+		}
+		p.Inputs = append(p.Inputs, TemplateInput{
+			Reader: reader,
+			Reference: Reference{
+				DependencyRef: DependencyRef{NamedResource: id},
+				Use:           resourcesetinput.DataUse,
+				Content:       true,
+			},
+			UnresolvedPath: unresolved,
+		})
+	}
+	for input := range operations.External() {
+		id := NamedResource{Kind: input.Kind, Namespace: input.Namespace, Name: input.Name}
+		unresolved := !concreteTemplateOperand(id.Kind) ||
+			!concreteTemplateOperand(id.Namespace) || !concreteTemplateOperand(id.Name)
+		add(id, unresolved)
+	}
+	if operations.Unresolved {
+		add(NamedResource{}, true)
+	}
 }
 
 func (r *ResourceSet) evaluateTemplates() ([]map[string]any, bool) {
@@ -426,7 +474,12 @@ func projectTemplateNode(node *kyaml.RNode, namespace string, projected bool, yi
 	yield(object, authoredNamespace)
 }
 
-func (p *TemplateProjection) addResourceSetDraft(data []byte, namespace string, seen map[NamedResource]struct{}) {
+func (p *TemplateProjection) addResourceSetDraft(
+	data []byte, namespace string, seen map[NamedResource]struct{}, docs []map[string]any,
+) []map[string]any {
+	if len(data) == 0 {
+		return docs
+	}
 	dynamicKind := false
 	unresolved := projectTemplate(data, namespace, false, func(object BaseManifest, authoredNamespace string) {
 		id := object.Named()
@@ -441,34 +494,35 @@ func (p *TemplateProjection) addResourceSetDraft(data []byte, namespace string, 
 			p.addObjectInputs(object, authoredNamespace, true)
 		}
 	})
-	if dynamicKind || unresolved && !opaqueResourceSetDraft(data) {
+	docs, opaque := resourceSetDraftDocuments(data, docs)
+	if dynamicKind || unresolved && !opaque {
 		p.Inputs = append(p.Inputs, TemplateInput{UnresolvedPath: true})
 	}
+	return docs
 }
 
-func opaqueResourceSetDraft(data []byte) bool {
+func resourceSetDraftDocuments(data []byte, docs []map[string]any) ([]map[string]any, bool) {
 	tmpl, err := resourcesetinput.Parse(string(data))
 	if err != nil {
-		return false
+		return docs, false
 	}
 	reader := k8syaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(tmpl.Draft())))
-	found := false
+	found, opaque := false, true
 	for {
 		document, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			return found
+			return docs, found && opaque
 		}
 		var doc map[string]any
 		if err != nil || yamlv4.Unmarshal(document, &doc) != nil {
-			return false
+			return docs, false
 		}
 		if doc == nil {
 			continue
 		}
 		raw := RawObject{APIVersion: DocAPIVersion(doc), Kind: DocKind(doc)}
-		if !raw.hasLiteralTemplateKind() || raw.draftMayReadSource() {
-			return false
-		}
+		opaque = opaque && raw.hasLiteralTemplateKind() && !raw.draftMayReadSource()
+		docs = append(docs, doc)
 		found = true
 	}
 }

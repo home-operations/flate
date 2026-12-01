@@ -104,6 +104,7 @@ func (c *admissionClosure) start(
 		return nil
 	}
 	c.admitInitialStates(claims)
+	c.qualifyPossibleContentReaders()
 	c.qualifySelectionProducers()
 	c.admitTransformedOrdering()
 	c.finishStart(known, materializers)

@@ -669,14 +669,41 @@ func (e *Execution) QualifiedEntryReach() func([]manifest.BaseManifest) bool {
 	return e.selection.QualifiedEntryReach(e.Reads.ID())
 }
 
+// KnownRender tests whether a complete output proves the provisional key.
+func (e *Execution) KnownRender(
+	id manifest.NamedResource, content any, attempt *store.Emission,
+) (string, bool) {
+	_, _, *attempt = e.Reads.GetEmission(id)
+	fp := manifest.Fingerprint(content)
+	_, known := attempt.Replay(fp)
+	return fp, known
+}
+
 // FingerprintDedup derives the replay key from content and reuses accepted children.
-// Nil or unmarshalable content MUST bypass replay; preflight failures still win.
+// Nil or unmarshalable content MUST bypass replay.
 func (e *Execution) FingerprintDedup(
-	ctx context.Context,
-	id manifest.NamedResource,
-	content any,
-	attempt *store.Emission,
+	ctx context.Context, id manifest.NamedResource, content any, attempt *store.Emission,
 ) (Deduplication, error) {
+	return e.fingerprintDedup(ctx, &fingerprintInput{id: id, content: content}, attempt)
+}
+
+// FingerprintDedupPrepared can reuse a key from KnownRender for the same content.
+func (e *Execution) FingerprintDedupPrepared(
+	ctx context.Context, key string, content any, attempt *store.Emission,
+) (Deduplication, error) {
+	return e.fingerprintDedup(ctx, &fingerprintInput{id: e.Reads.ID(), content: content, key: key}, attempt)
+}
+
+type fingerprintInput struct {
+	id      manifest.NamedResource
+	content any
+	key     string
+}
+
+func (e *Execution) fingerprintDedup(
+	ctx context.Context, input *fingerprintInput, attempt *store.Emission,
+) (Deduplication, error) {
+	id := input.id
 	if err := ctx.Err(); err != nil {
 		return Deduplication{Fingerprint: "", Reused: true}, fmt.Errorf("context: %w", err)
 	}
@@ -695,10 +722,13 @@ func (e *Execution) FingerprintDedup(
 		)
 		return Deduplication{Fingerprint: "", Reused: true}, nil
 	}
-	if content == nil {
+	if input.content == nil {
 		return Deduplication{Fingerprint: "", Reused: false}, e.admitRender()
 	}
-	fp := manifest.Fingerprint(content)
+	fp := input.key
+	if fp == "" {
+		fp = manifest.Fingerprint(input.content)
+	}
 	e.Reads.Work().Scope().Record(manifest.WorkPreparation, fp).Add(&manifest.WorkCounts{RawKeyPrepares: 1})
 	if err := e.Checkpoint(); err != nil {
 		return Deduplication{Fingerprint: "", Reused: true}, err
@@ -706,9 +736,11 @@ func (e *Execution) FingerprintDedup(
 	if fp == "" {
 		return Deduplication{Fingerprint: "", Reused: false}, e.admitRender()
 	}
-	receipt := attempt.Render
-	_, _, *attempt = e.Reads.GetEmission(id)
-	attempt.Render = receipt
+	if input.key == "" || attempt.Reads != &e.Reads {
+		receipt := attempt.Render
+		_, _, *attempt = e.Reads.GetEmission(id)
+		attempt.Render = receipt
+	}
 	defer attempt.Finish()
 	output, matched := attempt.Replay(fp)
 	if !matched || readiness && (!attempt.OutputReads.Valid() || !e.Reads.Matches(attempt.OutputReads)) {
@@ -717,6 +749,13 @@ func (e *Execution) FingerprintDedup(
 		}
 		return Deduplication{Fingerprint: fp, Reused: false}, e.admitRender()
 	}
+	return e.replayOutput(ctx, id, attempt, &output)
+}
+
+func (e *Execution) replayOutput(
+	ctx context.Context, id manifest.NamedResource, attempt *store.Emission, output *store.RenderedOutput,
+) (Deduplication, error) {
+	fp := output.Fingerprint
 	if attempt.Render == nil && output.Render != nil && attempt.OutputReads != nil && attempt.OutputReads.Valid() &&
 		e.Reads.Matches(attempt.OutputReads) {
 		attempt.Render = output.Render
@@ -726,7 +765,7 @@ func (e *Execution) FingerprintDedup(
 	}
 	e.Disposition = store.AssessmentReused
 	if slices.Equal(output.Unreadable, e.Unreadable) {
-		e.Reads.CarryWarnings(output)
+		e.Reads.CarryWarnings(*output)
 	}
 	attempt.Children = output.Children
 	attempt.Manifests = output.Manifests

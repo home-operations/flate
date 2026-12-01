@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shared, namespace: flux-system}
+data:
+  value: before
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: shared-data}

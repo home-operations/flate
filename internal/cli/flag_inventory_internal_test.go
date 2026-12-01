@@ -50,7 +50,7 @@ func commandInventory() map[string]commandSpec {
 		{
 			"disable-chart-digest-tracking",
 			"",
-			"Omit digest suffixes from OCI chart versions",
+			"Omit digest suffixes from tracked chart versions",
 			"FLATE_DISABLE_CHART_DIGEST_TRACKING",
 			"bool",
 			"false",

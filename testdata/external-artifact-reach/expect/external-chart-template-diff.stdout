@@ -1,0 +1,13 @@
+--- ConfigMap default/app
++++ ConfigMap default/app
+@@ -1,8 +1,8 @@
+ apiVersion: v1
+ data:
+-  k: v
++  k: updated
+   library: from-library
+-  version: 0.1.0+8dbde6334d7e
++  version: 0.1.0+a0a462e6af31
+ kind: ConfigMap
+ metadata:
+   labels:

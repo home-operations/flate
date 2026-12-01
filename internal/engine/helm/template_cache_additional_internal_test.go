@@ -26,7 +26,7 @@ func TestComputeTemplateKey_DifferingFieldsDiverge(t *testing.T) {
 	)
 	assert.FatalIf(t, base == "", "%v", "valid inputs produced an empty key")
 	excluded := map[string]string{
-		"DisableChartDigestTracking": "OCI tracking is projected only for direct OCI releases",
+		"DisableChartDigestTracking": "Tracking applies only to eligible chart revisions",
 		"SkipKinds":                  "resource filtering occurs downstream of Template",
 	}
 	typ := reflect.TypeFor[Options]()

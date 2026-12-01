@@ -157,7 +157,7 @@ data:
 		t.Helper()
 		loaded, err := loadDecodedChart(t.Context(), cli, hr, cliSources)
 		assert.NoError(t, err)
-		loaded.oci = &ociChartContent{Digest: digest, Revision: "6.15.0@" + digest}
+		loaded.revision = &chartRevisionContent{Digest: digest, Revision: "6.15.0@" + digest}
 		_, err = cli.mergeChartValuesFiles(t.Context(), &loaded, hr.ChartValuesFiles, hr.IgnoreMissingValuesFiles)
 		assert.NoError(t, err)
 		key := computeTemplateKey(&loaded, map[string]any{}, Options{}, hr)
@@ -481,7 +481,7 @@ func testTemplateCacheOCIIdentityCase(t *testing.T, testCaseInput *testTemplateC
 		assert.Equal(t, loaded.artifact.Digest, identity.Digest)
 		assert.Equal(t, loaded.chart.Metadata.Version, "6.15.0")
 		assert.Equal(t, loaded.chart.Dependencies()[0].Metadata.Version, "1.2.3+child")
-		loaded.oci = &ociChartContent{
+		loaded.revision = &chartRevisionContent{
 			Digest:          identity.Digest,
 			Revision:        identity.Revision,
 			DisableTracking: (*testCaseInput.disable),

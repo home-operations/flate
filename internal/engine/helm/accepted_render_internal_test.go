@@ -212,15 +212,25 @@ func TestPrepareTemplate_SourceBinding(t *testing.T) {
 			testPrepareTemplateSourceBinding(t, name)
 		})
 	}
-	for _, disabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("tracked revision/disabled=%t", disabled), func(t *testing.T) {
+	const digest = "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
+	for _, tc := range []struct {
+		kind, original string
+		disabled       bool
+	}{
+		{manifest.KindOCIRepository, "6.15.0@" + digest, false},
+		{manifest.KindOCIRepository, "6.15.0@" + digest, true},
+		{manifest.KindExternalArtifact, "plain", false},
+	} {
+		t.Run(fmt.Sprintf("%s/disabled=%t", tc.kind, tc.disabled), func(t *testing.T) {
 			t.Parallel()
 			sources, hr, root := ociRenderFixture(t)
+			hr = hr.Clone()
+			hr.ChartRef.Kind = tc.kind
+			hr.Chart.Source.Kind = tc.kind
 			assert.Equal(t, hr.TracksDigest(), true)
-			const digest = "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
 			original := &store.SourceArtifact{
-				Kind: manifest.KindOCIRepository, FS: chartFixtureFS(hr, os.DirFS(root)),
-				Content: "immutable", Digest: digest, Revision: "6.15.0@" + digest,
+				Kind: tc.kind, FS: chartFixtureFS(hr, os.DirFS(root)),
+				Content: "immutable", Digest: digest, Revision: tc.original,
 			}
 			sources.SetArtifact(hr.ChartSource(), original)
 			client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
@@ -230,7 +240,7 @@ func TestPrepareTemplate_SourceBinding(t *testing.T) {
 			recorder.Init(&manifest.WorkKey{Owner: hr.Named()}, manifest.WorkScope{})
 			input := RenderOptions{
 				Preparation: &preparation, Sources: NewSources(sources, nil), Work: recorder.Scope().RenderWork(),
-				DisableChartDigestTracking: disabled,
+				DisableChartDigestTracking: tc.disabled,
 			}
 			first, err := client.prepareTemplate(t.Context(), hr, nil, &input)
 			assert.NoError(t, err)
@@ -240,9 +250,13 @@ func TestPrepareTemplate_SourceBinding(t *testing.T) {
 			next, err := client.prepareTemplate(t.Context(), hr, nil, &input)
 			assert.NoError(t, err)
 			assert.Equal(t, next.source, &replacement)
-			assert.Equal(t, next.loaded.oci.Revision, replacement.Revision)
-			assert.Equal(t, next.loaded.oci.DisableTracking, disabled)
-			assert.Equal(t, first.loaded.oci.Revision, original.Revision)
+			assert.Equal(t, next.loaded.revision.Revision, replacement.Revision)
+			assert.Equal(t, next.loaded.revision.DisableTracking, tc.disabled)
+			if tc.kind == manifest.KindExternalArtifact {
+				assert.Equal(t, first.loaded.revision == nil, true)
+			} else {
+				assert.Equal(t, first.loaded.revision.Revision, original.Revision)
+			}
 			assert.Equal(t, first.source, original)
 			var prepares uint64
 			for _, record := range recorder.Scope().Snapshot(0) {
@@ -331,7 +345,7 @@ func testPrepareTemplateSourceBinding(t *testing.T, name string) {
 		assert.Equal(t, prepared.loaded.values.key, first.loaded.values.key)
 		assert.Equal(t, prepared.loaded.chart, first.loaded.chart)
 		assert.Equal(t, prepared.loaded.record, first.loaded.record)
-		assert.Equal(t, prepared.loaded.oci, first.loaded.oci)
+		assert.Equal(t, prepared.loaded.revision, first.loaded.revision)
 		assert.Equal(t, prepared.caps, first.caps)
 		assert.Equal(t, &prepared.binding.Policy.Options.SkipKinds[0], &first.binding.Policy.Options.SkipKinds[0])
 	}

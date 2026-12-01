@@ -39,7 +39,7 @@ type RenderAdmission struct {
 
 // Options collects the helm template flags flate supports.
 type Options struct {
-	// DisableChartDigestTracking preserves direct OCI chart versions when true.
+	// DisableChartDigestTracking preserves chart versions when true.
 	// False enables tracking. Revision validation and full source cache identity
 	// apply in every mode.
 	DisableChartDigestTracking bool `json:"DisableChartDigestTracking"`

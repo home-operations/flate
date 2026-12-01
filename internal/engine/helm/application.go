@@ -34,8 +34,8 @@ func (r *templateRequest) entryPrecondition(ctx context.Context, c *Client) (boo
 	if loaded.valuesErr != nil || r.capabilityErr != nil {
 		return true, nil //nolint:nilerr // Invalid inputs MUST retain ordinary error precedence.
 	}
-	if hr.TracksDigest() {
-		if _, err := ociChartVersion(loaded.chart.Metadata.Version, loaded.artifact.Revision); err != nil {
+	if loaded.revision != nil {
+		if _, err := revisionChartVersion(loaded.chart.Metadata.Version, loaded.artifact.Revision); err != nil {
 			return true, nil //nolint:nilerr // Rendering owns the ordered source-version diagnostic.
 		}
 	}

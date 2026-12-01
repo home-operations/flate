@@ -230,7 +230,7 @@ func TestReconcile_QualificationInputError(t *testing.T) {
 				input := *c.Store.GetArtifact(producer.ChartSource(), store.ArtifactContent).(*store.SourceArtifact)
 				input.Revision = "invalid"
 				c.Store.SetArtifact(producer.ChartSource(), &input)
-				message = "track oci chart version"
+				message = "track chart version"
 			}
 			run := reconcileQualificationRelease(t, c, producer.Named())
 			assert.Equal(t, run.Disposition, store.AssessmentReconciled)

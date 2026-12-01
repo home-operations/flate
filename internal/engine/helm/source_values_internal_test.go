@@ -52,21 +52,20 @@ func TestTemplate_ArchiveValuesFiles(t *testing.T) {
 			t.Parallel()
 			owner := cachetest.New(t, "", cache.New)
 			input := fstest.MapFS{
-				"charts/demo/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-				"charts/demo/values.yaml": {Data: []byte("marker: default\n")},
-				"charts/demo/prod.yaml":   {Data: []byte("marker: archive\n")},
-				"charts/demo/templates/cm.yaml": {
+				"demo/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
+				"demo/values.yaml": {Data: []byte("marker: default\n")},
+				"demo/prod.yaml":   {Data: []byte("marker: archive\n")},
+				"demo/templates/cm.yaml": {
 					Data: []byte(
 						"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  marker: {{ .Values.marker | quote }}\n",
 					),
 				},
-				"prod.yaml": {Data: []byte("marker: outside\n")},
+				"demo/config/prod.yaml": {Data: []byte("marker: outside\n")},
 			}
 			hr := &manifest.HelmRelease{
 				Name:      "demo",
 				Namespace: "apps",
 				Chart: manifest.HelmChart{
-					Name: "charts/demo",
 					Source: manifest.NamedResource{
 						Group:     manifest.SourceDomain,
 						Kind:      kind,
@@ -77,7 +76,7 @@ func TestTemplate_ArchiveValuesFiles(t *testing.T) {
 			}
 			var artifact fs.FS = input
 			if kind != manifest.KindExternalArtifact {
-				sub, err := fs.Sub(input, "charts/demo")
+				sub, err := fs.Sub(input, "demo")
 				assert.NoError(t, err)
 				payload := chartArchive(t, sub)
 				r, _, _, err := owner.Blob(

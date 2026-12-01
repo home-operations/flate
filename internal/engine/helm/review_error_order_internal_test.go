@@ -187,7 +187,7 @@ func testReviewErrorPrecedenceCase(t *testing.T, testCaseInput *bool,
 
 	assert.FatalIf(
 		t,
-		!errors.Is(err, manifest.ErrInput) || !strings.Contains(err.Error(), "track oci chart version"),
+		!errors.Is(err, manifest.ErrInput) || !strings.Contains(err.Error(), "track chart version"),
 		"OCI validation lost precedence: %v",
 		err,
 	)
@@ -214,7 +214,7 @@ func testReviewErrorPrecedenceCase2(t *testing.T, testCaseInput *string,
 	case "OCI tracked", "OCI disabled":
 		art.Revision = "invalid"
 		opts.DisableChartDigestTracking = (*testCaseInput) == "OCI disabled"
-		want = "track oci chart version"
+		want = "track chart version"
 	case "packaged malformed", "packaged missing":
 		hr.ChartRef = nil
 		hr.Chart.Source.Kind = manifest.KindHelmChart
@@ -234,7 +234,7 @@ func testReviewErrorPrecedenceCase2(t *testing.T, testCaseInput *string,
 	d, err := cli.describeChart(t.Context(), hr, cliSources.chartInput(hr))
 	assert.NoError(t, err)
 	if hr.TracksDigest() {
-		d.oci = &ociChartContent{
+		d.revision = &chartRevisionContent{
 			Digest:          art.Digest,
 			Revision:        art.Revision,
 			DisableTracking: opts.DisableChartDigestTracking,

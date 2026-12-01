@@ -13,6 +13,8 @@ import (
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"github.com/fluxcd/pkg/apis/kustomize"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/core/chartrevision"
 )
 
 // HelmChart is the embedded chart template inside a HelmRelease.spec.chart
@@ -36,7 +38,7 @@ func (h HelmChart) ChartLocation() (string, bool, error) {
 		return path.Clean(h.Name), false, nil
 	}
 	switch h.Source.Kind {
-	case KindOCIRepository, KindHelmChart:
+	case KindOCIRepository, KindHelmChart, KindExternalArtifact:
 		return "", true, nil
 	case KindHelmRepository, "":
 		return "", false, inputf(
@@ -49,12 +51,12 @@ func (h HelmChart) ChartLocation() (string, bool, error) {
 }
 
 func (h HelmChart) hasSourceChartPath() bool {
-	return h.Source.Kind == KindGitRepository || h.Source.Kind == KindBucket || h.Source.Kind == KindExternalArtifact
+	return h.Source.Kind == KindGitRepository || h.Source.Kind == KindBucket
 }
 
 // UsesSourceValuesFiles reports whether values files are relative to the source artifact root.
 func (h HelmChart) UsesSourceValuesFiles() bool {
-	return h.Source.Kind == KindGitRepository || h.Source.Kind == KindBucket
+	return h.hasSourceChartPath()
 }
 
 type chartSourceInputs struct {
@@ -65,15 +67,11 @@ type chartSourceInputs struct {
 
 func (h *HelmChart) sourceInputs(files []string) chartSourceInputs {
 	inputs := chartSourceInputs{roles: bindsSource}
-	if !h.Source.KindInfo().IsSource() {
+	if !h.hasSourceChartPath() || !h.Source.KindInfo().IsSource() {
 		return inputs
 	}
-	sourceValues := h.UsesSourceValuesFiles()
-	if !sourceValues {
-		files = nil
-	}
 	inputs.files = files
-	if !h.hasSourceChartPath() || h.Name == "" || strings.HasPrefix(h.Name, "/") || strings.IndexByte(h.Name, 0) >= 0 {
+	if h.Name == "" || strings.HasPrefix(h.Name, "/") || strings.IndexByte(h.Name, 0) >= 0 {
 		return inputs
 	}
 	// Reference iteration MUST validate without allocating a normalized path.
@@ -91,9 +89,7 @@ func (h *HelmChart) sourceInputs(files []string) chartSourceInputs {
 		}
 	}
 	inputs.path = h.Name
-	if sourceValues {
-		inputs.roles |= readsSourceTree
-	}
+	inputs.roles |= readsSourceTree
 	return inputs
 }
 
@@ -201,10 +197,10 @@ func (h *HelmRelease) WithNamespace(namespace string) BaseManifest {
 // ProjectionCompatible reports whether an eligible previous projection can be reused.
 func (h *HelmRelease) ProjectionCompatible(BaseManifest) bool { return true }
 
-// TracksDigest reports whether the declared chart source uses OCI revision identity.
+// TracksDigest reports whether the declared chart source can use revision identity.
 func (h *HelmRelease) TracksDigest() bool {
 	source := h.chartProjection().declared
-	return source.Group == SourceDomain && source.Kind == KindOCIRepository
+	return chartrevision.Tracks(source.Group, source.Kind, nil)
 }
 
 // Clone deep-copies mutable fields; store-owned specs MUST remain immutable.

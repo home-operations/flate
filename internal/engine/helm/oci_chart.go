@@ -11,14 +11,14 @@ import (
 
 const chartDigestPrefixLength = 12
 
-// ociChartVersion matches Flux's source revision semantics, replacing build
+// revisionChartVersion matches Flux's source revision semantics, replacing build
 // metadata while preserving the chart's prerelease. OCI tags encode '+' as '_'.
-func ociChartVersion(version, revision string) (string, error) {
+func revisionChartVersion(version, revision string) (string, error) {
 	ver, err := semver.NewVersion(version)
 	if err != nil {
 		return "", manifest.NewError(manifest.ErrInput, fmt.Errorf("invalid chart version %q: %w", version, err), "")
 	}
-	tag, suffix, err := splitOCIRevision(revision)
+	tag, suffix, err := splitChartRevision(revision)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +40,7 @@ func ociChartVersion(version, revision string) (string, error) {
 	return tracked.String(), nil
 }
 
-func splitOCIRevision(revision string) (*semver.Version, string, error) {
+func splitChartRevision(revision string) (*semver.Version, string, error) {
 	tag, digest, tagged := strings.Cut(revision, "@")
 	candidate := revision
 	if tagged {

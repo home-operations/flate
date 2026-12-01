@@ -12,7 +12,7 @@ Flags:
       --base string                                  Compare with a Git revision (exclusive with --path-orig) [env: FLATE_BASE]
       --cache-dir string                             Store fetched sources and renders in this directory [env: FLATE_CACHE_DIR]
       --concurrency int                              Limit parallel reconciles (0 means unbounded) [env: FLATE_CONCURRENCY] (default <CONCURRENCY_DEFAULT>)
-      --disable-chart-digest-tracking[=true|false]   Omit digest suffixes from OCI chart versions [env: FLATE_DISABLE_CHART_DIGEST_TRACKING]
+      --disable-chart-digest-tracking[=true|false]   Omit digest suffixes from tracked chart versions [env: FLATE_DISABLE_CHART_DIGEST_TRACKING]
       --enable-dns[=true|false]                      Enable DNS lookups in Helm templates [env: FLATE_ENABLE_DNS]
       --git-depth int                                Set Git fetch depth (0 means full history) [env: FLATE_GIT_DEPTH] (default 1)
   -h, --help[=true|false]                            help for hr

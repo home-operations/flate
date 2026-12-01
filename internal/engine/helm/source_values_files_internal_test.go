@@ -274,7 +274,9 @@ func testTemplateCacheSourceRootValuesFilesPackagedCacheCannotMaskMissingSourceV
 	hr.Chart.Source.Kind = manifest.KindExternalArtifact
 	hr.ChartValuesFiles = []string{"prod.yaml"}
 	hr.IgnoreMissingValuesFiles = false
-	st.SetArtifact(hr.ChartSource(), artifact)
+	packaged := *artifact
+	packaged.FS = chartFixtureFS(hr, os.DirFS(filepath.Join(sourceValuesCacheFixtureRoot2, "charts", "demo")))
+	st.SetArtifact(hr.ChartSource(), &packaged)
 	cacheRoot := t.TempDir()
 	owner := cachetest.New(t, cacheRoot, cache.New)
 	newClientCli2 := NewClient(owner, nil)

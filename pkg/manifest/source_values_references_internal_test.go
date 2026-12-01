@@ -20,7 +20,8 @@ func TestReferences_SourceValuesFiles(t *testing.T) {
 		{KindBucket, SourceDomain, true, true},
 		{KindHelmRepository, SourceDomain, false, false},
 		{KindOCIRepository, SourceDomain, false, false},
-		{KindExternalArtifact, SourceDomain, false, true},
+		{KindExternalArtifact, SourceDomain, false, false},
+		{KindExternalArtifact, "foreign.example", false, false},
 		{KindGitRepository, "foreign.example", false, false},
 	} {
 		t.Run(tc.group+"/"+tc.kind, func(t *testing.T) {

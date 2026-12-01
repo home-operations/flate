@@ -151,7 +151,7 @@ func bindCommon(fs *pflag.FlagSet, f *commonFlags) {
 		&f.helm.DisableChartDigestTracking,
 		"disable-chart-digest-tracking",
 		false,
-		"Omit digest suffixes from OCI chart versions",
+		"Omit digest suffixes from tracked chart versions",
 	)
 }
 

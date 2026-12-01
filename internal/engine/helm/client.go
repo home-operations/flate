@@ -59,7 +59,7 @@ type chartDescription struct {
 	valuesErr     error
 	chart         *chart.Chart
 	fingerprint   string
-	oci           *ociChartContent
+	revision      *chartRevisionContent
 	artifact      store.SourceArtifact
 	valuesFS      fs.FS
 	valuesPin     string

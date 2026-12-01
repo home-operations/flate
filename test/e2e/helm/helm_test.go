@@ -53,6 +53,9 @@ func TestE2E_HelmCorpus(t *testing.T) {
 		{"helm-dependencies", "source-siblings-missing"},
 		{"helm-dependencies", "source-siblings-vendored"},
 		{"helm-oci", "helm-missingoci-source"},
+		{"external-artifact-reach", "external-chart-directory"},
+		{"external-artifact-reach", "external-chart-root"},
+		{"external-artifact-reach", "external-chart-template-diff"},
 	} {
 		t.Run(tc.scenario+"/"+tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, tc.scenario, tc.name)

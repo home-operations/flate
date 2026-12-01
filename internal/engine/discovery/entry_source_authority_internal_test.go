@@ -683,7 +683,7 @@ func TestPlan_ProjectionMaterialReplacement(t *testing.T) {
 	visit := rootVisit{occurrence: &occurrence, scope: &scope}
 	planner := entryPlanner{
 		session: d, inputs: map[string]*store.SourceArtifact{root: input},
-		objects: map[occurrenceKey]store.Child{occurrenceIdentity(&scope.occurrences[1]): {Obj: generatedSource}},
+		objects: map[occurrenceKey]store.Child{objectKey(&scope.occurrences[1], nil): {Obj: generatedSource}},
 	}
 	for _, content := range []string{"initial", "replacement"} {
 		material := &store.SourceArtifact{LocalPath: sourceRoot, Content: content, FS: fstest.MapFS{

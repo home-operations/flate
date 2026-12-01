@@ -418,8 +418,7 @@ func TestEntryPlanner_SyncPairScope(t *testing.T) {
 					application.Mounted = mount
 				}
 				scope.occurrences = append(scope.occurrences, application)
-				key := occurrenceIdentity(&application)
-				key.input = p.inputs[root]
+				key := objectKey(&application, p.inputs[root])
 				p.objects[key] = store.Child{Obj: app, Generated: !tc.hidden, VisibleGeneration: !tc.hidden}
 			}
 			child := store.Child{Obj: selected.Object, Generated: true, VisibleGeneration: true}
@@ -493,6 +492,12 @@ func testEmittedEntrySourceAuthority(t *testing.T, tc *emittedEntrySourceCase) {
 	}
 	if tc.ownerDir == "" {
 		st.DeleteObject(id)
+		if tc.name == "entry" {
+			source = &manifest.GitRepository{
+				Name: "sync-source", Namespace: "gitops-system", URL: "https://fixture.invalid/generated",
+			}
+			id = source.Named()
+		}
 	} else {
 		id.Kind, id.Name = manifest.KindOCIRepository, "sync-source"
 		if tc.defaultSync {
@@ -587,6 +592,13 @@ spec:
 	}
 	if tc.name == "entry" {
 		assert.FatalIf(t, !resolved.sync.emitted(), "unscoped candidate lost emitted sync authority")
+		foreign := &manifest.GitRepository{
+			Name: id.Name, Namespace: "foreign", URL: "https://foreign.invalid/source",
+		}
+		st.AddObject(foreign)
+		foreignResolution := a.classifySource(foreign.Named(), &sourceRequest{object: foreign})
+		assert.Equal(t, foreignResolution.provider, store.ProviderFetch)
+		assert.Equal(t, foreignResolution.object, manifest.BaseManifest(foreign))
 		scoped := entryResolution{object: source, input: input, projected: true, entryScoped: true}
 		a.resolvedSources.record(id, &scoped)
 		reclassified := a.classifySource(id, &sourceRequest{object: source, reads: &after})
@@ -624,6 +636,20 @@ spec:
 
 		st.RecordEmitted(owner.Named(), &store.Emission{Complete: true}, nil)
 		assert.Equal(t, pairReads.Valid(), false)
+
+		st.RecordEmitted(owner.Named(), &store.Emission{Complete: true, Children: output.Children}, nil)
+		replacement := &manifest.GitRepository{
+			Name: id.Name, Namespace: id.Namespace, URL: "https://other.invalid/repo",
+		}
+		st.AddObject(replacement)
+		assert.Equal(t, st.GetDeclaration(id), manifest.BaseManifest(replacement))
+		stored := st.GetArtifact(owner.Named(), store.ArtifactContent).(*store.Emission)
+		assert.FatalIf(t, !stored.Complete || len(stored.Children) != 2, "fixture lost the complete producer inventory")
+		assert.Equal(t, stored.Children[0].Obj, source)
+		stale := entryResolution{object: source, input: input}
+		a.classifyEmittedSource(id, &stale, &pair, nil)
+		assert.Equal(t, stale.sync, (*syncSource)(nil))
+		assert.Equal(t, stale.entry, false)
 	}
 }
 

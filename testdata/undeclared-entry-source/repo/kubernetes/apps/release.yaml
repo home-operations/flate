@@ -1,0 +1,16 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: flux-instance, namespace: flux-system}
+spec:
+  chart:
+    spec:
+      chart: ./charts/instance
+      sourceRef: {kind: GitRepository, name: flux-system}
+  values:
+    instance:
+      sync:
+        kind: GitRepository
+        name: cluster
+        url: https://fixture.invalid/talos
+        ref: refs/heads/main
+        path: kubernetes/flux-entry

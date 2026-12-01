@@ -1,0 +1,285 @@
+{
+  "source": {
+    "repository": "Boemeltrein/TalosCluster",
+    "revision": "4e945b9dd96ace92fc549fcd37579b8c49579ea1",
+    "paths": [
+      "kubernetes/flux-entry/ks.yaml",
+      "kubernetes/apps/flux-system/flux-instance/app/helm-release.yaml"
+    ],
+    "reductions": "Three entry Kustomizations read an undeclared GitRepository. A local chart stands in for the remote chart. An overlay omits spec.sync."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://fixture.invalid/talos"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "no-sync",
+      "directory": "overlays/no-sync"
+    }
+  ],
+  "cases": [
+    {
+      "name": "implicit",
+      "description": "Test the entry with the inferred checkout.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "--path",
+              "kubernetes/flux-entry",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "explicit",
+      "description": "Test the entry with the checkout named by --source-root.",
+      "setup": [
+        {
+          "commit": "base"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "--path",
+              "kubernetes/flux-entry",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--source-root",
+              "flux-system/cluster=."
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/test.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "implicit-no-sync",
+      "description": "Render the entry with the inferred checkout and no sync declaration.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "no-sync"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "--path",
+              "kubernetes/flux-entry",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/no-sync.stdout",
+              "stderr": "expect/no-sync.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "explicit-no-sync",
+      "description": "Render the entry with an explicit checkout and no sync declaration.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "no-sync"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "--path",
+              "kubernetes/flux-entry",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--source-root",
+              "flux-system/cluster=."
+            ],
+            "expect": {
+              "stdout": "expect/no-sync.stdout",
+              "stderr": "expect/no-sync.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/kubernetes/flux-entry/ks.yaml",
+      "cases": [
+        "implicit",
+        "explicit",
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Three entry Kustomizations read the undeclared GitRepository."
+    },
+    {
+      "path": "repo/kubernetes/config/cm.yaml",
+      "cases": [
+        "implicit",
+        "explicit",
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Provide a local config target for the first entry."
+    },
+    {
+      "path": "repo/kubernetes/repositories/source.yaml",
+      "cases": [
+        "implicit",
+        "explicit",
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Declare the local chart source independently of the sync source."
+    },
+    {
+      "path": "repo/kubernetes/apps/release.yaml",
+      "cases": [
+        "implicit",
+        "explicit",
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Pass the sync values to the local chart."
+    },
+    {
+      "path": "repo/charts/instance/Chart.yaml",
+      "cases": [
+        "implicit",
+        "explicit",
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Supply the Helm chart offline."
+    },
+    {
+      "path": "repo/charts/instance/templates/instance.yaml",
+      "cases": [
+        "implicit",
+        "explicit"
+      ],
+      "purpose": "Emit the FluxInstance with the HelmRelease sync values."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "implicit",
+        "explicit"
+      ],
+      "purpose": "Complete report with six passing resources."
+    },
+    {
+      "path": "expect/test.stderr",
+      "cases": [
+        "implicit",
+        "explicit"
+      ],
+      "purpose": "Expect no diagnostics."
+    },
+    {
+      "path": "overlays/no-sync/repo/charts/instance/templates/instance.yaml",
+      "cases": [
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Render the same FluxInstance with no spec.sync."
+    },
+    {
+      "path": "expect/no-sync.stdout",
+      "cases": [
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Report the three entries, their HelmRelease, and the checkout alias."
+    },
+    {
+      "path": "expect/no-sync.stderr",
+      "cases": [
+        "implicit-no-sync",
+        "explicit-no-sync"
+      ],
+      "purpose": "Report the unused sync values when the chart omits the declaration."
+    }
+  ]
+}

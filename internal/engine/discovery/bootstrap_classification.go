@@ -28,6 +28,7 @@ type sourceRequest struct {
 type entrySourceGroup struct {
 	sync                *syncSource
 	reference           manifest.Reference
+	rootPath            string
 	producers           []occurrenceKey
 	object              manifest.BaseManifest
 	document            map[string]any

@@ -149,3 +149,13 @@ func TestE2E_ArtifactGeneratorChangedArtifactReach_RootDiff(t *testing.T) {
 		t.Errorf("work got %v, want %v", work, want)
 	}
 }
+
+//nolint:paralleltest // The CLI fixture changes process-wide state.
+func TestE2E_ArtifactGeneratorChangedArtifactReach_SyncSource(t *testing.T) {
+	open := harness.Prepare(t, "external-artifact-reach")
+	for _, name := range []string{"root-diff-sync-default", "root-diff-sync-custom"} {
+		t.Run(name, func(t *testing.T) {
+			open(t, name).Check(t)
+		})
+	}
+}

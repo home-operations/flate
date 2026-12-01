@@ -1,0 +1,189 @@
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: alpha
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: alpha
+  namespace: default
+---
+apiVersion: v1
+data:
+  value: old
+kind: ConfigMap
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: beta
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: beta
+  namespace: default
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: flux-instance
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: flux-instance
+  namespace: flux-system
+spec:
+  chart:
+    spec:
+      chart: ./charts/bootstrap
+      sourceRef:
+        kind: GitRepository
+        name: k8s-homeops
+  interval: 1h
+  values:
+    instance:
+      sync:
+        kind: GitRepository
+        name: k8s-homeops
+        path: kubernetes
+        ref: refs/heads/main
+        url: https://fixture.invalid/root-diff
+---
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: k8s-homeops
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: apps
+  namespace: flux-system
+spec:
+  artifacts:
+  - copy:
+    - from: '@repo/packages/alpha/**'
+      to: '@artifact/'
+    name: alpha
+  - copy:
+    - from: '@repo/packages/beta/**'
+      to: '@artifact/'
+    name: beta
+  sources:
+  - alias: repo
+    kind: GitRepository
+    name: k8s-homeops
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: ExternalArtifact
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: source-watcher
+    source.extensions.fluxcd.io/generator: ""
+  name: alpha
+  namespace: flux-system
+spec:
+  sourceRef:
+    apiVersion: source.extensions.fluxcd.io/v1beta1
+    kind: ArtifactGenerator
+    name: apps
+    namespace: flux-system
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: ExternalArtifact
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: source-watcher
+    source.extensions.fluxcd.io/generator: ""
+  name: beta
+  namespace: flux-system
+spec:
+  sourceRef:
+    apiVersion: source.extensions.fluxcd.io/v1beta1
+    kind: ArtifactGenerator
+    name: apps
+    namespace: flux-system
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: k8s-homeops
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: alpha
+  namespace: flux-system
+spec:
+  interval: 1h
+  path: ./
+  sourceRef:
+    kind: ExternalArtifact
+    name: alpha
+  targetNamespace: default
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: k8s-homeops
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: beta
+  namespace: flux-system
+spec:
+  interval: 1h
+  path: ./
+  sourceRef:
+    kind: ExternalArtifact
+    name: beta
+  targetNamespace: default
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    kustomize.toolkit.fluxcd.io/name: k8s-homeops
+    kustomize.toolkit.fluxcd.io/namespace: flux-system
+  name: flux-instance
+  namespace: flux-system
+spec:
+  interval: 1h
+  path: ./bootstrap
+  sourceRef:
+    kind: GitRepository
+    name: k8s-homeops
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata:
+  labels:
+    helm.toolkit.fluxcd.io/name: flux-instance
+    helm.toolkit.fluxcd.io/namespace: flux-system
+  name: flux
+  namespace: flux-system
+spec:
+  distribution:
+    version: 2.6.x
+  sync:
+    kind: GitRepository
+    name: k8s-homeops
+    path: kubernetes
+    ref: refs/heads/main
+    url: https://fixture.invalid/root-diff
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: k8s-homeops
+  namespace: flux-system
+spec:
+  interval: 1m0s
+  ref:
+    name: refs/heads/main
+  url: https://fixture.invalid/root-diff
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: k8s-homeops
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: kubernetes
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: k8s-homeops

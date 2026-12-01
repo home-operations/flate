@@ -1,0 +1,14 @@
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata: {name: apps, namespace: flux-system}
+spec:
+  sources: [{alias: repo, kind: GitRepository, name: k8s-homeops}]
+  artifacts:
+    - name: alpha
+      copy:
+        - from: "@repo/packages/alpha/**"
+          to: "@artifact/"
+    - name: beta
+      copy:
+        - from: "@repo/packages/beta/**"
+          to: "@artifact/"

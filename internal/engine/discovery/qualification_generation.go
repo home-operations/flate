@@ -28,6 +28,12 @@ func (s *syncSource) emitted() bool {
 	return s != nil && s.owner != (manifest.NamedResource{})
 }
 
+func currentSyncDeclarations(
+	source, application manifest.BaseManifest, declaration func(manifest.NamedResource) manifest.BaseManifest,
+) bool {
+	return declaration(source.Named()) == source && declaration(application.Named()) == application
+}
+
 // Reference resolution needs the resolved source even when the occurrence cannot run.
 func runnableApplication(
 	object manifest.BaseManifest, occurrence *selection.OccurrenceFacts,
@@ -182,9 +188,6 @@ func (w *qualificationWalk) captureSyncGeneration(
 func (p *entryPlanner) scopeGeneration(
 	occurrence *selection.OccurrenceFacts, object manifest.BaseManifest,
 ) ([]selection.OccurrenceFacts, error) {
-	if _, valid := generatedEntryPath(occurrence); !valid || occurrence.RequiresBuild {
-		return nil, nil
-	}
 	object = loader.ProjectedSyncDeclaration(occurrence, object)
 	output, err := p.session.admission().prepareGeneration(object, p.session.cfg.Work.Source(occurrence.Identity))
 	if err != nil {
@@ -203,8 +206,7 @@ func (p *entryPlanner) preparedOccurrences(
 		child := &children[i]
 		occurrence := p.session.loader.ProducerFacts(child.Obj).Occurrence
 		occurrence.Declaration, occurrence.Mounted = declaration, input
-		key := occurrenceIdentity(&occurrence)
-		key.input = input
+		key := objectKey(&occurrence, input)
 		if p.objects == nil {
 			p.objects = map[occurrenceKey]store.Child{}
 		}
@@ -249,7 +251,7 @@ func (a *Admission) classifyEmittedSource(
 		}
 		source := generationSource(&application, output.Children)
 		if source == nil || !source.VisibleGeneration || source.Obj != candidate.object ||
-			getDeclaration(child.Obj.Named()) != child.Obj {
+			!currentSyncDeclarations(source.Obj, child.Obj, getDeclaration) {
 			continue
 		}
 		occurrence := a.syncOccurrence(owner, reads)
@@ -401,12 +403,18 @@ func (p *entryPlanner) scopedSyncSource(
 		if occurrence.Declaration != selected.Declaration || occurrence.Mounted != selected.Mounted {
 			continue
 		}
-		key := occurrenceIdentity(occurrence)
-		key.input = p.inputs[occurrence.Declaration.Source]
-		root := p.objects[key]
+		root := p.objects[objectKey(occurrence, p.inputs[occurrence.Declaration.Source])]
 		application, applies := runnableApplication(root.Obj, nil)
-		if applies && root.VisibleGeneration && application.Source == source.Named() &&
-			admission.syncInScope(&application, selected, false) {
+		if !applies || !root.VisibleGeneration || application.Source != source.Named() {
+			continue
+		}
+		inEntry := admission.syncInScope(&application, selected, false)
+		seed := scope.seed
+		// A bootstrap package outside the entry can only project the entry's own sync.
+		byRoute := seed != nil && seed.Source == application.Source &&
+			admission.syncInScope(&application, seed, false) &&
+			admission.input.MatchesOrigin(admission.path, admission.input.ApplicationOrigin(application.Path))
+		if inEntry || byRoute {
 			return &syncSource{source: source, application: root.Obj, occurrence: selected.Declaration}
 		}
 	}
@@ -480,4 +488,84 @@ func generatedEntryDirectory(input *store.SourceArtifact, path string) bool {
 	name := filepath.ToSlash(filepath.Join(".", manifest.NormalizeClaimBase(path)))
 	info, err := fs.Stat(input.FS, name)
 	return err == nil && info.IsDir()
+}
+
+func (p *entryPlanner) canProjectSync(
+	ctx context.Context, occurrence *selection.OccurrenceFacts, boundary string,
+) bool {
+	if occurrence.RequiresBuild || occurrence.Declaration.File == "" || len(occurrence.TemplateObjects) == 0 {
+		return false
+	}
+	if producer := occurrence.EffectiveObject(); producer != nil && producer.Suspended() {
+		return false
+	}
+	input := p.session.cfg.Input
+	if !containsDeclaration(boundary, &occurrence.Declaration, occurrence.Mounted, input) {
+		return false
+	}
+	mount := cmp.Or(occurrence.Mounted, p.inputs[occurrence.Declaration.Source])
+	sameCheckout := mount.WorkingTree() && input.MatchesOrigin(input.LocalPath, mount.OriginPath(mount.LocalPath))
+	return sameCheckout && !projectionUnavailable(ctx, p.session.loader, occurrence, nil)
+}
+
+func (p *entryPlanner) projectedSyncSource(
+	ctx context.Context,
+	scope *rootScope,
+	group *entrySourceGroup,
+	producers sourceProducers,
+) (*selection.OccurrenceFacts, *syncSource) {
+	if len(producers) == 0 {
+		return nil, nil
+	}
+	input := p.session.cfg.Input
+	boundary := input.OriginPath(filepath.Join(input.LocalPath, group.rootPath))
+	var selected *selection.OccurrenceFacts
+	var sync *syncSource
+	for _, occurrence := range producers {
+		if !p.canProjectSync(ctx, occurrence, boundary) {
+			continue
+		}
+		for _, object := range occurrence.TemplateObjects {
+			candidate, pair := p.projectedSyncCandidate(occurrence, object, group.reference.NamedResource, scope.seed)
+			if pair == nil {
+				continue
+			}
+			if sync != nil {
+				return nil, nil
+			}
+			selected, sync = candidate, pair
+		}
+	}
+	return selected, sync
+}
+
+func (p *entryPlanner) projectedSyncCandidate(
+	occurrence *selection.OccurrenceFacts, object manifest.BaseManifest, id manifest.NamedResource,
+	seed *selection.OccurrenceFacts,
+) (*selection.OccurrenceFacts, *syncSource) {
+	if !object.Named().CanDeclareGeneratedEntry() {
+		return nil, nil
+	}
+	application, applies := manifest.ApplicationFor(object)
+	if !applies || application.Source != id {
+		return nil, nil
+	}
+	projection := selection.OccurrenceFacts{
+		Identity: occurrence.Identity, Declaration: occurrence.Declaration,
+		Source: application.Source, Path: application.Path, HasPath: true,
+	}
+	generated, err := p.scopeGeneration(&projection, object)
+	if err != nil {
+		return nil, nil
+	}
+	scope := rootScope{occurrences: generated, seed: seed}
+	selected, _ := scope.source(id)
+	if selected == nil {
+		return nil, nil
+	}
+	child := p.objects[objectKey(selected, p.inputs[selected.Declaration.Source])]
+	if !child.VisibleGeneration {
+		return nil, nil
+	}
+	return selected, p.scopedSyncSource(selected, child.Obj, &scope, false)
 }

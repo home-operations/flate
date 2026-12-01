@@ -327,7 +327,7 @@ spec:
 	checkOwner()
 
 	ownerScope := &scopes[1]
-	planner.objects = map[occurrenceKey]store.Child{occurrenceIdentity(&ownerScope.occurrences[0]): {Obj: tag}}
+	planner.objects = map[occurrenceKey]store.Child{objectKey(&ownerScope.occurrences[0], nil): {Obj: tag}}
 	application, _ := tagOwner.EntryApplication()
 	visit := rootVisit{occurrence: &ownerScope.occurrences[1], scope: ownerScope}
 	resolved := rootApplication{visit: &visit, object: tagOwner, application: application}
@@ -491,7 +491,7 @@ func TestEntryPlanner_ComparePublishedCheckoutOrigin(t *testing.T) {
 	}
 	source := &scope.parent.occurrences[0]
 	planner := entryPlanner{session: d, objects: map[occurrenceKey]store.Child{
-		occurrenceIdentity(source): {Obj: narrow},
+		objectKey(source, nil): {Obj: narrow},
 	}}
 	retained := func() []manifest.NamedResource {
 		var entries []manifest.NamedResource

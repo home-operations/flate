@@ -291,8 +291,8 @@ func (p *entryPlanner) checkoutShadows(
 		key := sourceKey{scope: candidateScope, id: other.Source}
 		selected, known := sources[key]
 		if !known {
-			var group entrySourceGroup
-			_, declaration, err := p.loadSourceDeclaration(ctx, candidateScope, other.Source, &group)
+			group := entrySourceGroup{reference: manifest.Reference{NamedResource: other.Source}}
+			_, declaration, err := p.loadSourceDeclaration(ctx, candidateScope, &group)
 			switch {
 			case err != nil:
 				return false, err

@@ -765,8 +765,8 @@ func testEntryPlannerSyncScope(t *testing.T, tc *entryPlannerSyncCase) {
 		session: d,
 		inputs:  map[string]*store.SourceArtifact{selected.Declaration.Source: selected.Mounted},
 		objects: map[occurrenceKey]store.Child{
-			occurrenceIdentity(&selected):    sourceChild,
-			occurrenceIdentity(&application): {Obj: app, VisibleGeneration: true},
+			objectKey(&selected, selected.Mounted):    sourceChild,
+			objectKey(&application, selected.Mounted): {Obj: app, VisibleGeneration: true},
 		},
 	}
 	_, err := planner.source(t.Context(), &clusterRoot{}, &rootApplication{

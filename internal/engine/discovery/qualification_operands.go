@@ -8,6 +8,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/depwait"
+	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
@@ -179,7 +180,7 @@ func (w *qualificationWalk) projectedOperands(
 	projections map[manifest.NamedResource]manifest.TemplateProjection,
 	qualifies func(manifest.BaseManifest) bool,
 ) []selection.OccurrenceFacts {
-	loader := w.q.loader
+	l := w.q.loader
 	entry := w.admission.input.OriginPath(w.admission.path)
 	var operands []selection.OccurrenceFacts
 	visits := projectedOperandVisits{
@@ -188,7 +189,7 @@ func (w *qualificationWalk) projectedOperands(
 	}
 	for producer, projection := range projections {
 		if !slices.ContainsFunc(projection.Objects, qualifies) &&
-			(len(projection.Objects) == 0 || !w.projectedValuesMayChange(loader.CatalogObject(producer))) {
+			(len(projection.Objects) == 0 || !w.projectedValuesMayChange(l.CatalogObject(producer))) {
 			continue
 		}
 		if operand, ok := w.projectedOperand(ctx, producer, entry, visits); ok {
@@ -202,12 +203,12 @@ func (w *qualificationWalk) projectedOperands(
 func (w *qualificationWalk) projectedOperand(
 	ctx context.Context, producer manifest.NamedResource, entry string, visits projectedOperandVisits,
 ) (selection.OccurrenceFacts, bool) {
-	loader := w.q.loader
+	l := w.q.loader
 	seen, visited := visits.seen, visits.visited
 	clear(visited)
 	id := producer
 	for !visited[id] {
-		record, known := loader.Index.Lookup(id)
+		record, known := l.Index.Lookup(id)
 		if !known || record.Parent == (manifest.NamedResource{}) || record.Parent.ReportHidden() {
 			break
 		}
@@ -217,7 +218,7 @@ func (w *qualificationWalk) projectedOperand(
 	if visited[id] {
 		return selection.OccurrenceFacts{}, false
 	}
-	occurrence, known := loader.Occurrence(id)
+	occurrence, known := l.Occurrence(id)
 	if !known || !occurrence.Located || occurrence.Mounted == nil ||
 		!containsDeclaration(entry, &occurrence.Declaration, occurrence.Mounted, nil) {
 		return selection.OccurrenceFacts{}, false
@@ -236,7 +237,19 @@ func (w *qualificationWalk) unavailableProjection(ctx context.Context, id manife
 	if !known || !occurrence.Located {
 		return false
 	}
-	waiter := depwait.Waiter{Store: w.reads, Parent: id, Missing: l.Options.Missing}
+	return projectionUnavailable(ctx, l, &occurrence, w.reads)
+}
+
+func projectionUnavailable(
+	ctx context.Context, l *loader.Loader, occurrence *selection.OccurrenceFacts, reads *store.ReadSet,
+) bool {
+	if reads == nil {
+		var captured store.ReadSet
+		captured.Init(l.Store, occurrence.Identity, nil)
+		defer captured.Retire()
+		reads = &captured
+	}
+	waiter := depwait.Waiter{Store: reads, Parent: occurrence.Identity, Missing: l.Options.Missing}
 	for ref := range occurrence.References(manifest.ReferenceRelations) {
 		if ref.Use != "dependsOn" || l.IsFileIndexed(ref.NamedResource) {
 			continue

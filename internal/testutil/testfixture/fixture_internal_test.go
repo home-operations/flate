@@ -15,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	filetransport "github.com/go-git/go-git/v6/plumbing/transport/file"
 
+	"github.com/home-operations/flate/internal/core/kustpath"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -261,6 +262,8 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 	t.Run("symlinked-temp", func(t *testing.T) {
 		t.Setenv("GOTMPDIR", link)
 		dir := fixtureSource(t, "reset")
+		assert.FatalIf(t, kustpath.RelateHost(link, dir) != kustpath.HostAncestor,
+			"fixture source bypassed %q: %q", link, dir)
 		s, err := load(dir)
 		assert.NoError(t, err)
 		s.Repositories[1].Remotes = s.Repositories[0].Remotes
@@ -272,6 +275,11 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 		testutil.WriteFile(t, dir, "scenario.json", string(data))
 
 		fixture := prepare(t, dir).Materialize(t, "sequence")
+		linkRoot := filepath.Join(filepath.Dir(dir), filepath.Base(fixture.root))
+		resolvedRoot, err := filepath.EvalSymlinks(linkRoot)
+		assert.NoError(t, err)
+		assert.Equal(t, fixture.root, resolvedRoot)
+
 		fixture.StartReplay(t)
 		_, err = fixture.repositories["repo"].ResolveRevision(plumbing.Revision(ref))
 		if !errors.Is(err, plumbing.ErrReferenceNotFound) {
@@ -279,7 +287,7 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 		}
 		fixture.Edit(t, fixture.Plan.Steps[0])
 		paths, err := fixture.DiffSnapshots(t, &DiffInput{
-			Entry: filepath.Join(fixture.root, "repo"), Revision: ref,
+			Entry: filepath.Join(linkRoot, "repo"), Revision: ref,
 		})
 		assert.NoError(t, err)
 		for side, want := range [2]string{"independent", "after"} {

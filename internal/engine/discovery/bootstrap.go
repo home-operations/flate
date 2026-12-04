@@ -38,6 +38,7 @@ type entryResolution struct {
 	entry       bool
 	entryScoped bool // A scoped denial is authoritative for the selected declaration.
 	projected   bool
+	provisional bool // A checkout kept for incomplete output MUST be reconsidered when the output completes.
 	checkout    checkoutRole
 	provider    store.SourceProvider
 	artifact    *store.SourceArtifact

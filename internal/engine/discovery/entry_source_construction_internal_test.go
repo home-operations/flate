@@ -707,3 +707,87 @@ func assertAliasWarningDetails(t *testing.T, warning *manifest.Warning, want []s
 	assert.Equal(t, warning.Count, 1)
 	assert.FatalIf(t, !slices.Equal(warning.Detail, want), "alias warning details = %v, want %v", warning.Detail, want)
 }
+
+// finishingProducer publishes its finished output while its previous output is being read.
+type finishingProducer struct {
+	*manifest.HelmRelease
+
+	finish func()
+}
+
+func (p *finishingProducer) ReconcileInput(map[string]any) manifest.ReconcileMetadata {
+	if finish := p.finish; finish != nil {
+		p.finish = nil
+		finish()
+	}
+	return manifest.ReconcileMetadata{}
+}
+
+func TestAdmission_RepublishingProducerKeepsCheckout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		provider store.SourceProvider
+		finishes bool
+		want     store.SourceProvider
+	}{
+		{name: "checkout", provider: store.ProviderInput, want: store.ProviderAlias},
+		{name: "finishes while read", provider: store.ProviderInput, finishes: true, want: store.ProviderFetch},
+		{name: "remote", provider: store.ProviderFetch, want: store.ProviderFetch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			id := manifest.BootstrapSourceID
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+			current := *input
+			current.Provider = tc.provider
+			source := &manifest.GitRepository{
+				Name: id.Name, Namespace: id.Namespace, URL: "https://fixture.invalid/generated",
+			}
+			owner := &finishingProducer{HelmRelease: &manifest.HelmRelease{Name: "generator", Namespace: "apps"}}
+			st := store.New()
+			st.AddObject(owner)
+			st.SetArtifact(id, &current)
+			record := func(complete bool) {
+				output := &store.Emission{Complete: complete, Children: []store.Child{
+					{Obj: source, Generated: true, VisibleGeneration: true},
+				}}
+				var inputs store.ReadSet
+				inputs.Init(st, owner.Named(), nil)
+				inputs.Bind(output)
+				st.RecordEmitted(owner.Named(), output, nil)
+			}
+			record(false)
+			a := &Admission{store: st, input: input, path: filepath.Join(root, "entry"), resolvedSources: &entrySourcePublisher{
+				store: st, root: root, mutable: map[manifest.NamedResource]entryResolution{},
+			}}
+			a.resolvedSources.freeze()
+
+			var reads store.ReadSet
+			reads.Init(st, id, nil)
+			defer reads.Retire()
+			assert.Equal(t, reads.GeneratedDocument(id), true)
+			// The finished output has no sync application, so the source is remote.
+			finish := func() { record(true) }
+			if tc.finishes {
+				owner.finish = finish
+			}
+			interim := a.classifySource(id, &sourceRequest{object: source, reads: &reads})
+			assert.Equal(t, owner.finish == nil, true)
+			assert.Equal(t, interim.provider, tc.want)
+			interim.artifact = &current
+			a.resolvedSources.publish(&interim, false)
+
+			if !tc.finishes {
+				finish()
+			}
+			assert.Equal(t, reads.Valid(), tc.want == store.ProviderFetch)
+			var settled store.ReadSet
+			settled.Init(st, id, nil)
+			defer settled.Retire()
+			assert.Equal(t, settled.GeneratedDocument(id), true)
+			assert.Equal(t, a.classifySource(id, &sourceRequest{object: source, reads: &settled}).provider, store.ProviderFetch)
+		})
+	}
+}

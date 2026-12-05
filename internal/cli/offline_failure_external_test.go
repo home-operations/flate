@@ -205,3 +205,49 @@ func (tc *offlineRenderFailureCase) assertStreams(t *testing.T, input string, go
 	assert.Equal(t, got[0], want)
 	assert.Equal(t, got[1], wantStderr)
 }
+
+// The chart delays the FluxInstance and the ignore file refilters the checkout, so the source changes mid-run.
+//
+//nolint:paralleltest // cli.Run changes process-global logging.
+func TestE2E_OfflineSkipSurvivesSyncSource(t *testing.T) {
+	root := t.TempDir()
+	testutil.GitInit(t, root)
+	const source = "  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
+	for name, content := range map[string]string{
+		".sourceignore":        "ignored/\n",
+		"cluster/apps.yaml":    testutil.KustomizationYAML("apps", "flux-system", "  path: ./apps\n"+source),
+		"apps/demo.yaml":       testutil.KustomizationYAML("demo", "demo", "  path: ./demo\n  targetNamespace: demo\n"+source+"  postBuild: {substituteFrom: [{kind: Secret, name: input}]}\n"),
+		"apps/instance.yaml":   testutil.KustomizationYAML("instance", "flux-system", "  path: ./instance\n  targetNamespace: flux-system\n"+source),
+		"apps/input.yaml":      "apiVersion: v1\nkind: Secret\nmetadata: {name: input, namespace: demo}\nstringData: {NAME: 'ENC[AES256_GCM,data:secret,iv:x,tag:y,type:str]'}\n",
+		"demo/configmap.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '${NAME}'}\n",
+		"demo/repository.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: demo}\nspec: {url: oci://registry.invalid/demo, ref: {tag: 1.0.0}}\n",
+		"demo/release.yaml":    "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo}\nspec: {chartRef: {kind: OCIRepository, name: demo}}\n",
+		"instance/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: flux-instance}\n" +
+			"spec: {chart: {spec: {chart: ./chart, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}}\n",
+		"chart/Chart.yaml": "apiVersion: v2\nname: flux-instance\nversion: 0.1.0\n",
+		"chart/templates/instance.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: flux, namespace: flux-system}\nspec:\n" +
+			"  distribution: {version: 2.x, registry: ghcr.io/fluxcd}\n" +
+			"  sync: {kind: GitRepository, url: https://example.test/fleet.git, ref: refs/heads/main, path: sync}\n",
+		"sync/configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sync, namespace: demo}\n",
+	} {
+		testutil.WriteFile(t, root, name, content)
+	}
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{
+		"test", "all", "--path", root, "--concurrency=2", "--cache-dir", "", "--no-progress",
+	}, &stdout, &stderr, cli.RunConfig{})
+	assert.Equal(t, code, 0)
+	assert.Diff(t, testutil.NormalizeTestDuration(stdout.String()), `
+  ‒  Kustomization  demo/demo  cannot render offline: unreadable inputs substituteFrom Secret demo/input key "NAME" (reference 1): document 1: ConfigMap missing metadata.name
+  ✓  Kustomization  flux-system/apps
+  ✓  Kustomization  flux-system/flux-system
+  ✓  Kustomization  flux-system/instance
+  ✓  HelmRelease    flux-system/flux-instance
+
+  ✓ 4 passed · 1 skipped   <DUR>
+`)
+	assert.Diff(t, stderr.String(), `
+  ⚠ warnings (1)
+    [UnresolvedSubstitution] substituteFrom Secret/demo/input has unreadable variables: NAME; supply a readable document
+`)
+}

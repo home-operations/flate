@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,10 +66,18 @@ func open(t *testing.T, scenario string, f *testfixture.Fixture) *Case {
 // Run starts each replay with the declared fixture and cache state.
 func (c *Case) Run(t *testing.T, flags ...string) []Result {
 	t.Helper()
-	return c.run(t, flags, false)
+	return c.run(t, flags, firstReplay)
 }
 
-func (c *Case) run(t *testing.T, flags []string, replay bool) []Result {
+type replayMode uint8
+
+const (
+	firstReplay replayMode = iota
+	deterministicReplay
+	measuredReplay
+)
+
+func (c *Case) run(t *testing.T, flags []string, mode replayMode, selected ...string) []Result {
 	t.Helper()
 	f := c.fixture
 	f.StartReplay(t)
@@ -82,28 +91,40 @@ func (c *Case) run(t *testing.T, flags []string, replay bool) []Result {
 			f.Edit(t, step)
 			continue
 		}
-		t.Run(step.ID, func(t *testing.T) {
-			inv := step.Invoke
-			inputs := c.invocationArgs(t, inv, flags)
-			args, comparison := c.prepareInvocation(t, &step, inputs, replay)
-			result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git}, c.cutoff)
-			results = append(
-				results,
-				Result{
-					Step:   step.ID,
-					Stdout: testDuration(args, result.Stdout),
-					Stderr: testDuration(args, result.Stderr),
-					Code:   result.Code,
-				},
-			)
-			if comparison != nil {
-				if err := comparison.compare(t, result); err != nil {
-					t.Error(err)
-				}
+		inv := step.Invoke
+		if mode == measuredReplay && !slices.Contains(selected, step.ID) {
+			if len(inv.Transport) > 0 {
+				c.transport.update(t, inv.Transport)
 			}
+			continue
+		}
+		t.Run(step.ID, func(t *testing.T) {
+			results = append(results, c.runStep(t, &step, flags, mode))
 		})
 	}
 	return results
+}
+
+func (c *Case) runStep(t *testing.T, step *testfixture.Step, flags []string, mode replayMode) Result {
+	t.Helper()
+	inputs := c.invocationArgs(t, step.Invoke, flags)
+	args := inputs.args
+	var comparison *diffInvocation
+	if mode != measuredReplay {
+		args, comparison = c.prepareInvocation(t, step, inputs, mode == deterministicReplay)
+	}
+	result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git}, c.cutoff)
+	if comparison != nil {
+		if err := comparison.compare(t, result); err != nil {
+			t.Error(err)
+		}
+	}
+	return Result{
+		Step:   step.ID,
+		Stdout: testDuration(args, result.Stdout),
+		Stderr: testDuration(args, result.Stderr),
+		Code:   result.Code,
+	}
 }
 
 type invocationInputs struct {

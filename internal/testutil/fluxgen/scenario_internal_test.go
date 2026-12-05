@@ -3,8 +3,10 @@ package fluxgen
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,35 +19,62 @@ import (
 
 func TestSpec_WriteHistory(t *testing.T) {
 	t.Parallel()
-	for _, seed := range SingleSeeds() {
-		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+	single, pair := SingleSeeds(), PairSeeds()
+	catalogs := []struct {
+		name  string
+		tier  Tier
+		seeds []uint64
+	}{
+		{name: "single", tier: Single, seeds: single[:]},
+		{name: "pair", tier: Pair, seeds: pair[:]},
+	}
+	for _, catalog := range catalogs {
+		t.Run(catalog.name, func(t *testing.T) {
 			t.Parallel()
-			spec := Generate(seed, Single)
-			dir := spec.Write(t)
-			_, err := os.Stat(filepath.Join(dir, "expect"))
-			assert.FatalIf(
-				t,
-				!errors.Is(err, fs.ErrNotExist),
-				"expect directory exists or is inaccessible: %v",
-				err,
-			)
-			scenario := testfixture.PrepareGenerated(t, dir)
-			fixture := scenario.Materialize(t, CaseName)
-			trees := fixtureTrees{
-				base:  spec.Files(Base),
-				head:  spec.Files(Head),
-				mode:  spec.Mode,
-				exits: spec.Exits,
-			}
-			want := []string{"build", "test", "diff", "images", "noop"}
-			for range 2 {
-				fixture.StartReplay(t)
-				steps := replayTrees(t, &spec, fixture, trees)
-				if diff := cmp.Diff(want, steps); diff != "" {
-					t.Fatalf("unexpected invocation order (-want +got):\n%s", diff)
-				}
+			for _, seed := range catalog.seeds {
+				t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+					t.Parallel()
+					spec := Generate(seed, catalog.tier)
+					checkHistory(t, &spec)
+				})
 			}
 		})
+	}
+}
+
+func checkHistory(t *testing.T, spec *Spec) {
+	t.Helper()
+	dir := spec.Write(t)
+	_, err := os.Stat(filepath.Join(dir, "expect"))
+	assert.FatalIf(t, !errors.Is(err, fs.ErrNotExist), "expect directory exists or is inaccessible: %v", err)
+	scenario := testfixture.PrepareGenerated(t, dir)
+	fixture := scenario.Materialize(t, CaseName)
+	trees := fixtureTrees{
+		base:  spec.Files(Base),
+		head:  spec.Files(Head),
+		mode:  spec.Mode,
+		exits: spec.Exits,
+	}
+	if spec.Tier == Pair {
+		owner := spec.Owners[spec.Edit.Owner]
+		ref := "  name: " + owner.Name + "\n  namespace: " + owner.Namespace + "\n"
+		for _, files := range []map[string]string{trees.base, trees.head} {
+			assert.ErrorIf(t, !slices.ContainsFunc(slices.Collect(maps.Values(files)), func(body string) bool {
+				return strings.HasPrefix(body, "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n") &&
+					strings.Contains(body, ref)
+			}), "scoped owner %s is absent", owner.identity())
+		}
+	}
+	want := []string{"build", "test", "diff", "images", "noop"}
+	if spec.Tier == Pair {
+		want = slices.Insert(want, 4, "scoped")
+	}
+	for range 2 {
+		fixture.StartReplay(t)
+		steps := replayTrees(t, spec, fixture, trees)
+		if diff := cmp.Diff(want, steps); diff != "" {
+			t.Fatalf("unexpected invocation order (-want +got):\n%s", diff)
+		}
 	}
 }
 
@@ -68,8 +97,19 @@ func replayTrees(t *testing.T, spec *Spec, fixture *testfixture.Fixture, trees f
 		assert.Equal(t, inv.Expect.Stdout, "")
 		assert.Equal(t, inv.Expect.Stderr, "")
 		switch step.ID {
-		case "diff", "images", "noop":
-			compareTrees(t, fixture, &step, trees)
+		case "diff", "scoped", "images", "noop":
+			expected := trees
+			if step.ID == "scoped" {
+				owner := spec.Owners[spec.Edit.Owner]
+				assert.Diff(
+					t,
+					inv.Argv[:6],
+					[]string{"diff", "ks", owner.Name, "--namespace=" + owner.Namespace, "-o", "json"},
+				)
+				expected.exits = spec.scopedExits(spec.Edit.Owner)
+			}
+			assert.Equal(t, inv.Cache.Reset, step.ID == "diff" || step.ID == "noop")
+			compareTrees(t, fixture, &step, expected)
 		default:
 			checkTree(t, fixture.Repo, trees.head)
 			assert.Equal(t, *inv.Expect.Code, spec.Exits.ProbeExits[1])
@@ -139,32 +179,34 @@ func checkTree(t *testing.T, root string, want map[string]string) {
 func TestSpec_ComponentInputEdit(t *testing.T) {
 	t.Parallel()
 
-	for seed := range uint64(256) {
-		spec := Generate(seed, Single)
-		if spec.Feature != Component || spec.Edit.Kind != EditInput || spec.Edit.MissingInput {
-			continue
-		}
-		const input = "components/shared/input.yaml"
-		before, inBase := spec.Files(Base)[input]
-		after, inHead := spec.Files(Head)[input]
-		assert.FatalIf(t, !inBase || !inHead, "seed %d: component input missing from base or head", seed)
-		assert.FatalIf(t, before == after, "seed %d: component input did not change", seed)
-		assert.Equal(t, spec.Exits, Exits{})
-		return
+	cases := []struct {
+		name  string
+		seed  uint64
+		exits Exits
+	}{
+		{name: "changed", seed: 105},
+		{name: "removed", seed: 174, exits: Exits{ProbeExits: [2]int{0, 1}, Diff: 1}},
 	}
-	t.Fatal("no successful Single Component input edit found")
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := Generate(tc.seed, Single)
+			assert.Equal(t, spec.Placements[0].Feature, Component)
+			assert.Equal(t, spec.Edit.Kind, EditInput)
+			assert.Equal(t, spec.Exits, tc.exits)
 
-func TestSpec_ComponentOwnerFailure(t *testing.T) {
-	t.Parallel()
-	spec := Generate(174, Single)
-	owner := spec.Owners[spec.Subject]
-	base, head := spec.Files(Base), spec.Files(Head)
-	input := "components/shared/input.yaml"
-	assert.FatalIf(t, base[input] == "", "component input is missing from base")
-	_, exists := head[input]
-	assert.FatalIf(t, exists, "component input is still present in head")
-	assert.Equal(t, head[owner.Path+"/"+kustFile], base[owner.Path+"/"+kustFile])
-	peer := spec.Owners[spec.Peer]
-	assert.Equal(t, head[peer.Path+"/"+peer.Workload.File], base[peer.Path+"/"+peer.Workload.File])
+			input := componentDir + "/input.yaml"
+			base, head := spec.Files(Base), spec.Files(Head)
+			before, inBase := base[input]
+			after, inHead := head[input]
+			assert.Equal(t, inBase, true)
+			assert.Equal(t, inHead, tc.exits.Diff == 0)
+			assert.FatalIf(t, before == after, "component input did not change")
+			delete(base, input)
+			delete(head, input)
+			if diff := cmp.Diff(base, head); diff != "" {
+				t.Fatalf("files other than %s changed (-base +head):\n%s", input, diff)
+			}
+		})
+	}
 }

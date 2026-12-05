@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/metrics"
 	"strconv"
 	"strings"
@@ -129,33 +128,16 @@ func workBenchDiffCases(base map[string]string) []workBenchCase {
 
 func workBenchProof(b *testing.B, diagnostic string) manifest.WorkCounts {
 	b.Helper()
-	var fileVisits, readerVisits, rawKeys uint64
-	fields := regexp.MustCompile(`(FileEntries|ReaderEdges|RawKeyPrepares):(\d+)`)
-	var summaries int
-	for line := range strings.Lines(diagnostic) {
-		if !testutil.IsReconcileSummary(line) {
-			continue
-		}
-		summaries++
-		for _, match := range fields.FindAllStringSubmatch(line, -1) {
-			count, err := strconv.ParseUint(match[2], 10, 64)
-			if err != nil {
-				b.Fatal(err)
-			}
-			switch match[1] {
-			case "FileEntries":
-				fileVisits += count
-			case "ReaderEdges":
-				readerVisits += count
-			case "RawKeyPrepares":
-				rawKeys += count
-			}
-		}
+	work, err := testutil.DecodeReconcileWork(diagnostic)
+	if err != nil {
+		b.Fatal(err)
 	}
-	if summaries != 2 || fileVisits == 0 || rawKeys == 0 {
-		b.Fatalf("missing paired work proof: summaries=%d files=%d raw keys=%d", summaries, fileVisits, rawKeys)
+	totals := work.Totals
+	if work.Summaries != 2 || totals.FileEntries == 0 || totals.RawKeyPrepares == 0 {
+		b.Fatalf("missing paired work proof: summaries=%d files=%d raw keys=%d",
+			work.Summaries, totals.FileEntries, totals.RawKeyPrepares)
 	}
-	return manifest.WorkCounts{FileEntries: fileVisits, ReaderEdges: readerVisits, RawKeyPrepares: rawKeys}
+	return totals
 }
 
 func newHeapSampler() heapSampler {

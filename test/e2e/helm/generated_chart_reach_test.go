@@ -50,19 +50,19 @@ func TestE2E_GeneratedChartConcreteReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, tc.scenario, tc.name)
 			results := fixture.RunWithWork(t)
-			want := make(map[[3]string][2]int)
+			want := make(map[[3]string][2]uint64)
 			if tc.reached {
 				const owner = "HelmRelease.helm.toolkit.fluxcd.io/flux-system/app"
-				want[[3]string{"0", owner, "helm"}] = [2]int{1, 0}
-				want[[3]string{"1", owner, "helm"}] = [2]int{1, 0}
+				want[[3]string{"0", owner, "helm"}] = [2]uint64{1, 0}
+				want[[3]string{"1", owner, "helm"}] = [2]uint64{1, 0}
 			}
 			for _, step := range tc.diffs {
 				i := slices.IndexFunc(results, func(result harness.Result) bool { return result.Step == step })
 				if i < 0 {
 					t.Fatalf("missing diff step %q", step)
 				}
-				work := results[i].ReconcileWork(t)
-				maps.DeleteFunc(work, func(key [3]string, _ [2]int) bool { return key[2] != "helm" })
+				work := results[i].ReconcileWork(t).ByOwner()
+				maps.DeleteFunc(work, func(key [3]string, _ [2]uint64) bool { return key[2] != "helm" })
 				if !maps.Equal(work, want) {
 					t.Errorf("%s work got %v, want %v", step, work, want)
 				}

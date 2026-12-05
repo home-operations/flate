@@ -234,6 +234,9 @@ func (a *Admission) classifyEmittedSource(
 	// it MUST NOT subscribe to the producer's entire output.
 	output, _ := a.store.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
 	priorOwned := previous.sync.emitted() && previous.sync.owner == owner
+	if !priorOwned && (output == nil || !output.Complete) {
+		output = a.keepCheckout(id, owner, candidate, reads)
+	}
 	if output == nil || !output.Complete {
 		if !priorOwned {
 			return false
@@ -270,6 +273,24 @@ func (a *Admission) classifyEmittedSource(
 		return true
 	}
 	return false
+}
+
+// A producer that is republishing MUST NOT turn its checkout into a remote source.
+func (a *Admission) keepCheckout(
+	id, owner manifest.NamedResource, candidate *entryResolution, reads *store.ReadSet,
+) *store.Emission {
+	current, _ := a.store.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
+	if !current.WorkingTree() {
+		return nil
+	}
+	// DeclarationProducers subscribes to the producer. It MUST precede the read, or an
+	// output that completes between them never reclassifies the source.
+	if reads != nil {
+		reads.DeclarationProducers(id)
+	}
+	output, _ := a.store.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
+	candidate.provisional = output == nil || !output.Complete
+	return output
 }
 
 func (a *Admission) syncOccurrence(id manifest.NamedResource, reads *store.ReadSet) selection.OccurrenceFacts {

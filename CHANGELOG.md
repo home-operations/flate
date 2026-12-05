@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.3](https://github.com/home-operations/flate/compare/v0.8.2...v0.8.3) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action jdx/packslip (v1.11.5 → v1.11.6) ([#1777](https://github.com/home-operations/flate/issues/1777)) ([0808961](https://github.com/home-operations/flate/commit/0808961cf405148b45815c2713c9e33703375f6b))
+* **github-action:** update github-actions ([#1780](https://github.com/home-operations/flate/issues/1780)) ([07f60ad](https://github.com/home-operations/flate/commit/07f60adfbd9468ae050e7818a939ea5a4fe0817f))
+* **go:** update module golang.org/x/crypto (v0.59.0 → v0.60.0) ([#1783](https://github.com/home-operations/flate/issues/1783)) ([c520a3e](https://github.com/home-operations/flate/commit/c520a3ecef055536f5976c8f11fd24bea9986f51))
+* **mise:** update tool github:oxc-project/oxc (0.80.0 → 0.81.0) ([#1775](https://github.com/home-operations/flate/issues/1775)) ([fc03be1](https://github.com/home-operations/flate/commit/fc03be125394cae42203af92b27b1d79498ce76c))
+
 ## [0.8.2](https://github.com/home-operations/flate/compare/v0.8.1...v0.8.2) (2026-12-01)
 
 

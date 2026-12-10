@@ -138,7 +138,10 @@ func (sh *shard) admitAbsenceLocked(id manifest.NamedResource, kind facet, admis
 			}
 			matches := cell.absent.Ref.NamedResource == id && cell == cell.absent.cell(kind)
 			if kind == bucketFacet && cell.absent.Ref.NamedResource == (manifest.NamedResource{}) {
-				matches = true
+				// Membership reaches only the all-kinds inventory; other zero-identity reads are plain absences.
+				details := cell.absent.details.Load()
+				matches = details != nil && details.inventory != nil &&
+					cell == &details.inventory[kindShardIndex(id.Kind)]
 			}
 			if matches && (kind != bucketFacet || cell.owner != admission) {
 				cell.generation.Store(generation)

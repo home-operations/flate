@@ -99,6 +99,11 @@ func (a *SourceArtifact) CheckoutView() bool {
 	return a.WorkingTree() && a.Extent != ExtentComposed
 }
 
+func (a *SourceArtifact) sameCheckout(other *SourceArtifact) bool {
+	return a.CheckoutView() && other.CheckoutView() && a.Content == "" && other.Content == "" &&
+		a.OriginPath(a.LocalPath) == other.OriginPath(other.LocalPath)
+}
+
 // CheckoutClaimSource supplies the claim domain for a direct checkout observation.
 func CheckoutClaimSource() manifest.NamedResource {
 	return manifest.NamedResource{Kind: manifest.KindGitRepository}

@@ -262,9 +262,11 @@ func (e *Emission) retainRender() {
 	e.renderCache.Store(&output)
 }
 
+// A refiltered checkout MUST NOT restore files that the output already replaced.
 func (e *Emission) shadows(bindingValue *sourceBinding) bool {
 	return e != nil && bindingValue != nil && slices.ContainsFunc(e.shadowed, func(other sourceBinding) bool {
-		return bindingValue.equal(&other)
+		return bindingValue.equal(&other) ||
+			bindingValue.source == other.source && bindingValue.artifact.sameCheckout(other.artifact)
 	})
 }
 

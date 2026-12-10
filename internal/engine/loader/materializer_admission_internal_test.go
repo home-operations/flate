@@ -1,8 +1,11 @@
 package loader
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
+	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -375,15 +378,34 @@ func registerMaterializerPrepared(t *testing.T, fixture preparedMaterializerInpu
 
 func TestAdmission_ApplicationProducerEvidence(t *testing.T) {
 	t.Parallel()
-	for _, compact := range []bool{false, true} {
-		t.Run(fmt.Sprintf("compact=%t", compact), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		compact bool
+		owner   string
+		entry   fstest.MapFS
+	}{
+		{name: "compact=false"},
+		{name: "compact=true", compact: true},
+		// An owner listed by the authored entry package MUST NOT produce that entry.
+		{name: "authored entry", compact: true, entry: fstest.MapFS{
+			"flux/kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
+		}},
+		// Nor MAY an owner applied by an installer that the package lists, declared outside the entry.
+		{name: "authored entry descendant", compact: true, owner: "install/owner.yaml", entry: fstest.MapFS{
+			"flux/kustomization.yaml": {Data: []byte("resources: [installer.yaml]\n")},
+			"flux/installer.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: installer, namespace: apps}
+spec: {path: ./install}
+`)},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			st := store.New()
-			input := &store.SourceArtifact{
-				Provider:  store.ProviderInput,
-				LocalPath: root,
-				FS: fstest.MapFS{"flux/owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
+			ownerFile := cmp.Or(tc.owner, "flux/owner.yaml")
+			files := fstest.MapFS{ownerFile: {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata: {name: factory, namespace: apps}
 spec: {path: ./application}
@@ -392,8 +414,9 @@ kind: FluxInstance
 metadata: {name: flux, namespace: apps}
 spec:
   sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./flux}
-`)}},
-			}
+`)}}
+			maps.Copy(files, tc.entry)
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 			st.SetArtifact(manifest.BootstrapSourceID, input)
 			source := &manifest.GitRepository{Name: "self", Namespace: "apps"}
 			st.AddObject(source)
@@ -401,11 +424,11 @@ spec:
 			l := New(st)
 			l.SourceRoot = root
 
-			configureSelection(t, l, selection.Request{Changed: compact})
-			_, err := l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
-			assert.NoError(t, err)
-			_, err = l.Load(t.Context(), filepath.Join(root, "application"), manifest.NamedResource{}, nil)
-			assert.NoError(t, err)
+			configureSelection(t, l, selection.Request{Changed: tc.compact})
+			for _, dir := range slices.Compact([]string{"flux", path.Dir(ownerFile), "application"}) {
+				_, err := l.Load(t.Context(), filepath.Join(root, dir), manifest.NamedResource{}, nil)
+				assert.NoError(t, err)
+			}
 			assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
 			entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "flux", manifest.NamedResource{}).
 				Named()
@@ -427,7 +450,7 @@ spec:
 					l.Index.Records[entry].Productions,
 					func(p manifest.Production) bool { return p.Owner == owner && p.Declaration == application },
 				),
-				true,
+				tc.entry == nil,
 			)
 			assert.Equal(
 				t,

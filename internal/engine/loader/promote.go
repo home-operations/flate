@@ -726,7 +726,9 @@ func (l *Loader) admitBuiltRoot(
 	enclosing := false
 	if sourceRoot != l.SourceRoot && mount.OriginPath(sourceRoot) == l.SourceRoot {
 		owner, _ := l.Index.Lookup(input.Owner)
-		if owner.Path != "" && safepath.Contains(mount.OriginPath(input.Root), owner.Path) {
+		// The native entry is the working-tree package it builds, so an alias build of it MUST keep that scope.
+		native := l.nativeEntry != nil && l.nativeEntry.Named() == input.Owner
+		if native || owner.Path != "" && safepath.Contains(mount.OriginPath(input.Root), owner.Path) {
 			scopeRoot = l.SourceRoot
 		} else if object := l.Store.GetDeclaration(input.Owner); object != nil && l.entryPath != "" {
 			application, applies := manifest.ApplicationFor(object)

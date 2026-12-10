@@ -1,0 +1,7 @@
+
+  ✓  Kustomization  flux-system/flux-install
+  ✓  Kustomization  flux-system/flux-instance
+  ✓  Kustomization  flux-system/flux-system
+  ✓  Kustomization  network/sample
+
+  ✓ 4 passed   <DUR>

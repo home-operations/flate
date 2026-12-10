@@ -1,0 +1,6 @@
+
+spec.interval  (kustomize.toolkit.fluxcd.io/v1/Kustomization/network/sample)
+  ± value change
+    - 1h
+    + 2h
+

@@ -18,7 +18,7 @@ require (
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/distribution/reference v0.6.0
 	github.com/fluxcd/helm-controller/api v1.7.2
-	github.com/fluxcd/kustomize-controller/api v1.10.2
+	github.com/fluxcd/kustomize-controller/api v1.10.3
 	github.com/fluxcd/pkg/apis/kustomize v1.24.0
 	github.com/fluxcd/pkg/apis/meta v1.40.0
 	github.com/fluxcd/pkg/envsubst v1.10.0

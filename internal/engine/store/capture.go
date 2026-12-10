@@ -536,10 +536,12 @@ func (r *ReadSet) ListObjects(group, kind string) []manifest.BaseManifest {
 	}
 	var ids []manifest.NamedResource
 	if group == "" && kind == "" {
-		details.inventory = new([shardCount]registration)
+		inventory := new([shardCount]registration)
 		r.store.rLockAll()
+		// Shard writers read the inventory pointer, so it MUST be published under the shard locks.
+		details.inventory = inventory
 		for i, sh := range r.store.shards {
-			cell := &details.inventory[i]
+			cell := &inventory[i]
 			cell.head, cell.absent, cell.owner = &sh.absence, input, r
 			cell.link()
 			for id := range sh.cells {

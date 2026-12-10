@@ -153,6 +153,39 @@ func TestReadRegistration_AbsentDetachedAdmission(t *testing.T) {
 	})
 }
 
+func TestReadRegistration_RootAbsenceIgnoresSharedShardMembership(t *testing.T) {
+	t.Parallel()
+	const kind = "GrafanaDashboard"
+	assert.FatalIf(t, kindShardIndex(kind) != kindShardIndex(""), "%s", "fixture kind no longer shares the root shard")
+	for _, tc := range []struct {
+		name  string
+		read  func(*ReadSet)
+		valid bool
+	}{
+		{"object", func(r *ReadSet) { r.GetObject(manifest.NamedResource{}) }, true},
+		{"artifact", func(r *ReadSet) { r.GetArtifact(manifest.NamedResource{}, ArtifactContent) }, true},
+		{"listing", func(r *ReadSet) { r.ListObjects("", "") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := New()
+			var reads ReadSet
+			reads.Init(s, ownerID("reader"), nil)
+			defer reads.Retire()
+			tc.read(&reads)
+			s.AddObject(&manifest.RawObject{
+				APIVersion: "grafana.integreatly.org/v1beta1", Kind: kind, Namespace: "observability", Name: "ceph",
+			})
+			var want []manifest.NamedResource
+			if !tc.valid {
+				want = []manifest.NamedResource{reads.ID()}
+			}
+			assert.Diff(t, slices.Collect(s.Sweep()), want)
+			assert.Equal(t, reads.Valid(), tc.valid)
+		})
+	}
+}
+
 func TestReadRegistration_AbsenceExhaustionIsAtomic(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"object", "condition", "artifact", "revision", "origin", "union", "emission"} {

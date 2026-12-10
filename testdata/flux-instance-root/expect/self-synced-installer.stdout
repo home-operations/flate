@@ -1,0 +1,6 @@
+
+spec.interval  (kustomize.toolkit.fluxcd.io/v1/Kustomization/flux-system/flux-instance)
+  ± value change
+    - 30m
+    + 20m
+

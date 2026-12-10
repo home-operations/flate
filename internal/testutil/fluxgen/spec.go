@@ -4,8 +4,11 @@ package fluxgen
 // Tier selects a family of layouts.
 type Tier uint8
 
-// Single generates one feature and one edit.
-const Single Tier = 1
+// Single and Pair generate one and two feature placements, respectively.
+const (
+	Single Tier = iota + 1
+	Pair
+)
 
 // Feature identifies the Flux or Kustomize relationship under test.
 type Feature uint8
@@ -79,12 +82,13 @@ type Owner struct {
 
 // Edit records a workload addition, removal or replacement and any feature input change.
 type Edit struct {
-	Kind          EditKind `json:"kind"`
-	Owner         int      `json:"owner"`
-	Workload      Workload `json:"workload,omitzero"`
-	Value         string   `json:"value,omitempty"`
-	MissingInput  bool     `json:"missingInput,omitempty"`
-	PatchConsumer bool     `json:"patchConsumer,omitempty"`
+	Kind               EditKind `json:"kind"`
+	Owner              int      `json:"owner"`
+	Workload           Workload `json:"workload,omitzero"`
+	Value              string   `json:"value,omitempty"`
+	MissingInput       bool     `json:"missingInput,omitempty"`
+	PatchConsumer      bool     `json:"patchConsumer,omitempty"`
+	WorkloadAnnotation string   `json:"workloadAnnotation,omitempty"`
 }
 
 // Exits records the full and diff command results for a scenario.
@@ -93,18 +97,22 @@ type Exits struct {
 	Diff       int    `json:"diff"`
 }
 
-// Spec holds the complete input to the tree and scenario writers.
-// Subject and Peer index Owners in declaration order.
-type Spec struct {
-	Seed    uint64  `json:"seed"`
-	Tier    Tier    `json:"tier"`
+// Placement indexes the participating owners in declaration order. Peer is -1 for an unshared Component.
+type Placement struct {
 	Feature Feature `json:"feature"`
-	Mode    Mode    `json:"mode"`
-	Entry   string  `json:"entry"`
-	Owners  []Owner `json:"owners"`
 	Subject int     `json:"subject"`
 	Peer    int     `json:"peer"`
-	Value   string  `json:"value"`
-	Edit    Edit    `json:"edit"`
-	Exits   Exits   `json:"exits"`
+}
+
+// Spec holds the complete input to the tree and scenario writers.
+type Spec struct {
+	Seed       uint64      `json:"seed"`
+	Tier       Tier        `json:"tier"`
+	Mode       Mode        `json:"mode"`
+	Entry      string      `json:"entry"`
+	Owners     []Owner     `json:"owners"`
+	Placements []Placement `json:"placements"`
+	Value      string      `json:"value"`
+	Edit       Edit        `json:"edit"`
+	Exits      Exits       `json:"exits"`
 }

@@ -1327,6 +1327,49 @@
       ]
     },
     {
+      "name": "bound-entry-imported-root",
+      "description": "Change the same component from the repository root.",
+      "setup": [
+        {
+          "commit": "bound-entry-base"
+        }
+      ],
+      "directory": "@@repo@@/../bound-entry",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-provider",
+          "edit": {
+            "overlay": "bound-entry-imported"
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              ".",
+              "--base",
+              "HEAD",
+              "--concurrency",
+              "2",
+              "--cache-dir=",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/bound-entry-imported.stdout",
+              "stderr": "expect/bound-entry-imported.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "bound-entry-unread",
       "description": "Change a sibling outside the generated sync entry reads.",
       "setup": [
@@ -2824,6 +2867,7 @@
       "path": "overlays/bound-entry-base/bound-entry/charts/bootstrap/Chart.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Define the local bootstrap chart."
@@ -2832,6 +2876,7 @@
       "path": "overlays/bound-entry-base/bound-entry/charts/bootstrap/templates/instance.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Generate the Flux sync entry at kubernetes/apps."
@@ -2840,6 +2885,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/default/kustomization.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Read the Provider component outside the requested path."
@@ -2848,6 +2894,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/flux-system/flux-instance/app/helmrelease.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Render the local chart that supplies the FluxInstance."
@@ -2856,6 +2903,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/flux-system/flux-instance/app/kustomization.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Include the bootstrap HelmRelease."
@@ -2864,6 +2912,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/flux-system/flux-instance/ks.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Read the package with the bootstrap HelmRelease."
@@ -2872,6 +2921,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/flux-system/kustomization.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Include the bootstrap Kustomization and its source."
@@ -2880,6 +2930,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/apps/flux-system/source.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Bind the bootstrap source to the fixture checkout."
@@ -2888,6 +2939,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/components/alerts/kustomization.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Import the Provider from a component.",
@@ -2898,6 +2950,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/components/alerts/provider.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Set the initial port for the imported Provider."
@@ -2906,6 +2959,7 @@
       "path": "overlays/bound-entry-base/bound-entry/kubernetes/components/unread/provider.yaml",
       "cases": [
         "bound-entry-imported",
+        "bound-entry-imported-root",
         "bound-entry-unread"
       ],
       "purpose": "Supply an unread Provider for the control."
@@ -2913,7 +2967,8 @@
     {
       "path": "overlays/bound-entry-imported/bound-entry/kubernetes/components/alerts/provider.yaml",
       "cases": [
-        "bound-entry-imported"
+        "bound-entry-imported",
+        "bound-entry-imported-root"
       ],
       "purpose": "Change the port of the imported Provider."
     },
@@ -2927,14 +2982,16 @@
     {
       "path": "expect/bound-entry-imported.stdout",
       "cases": [
-        "bound-entry-imported"
+        "bound-entry-imported",
+        "bound-entry-imported-root"
       ],
       "purpose": "Report the imported Provider address change."
     },
     {
       "path": "expect/bound-entry-imported.stderr",
       "cases": [
-        "bound-entry-imported"
+        "bound-entry-imported",
+        "bound-entry-imported-root"
       ],
       "purpose": "Report both competing declarations of the bootstrap source."
     },

@@ -39,7 +39,7 @@ func TestE2E_ImplicitEntryComponentReach(t *testing.T) {
 
 //nolint:paralleltest // The CLI fixture changes process-wide state.
 func TestE2E_BoundEntryComponentReach(t *testing.T) {
-	for _, name := range []string{"bound-entry-imported", "bound-entry-unread"} {
+	for _, name := range []string{"bound-entry-imported", "bound-entry-imported-root", "bound-entry-unread"} {
 		t.Run(name, func(t *testing.T) {
 			fixture := harness.Open(t, "external-artifact-reach", name)
 			result := fixture.RunWithWork(t)[0]

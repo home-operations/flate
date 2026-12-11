@@ -179,6 +179,7 @@ type Admission struct {
 	ordering             map[manifest.NamedResource][]store.OrderingEdge
 	orderingDeclarations map[manifest.NamedResource]orderingDeclaration
 	occurrences          map[manifest.NamedResource]*occurrencePreparation
+	packages             []nativePackage // Nil until nativePackages derives it; a derived empty list is non-nil.
 }
 
 // InputAdmission MUST expose only the effect that selection needs.

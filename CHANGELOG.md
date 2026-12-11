@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.8.3](https://github.com/home-operations/flate/compare/v0.8.2...v0.8.3) (2026-12-11)
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action googleapis/release-please-action (v5.0.0 → v5.0.1) ([#1815](https://github.com/home-operations/flate/issues/1815)) ([260c9d4](https://github.com/home-operations/flate/commit/260c9d4b8aea86d5047faae0582903fd0c739720))
+* **github-action:** update action jdx/packslip (v1.11.5 → v1.11.6) ([#1777](https://github.com/home-operations/flate/issues/1777)) ([0808961](https://github.com/home-operations/flate/commit/0808961cf405148b45815c2713c9e33703375f6b))
+* **github-action:** update github-actions ([#1780](https://github.com/home-operations/flate/issues/1780)) ([07f60ad](https://github.com/home-operations/flate/commit/07f60adfbd9468ae050e7818a939ea5a4fe0817f))
+* **github-action:** update github-actions ([#1811](https://github.com/home-operations/flate/issues/1811)) ([76045d6](https://github.com/home-operations/flate/commit/76045d616afa1a6fa65736b64a14c1450810e1c8))
+* **go:** update module charm.land/bubbletea/v2 (v2.2.0 → v2.3.0) ([#1792](https://github.com/home-operations/flate/issues/1792)) ([2e69e67](https://github.com/home-operations/flate/commit/2e69e6769d9be4884b9b72497bfddfd03b0c237b))
+* **go:** update module github.com/controlplaneio-fluxcd/flux-operator (v0.64.0 → v0.64.1) ([#1787](https://github.com/home-operations/flate/issues/1787)) ([753c283](https://github.com/home-operations/flate/commit/753c28385c4e8b832cd7b6c04d80fcdeec55c382))
+* **go:** update module github.com/fluxcd/kustomize-controller/api (v1.10.2 → v1.10.3) ([#1801](https://github.com/home-operations/flate/issues/1801)) ([3680645](https://github.com/home-operations/flate/commit/368064503e240da306872c47d0dae2037098e07e))
+* **go:** update module github.com/fluxcd/source-controller/api (v1.10.2 → v1.10.3) ([#1802](https://github.com/home-operations/flate/issues/1802)) ([35efc84](https://github.com/home-operations/flate/commit/35efc84640d9af19e62cca1628d33e35594ca823))
+* **go:** update module github.com/fluxcd/source-watcher/api/v2 (v2.3.1 → v2.3.2) ([#1803](https://github.com/home-operations/flate/issues/1803)) ([00f9afb](https://github.com/home-operations/flate/commit/00f9afb98691c5b96a448c861085e974552b7a12))
+* **go:** update module golang.org/x/crypto (v0.59.0 → v0.60.0) ([#1783](https://github.com/home-operations/flate/issues/1783)) ([c520a3e](https://github.com/home-operations/flate/commit/c520a3ecef055536f5976c8f11fd24bea9986f51))
+* **go:** update module oras.land/oras-go/v2 (v2.7.0 → v2.7.1) ([#1790](https://github.com/home-operations/flate/issues/1790)) ([f3a4fb8](https://github.com/home-operations/flate/commit/f3a4fb818a9898842c1f760a444d55584ea2e372))
+* **mise:** update mise tools ([#1812](https://github.com/home-operations/flate/issues/1812)) ([9900496](https://github.com/home-operations/flate/commit/990049683af3e26ee69db0728aa744d483fe7bb5))
+* **mise:** update tool github:oxc-project/oxc (0.80.0 → 0.81.0) ([#1775](https://github.com/home-operations/flate/issues/1775)) ([fc03be1](https://github.com/home-operations/flate/commit/fc03be125394cae42203af92b27b1d79498ce76c))
+* **mise:** update tool go (1.27.4 → 1.27.5) ([#1816](https://github.com/home-operations/flate/issues/1816)) ([4537e40](https://github.com/home-operations/flate/commit/4537e401b2e850e4469ac14ca89fd5fe08871dfd))
+* **mise:** update tool lefthook (2.2.4 → 2.3.0) ([#1788](https://github.com/home-operations/flate/issues/1788)) ([9b9e7f5](https://github.com/home-operations/flate/commit/9b9e7f599e9bb4a425a8ceb3b06789226cb6bf71))
+* **mise:** update tool lefthook (2.3.0 → 2.3.1) ([#1789](https://github.com/home-operations/flate/issues/1789)) ([c99168e](https://github.com/home-operations/flate/commit/c99168ea677ec9808567d224dbe54b0d7502e1fb))
+
 ## [0.8.2](https://github.com/home-operations/flate/compare/v0.8.1...v0.8.2) (2026-12-01)
 
 

@@ -156,8 +156,8 @@ github.com/fluxcd/pkg/kustomize v1.46.0 h1:vu+lpuGW+WGCwpvF+F9SppatPn2k8aOaXRUFp
 github.com/fluxcd/pkg/kustomize v1.46.0/go.mod h1:icmqKs0C1kKswNet1AnaVspg7IaSx0lNlFc5EiPMzsQ=
 github.com/fluxcd/pkg/sourceignore v0.24.0 h1:GLO2QdN0evuWTlsv74IUNsC3U3xBkgjxbGNhubo4+UA=
 github.com/fluxcd/pkg/sourceignore v0.24.0/go.mod h1:gIikxTLUayllMQxa4RkH6Nlzvp4ymLWRsxjtVD3eyfk=
-github.com/fluxcd/source-controller/api v1.10.2 h1:OPs3SN0rlhcxJ8HXHHFj5h0wkmrCIgfLIDmK6C66Ahc=
-github.com/fluxcd/source-controller/api v1.10.2/go.mod h1:ar4cOwOZ9aMei+7eChKuJFJmnN1Mm5LOTZ9q46Yp4c0=
+github.com/fluxcd/source-controller/api v1.10.3 h1:k92Mzip9LgNvKgtBp2VHlg6wSYA3NWlr64wYvgZowSw=
+github.com/fluxcd/source-controller/api v1.10.3/go.mod h1:ar4cOwOZ9aMei+7eChKuJFJmnN1Mm5LOTZ9q46Yp4c0=
 github.com/fluxcd/source-watcher/api/v2 v2.3.2 h1:obsd3vkHrgjnBslcnG6Tg3w/Eih+j5TNUsUAUYCbXxY=
 github.com/fluxcd/source-watcher/api/v2 v2.3.2/go.mod h1:Nu9SHM3Lyu6voF5euRNKGwjPExVOoU5ykanB3BreXvM=
 github.com/foxcpp/go-mockdns v1.2.0 h1:omK3OrHRD1IWJz1FuFBCFquhXslXoF17OvBS6JPzZF0=

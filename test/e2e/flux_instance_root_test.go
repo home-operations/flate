@@ -19,7 +19,14 @@ func TestE2E_FluxInstanceRootDiff(t *testing.T) {
 
 //nolint:paralleltest // cli.Run changes process-wide logging and environment.
 func TestE2E_FluxInstanceChangedOnlyPatchAndInterval(t *testing.T) {
-	for _, name := range []string{"changed-only-authored-crds", "changed-only-interval"} {
+	for _, name := range []string{
+		"changed-only-authored-crds",
+		"changed-only-interval",
+		"changed-only-self-synced",
+		"changed-only-self-synced-release",
+		"changed-only-self-synced-installer",
+		"changed-only-self-synced-spec-ignore",
+	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := harness.Open(t, "flux-instance-root", name)
 			fixture.Check(t)

@@ -1,0 +1,62 @@
+
+spec.values.instance.kustomize.patches.0.patch  (helm.toolkit.fluxcd.io/v2/HelmRelease/flux-system/flux-instance)
+  ± value change in multiline text (one insert, one deletion)
+      - op: add
+        path: /spec/patches
+        value:
+          - patch: |-
+
+      [one line unchanged)]
+
+              kind: Kustomization
+              metadata:
+                name: _
+              spec:
+    -           retryInterval: 2m
+    +           retryInterval: 3m
+            target:
+              group: kustomize.toolkit.fluxcd.io
+              kind: Kustomization
+
+
+spec.retryInterval  (kustomize.toolkit.fluxcd.io/v1/Kustomization/default/demo)
+  ± value change
+    - 2m
+    + 3m
+
+spec.retryInterval  (kustomize.toolkit.fluxcd.io/v1/Kustomization/flux-system/flux-instance)
+  ± value change
+    - 2m
+    + 3m
+
+spec.kustomize.patches.0.patch  (fluxcd.controlplane.io/v1/FluxInstance/flux-system/flux)
+  ± value change in multiline text (one insert, one deletion)
+      - op: add
+        path: /spec/patches
+        value:
+          - patch: |-
+
+      [one line unchanged)]
+
+              kind: Kustomization
+              metadata:
+                name: _
+              spec:
+    -           retryInterval: 2m
+    +           retryInterval: 3m
+            target:
+              group: kustomize.toolkit.fluxcd.io
+              kind: Kustomization
+
+
+spec.patches.0.patch  (kustomize.toolkit.fluxcd.io/v1/Kustomization/flux-system/flux-system)
+  ± value change in multiline text (one insert, one deletion)
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: _
+      spec:
+    -   retryInterval: 2m
+    +   retryInterval: 3m
+
+

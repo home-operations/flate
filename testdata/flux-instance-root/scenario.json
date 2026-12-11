@@ -63,6 +63,28 @@
         "base"
       ],
       "overlay": "named-oci"
+    },
+    {
+      "repository": "repo",
+      "name": "self-synced-base",
+      "author": "fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "self-synced"
+    },
+    {
+      "repository": "repo",
+      "name": "self-synced-spec-ignore-base",
+      "author": "fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "self-synced-base"
+      ],
+      "overlay": "self-synced-spec-ignore"
     }
   ],
   "overlays": [
@@ -118,6 +140,48 @@
     {
       "name": "named-oci-valuesfrom",
       "directory": "overlays/named-oci-valuesfrom"
+    },
+    {
+      "name": "self-synced",
+      "directory": "overlays/self-synced",
+      "operations": [
+        {
+          "delete": "repo/kubernetes/apps/kustomization.yaml"
+        },
+        {
+          "delete": "repo/kubernetes/apps/instance-release.yaml"
+        },
+        {
+          "delete": "repo/kubernetes/apps/plex.yaml"
+        },
+        {
+          "delete": "repo/kubernetes/apps/source.yaml"
+        },
+        {
+          "delete": "repo/plex"
+        }
+      ]
+    },
+    {
+      "name": "self-synced-edit",
+      "directory": "overlays/self-synced-edit"
+    },
+    {
+      "name": "self-synced-release",
+      "directory": "overlays/self-synced-release"
+    },
+    {
+      "name": "self-synced-installer",
+      "directory": "overlays/self-synced-installer"
+    },
+    {
+      "name": "self-synced-spec-ignore",
+      "directory": "overlays/self-synced-spec-ignore",
+      "operations": [
+        {
+          "delete": "repo/.sourceignore"
+        }
+      ]
     }
   ],
   "cases": [
@@ -1373,6 +1437,194 @@
           }
         }
       ]
+    },
+    {
+      "name": "changed-only-self-synced",
+      "description": "Converge a changed-only diff while the generated sync source replaces the filtered checkout source that admitted its installer.",
+      "setup": [
+        {
+          "commit": "self-synced-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-demo",
+          "edit": {
+            "overlay": "self-synced-edit"
+          }
+        },
+        {
+          "id": "diff-demo",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "@@repo@@/kubernetes/main",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--registry-config",
+              "@@inputs@@/registry-config.json"
+            ],
+            "expect": {
+              "stdout": "expect/self-synced.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "changed-only-self-synced-release",
+      "description": "Converge a changed-only diff that edits the self-synced installer's FluxInstance release values.",
+      "setup": [
+        {
+          "commit": "self-synced-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-release",
+          "edit": {
+            "overlay": "self-synced-release"
+          }
+        },
+        {
+          "id": "diff-release",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "@@repo@@/kubernetes/main",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--registry-config",
+              "@@inputs@@/registry-config.json"
+            ],
+            "expect": {
+              "stdout": "expect/self-synced-release.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "changed-only-self-synced-installer",
+      "description": "Converge a changed-only diff that edits the self-synced installer Kustomization.",
+      "setup": [
+        {
+          "commit": "self-synced-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-installer",
+          "edit": {
+            "overlay": "self-synced-installer"
+          }
+        },
+        {
+          "id": "diff-installer",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "@@repo@@/kubernetes/main",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--registry-config",
+              "@@inputs@@/registry-config.json"
+            ],
+            "expect": {
+              "stdout": "expect/self-synced-installer.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "changed-only-self-synced-spec-ignore",
+      "description": "Converge a changed-only diff while a FluxInstance spec.ignore patch filters the generated sync source that replaces the installer's checkout.",
+      "setup": [
+        {
+          "commit": "self-synced-spec-ignore-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-demo",
+          "edit": {
+            "overlay": "self-synced-edit"
+          }
+        },
+        {
+          "id": "diff-demo",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "HEAD",
+              "--path",
+              "@@repo@@/kubernetes/main",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--log-level",
+              "error",
+              "--registry-config",
+              "@@inputs@@/registry-config.json"
+            ],
+            "expect": {
+              "stdout": "expect/self-synced.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -1381,7 +1633,11 @@
       "cases": [
         "patch-chain",
         "changed-only-authored-crds",
-        "changed-only-interval"
+        "changed-only-interval",
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
       ],
       "purpose": "Record the diagnostics from both diff snapshots."
     },
@@ -1968,7 +2224,11 @@
       "path": "inputs/flux-instance.tgz",
       "cases": [
         "named-oci",
-        "named-oci-valuesfrom"
+        "named-oci-valuesfrom",
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
       ],
       "purpose": "Supply the generator chart outside the indexed repository."
     },
@@ -1976,7 +2236,11 @@
       "path": "inputs/manifest.json",
       "cases": [
         "named-oci",
-        "named-oci-valuesfrom"
+        "named-oci-valuesfrom",
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
       ],
       "purpose": "Describe the fixed OCI chart layer and configuration blob."
     },
@@ -1984,7 +2248,11 @@
       "path": "inputs/config.json",
       "cases": [
         "named-oci",
-        "named-oci-valuesfrom"
+        "named-oci-valuesfrom",
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
       ],
       "purpose": "Supply the OCI chart configuration blob."
     },
@@ -1992,7 +2260,11 @@
       "path": "inputs/registry-config.json",
       "cases": [
         "named-oci",
-        "named-oci-valuesfrom"
+        "named-oci-valuesfrom",
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
       ],
       "purpose": "Use a fixed registry configuration without credentials."
     },
@@ -2045,6 +2317,147 @@
         "named-oci-valuesfrom"
       ],
       "purpose": "Pin the full stream that contains both HelmReleases."
+    },
+    {
+      "path": "expect/self-synced.stdout",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Report only the demo ConfigMap edit."
+    },
+    {
+      "path": "overlays/self-synced/repo/.sourceignore",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Filter the generated sync source so its artifact differs from the checkout that admitted the installer."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/flux-system/kustomization.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "List the installer Kustomization inside the generated sync path."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/flux-system/flux-instance/install.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Install the FluxInstance release from the bootstrap source."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/flux-system/flux-instance/app/kustomization.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Include the FluxInstance release."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/flux-system/flux-instance/app/helmrelease.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Install a FluxInstance from an inline OCI chart that syncs its own folder and patches every child Kustomization."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/default/kustomization.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "List the workload Kustomization."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/default/demo/install.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Declare the workload Kustomization."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/default/demo/app/kustomization.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Include the workload ConfigMap."
+    },
+    {
+      "path": "overlays/self-synced/repo/kubernetes/main/apps/default/demo/app/configmap.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-release",
+        "changed-only-self-synced-installer",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Declare the workload value before the edit."
+    },
+    {
+      "path": "overlays/self-synced-edit/repo/kubernetes/main/apps/default/demo/app/configmap.yaml",
+      "cases": [
+        "changed-only-self-synced",
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Edit only the workload value."
+    },
+    {
+      "path": "expect/self-synced-release.stdout",
+      "cases": [
+        "changed-only-self-synced-release"
+      ],
+      "purpose": "Report the release value edit through the FluxInstance and the generated sync Kustomization."
+    },
+    {
+      "path": "expect/self-synced-installer.stdout",
+      "cases": [
+        "changed-only-self-synced-installer"
+      ],
+      "purpose": "Report only the installer interval edit."
+    },
+    {
+      "path": "overlays/self-synced-release/repo/kubernetes/main/apps/flux-system/flux-instance/app/helmrelease.yaml",
+      "cases": [
+        "changed-only-self-synced-release"
+      ],
+      "purpose": "Edit the retry interval that the FluxInstance patches into every child Kustomization."
+    },
+    {
+      "path": "overlays/self-synced-installer/repo/kubernetes/main/apps/flux-system/flux-instance/install.yaml",
+      "cases": [
+        "changed-only-self-synced-installer"
+      ],
+      "purpose": "Edit only the installer interval."
+    },
+    {
+      "path": "overlays/self-synced-spec-ignore/repo/kubernetes/main/apps/flux-system/flux-instance/app/helmrelease.yaml",
+      "cases": [
+        "changed-only-self-synced-spec-ignore"
+      ],
+      "purpose": "Filter the generated sync GitRepository through a FluxInstance spec.ignore patch instead of a root .sourceignore."
     }
   ],
   "inputs": "inputs",

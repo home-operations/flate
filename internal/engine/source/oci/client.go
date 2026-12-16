@@ -12,6 +12,7 @@ import (
 	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/credentials"
 
+	"github.com/home-operations/flate/internal/core/version"
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -184,6 +185,7 @@ func (f *operation) configure(
 		Client:     &http.Client{Transport: tr},
 		Cache:      tr.(auth.Cache), //nolint:errcheck // Network.HTTPTransport returns networkTransport, which embeds auth.Cache for OCI token reuse.
 		Credential: auth.StaticCredential(request.client.Reference.Registry, cred),
+		Header:     http.Header{"User-Agent": {version.UserAgent()}},
 	}
 	return nil
 }

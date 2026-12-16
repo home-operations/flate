@@ -45,7 +45,7 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
 	registry := newMutableFakeRegistry(t, artifact)
 
-	var challenges, exchanges, wrongContext atomic.Int32
+	var challenges, exchanges, wrongContext, wrongAgent atomic.Int32
 	var generation atomic.Int32
 	var failTokens atomic.Bool
 	var password atomic.Value
@@ -59,6 +59,9 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 		)
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "flate/dev" {
+			wrongAgent.Add(1)
+		}
 		testFetcherBearerTokenReuseCaseCallback(
 			w,
 			r,
@@ -193,6 +196,7 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 	assert.Equal(t, challenges.Load(), int32(7))
 	assert.Equal(t, exchanges.Load(), int32(7))
 	assert.Equal(t, wrongContext.Load(), int32(0))
+	assert.Equal(t, wrongAgent.Load(), int32(0))
 	t.Logf(
 		"initial, warm, concurrent, invocation, credential, scope, registry and rejection stages: challenges=%d exchanges=%d wrong_context=%d",
 		challenges.Load(),

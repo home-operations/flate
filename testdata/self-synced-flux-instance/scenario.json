@@ -7,7 +7,7 @@
       "kubernetes/apps/flux-system/flux-instance/ks.yaml",
       "kubernetes/apps/flux-system/flux-instance/kustomization.yaml"
     ],
-    "reductions": "Keep the installer and instance in separate packages under the sync folder. Replace the other applications with one ConfigMap workload in a sibling package. Use a synthetic origin and local Git commit."
+    "reductions": "Keep the installer and instance in separate packages under the sync folder. Replace the other applications with one ConfigMap workload in a sibling package. Use a synthetic origin and local Git commit. Add an authored shared Component outside the sync folder that the network namespace package and a second application include, and a second commit that edits its Provider."
   },
   "repositories": [
     {
@@ -32,13 +32,29 @@
       "refs": [
         "refs/heads/main"
       ]
+    },
+    {
+      "repository": "repo",
+      "name": "alerts-edit",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-02T00:00:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "alerts-edit"
     }
   ],
-  "overlays": [],
+  "overlays": [
+    {
+      "name": "alerts-edit",
+      "directory": "overlays/alerts-edit"
+    }
+  ],
   "cases": [
     {
       "name": "sync-folder",
-      "description": "Select the installer, generated sync, and sibling workload from the sync folder.",
+      "description": "Select the installer, generated sync, and two sibling workloads from the sync folder.",
       "setup": [
         {
           "commit": "base"
@@ -105,14 +121,100 @@
           }
         }
       ]
+    },
+    {
+      "name": "component-sync-folder",
+      "description": "Report a Component edit outside the sync folder that a namespace package under the self-synced root and an application both include.",
+      "setup": [
+        {
+          "commit": "alerts-edit"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--base",
+              "@@commit:base@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/component-edit.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "component-root",
+      "description": "Report the same Component edit from the repository root.",
+      "setup": [
+        {
+          "commit": "alerts-edit"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              ".",
+              "--base",
+              "@@commit:base@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/component-edit.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
     {
+      "path": "expect/component-edit.stdout",
+      "cases": [
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
       "path": "expect/quiet.stderr",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Independently derived complete result."
     },
@@ -125,10 +227,20 @@
       "purpose": "Independently derived complete result."
     },
     {
+      "path": "overlays/alerts-edit/repo/kubernetes/components/alerts/provider.yaml",
+      "cases": [
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Change the Provider address that the shared Component supplies."
+    },
+    {
       "path": "repo/kubernetes/apps/flux-system/flux-instance/fluxinstance.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -136,7 +248,9 @@
       "path": "repo/kubernetes/apps/flux-system/flux-instance/ks.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -144,7 +258,9 @@
       "path": "repo/kubernetes/apps/flux-system/flux-instance/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -152,15 +268,39 @@
       "path": "repo/kubernetes/apps/flux-system/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
+    },
+    {
+      "path": "repo/kubernetes/apps/network/echo/app/kustomization.yaml",
+      "cases": [
+        "sync-folder",
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Application package that also includes the shared Component."
+    },
+    {
+      "path": "repo/kubernetes/apps/network/echo/ks.yaml",
+      "cases": [
+        "sync-folder",
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Application that the network namespace package declares."
     },
     {
       "path": "repo/kubernetes/apps/network/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -168,7 +308,9 @@
       "path": "repo/kubernetes/apps/network/sample/configmap.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -176,7 +318,9 @@
       "path": "repo/kubernetes/apps/network/sample/ks.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -184,9 +328,31 @@
       "path": "repo/kubernetes/apps/network/sample/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
       ],
       "purpose": "Reduced authored package input."
+    },
+    {
+      "path": "repo/kubernetes/components/alerts/kustomization.yaml",
+      "cases": [
+        "sync-folder",
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Shared Component outside the sync folder."
+    },
+    {
+      "path": "repo/kubernetes/components/alerts/provider.yaml",
+      "cases": [
+        "sync-folder",
+        "detached-root",
+        "component-sync-folder",
+        "component-root"
+      ],
+      "purpose": "Provider that the Component adds to the namespace package and the echo application."
     }
   ]
 }

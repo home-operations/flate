@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 
@@ -11,49 +12,79 @@ import (
 
 func TestAdmission_NativeConstructionReachExpires(t *testing.T) {
 	t.Parallel()
+	const component = "components/alerts/provider.yaml"
+	owner := []manifest.NamedResource{{Name: "owner"}}
 	for _, tc := range []struct {
-		name string
-		root NativeRootFacts
-		want bool
+		name              string
+		root              NativeRootFacts
+		changed           string
+		shared            bool
+		native, generated bool
 	}{
-		{name: "pending", root: NativeRootFacts{Path: "entry", Entry: true}, want: true},
-		{name: "built", root: NativeRootFacts{Path: "entry", Entry: true, Built: true}},
-		{name: "selected", root: NativeRootFacts{Path: "entry", Entry: true, Selected: true}},
-		{name: "claimed", root: NativeRootFacts{Path: "entry", Entry: true, Index: &manifest.DiscoveryIndex{Claims: map[string][]manifest.NamedResource{"entry/": {{Name: "owner"}}}}}},
+		{name: "pending", root: NativeRootFacts{Path: "apps/network"}, changed: component, native: true, generated: true},
+		{name: "built", root: NativeRootFacts{Path: "apps/network", Built: true}, changed: component, generated: true},
+		{name: "selected", root: NativeRootFacts{Path: "apps/network", Selected: true}, changed: component, generated: true},
+		{
+			name: "claimed", changed: component, generated: true,
+			root: NativeRootFacts{Path: "apps/network", Owners: owner, Index: &manifest.DiscoveryIndex{
+				Claims: map[string][]manifest.NamedResource{"apps/network/": owner},
+			}},
+		},
+		{
+			name: "input shared with an application", root: NativeRootFacts{Path: "apps/network"}, changed: component,
+			shared: true, native: true, generated: true,
+		},
+		{name: "unread file", root: NativeRootFacts{Path: "apps/network"}, changed: "components/other/provider.yaml"},
+		{name: "package outside path", root: NativeRootFacts{Path: "other/network"}, changed: component, native: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, frozen := range []bool{false, true} {
+			native := manifest.NewEntryKustomization(manifest.BootstrapSourceID, tc.root.Path, manifest.NamedResource{})
+			inputs := []string{tc.root.Path + "/kustomization.yaml", component}
+			for _, mode := range []struct{ generated, frozen bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 				st := store.New()
 				root := t.TempDir()
 				st.SetArtifact(
 					manifest.BootstrapSourceID,
 					&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}},
 				)
-				entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "entry", manifest.NamedResource{})
-				id := entry.Named()
-				session := newSolverSession(
-					t,
-					st,
-					detectChanges(t, []string{"other/child.yaml"}, []string{"other/child.yaml"}),
-					Request{Changed: true},
-				)
-				facts := session.facts.(*solverFacts)
-				facts.context.Root, facts.context.Frozen = root, frozen
-				facts.context.Roots = []NativeRootFacts{tc.root}
-				facts.index.Records = map[manifest.NamedResource]manifest.DiscoveryRecord{id: {
-					ContentRoots: map[manifest.NamedResource][]string{
-						manifest.BootstrapSourceID: {"entry/kustomization.yaml", "other/child.yaml"},
+				reader, want, entryPath := native, tc.native, ""
+				if mode.generated {
+					reader = &manifest.Kustomization{Name: "flux-system", Namespace: "flux-system", Path: "./apps"}
+					reader.SourceRef.Kind, reader.SourceRef.Name = manifest.KindGitRepository, "flux-system"
+					st.AddObject(reader)
+					want, entryPath = tc.generated, filepath.Join(root, "apps")
+				}
+				index := manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+					native.Named(): {
+						ContentRoots: map[manifest.NamedResource][]string{manifest.BootstrapSourceID: inputs},
 					},
 				}}
+				if tc.shared {
+					app := &manifest.Kustomization{Name: "echo", Namespace: "network", Path: "./apps/network/echo/app"}
+					app.SourceRef.Kind, app.SourceRef.Name = manifest.KindGitRepository, "flux-system"
+					app.SourceRef.Namespace = "flux-system"
+					index.Records[app.Named()] = manifest.DiscoveryRecord{Declaration: app}
+					index.Claims = map[string][]manifest.NamedResource{"components/alerts/": {app.Named()}}
+				}
+				changes := detectChanges(t, []string{tc.changed}, []string{tc.changed})
+				session := newSolverSession(t, st, changes, Request{Changed: true})
+				facts := session.facts.(*solverFacts)
+				facts.context.Root, facts.context.Frozen = root, mode.frozen
+				facts.context.EntryPath, facts.context.PlainEntry = entryPath, mode.generated
+				facts.context.Roots = []NativeRootFacts{tc.root}
+				facts.context.Roots[0].Entry = !mode.generated
+				facts.index = index
 				c := solverClosure(t, st, facts)
 				c.context = facts.context
 				c.proposal.Request.Changes = facts.changes
-				if frozen {
+				if mode.frozen {
 					c.catalog = session.catalogSnapshot(facts.context.Roots)
 				}
-				assert.Equal(t, c.affected(id, entry), tc.want)
-				assert.Equal(t, len(facts.index.Records[id].ContentRoots[manifest.BootstrapSourceID]), 2)
+				// Only a generated root reaches the native package through the entry comparison.
+				assert.Equal(t, c.compareEntry(manifest.NamedResource{}, nil).literal, mode.generated && want)
+				assert.Equal(t, c.affected(reader.Named(), reader), want)
+				assert.Equal(t, len(facts.index.Records[native.Named()].ContentRoots[manifest.BootstrapSourceID]), 2)
 			}
 		})
 	}

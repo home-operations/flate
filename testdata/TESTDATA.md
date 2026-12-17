@@ -2486,11 +2486,14 @@ The `entry-unknown-projection/` fixture covers the replacement overlay from issu
 | `entry-unknown-projection/real-parent` | List the physical parent and make the same workload comparison. |
 
 The `self-synced-flux-instance/` fixture covers issue #1712. It follows the installer and sync layout from `rcdailey/home-ops@160d87b0`.
+The authored `network` namespace package and its `echo` application both include a shared Component from `kubernetes/components`, outside the sync folder. The application prefixes its copy of the Provider. The component cases diff the edit commit against its parent with two workers and no disk cache.
 
 | Case | Behavior |
 | --- | --- |
-| `self-synced-flux-instance/sync-folder` | Render the installer, generated sync, and a sibling workload from the sync folder. The instance lives in the installer target package. The workload package includes its own declaration. |
+| `self-synced-flux-instance/sync-folder` | Render the installer, generated sync, and two sibling workloads from the sync folder. The instance lives in the installer target package. The `sample` workload package includes its own declaration. |
 | `self-synced-flux-instance/detached-root` | Render the same cluster from the repository root at a detached HEAD. The origin matches the generated GitRepository URL. |
+| `self-synced-flux-instance/component-sync-folder` | Edit the Provider in a Component outside the sync folder that the `network` namespace package and the `echo` application include. The changed-only diff of the sync folder reports the address change in both Providers. |
+| `self-synced-flux-instance/component-root` | Report the same Provider changes from the repository root. |
 
 The generated chart fixture and its two output pairs come from hatemosphere's PR #1640 at `561b07b52e995f1b76200921c88b20aafbfb93bd`.
 The related CLI tests also edit only the library, edit a source-root values file, and compare charts that read generated artifacts.
@@ -2533,6 +2536,7 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/implicit-imported` | Edit an imported component outside the scan path. |
 | `external-artifact-reach/implicit-unread` | Edit an unread sibling and report zero builds. |
 | `external-artifact-reach/bound-entry-imported` | Edit a Provider that the generated sync entry imports from outside its path. |
+| `external-artifact-reach/bound-entry-imported-root` | Report the same Provider edit from the repository root. |
 | `external-artifact-reach/bound-entry-unread` | Edit an unread sibling of that Provider and report an empty diff. |
 | `external-artifact-reach/removed-import` | Compare the full builds and report only accepted removals. |
 | `external-artifact-reach/external-chart-directory` | Load the generated archive under `app/`. Render the vendored library and the version with the generated digest prefix. |

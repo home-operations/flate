@@ -3,6 +3,7 @@ package selection
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -35,7 +36,10 @@ func (c *admissionClosure) compareEntry(id manifest.NamedResource, object manife
 	}
 	if len(c.session.request.Roots) == 0 {
 		delta, _, _ := c.delta(manifest.BootstrapSourceID)
-		evidence.literal = slices.ContainsFunc(delta.Paths(), c.entryFileDemand)
+		inputs, unclaimed := c.pathInputs(c.nativeEntryCoordinate().path)
+		evidence.literal = slices.ContainsFunc(delta.Paths(), func(file string) bool {
+			return c.entryFileDemand(file, inputs, unclaimed)
+		})
 	}
 	owner := c.nativeEntryCoordinate().owner
 	record, _ := c.indexedRecord(owner)
@@ -107,8 +111,17 @@ func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {
 	return c.session.request.MatchesScope(id)
 }
 
-func (c *admissionClosure) entryFileDemand(file string) bool {
-	if file == "" || !containsPath(c.context.EntryPath, filepath.Join(c.context.Root, filepath.FromSlash(file))) {
+func (c *admissionClosure) entryFileDemand(file string, inputs, unclaimed []string) bool {
+	if file == "" {
+		return false
+	}
+	reads := func(input string) bool { return containsPath(input, file) }
+	// Flux applies an unclaimed package only through the entry, so another owner of its input MUST NOT hide the change.
+	if slices.ContainsFunc(unclaimed, reads) {
+		return true
+	}
+	if !containsPath(c.context.EntryPath, filepath.Join(c.context.Root, filepath.FromSlash(file))) &&
+		!slices.ContainsFunc(inputs, reads) {
 		return false
 	}
 	index := *c.facts.SelectionIndex()
@@ -145,6 +158,58 @@ func (c *admissionClosure) entryFileDemand(file string) bool {
 		}
 	}
 	return false
+}
+
+type nativePackage struct {
+	path    string
+	inputs  []string
+	claimed bool
+}
+
+// pathInputs lists what Flux's build of the bootstrap path dir reads outside dir, and the reads of packages under dir
+// that no Flux Kustomization claims. That build includes every native package under dir even when another owner
+// claims it, so construction exclusion MUST NOT apply.
+//
+//nolint:gocritic // Results distinguish every outside read from the reads of unclaimed packages.
+func (c *admissionClosure) pathInputs(dir string) ([]string, []string) {
+	var inputs, unclaimed []string
+	for _, native := range c.nativePackages() {
+		if !containsPath(dir, native.path) {
+			continue
+		}
+		for _, input := range native.inputs {
+			if containsPath(dir, input) {
+				continue
+			}
+			inputs = append(inputs, input)
+			if !native.claimed {
+				unclaimed = append(unclaimed, input)
+			}
+		}
+	}
+	slices.Sort(inputs)
+	return slices.Compact(inputs), unclaimed
+}
+
+// Construction rounds rewrite the indexed package inputs, so the package list MUST NOT outlive one proposal.
+func (c *admissionClosure) nativePackages() []nativePackage {
+	if c.proposal.packages != nil {
+		return c.proposal.packages
+	}
+	packages := []nativePackage{}
+	index := c.facts.SelectionIndex()
+	for id := range index.Records {
+		if !id.ReportHidden() || id == manifest.BootstrapSourceID {
+			continue
+		}
+		if inputs := index.Records[id].ContentRoots[manifest.BootstrapSourceID]; len(inputs) != 0 {
+			claimed := len(index.Claims[id.Name+"/"]) != 0
+			packages = append(packages, nativePackage{path: id.Name, inputs: inputs, claimed: claimed})
+		}
+	}
+	slices.SortFunc(packages, func(a, b nativePackage) int { return strings.Compare(a.path, b.path) })
+	c.proposal.packages = packages
+	return packages
 }
 
 func (c *admissionClosure) runnableDeclarationFile(file string) bool {

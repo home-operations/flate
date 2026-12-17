@@ -1,6 +1,7 @@
 
   ✓  Kustomization  flux-system/flux-instance
   ✓  Kustomization  flux-system/flux-system
+  ✓  Kustomization  network/echo
   ✓  Kustomization  network/sample
 
-  ✓ 3 passed   <DUR>
+  ✓ 4 passed   <DUR>

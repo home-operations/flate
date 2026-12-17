@@ -380,6 +380,15 @@ func (c *admissionClosure) deriveContentRoots(
 	for source := range roots {
 		roots[source] = paths
 	}
+	// A native package's own reach stays with its construction record, which expires once it is built or claimed.
+	if _, bootstrap := roots[manifest.BootstrapSourceID]; bootstrap && !id.ReportHidden() {
+		inputs := slices.Clip(paths)
+		for _, root := range paths {
+			reads, _ := c.pathInputs(root)
+			inputs = append(inputs, reads...)
+		}
+		roots[manifest.BootstrapSourceID] = inputs
+	}
 	return roots
 }
 

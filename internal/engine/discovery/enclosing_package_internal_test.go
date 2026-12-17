@@ -534,6 +534,58 @@ spec:
 	assert.Equal(t, session.prepared[owner] == nil, true)
 }
 
+func TestAdmission_GeneratorInventoryInstallers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, dir string
+		want      []string
+	}{
+		{name: "package inside the entry", dir: "apps/flux-system", want: []string{"installer", "outside"}},
+		{name: "enclosing package", dir: ".", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			files := fstest.MapFS{}
+			for path, data := range map[string]string{
+				"kustomization.yaml": "resources: [apps/flux-system]\n",
+				"apps/flux-system/kustomization.yaml": "namespace: flux-system\n" +
+					"resources: [installer.yaml, outside.yaml, sync.yaml, cluster.yaml]\n",
+				"apps/flux-system/installer.yaml": testutil.KustomizationYAML("installer", "",
+					"  path: ./apps/flux-system/instance\n  sourceRef: {kind: GitRepository, name: flux-system}\n"),
+				"apps/flux-system/outside.yaml": testutil.KustomizationYAML("outside", "",
+					"  path: ./flux/instance\n  sourceRef: {kind: GitRepository, name: flux-system}\n"),
+				"apps/flux-system/sync.yaml": testutil.KustomizationYAML("sync", "",
+					"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n"),
+				"apps/flux-system/cluster.yaml": testutil.KustomizationYAML("cluster", "",
+					"  path: ./\n  sourceRef: {kind: GitRepository, name: flux-system}\n"),
+			} {
+				files[path] = &fstest.MapFile{Data: []byte(data)}
+				testutil.WriteFile(t, root, path, data)
+			}
+			cacheOwner := cachetest.New(t, "", cache.New)
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
+			session, err := Begin(t.Context(), Config{
+				Store: store.New(), PrepareDocuments: base.PrepareDocuments,
+				Input: input, Path: filepath.Join(root, "apps"), RepoRoot: root, Cache: cacheOwner,
+				Trees: kustomize.NewTreeCache(cacheOwner, nil, task.NewBounded(2)),
+			})
+			assert.NoError(t, err)
+			t.Cleanup(session.Close)
+			admission := session.admission()
+			admission.generatorPackages = []string{tc.dir}
+			inventories, err := admission.generatorInventories(t.Context())
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(inventories) != 1, "got %d inventories", len(inventories))
+			got := make([]string, 0, len(inventories[0].children))
+			for _, child := range inventories[0].children {
+				got = append(got, child.Obj.Named().Name)
+			}
+			assert.Diff(t, got, tc.want)
+		})
+	}
+}
+
 func assertEnclosingInventoryReuse(
 	t *testing.T, admission *Admission, work manifest.WorkScope, planned []string,
 ) []*declarationRender {

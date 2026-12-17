@@ -361,6 +361,7 @@ func (w *qualificationWalk) visitPublishedRoots(ctx context.Context) error {
 }
 
 func (a *Admission) generatorInventories(ctx context.Context) ([]*declarationRender, error) {
+	entry := a.entryPath()
 	// An enclosing aggregate applies its transformations after the nested package builds.
 	for _, dir := range slices.Backward(a.generatorPackages) {
 		owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, dir, manifest.NamedResource{})
@@ -371,14 +372,20 @@ func (a *Admission) generatorInventories(ctx context.Context) ([]*declarationRen
 		if err != nil {
 			continue
 		}
-		var generators []store.Child
+		inside := safepath.Contains(entry, dir)
+		var applications []store.Child
 		for i := range frame.children {
 			child := &frame.children[i]
-			if _, applies := manifest.ApplicationFor(child.Obj); applies && !manifest.KindOf(child.Obj).Runnable {
-				generators = append(generators, *child)
+			application, applies := manifest.ApplicationFor(child.Obj)
+			// Flux applies a package inside the entry through the generated root, so an installer there MUST be
+			// followed to the generator it applies. An application of the entry or an ancestor stays out of
+			// private evidence.
+			installer := inside && !safepath.Contains(manifest.NormalizeClaimBase(application.Path), entry)
+			if applies && (installer || !manifest.KindOf(child.Obj).Runnable) {
+				applications = append(applications, *child)
 			}
 		}
-		a.privateInventories = append(a.privateInventories, &declarationRender{owner: owner, children: generators})
+		a.privateInventories = append(a.privateInventories, &declarationRender{owner: owner, children: applications})
 	}
 	a.generatorPackages = nil
 	return a.privateInventories, ctx.Err()

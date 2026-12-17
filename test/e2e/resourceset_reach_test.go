@@ -32,14 +32,14 @@ func TestE2E_ResourceSetChildReach(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := open(t, tc.name)
-			work := fixture.RunWithWork(t)[0].ReconcileWork(t)
-			maps.DeleteFunc(work, func(key [3]string, _ [2]int) bool {
+			work := fixture.RunWithWork(t)[0].ReconcileWork(t).ByOwner()
+			maps.DeleteFunc(work, func(key [3]string, _ [2]uint64) bool {
 				return key[2] != "kustomize" && key[2] != "evaluation"
 			})
-			want := make(map[[3]string][2]int)
+			want := make(map[[3]string][2]uint64)
 			for _, side := range []string{"0", "1"} {
 				for _, reader := range tc.readers {
-					want[[3]string{side, reader[0], reader[1]}] = [2]int{1, 0}
+					want[[3]string{side, reader[0], reader[1]}] = [2]uint64{1, 0}
 				}
 			}
 			if !maps.Equal(work, want) {

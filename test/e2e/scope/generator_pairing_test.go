@@ -23,7 +23,7 @@ func TestE2E_Diff_SubstitutedGenerator(t *testing.T) {
 		if result.RenderPersistenceDisabled() {
 			continue
 		}
-		work := result.ReconcileWork(t)
+		work := result.ReconcileWork(t).ByOwner()
 		for _, side := range []string{"0", "1"} {
 			render, lookup := work[[3]string{side, owner, "kustomize"}], work[[3]string{side, owner, "cache"}]
 			t.Logf("%s side %s: engine calls %d, cache services %d", result.Step, side, render[0], lookup[1])

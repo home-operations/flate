@@ -140,8 +140,8 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/fluxcd/cli-utils v1.5.0 h1:P1q+00JMvj5h9p6NJWX7f3a+LefsBnTpfTr60F1qHqA=
 github.com/fluxcd/cli-utils v1.5.0/go.mod h1:T0mmJRC9LZ6hSOzT4jU4cXYbFItFc+bpVLlkwIDb80c=
-github.com/fluxcd/helm-controller/api v1.7.2 h1:nQfiNCBWRjGI5q020On7kHQh77WCl54+sBA9FY6TBug=
-github.com/fluxcd/helm-controller/api v1.7.2/go.mod h1:cCTRZcz/hjvI+3AxRGgsGe/AeEjZHHKUYxV/+6uidNM=
+github.com/fluxcd/helm-controller/api v1.7.3 h1:geWPc4f6ADIG9sgaZRLRQYCeGqJwClt3v/FnkVYYwNs=
+github.com/fluxcd/helm-controller/api v1.7.3/go.mod h1:cCTRZcz/hjvI+3AxRGgsGe/AeEjZHHKUYxV/+6uidNM=
 github.com/fluxcd/kustomize-controller/api v1.10.3 h1:5+jkOIWpLePUhWEGHoRoxPZZPYeDICIiO6AaGEOwCMU=
 github.com/fluxcd/kustomize-controller/api v1.10.3/go.mod h1:hSq1/80SS0106LhfGr2fe/+P8MgCfBQ82EocC6Su/Ms=
 github.com/fluxcd/pkg/apis/acl v0.12.0 h1:UWpZDqKxpKDW38wdXIMHV8Uv3POPu2vUrra0JH1frH0=

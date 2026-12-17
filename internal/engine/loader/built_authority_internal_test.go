@@ -94,30 +94,82 @@ func TestRegisterBuilt_KeepsCheckoutScope(t *testing.T) {
 	}), true)
 }
 
-func TestAdmitBuiltRoot_MountScopeWithoutOwnerPath(t *testing.T) {
+func TestAdmitBuiltRoot_MountScope(t *testing.T) {
 	t.Parallel()
-	root, mount := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
-	st := store.New()
-	admitForTest(st, root)
-	repo := &manifest.GitRepository{Name: "fleet", Namespace: "flux-system"}
-	st.AddObject(repo)
-	alias := &store.SourceArtifact{LocalPath: mount, LocalRoot: root, Provider: store.ProviderAlias, FS: os.DirFS(root)}
-	st.SetArtifact(repo.Named(), alias)
-	l := New(st)
-	t.Cleanup(l.Close)
-	l.SourceRoot = root
-	_, err := l.Load(t.Context(), mount, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, l.documents.artifacts[mount], alias)
+	const sample = `apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: sample}
+spec: {path: ./apps/network/sample, sourceRef: {kind: GitRepository, name: fleet, namespace: flux-system}}
+`
+	for _, tc := range []struct {
+		name   string
+		entry  string
+		files  map[string]string
+		native bool
+		want   []manifest.NamedResource
+	}{
+		{
+			name: "owner without path", entry: ".", files: map[string]string{"kustomization.yaml": "resources: []\n"},
+			want: []manifest.NamedResource{},
+		},
+		{
+			// The native entry reads sample/ks.yaml as a network member and through its own package.
+			name: "native entry", entry: "apps", native: true,
+			files: map[string]string{
+				"apps/kustomization.yaml":                "resources: [network]\n",
+				"apps/network/kustomization.yaml":        "namespace: network\nresources: [sample/ks.yaml]\n",
+				"apps/network/sample/ks.yaml":            sample,
+				"apps/network/sample/kustomization.yaml": "resources: [ks.yaml]\n",
+			},
+			want: []manifest.NamedResource{testutil.KustomizationID("network", "sample")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, mount := t.TempDir(), t.TempDir()
+			for file, data := range tc.files {
+				testutil.WriteFile(t, root, file, data)
+			}
+			st := store.New()
+			admitForTest(st, root)
+			repo := &manifest.GitRepository{Name: "fleet", Namespace: "flux-system"}
+			st.AddObject(repo)
+			alias := &store.SourceArtifact{
+				LocalPath: mount, LocalRoot: root, Provider: store.ProviderAlias, FS: os.DirFS(root),
+			}
+			st.SetArtifact(repo.Named(), alias)
+			l := New(st)
+			t.Cleanup(l.Close)
+			l.SourceRoot = root
+			_, err := l.Load(t.Context(), filepath.Join(root, tc.entry), manifest.NamedResource{}, nil)
+			assert.NoError(t, err)
+			l.PreferExisting = true
+			_, err = l.Load(t.Context(), filepath.Join(mount, tc.entry), manifest.NamedResource{}, nil)
+			assert.NoError(t, err)
+			assert.Equal(t, l.documents.artifacts[mount], alias)
+			assert.NoError(t, l.Admit(t.Context(), root))
 
-	input := &BuiltInput{
-		Root: mount, Owner: testutil.KustomizationID("flux-system", "flux-system"), Source: repo.Named(),
+			input := &BuiltInput{
+				Root:   filepath.Join(mount, tc.entry),
+				Owner:  testutil.KustomizationID("flux-system", "flux-system"),
+				Source: repo.Named(),
+			}
+			want := mount
+			if tc.native {
+				input.Owner, want = l.nativeEntry.Named(), root
+			}
+			scope, admitted, err := l.admitBuiltRoot(t.Context(), input, mount)
+			assert.NoError(t, err)
+			assert.Equal(t, admitted, true)
+			assert.Equal(t, scope, want)
+			kustomizations := l.kustomizations()
+			got := make([]manifest.NamedResource, 0, len(kustomizations))
+			for _, child := range kustomizations {
+				got = append(got, child.Obj.Named())
+			}
+			assert.Diff(t, got, tc.want)
+		})
 	}
-	scope, admitted, err := l.admitBuiltRoot(t.Context(), input, mount)
-	assert.NoError(t, err)
-	assert.Equal(t, admitted, true)
-	assert.Equal(t, scope, mount)
 }
 
 func TestBuiltChildren_ConstructionDeclarations(t *testing.T) {

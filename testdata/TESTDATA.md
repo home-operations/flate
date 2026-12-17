@@ -2485,12 +2485,16 @@ The `entry-unknown-projection/` fixture covers the replacement overlay from issu
 | `entry-unknown-projection/rootless` | List the transformed child and compare its workload when the requested path has no builder. |
 | `entry-unknown-projection/real-parent` | List the physical parent and make the same workload comparison. |
 
-The `self-synced-flux-instance/` fixture covers issue #1712. It follows the installer and sync layout from `rcdailey/home-ops@160d87b0`.
+The `self-synced-flux-instance/` fixture covers issues #1712 and #1806. It follows the installer and sync layout from `rcdailey/home-ops@160d87b0`.
 
 | Case | Behavior |
 | --- | --- |
 | `self-synced-flux-instance/sync-folder` | Render the installer, generated sync, and a sibling workload from the sync folder. The instance lives in the installer target package. The workload package includes its own declaration. |
 | `self-synced-flux-instance/detached-root` | Render the same cluster from the repository root at a detached HEAD. The origin matches the generated GitRepository URL. |
+| `self-synced-flux-instance/authored-entry` | Add an authored package at the sync folder that lists the installer and workload packages. The workload declaration is a member of two packages that set different namespaces. Test from the sync folder and build from the repository root. Both finish with the namespaced installer and workload. The authored entry and the generated sync both apply the folder, so the installer and the workload each get one `ConflictingProducers` warning. |
+| `self-synced-flux-instance/authored-entry-diff` | Compare an interval edit in the workload declaration under the authored package. |
+| `self-synced-flux-instance/unlisted-declaration` | Test the authored package after the workload package stops listing its own declaration. The entry does not wait for the installer it declares. |
+| `self-synced-flux-instance/nested-installer` | Move the instance declaration into an installer package outside the sync folder. The authored package lists only the installer. Test from the sync folder and build from the repository root. Both finish, because the entry does not wait for the instance that its installer applies. The installer and the workload each get one `ConflictingProducers` warning. |
 
 The generated chart fixture and its two output pairs come from hatemosphere's PR #1640 at `561b07b52e995f1b76200921c88b20aafbfb93bd`.
 The related CLI tests also edit only the library, edit a source-root values file, and compare charts that read generated artifacts.

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
+	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -507,6 +508,17 @@ func (b *selfProduceBuilder) recordApplication(l *Loader, declaration *producerD
 	relative, _ := filepath.Rel(l.SourceRoot, l.entryPath)
 	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, filepath.ToSlash(relative), manifest.NamedResource{}).
 		Named()
+	// A descendant of the authored entry package MUST NOT produce that entry, or the entry waits on its own output.
+	// Each link proves descent by its Parent or by a declaration file inside the entry; an index can omit either.
+	var lineage []manifest.NamedResource
+	for id := declaration.visit.owner; id != (manifest.NamedResource{}) && !slices.Contains(lineage, id); {
+		owner := b.idx.Records[id]
+		if owner.Parent == entry ||
+			l.entry == entryKustomize && owner.Path != "" && safepath.Contains(l.entryPath, owner.Path) {
+			return
+		}
+		lineage, id = append(lineage, id), owner.Parent
+	}
 	production := manifest.Production{
 		Owner:       declaration.visit.owner,
 		Declaration: declaration.identity,

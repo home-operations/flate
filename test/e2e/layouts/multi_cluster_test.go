@@ -19,5 +19,8 @@ func TestE2E_ClusterPartitionRoot(t *testing.T) {
 
 //nolint:paralleltest // CLI execution changes process-wide logging.
 func TestE2E_RepositoryRootMultiCluster_SelfSyncedFluxInstance(t *testing.T) {
-	testLayoutCases(t, "self-synced-flux-instance", []string{"sync-folder", "detached-root"})
+	testLayoutCases(t, "self-synced-flux-instance", []string{
+		"sync-folder", "detached-root", "authored-entry", "authored-entry-diff", "unlisted-declaration",
+		"nested-installer",
+	})
 }

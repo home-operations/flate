@@ -3,30 +3,30 @@
 lockfile_version = 4
 
 [[tools."github:oxc-project/oxc"]]
-version = "0.81.0"
+version = "0.83.0"
 backend = "github:oxc-project/oxc"
-specifiers = ["0.81.0"]
+specifiers = ["0.83.0"]
 
 [tools."github:oxc-project/oxc".options]
 matching_regex = "^oxfmt-"
 version_prefix = "oxfmt_v"
 
 [tools."github:oxc-project/oxc"."platforms.linux-arm64"]
-checksum = "sha256:96c53506fcc9cdded4af60079101fe391331b4335fd83b9eb0b9833f0e764089"
-url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.81.0/oxfmt-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/812686405"
+checksum = "sha256:d5b0030d10f176c8cef7ebdab6a8c872f56e2290814cf19b05fa73a2b353ffb3"
+url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.83.0/oxfmt-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562085"
 provenance = "github-attestations"
 
 [tools."github:oxc-project/oxc"."platforms.linux-x64"]
-checksum = "sha256:89872089d23a5dead28cccae65ebb3c370c2b4b32e75db43212b8e4730921d40"
-url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.81.0/oxfmt-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/812686474"
+checksum = "sha256:a5c76f580e4f57e4a853af57b6d4d8a217b1be25ad1736f5887fd64b62cd7df9"
+url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.83.0/oxfmt-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562298"
 provenance = "github-attestations"
 
 [tools."github:oxc-project/oxc"."platforms.macos-arm64"]
-checksum = "sha256:4bc75fd3da9637d4a63ac692f91cf5b6d80157a835dff14c3a3f01e2a9b8ad7c"
-url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.81.0/oxfmt-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/812686410"
+checksum = "sha256:7586663017faa8b9183e867aeaf9641294131ecca81441b9fce422df06d9d03d"
+url = "https://github.com/oxc-project/oxc/releases/download/oxfmt_v0.83.0/oxfmt-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562084"
 provenance = "github-attestations"
 
 [[tools.go]]
@@ -47,9 +47,9 @@ checksum = "sha256:fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d
 url = "https://dl.google.com/go/go1.27.5.darwin-arm64.tar.gz"
 
 [[tools."go:golang.org/x/tools/cmd/deadcode"]]
-version = "0.53.0"
+version = "0.54.0"
 backend = "go:golang.org/x/tools/cmd/deadcode"
-specifiers = ["v0.53.0"]
+specifiers = ["v0.54.0"]
 
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
 version = "1.11.0"

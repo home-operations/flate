@@ -204,6 +204,7 @@ type regionState struct {
 	id                                  manifest.NamedResource
 	before                              manifest.BaseManifest
 	presence                            objectPresence
+	physical, unsupplied                bool
 	document                            map[string]any
 	warnings                            []manifest.Warning
 	payload                             *SourceArtifact
@@ -315,8 +316,11 @@ func (s *Store) reachabilityLocked(region objectRegion) []objectPublication {
 			queue = append(queue, i)
 		}
 	}
-	s.seedReachabilityLocked(region, add)
-	s.propagateReachabilityLocked(region, &queue, add)
+	for retry := true; retry; retry = s.withdrawUnsuppliedLocked(region) {
+		queue = queue[:0]
+		s.seedReachabilityLocked(region, add)
+		s.propagateReachabilityLocked(region, &queue, add)
+	}
 	s.publishRegionVisibilityLocked(region)
 	publications := make([]objectPublication, 0, len(region.states)+1)
 	for i := range region.states {
@@ -594,7 +598,7 @@ func (s *Store) seedReachabilityLocked(region objectRegion, add func(manifest.Na
 		sh := s.shardFor(id)
 		cell := sh.cells[id]
 		members := sh.members[id]
-		physical := cell.operand && len(members) != 0 && cell.bound()
+		physical := region.states[i].anchorPhysical(cell.operand, members)
 		reference := cell.reference != nil && cell.reference.reconcile
 		if physical || reference || s.staticAnchorLocked(id, region) {
 			add(id)

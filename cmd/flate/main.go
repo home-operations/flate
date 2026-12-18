@@ -8,6 +8,7 @@ import (
 	"github.com/KimMachineGun/automemlimit/memlimit"
 
 	"github.com/home-operations/flate/internal/cli"
+	flateversion "github.com/home-operations/flate/internal/core/version"
 )
 
 // version and commit are stamped at build time via -ldflags: goreleaser
@@ -29,6 +30,7 @@ const (
 
 func main() {
 	tuneGC(memlimit.Set)
+	flateversion.Set(resolvedVersion())
 	os.Exit(cli.Execute(versionString()))
 }
 

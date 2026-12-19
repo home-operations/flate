@@ -1,5 +1,5 @@
 
-  ✗  OCIRepository  flux-system/bundle  remote acquisition: Head "": connection reset by peer
+  ✗  OCIRepository  flux-system/bundle  resolve missing: Head "https://registry.fixture.invalid/v2/bundle/manifests/missing": connection reset by peer
          blocks flux-system/load
 <PERSISTENCE:|
   ⚠ warnings (1)

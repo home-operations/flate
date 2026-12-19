@@ -41,6 +41,15 @@ func (s *Store) GetDeclaration(id manifest.NamedResource) manifest.BaseManifest 
 // HasDeclaration reports whether static or accepted support authorizes the declaration.
 func (s *Store) HasDeclaration(id manifest.NamedResource) bool { return s.GetDeclaration(id) != nil }
 
+// Withheld reports whether the store holds the file declaration but hides it from GetObject.
+func (s *Store) Withheld(id manifest.NamedResource) bool {
+	sh := s.shardFor(id)
+	sh.mu.RLock()
+	cell := sh.cells[id]
+	sh.mu.RUnlock()
+	return cell.hidden && cell.static != nil
+}
+
 // RawDeclarationAuthority reports whether the indexed file can supply the declaration.
 // Raw self evidence MUST NOT override another builder's transformed declaration.
 func RawDeclarationAuthority(index *manifest.DiscoveryIndex, id manifest.NamedResource, classified bool) bool {

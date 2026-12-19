@@ -1,0 +1,14 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: flux-operator}
+spec:
+  interval: 5m
+  ref: {tag: 0.65.0}
+  url: ${SOURCE_URL}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: flux-operator}
+spec:
+  interval: 1h
+  chartRef: {kind: OCIRepository, name: flux-operator}

@@ -33,6 +33,7 @@ func TestE2E_SourceCorpus(t *testing.T) {
 			"child-resource", "child-generator", "alternate-control-generators",
 		}},
 		{name: "cache-lifecycle", cases: []string{"source-prime-and-warm"}},
+		{name: "withheld-source-emission", cases: []string{"reported"}},
 	} {
 		open := harness.Prepare(t, scenario.name)
 		for _, name := range scenario.cases {

@@ -1,0 +1,7 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: checkout}
+spec:
+  interval: 1h
+  ref: {branch: main}
+  url: https://origin.example.invalid/withheld-source-emission.git

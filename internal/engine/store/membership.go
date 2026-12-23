@@ -104,6 +104,10 @@ func (c *objectCell) plainCapture() bool {
 	return visible && !hasEvidence
 }
 
+func (c *objectCell) retainsSeed() bool {
+	return c.links != nil && c.links.retained.Load()
+}
+
 func (c *objectCell) staticChild() Child {
 	return Child{
 		Obj: c.static, Doc: c.document, Warnings: c.warnings,
@@ -174,7 +178,7 @@ func (sh *shard) captureRepresentativeLocked(
 		return child
 	}
 	chosen := sh.captureMembersLocked(id, view)
-	if !cell.rooted && (cell.links == nil || !cell.links.retained.Load()) || !bound {
+	if !cell.rooted && !cell.retainsSeed() || !bound {
 		if chosen != nil {
 			record := chosen.slot.current.Load()
 			child := &record.entries[chosen.position].child
@@ -692,7 +696,7 @@ func (s *Store) advanceRegionObjectLocked(stateValue *regionState, cell *objectC
 	if published {
 		sh.admitAbsenceLocked(id, objectFacet, nil)
 	}
-	directWithoutRetainedHead := state.direct && (cell.links == nil || !cell.links.retained.Load())
+	directWithoutRetainedHead := state.direct && !cell.retainsSeed()
 	rootChanged := cell.rooted != state.cell.rooted && state.cell.static == nil
 	publicationChanged := published || !sameAuthority || !sameVisibility
 	if publicationChanged || directWithoutRetainedHead || rootChanged {

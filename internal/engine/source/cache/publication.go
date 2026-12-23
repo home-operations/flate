@@ -44,11 +44,23 @@ func (c *Cache) publish(
 		if !errors.Is(err, errdef.ErrAlreadyExists) {
 			return stored, "", fmt.Errorf("publish cache payload: %w", err)
 		}
-		repair, repairErr := c.repairPayload(staged, &stored)
+		repair, repairErr := c.repairPayload(ctx, staged, &stored)
 		return stored, repair, repairErr
 	}
-	c.snapshotDirty.Store(true)
 	return stored, "", nil
+}
+
+func (c *Cache) tag(ctx context.Context, desc *ocispec.Descriptor, id string) error {
+	// A broken index destination must fail acquisition before readers can
+	// observe a tag that cannot be committed at Close.
+	if err := checkIndex(c.root); err != nil {
+		return err
+	}
+	if err := c.store.Tag(ctx, *desc, id); err != nil {
+		return fmt.Errorf("tag %q: %w", id, err)
+	}
+	c.snapshotDirty.Store(true)
+	return nil
 }
 
 func (e *entry) storedDescriptor(payload digest.Digest, size int64) ocispec.Descriptor {
@@ -131,13 +143,16 @@ func (c *Cache) persistPayload(
 	return stored, repairName, nil
 }
 
-func (c *Cache) repairPayload(staged *payload, stored *ocispec.Descriptor) (string, error) {
-	info, err := os.Stat(filepath.Join(c.root.Name(), blobPath(stored.Digest)))
+func (c *Cache) repairPayload(ctx context.Context, staged *payload, stored *ocispec.Descriptor) (string, error) {
+	info, err := c.root.Stat(blobPath(stored.Digest))
 	if err != nil {
 		return "", err //nolint:wrapcheck // repairPayload forwards the retained blob Stat PathError.
 	}
 	if info.Size() == stored.Size {
-		return "", nil
+		if prior := staged.previous; prior.hasPayload() && !prior.unverified && prior.stored.Digest == stored.Digest {
+			return "", nil
+		}
+		return "", c.verifyBlob(ctx, stored)
 	}
 	if staged.file == nil {
 		if err := staged.stage(); err != nil {

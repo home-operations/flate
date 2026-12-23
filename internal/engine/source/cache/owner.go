@@ -5,15 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"weak"
 
 	"github.com/gofrs/flock"
+	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/content/oci"
@@ -25,12 +28,12 @@ type storeSnapshot struct {
 	store     *oci.Store
 	index     []byte
 	layout    []byte
-	failed    atomic.Bool
 	histories map[string]*historyRecord
 }
 
 type owner struct {
 	cache *Cache
+	flush func() ([]byte, error)
 	lock  *flock.Flock
 	ready chan struct{}
 	refs  int
@@ -63,6 +66,11 @@ func New(ctx context.Context, root string) (*Cache, error) {
 		select {
 		case <-ctx.Done():
 			owners.mu.Lock()
+			if o.cache != nil {
+				// This waiter can be the last borrower after the opener closes.
+				owners.mu.Unlock()
+				return nil, errors.Join(ctx.Err(), o.cache.Close())
+			}
 			o.refs--
 			owners.mu.Unlock()
 			return nil, ctx.Err()
@@ -116,12 +124,16 @@ func (o *owner) open(ctx context.Context, disk *os.Root, snapshot *storeSnapshot
 	c.snapshot.Store(snapshot)
 	if err != nil {
 		err = errors.Join(err, c.closeRoots(), o.lock.Close())
+	} else {
+		// All borrowers share one lock and may outlive the opening caller.
+		store.AutoSaveIndex = false
+		o.flush = func() ([]byte, error) { return publishIndex(context.WithoutCancel(ctx), disk, store) }
 	}
 	return c, err
 }
 
 func (s *storeSnapshot) reopen(disk *os.Root) *oci.Store {
-	if s == nil || s.index == nil || s.failed.Load() {
+	if s == nil || s.index == nil {
 		return nil
 	}
 	data, readErr := disk.ReadFile(indexPath())
@@ -196,59 +208,135 @@ func openStore(ctx context.Context, root *os.Root) (*oci.Store, error) {
 	)
 }
 
-// Close releases this owner's share. It MUST follow all acquired readers.
+func checkIndex(root *os.Root) error {
+	info, err := root.Lstat(indexPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect cache index: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return &fs.PathError{Op: "tag", Path: indexPath(), Err: fs.ErrInvalid}
+	}
+	return nil
+}
+
+// ORAS SaveIndex truncates in place and includes superseded digest-only
+// records. Flate roots its graph exclusively at named tags.
+func publishIndex(ctx context.Context, root *os.Root, store *oci.Store) ([]byte, error) {
+	if err := checkIndex(root); err != nil {
+		return nil, err
+	}
+	// Atomic rename must not bypass write permissions on an existing index.
+	current, writeErr := root.OpenFile(indexPath(), os.O_WRONLY, 0)
+	if writeErr == nil {
+		writeErr = current.Close()
+	}
+	if writeErr != nil && !errors.Is(writeErr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("check cache index: %w", writeErr)
+	}
+	index := ocispec.Index{
+		SchemaVersion: manifestSchemaVersion, MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{},
+	}
+	if err := store.Tags(ctx, "", func(tags []string) error {
+		for _, tag := range tags {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			desc, err := store.Resolve(ctx, tag)
+			if err != nil {
+				return fmt.Errorf("resolve tag %q: %w", tag, err)
+			}
+			if desc.Annotations[ocispec.AnnotationRefName] != tag {
+				annotations := make(map[string]string, len(desc.Annotations)+1)
+				maps.Copy(annotations, desc.Annotations)
+				annotations[ocispec.AnnotationRefName] = tag
+				desc.Annotations = annotations
+			}
+			index.Manifests = append(index.Manifests, desc)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list cache tags: %w", err)
+	}
+	data, err := json.Marshal(&index)
+	if err != nil {
+		return nil, fmt.Errorf("marshal cache index: %w", err)
+	}
+	path := acquirePath(uuid.NewString())
+	file, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, privateFileMode)
+	if err != nil {
+		return nil, fmt.Errorf("stage cache index: %w", err)
+	}
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Close(), ctx.Err()); err == nil {
+		err = root.Rename(path, indexPath())
+	}
+	if err != nil {
+		return nil, errors.Join(err, root.Remove(path))
+	}
+	return data, nil
+}
+
+// Close MUST follow all acquired readers. The final borrower publishes
+// the index before releasing the directory lock.
 func (c *Cache) Close() error {
 	if c.store == nil {
 		c.entries.Clear()
 		return nil
 	}
 	owners.mu.Lock()
-	defer owners.mu.Unlock()
 	o := owners.stores[c.root.Name()]
 	if o == nil || o.cache != c {
+		owners.mu.Unlock()
 		return nil
 	}
 	o.refs--
 	if o.refs != 0 {
+		owners.mu.Unlock()
 		return nil
 	}
 	delete(owners.stores, c.root.Name())
-	if snapshot := c.snapshot.Load(); snapshot != nil && c.snapshotDirty.Load() {
-		c.saveSnapshot(snapshot)
+	if c.snapshotDirty.Load() {
+		delete(owners.indexes, c.root.Name())
+	}
+	owners.mu.Unlock()
+	var err error
+	if c.snapshotDirty.Load() {
+		var data []byte
+		data, err = o.flush()
+		if snapshot := c.snapshot.Load(); err == nil && snapshot != nil {
+			snapshot.index = data
+			c.saveSnapshot(snapshot)
+		}
 	}
 
 	c.entries.Clear()
-	if err := errors.Join(o.lock.Close(), c.closeRoots()); err != nil {
+	if err = errors.Join(err, o.lock.Close(), c.closeRoots()); err != nil {
 		return &Error{err}
 	}
 	return nil
 }
 
 func (c *Cache) saveSnapshot(snapshot *storeSnapshot) {
-	if data, err := os.ReadFile(filepath.Join(c.root.Name(), indexPath())); err == nil {
-		snapshot.layout, _ = os.ReadFile(filepath.Join(c.root.Name(), ociDir, ocispec.ImageLayoutFile))
-		snapshot.index = data
-		c.entries.Range(func(_, value any) bool {
-			entry := value.(*entry) //nolint:errcheck // Cache.entries writers publish only *entry; snapshot corruption must panic.
-			if entry.inventoryKey != "" {
-				if snapshot.histories == nil {
-					snapshot.histories = map[string]*historyRecord{}
-				}
-				snapshot.histories[entry.inventoryKey] = entry.history
+	snapshot.layout, _ = c.root.ReadFile(filepath.Join(ociDir, ocispec.ImageLayoutFile))
+	c.entries.Range(func(_, value any) bool {
+		entry := value.(*entry) //nolint:errcheck // Cache.entries writers publish only *entry; snapshot corruption must panic.
+		if entry.inventoryKey != "" {
+			if snapshot.histories == nil {
+				snapshot.histories = map[string]*historyRecord{}
 			}
-			return true
-		})
-	} else {
-		snapshot.index = nil
-	}
-	c.retainSnapshot(snapshot)
-}
-
-func (c *Cache) retainSnapshot(snapshot *storeSnapshot) {
+			snapshot.histories[entry.inventoryKey] = entry.history
+		}
+		return true
+	})
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
 	root := c.root.Name()
-	if owners.indexes[root].Value() != snapshot {
-		pointer := weak.Make(snapshot)
-		owners.indexes[root] = pointer
+	pointer := weak.Make(snapshot)
+	owners.indexes[root] = pointer
+	if snapshot == &c.snapshotState {
 		runtime.AddCleanup(snapshot, func(root string) {
 			owners.mu.Lock()
 			if owners.indexes[root] == pointer {

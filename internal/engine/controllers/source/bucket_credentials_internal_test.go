@@ -65,7 +65,10 @@ func testControllerBucketMachineFailuresCase(
 	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
 		t.Setenv(key, "")
 	}
-	token := filepath.Join(t.TempDir(), "token-canary")
+	root := t.TempDir()
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(root, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(root, "credentials"))
+	token := filepath.Join(root, "token-canary")
 	if !testCaseInput.tc.absent {
 		testutil.WriteFileAt(t, token, "credential-canary")
 	}

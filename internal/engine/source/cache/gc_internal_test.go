@@ -150,6 +150,32 @@ func TestSweep_CoalescedAccessRetention(t *testing.T) {
 	})
 }
 
+func TestSweep_CancelAfterSelection(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	c := cachetest.New(t, root, New)
+	_, marker, id := sweepGit(t, c, "cancel", "1")
+	old := time.Now().Add(-24 * time.Hour)
+	assert.NoError(t, c.root.Chtimes(blobPath(marker.Digest), old, old))
+	assert.NoError(t, c.Close())
+	r, err := os.OpenRoot(root)
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, r.Close()) }()
+	selection, err := selectSweep(t.Context(), r, time.Hour)
+	assert.NoError(t, err)
+	assert.Diff(t, selection.tags, []string{id})
+	before := sweepSnapshot(t, root)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = selection.apply(ctx)
+	assert.Equal(t, errors.Is(err, context.Canceled), true)
+	assert.Diff(t, sweepSnapshot(t, root), before)
+	reopened := cachetest.New(t, root, New)
+	retained, err := reopened.store.Resolve(t.Context(), id)
+	assert.NoError(t, err)
+	assert.Equal(t, retained.Digest, marker.Digest)
+}
+
 func TestSweep_AgeUsesPayloadLastUse(t *testing.T) {
 	t.Parallel()
 	for _, maxAge := range []time.Duration{0, time.Hour} {
@@ -414,13 +440,15 @@ func testSweepGitGenerationsCase(t *testing.T, scenario *string,
 			assert.NoError(t, err)
 		}
 	}
-	if (*scenario) != "held" && (*scenario) != "dry-run" {
+	if (*scenario) != "held" {
 		{
 			err := c.Close()
 			assert.NoError(t, err)
 		}
 	}
 	switch *scenario {
+	case "dry-run":
+		c = cachetest.New(t, root, New)
 	case "bad-index":
 		testutil.WriteFile(t, filepath.Join(c.root.Name(), ociDir), "index.json", "{")
 	case "missing-payload":

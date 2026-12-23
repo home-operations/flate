@@ -73,6 +73,23 @@ func BenchmarkBlob_Put(b *testing.B) {
 	}
 }
 
+func BenchmarkBlob_PublishBatch(b *testing.B) {
+	const count = 256
+	root := b.TempDir()
+	payload := syntheticManifests(1)
+	b.ReportAllocs()
+	for b.Loop() {
+		c, err := New(b.Context(), root)
+		assert.NoError(b, err)
+		for i := range count {
+			key := BlobKey{Content: fmt.Sprintf("render-benchmark-%d", i)}
+			_, _, _, err = c.Blob(b.Context(), key, &Policy{}, producer(payload, &ocispec.Descriptor{}))
+			assert.NoError(b, err)
+		}
+		assert.NoError(b, c.Close())
+	}
+}
+
 func BenchmarkBlob_Get(b *testing.B) {
 	c, err := New(b.Context(), b.TempDir())
 	assert.NoError(b, err)

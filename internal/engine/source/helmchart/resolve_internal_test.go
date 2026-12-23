@@ -102,13 +102,14 @@ func TestResolveChart_DiskCacheSkipsIndexWarm(t *testing.T) {
 	}
 }
 
-func TestResolveChart_StaleIntervalRefetches(t *testing.T) {
+func TestResolveChart_StalePartialVersionRefetches(t *testing.T) {
 	t.Parallel()
 	chartBytes := buildChartTarGz(t, "app-template", "1.0.0")
 	repository := startHelmRepoCounted(t, chartBytes, chartDigest(chartBytes))
 
 	r := httpRepo(repository.server.URL)
 	r.Interval = metav1.Duration{}
+	hc := helmChart("repo", "app-template", "1.0")
 
 	root := t.TempDir()
 	cache := cachetest.New(t, root, sourcecache.New)
@@ -118,8 +119,8 @@ func TestResolveChart_StaleIntervalRefetches(t *testing.T) {
 			_, err := fetchtest.Fetch(
 				t.Context(),
 				f.Fetch,
-				helmChart("repo", "app-template", "1.0.0"),
-				fInputs.readSet(helmChart("repo", "app-template", "1.0.0")),
+				hc,
+				fInputs.readSet(hc),
 				&sourcecache.Policy{},
 				nil,
 			)
@@ -180,10 +181,11 @@ func TestResolveChart_ExactVersionForever(t *testing.T) {
 
 	repo := httpRepo(repository.server.URL)
 	repo.Interval = metav1.Duration{}
-	c := cachetest.New(t, t.TempDir(), sourcecache.New)
-	for range 2 {
+	root := t.TempDir()
+	for _, disabled := range []bool{false, false, true} {
+		c := cachetest.New(t, root, sourcecache.New)
 		f, fInputs := fetcherWithCache(t, repo, c)
-		f.disableChartDigestTracking = true
+		f.disableChartDigestTracking = disabled
 		{
 			_, err := fetchtest.Fetch(
 				t.Context(),
@@ -195,11 +197,12 @@ func TestResolveChart_ExactVersionForever(t *testing.T) {
 			)
 			assert.NoError(t, err)
 		}
+		assert.NoError(t, c.Close())
 	}
 	if *repository.indexHits != 1 || *repository.chartHits != 1 {
 		t.Fatalf("requests: index=%d chart=%d, want 1/1", *repository.indexHits, *repository.chartHits)
 	}
-	f, fInputs := fetcherWithCache(t, repo, c)
+	f, fInputs := fetcherWithCache(t, repo, cachetest.New(t, root, sourcecache.New))
 	f.disableChartDigestTracking = true
 	{
 		_, err := fetchtest.Fetch(

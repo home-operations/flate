@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -137,11 +138,12 @@ func TestRun_ResultsDoNotControlOwnership(t *testing.T) {
 			assert.Equal(t, fake == nil, true)
 			assert.Equal(t, errors.Is(projection.Selected, manifest.ErrInput), true)
 			cacheDir := run.invocation.Config.CacheDir
+			_, busy := SweepCache(t.Context(), cacheDir, time.Hour)
+			assert.Equal(t, errors.Is(busy, manifest.ErrFlux), true)
 			assert.NoError(t, run.Close())
 			assert.NoError(t, run.Close())
-			result, sweepErr := sourcecache.Sweep(t.Context(), cacheDir, sourcecache.SweepOpts{})
+			_, sweepErr := SweepCache(t.Context(), cacheDir, time.Hour)
 			assert.NoError(t, sweepErr)
-			assert.Equal(t, len(result.Errors), 0)
 		})
 	}
 }
@@ -635,10 +637,35 @@ func TestRun_LazySourceReads(t *testing.T) {
 			cacheDir := run.invocation.Config.CacheDir
 			assert.NoError(t, run.Close())
 			assert.NoError(t, run.Close())
-			result, sweepErr := sourcecache.Sweep(t.Context(), cacheDir, sourcecache.SweepOpts{})
+			_, sweepErr := SweepCache(t.Context(), cacheDir, 0)
 			assert.NoError(t, sweepErr)
-			assert.Equal(t, len(result.Errors), 0)
 		})
+	}
+}
+
+func TestSweepCache_RetiresStaleEntries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, err := sourcecache.New(t.Context(), dir)
+	assert.NoError(t, err)
+	_, _, _, err = c.Blob(t.Context(), sourcecache.BlobKey{Content: "source"}, &sourcecache.Policy{},
+		func(_ context.Context, w sourcecache.ProducerInput) (sourcecache.ProducerResult, error) {
+			_, writeErr := w.Write([]byte("payload"))
+			return sourcecache.ProducerResult{}, writeErr
+		})
+	assert.NoError(t, err)
+	assert.NoError(t, c.Close())
+	old := time.Now().Add(-48 * time.Hour)
+	assert.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		return os.Chtimes(path, old, old)
+	}))
+	for _, want := range []int{1, 0} {
+		selected, err := SweepCache(t.Context(), dir, 24*time.Hour)
+		assert.NoError(t, err)
+		assert.Equal(t, selected, want)
 	}
 }
 

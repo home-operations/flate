@@ -389,7 +389,7 @@ func (p *copyPlan) extract(ctx context.Context, builder *tree.Builder, name stri
 	extracted, _, _, err := p.owner.Acquire(
 		ctx,
 		key,
-		&Policy{MaxAge: p.maxAge, Work: &work},
+		&Policy{MaxAge: p.maxAge, Work: &work, memoryOnly: p.identity.Content == ""},
 		func(_ context.Context, target ProducerInput) (ProducerResult, error) {
 			file, err := input.Open(name)
 			if err != nil {

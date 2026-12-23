@@ -22,10 +22,10 @@ import (
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-//nolint:paralleltest // Credential fixture helpers change the process environment.
 //nolint:paralleltest // Credential and DNS fixtures change process environment or resolver state.
 func TestFetchHTTPChart_NestedIndexExhaustion_DueWave(t *testing.T) {
 	t.Setenv("NO_PROXY", "*")
@@ -124,10 +124,7 @@ func testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallback(
 ) {
 	t.Helper()
 	root := t.TempDir()
-	c, err := sourcecache.New(t.Context(), root)
-	assert.NoError(t, err)
-
-	defer func() { _ = c.Close() }()
+	c := cachetest.New(t, root, sourcecache.New)
 	repo := httpRepo("https://charts.invalid")
 	repo.Interval.Duration = 0
 	fInputs := testInputs{}
@@ -160,6 +157,9 @@ func testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallback(
 	if (*(*testCaseInput.result)) != "cold child" {
 		seed(inner)
 	}
+	assert.NoError(t, c.Close())
+	c = cachetest.New(t, root, sourcecache.New)
+	f.cache = c
 	before, err := os.ReadFile(filepath.Join(root, "oci", "index.json"))
 	assert.NoError(t, err)
 
@@ -216,10 +216,14 @@ func testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallback(
 			testCaseInput: &testCaseInput,
 			indexCalls:    &indexCalls,
 			chartCalls:    &chartCalls,
-			root:          &root,
-			before:        &before,
 		},
 	)
+	assert.NoError(t, c.Close())
+	if (*(*testCaseInput.result)) == "cached child" {
+		after, readErr := os.ReadFile(filepath.Join(root, "oci", "index.json"))
+		assert.NoError(t, readErr)
+		assert.FatalIf(t, !bytes.Equal(before, after), "%s", "cached child advanced outer sequence")
+	}
 }
 
 func testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallbackCompletion(
@@ -256,15 +260,6 @@ func testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallbackCompletion(
 		attempted != wantAttempted {
 		t.Fatalf("index=%d chart=%d attempted=%d", captures.indexCalls.Load(), captures.chartCalls.Load(), attempted)
 	}
-	if (*(*captures.testCaseInput.result)) == "cached child" {
-		after, err := os.ReadFile(filepath.Join((*captures.root), "oci", "index.json"))
-		assert.FatalIf(
-			t,
-			err != nil || !bytes.Equal((*captures.before), after),
-			"%s",
-			"cached child advanced outer sequence",
-		)
-	}
 }
 
 type testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallbackCompletionInputs struct {
@@ -274,6 +269,4 @@ type testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallbackCompletionInputs 
 	testCaseInput *testFetchHTTPChartNestedIndexExhaustionDueWaveCaseCallbackInputs
 	indexCalls    *atomic.Int32
 	chartCalls    *atomic.Int32
-	root          *string
-	before        *[]byte
 }

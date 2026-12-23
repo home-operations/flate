@@ -3,13 +3,11 @@ package cache
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -740,16 +738,10 @@ func testGitGenerationReuse(t *testing.T) {
 	assertStored(2)
 	assert.NoError(t, os.Remove(index))
 	assert.NoError(t, os.Rename(index+"-saved", index))
-	saved, err := os.ReadFile(index)
+	tag, err := c.store.Resolve(t.Context(), active)
 	assert.NoError(t, err)
-	var diskIndex ocispec.Index
-	assert.NoError(t, json.Unmarshal(saved, &diskIndex))
-	tag := slices.IndexFunc(diskIndex.Manifests, func(desc ocispec.Descriptor) bool {
-		return desc.Annotations[ocispec.AnnotationRefName] == active
-	})
-	assert.FatalIf(t, tag < 0, "%s", "failed publication removed the active tag")
-	assert.Equal(t, diskIndex.Manifests[tag].Digest, moved.Digest)
-	assert.Equal(t, diskIndex.Manifests[tag].Annotations[prefix+"resolved-at"], moved.Annotations[prefix+"resolved-at"])
+	assert.Equal(t, tag.Digest, moved.Digest)
+	assert.Equal(t, tag.Annotations[prefix+"resolved-at"], moved.Annotations[prefix+"resolved-at"])
 
 	ops.Validate = nil
 	again, returned := acquire(first)

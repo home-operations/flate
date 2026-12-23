@@ -35,6 +35,11 @@ func testTemplateAcceptedHistoryDurablePublication(
 		return renderer
 	}
 	renderer := open()
+	reopen := func() {
+		t.Helper()
+		assert.NoError(t, renderer.cache.Close())
+		renderer = open()
+	}
 	indexPath := filepath.Join(directory, "oci", "index.json")
 	storedKey := func() string {
 		t.Helper()
@@ -74,6 +79,7 @@ func testTemplateAcceptedHistoryDurablePublication(
 		assert.NoError(t, readFileErr)
 		return func() {
 			t.Helper()
+			reopen()
 			after, err := os.Stat(indexPath)
 			assert.NoError(t, err)
 			current, err := os.ReadFile(indexPath)
@@ -104,8 +110,7 @@ func testTemplateAcceptedHistoryDurablePublication(
 		docs, receipt, err := testutil.RenderMaps(renderer.Template(t.Context(), *(*testCaseInput).hr, nil, input))
 		assert.NoError(t, err)
 		assert.Diff(t, docs, *(*testCaseInput).raw)
-		assert.NoError(t, renderer.cache.Close())
-		renderer = open()
+		reopen()
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
 		foreign := accepting
@@ -158,6 +163,7 @@ func testTemplateAcceptedHistoryDurablePublication(
 		}))
 		return
 	}
+	reopen()
 	initialKey := storedKey()
 	_, pending, (*(*testCaseInput).err) = testutil.RenderMaps(
 		renderer.Template(
@@ -222,8 +228,7 @@ func testTemplateAcceptedHistoryDurablePublication(
 		),
 	)
 	assert.Equal(t, storedKey(), initialKey)
-	assert.NoError(t, renderer.cache.Close())
-	renderer = open()
+	reopen()
 	assert.Equal(t, storedKey(), initialKey)
 	check = unchanged()
 	assert.NoError(
@@ -253,14 +258,17 @@ func testTemplateAcceptedHistoryDurablePublication(
 			},
 		),
 	)
-	changedIndex, err := os.ReadFile(indexPath)
-	assert.NoError(t, err)
+	changedKey := storedKey()
 	assert.FatalIf(
 		t,
-		storedKey() == initialKey,
+		changedKey == initialKey,
 		"%s",
 		"changed accepted frame retained the previous content key",
 	)
+	reopen()
+	assert.Equal(t, storedKey(), changedKey)
+	changedIndex, err := os.ReadFile(indexPath)
+	assert.NoError(t, err)
 	assert.FatalIf(t, bytes.Equal(initialIndex, changedIndex), "%s", "changed accepted frame was not published")
 	previousRenderPrevious3, previousRenderErr := renderer.PreviousRender(
 		t.Context(),
@@ -326,6 +334,7 @@ func testTemplateAcceptedHistoryDurablePublication(
 	assert.Equal(t, previousRenderErr, true)
 	got := maps.Collect(previousRenderPrevious3)
 	assert.Diff(t, got, records)
+	reopen()
 	check = unchanged()
 	assert.NoError(
 		t,
@@ -394,7 +403,6 @@ func testTemplateAcceptedHistoryDurablePublication(
 		), "closed owner lookup: %v", err)
 	}
 	check()
-	renderer = open()
 	previousRenderPrevious3, previousRenderErr = renderer.PreviousRender(
 		t.Context(),
 		(*(*testCaseInput).hr),

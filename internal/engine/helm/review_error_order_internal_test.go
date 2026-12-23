@@ -324,4 +324,7 @@ func testReviewErrorPrecedenceCase2(t *testing.T, testCaseInput *string,
 			"packaged missing" && !errors.Is(err, fs.ErrNotExist), "missing values sentinel lost: %v",
 		err,
 	)
+	if persistent && *testCaseInput == "chart lookup" {
+		assert.Equal(t, errors.Is(owner.Close(), fs.ErrNotExist), true)
+	}
 }

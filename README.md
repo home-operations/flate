@@ -41,6 +41,11 @@ Use `-p` to choose a directory. Use `flate <command> --help` to see the flags, d
 
 Use `--base` to compare with a Git revision. Use `--path-orig` to compare with another directory. If you omit both flags, `flate diff` looks for a Git revision to compare against.
 
+With `--cache-dir`, flate reuses exact HTTP chart versions across runs. Version ranges and
+digest-tracked OCI tags still follow the repository interval. To remove unused entries between
+runs, use `flate cache gc --cache-dir ~/.cache/flate --max-age 24h`. Add `--dry-run` to preview
+the last published index.
+
 ## GitHub Actions and pre-commit
 
 Add these steps to your GitHub Actions job after checkout. See the [action documentation](action/README.md) for version and cache configuration.
@@ -90,6 +95,12 @@ If an entry contains a colon, pass it with `--source-root`. Explicit flags repla
 Use [`pkg/orchestrator`](https://pkg.go.dev/github.com/home-operations/flate/pkg/orchestrator) to render and read results. Use [`pkg/manifest`](https://pkg.go.dev/github.com/home-operations/flate/pkg/manifest) for resource types and identities.
 
 If a render returns a non-nil run, call `Close` after you finish using its results, even if the render returns an error.
+Runs sharing a cache directory in one process see accepted entries immediately. The last
+`Close` publishes the updated index to disk. Check its error before reusing the cache.
+
+For a shared disk cache, call `orchestrator.SweepCache(ctx, cacheDir, 24*time.Hour)` periodically
+to retire entries unused for a day. Choose a retention period that covers your offline needs.
+The sweep requires exclusive access. Close all runs using that directory first.
 
 ## Help and license
 

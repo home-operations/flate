@@ -653,16 +653,16 @@ func TestFetcher_SparseWireRenewal(t *testing.T) {
 		return art
 	}
 	first := fetch()
-	generation := f.openGeneration(t, spec, first, inputs)
-	_, err := generation.BlobObject(fixture.Large)
-	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
+	assert.NoError(t, f.Cache.Close())
 	start := sparseWireMarker(t, root, first.Key)
 	copies := sparseWireCopyCount(t, root)
 	assert.Equal(t, copies, 1)
 	packs := len(transfer.snapshot())
 	assert.Equal(t, packs, 2)
 
+	f.Cache = cachetest.New(t, root, sourcecache.New)
 	renewed := fetch()
+	assert.NoError(t, f.Cache.Close())
 	assert.Equal(t, renewed.Key, first.Key)
 	assert.Equal(t, len(transfer.snapshot()), packs)
 	stored := sparseWireMarker(t, root, renewed.Key)
@@ -674,6 +674,10 @@ func TestFetcher_SparseWireRenewal(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, at.After(previous), true)
 
+	f.Cache = cachetest.New(t, root, sourcecache.New)
+	generation := f.openGeneration(t, spec, renewed, inputs)
+	_, err = generation.BlobObject(fixture.Large)
+	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
 	selected, err := fixture.Repo.CommitObject(commit)
 	assert.NoError(t, err)
 	file, err := selected.File("apple/prefix.txt")

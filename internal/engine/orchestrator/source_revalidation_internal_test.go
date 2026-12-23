@@ -167,7 +167,7 @@ func sourceRevalidationTree(t *testing.T, protocol, url string) (Tree, []manifes
 	for _, name := range []string{"first", "second"} {
 		body := fmt.Sprintf("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n"+
 			"metadata: {name: %[1]s, namespace: apps}\nspec:\n  interval: 0s\n  releaseName: %[1]s\n"+
-			"  chart:\n    spec:\n      chart: demo\n      version: 1.0.0\n      interval: 0s\n"+
+			"  chart:\n    spec:\n      chart: demo\n      version: '^1.0.0'\n      interval: 0s\n"+
 			"      sourceRef: {kind: HelmRepository, name: remote}\n", name)
 		id := testutil.HelmReleaseID("apps", name)
 		if protocol == "bucket" {

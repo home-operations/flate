@@ -125,6 +125,7 @@ type entry struct {
 	git        *GitGeneration
 	outcome    *outcome
 	unloaded   bool
+	unverified bool
 	waveResult *entry
 	waveErr    error
 }
@@ -138,16 +139,16 @@ func (e *Error) Error() string   { return "cache: " + e.Err.Error() }
 func (e *Error) Unwrap() []error { return []error{manifest.ErrFlux, e.Err} }
 
 type acquireKey struct {
-	lookup     *manifest.WorkRecord
-	producer   acquisitionProducer
-	id         string
-	required   []string
-	lookupOnly bool
-	accepted   string
-	lookups    *RenderLookups
-	memoryOnly bool
-	render     bool
-	policy     Policy
+	lookup       *manifest.WorkRecord
+	producer     acquisitionProducer
+	id           string
+	required     []string
+	lookupOnly   bool
+	metadataOnly bool
+	accepted     string
+	lookups      *RenderLookups
+	render       bool
+	policy       Policy
 }
 
 func (k *acquireKey) prepare(work *manifest.AcquisitionWork) {
@@ -273,12 +274,12 @@ func (c *Cache) Blob(
 		}
 		key.Required = nil
 	}
+	policy.memoryOnly = key.Render == RenderPending
 	producer := blobProducer{content: key.Content, render: key.Render}
 	request := acquireKey{
 		producer:   producer,
 		required:   key.Required,
 		lookupOnly: produce == nil,
-		memoryOnly: key.Render == RenderPending,
 		render:     key.Render != 0,
 	}
 	if key.Render != 0 {
@@ -310,7 +311,7 @@ func (c *Cache) Blob(
 	if e == nil {
 		return nil, ocispec.Descriptor{}, "", nil
 	}
-	if c.store != nil && !request.memoryOnly {
+	if c.store != nil && !policy.memoryOnly {
 		if _, err := c.root.Stat(
 			e.fs.(fileFS).backingPath, //nolint:errcheck // blobProducer publishes fileFS for persisted blobs; corruption must panic.
 		); err != nil {
@@ -357,6 +358,7 @@ func (c *Cache) renderMetadata(
 
 	request := *key
 	request.lookupOnly = true
+	request.metadataOnly = true
 	request.policy = Policy{MaxAge: Forever, Work: work}
 	e, err := c.acquireOnce(ctx, &request, acquisitionCallbacks{})
 	if err != nil {
@@ -434,12 +436,12 @@ func (c *Cache) acquireCandidate(
 	callbacks acquisitionCallbacks,
 ) (*entry, error) {
 	key := *keyValue
-	if !key.memoryOnly {
+	if !key.policy.memoryOnly {
 		c.prepareSnapshot()
 	}
 	value, ok := c.entries.Load(key.id)
 	if !ok {
-		value, _ = c.entries.LoadOrStore(key.id, &entry{unloaded: c.store != nil && !key.memoryOnly})
+		value, _ = c.entries.LoadOrStore(key.id, &entry{unloaded: c.store != nil && !key.policy.memoryOnly})
 	}
 	observed := value.(*entry) //nolint:errcheck // Cache.entries writers publish only *entry; corruption must panic.
 	release, err := c.locks.Acquire(ctx, key.id)
@@ -541,9 +543,8 @@ func (c *Cache) loadEntry(ctx context.Context, keyValue *acquireKey, maxAge time
 	return nil
 }
 
-func (c *Cache) touch(keyValue *acquireKey, e *entry) error {
-	key := *keyValue
-	if c.store == nil || key.memoryOnly {
+func (c *Cache) touch(e *entry) error {
+	if e.stored.Digest == "" {
 		return nil
 	}
 	touched := e.touched.Load()
@@ -607,7 +608,7 @@ func (c *Cache) fill(
 			resultErr = errors.Join(resultErr, cleanup)
 		}
 	}()
-	if c.store != nil && !key.memoryOnly {
+	if c.store != nil && !key.policy.memoryOnly {
 		staged.disk, staged.writer = c, nil
 	}
 	e, repair, err := c.producePayload(ctx, &staged, callbacks)
@@ -668,7 +669,7 @@ func (c *Cache) publishPayload(
 	e.resolved = time.Now().UTC()
 	var stored ocispec.Descriptor
 	var repairName string
-	if c.store != nil && !key.memoryOnly {
+	if c.store != nil && !key.policy.memoryOnly {
 		var err error
 		stored, repairName, err = c.persistPayload(ctx, key, staged, e)
 		if err != nil {
@@ -692,12 +693,8 @@ func (c *Cache) publishPayload(
 }
 
 func (c *Cache) tagPayload(ctx context.Context, key *acquireKey, e *entry, stored *ocispec.Descriptor) error {
-	if c.store != nil && !key.memoryOnly {
-		c.snapshotDirty.Store(true)
-		if err := c.store.Tag(ctx, *stored, key.id); err != nil {
-			if snapshot := c.snapshot.Load(); snapshot != nil {
-				snapshot.failed.Store(true)
-			}
+	if c.store != nil && !key.policy.memoryOnly {
+		if err := c.tag(ctx, stored, key.id); err != nil {
 			return fmt.Errorf("tag cache generation: %w", err)
 		}
 		e.stored = *stored
@@ -729,7 +726,7 @@ func decode(storedValue *ocispec.Descriptor, required []string) (ocispec.Descrip
 }
 
 func (c *Cache) restoreCandidate(ctx context.Context, key *acquireKey, e *entry) error {
-	if e != nil && e.unloaded && !key.memoryOnly {
+	if e != nil && e.unloaded && !key.policy.memoryOnly {
 		if err := c.loadEntry(ctx, key, key.policy.MaxAge, e); err != nil {
 			return err
 		}
@@ -768,7 +765,7 @@ func (c *Cache) replayOutcome(key *acquireKey, e *entry) error {
 
 		if freshness.fresh {
 			key.lookup.Add(&manifest.WorkCounts{CacheService: 1})
-			if err := c.touch(key, e); err != nil {
+			if err := c.touch(e); err != nil {
 				return err
 			}
 			return e.outcome.replay()

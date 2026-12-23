@@ -11,8 +11,8 @@ import (
 )
 
 // Extract returns sorted, unique references from image, imageName and Image-suffixed
-// fields, their direct reference strings, and full tagged or digested references
-// elsewhere, or nil when no images are found.
+// fields, their direct reference strings, split repository/image/version fields,
+// and full tagged or digested references elsewhere.
 func Extract(doc map[string]any) []string {
 	set := map[string]struct{}{}
 	walk(doc, false, set)
@@ -26,6 +26,9 @@ func walk(v any, declared bool, set map[string]struct{}) {
 	switch tv := v.(type) {
 	case map[string]any:
 		for key, child := range tv {
+			if key == "image" {
+				child = imageField(tv, child)
+			}
 			childDeclared := key == "image" || key == "imageName" || strings.HasSuffix(key, "Image")
 			if declared && key == "reference" {
 				_, childDeclared = child.(string)
@@ -41,6 +44,19 @@ func walk(v any, declared bool, set map[string]struct{}) {
 			set[tv] = struct{}{}
 		}
 	}
+}
+
+func imageField(fields map[string]any, value any) any {
+	version, _ := fields["version"].(string)
+	if version == "" {
+		return value
+	}
+	repository, _ := fields["repository"].(string)
+	name, _ := value.(string)
+	if repository == "" || name == "" || strings.ContainsAny(name, "/:@") {
+		return value
+	}
+	return repository + "/" + name + ":" + version
 }
 
 func isImageRef(s string, declared bool) bool {

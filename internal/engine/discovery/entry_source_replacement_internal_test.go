@@ -239,6 +239,48 @@ func TestEntrySourceObject_DeclarationContent(t *testing.T) {
 	}
 }
 
+// A refresh MUST NOT re-add a withheld declaration, or its owner's emission never replaces the file copy.
+func TestEntrySourceObject_WithheldDeclarationAwaitsEmission(t *testing.T) {
+	t.Parallel()
+	prepare := func(url string) store.Child {
+		child, _, _ := loader.Prepare(manifest.DocOccurrence{Document: map[string]any{
+			"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
+			"metadata": map[string]any{"name": "source", "namespace": "apps"},
+			"spec":     map[string]any{"url": url},
+		}}, manifest.ParseDocOptions{})
+		return child
+	}
+	file, rendered := prepare("oci://fixture.invalid/${CHART}"), prepare("oci://fixture.invalid/chart")
+	id := file.Obj.Named()
+	owner := testutil.KustomizationID("apps", "owner")
+	st := store.New()
+	st.AddObject(&manifest.Kustomization{Name: owner.Name, Namespace: owner.Namespace})
+	st.AddDeclaration(store.Declaration{Obj: file.Obj, Doc: file.Doc})
+	st.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		id: {Productions: []manifest.Production{{Owner: owner, Source: manifest.BootstrapSourceID}}},
+	}})
+	_, _, attempt := st.GetEmission(owner)
+	attempt.Complete = true
+	st.RecordEmitted(owner, &attempt, nil)
+	attempt.Finish()
+	assert.Equal(t, st.Withheld(id), true)
+
+	session := &Session{
+		cfg:             Config{Store: st},
+		resolvedSources: &entrySourcePublisher{mutable: map[manifest.NamedResource]entryResolution{}},
+	}
+	group := &entrySourceGroup{object: file.Obj, document: file.Doc, refs: []manifest.NamedResource{owner}}
+	assert.Equal(t, session.entrySourceObject(id, group), file.Obj)
+	assert.Equal(t, st.Withheld(id), true)
+
+	st.RecordEmitted(owner, &store.Emission{
+		Children:  []store.Child{rendered},
+		Manifests: testutil.DocumentOccurrences([]map[string]any{rendered.Doc}),
+		Complete:  true,
+	}, nil)
+	assert.Equal(t, st.GetDeclaration(id), rendered.Obj)
+}
+
 func TestRun_ChartInputRequiresCoveringEmission(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../../testdata/partial-snapshots/repo")

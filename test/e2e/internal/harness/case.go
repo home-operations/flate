@@ -212,7 +212,8 @@ func isolatedKey(key string) bool {
 		}
 	}
 	switch strings.ToUpper(key) {
-	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "KUBECONFIG", "SSL_CERT_FILE", "SSL_CERT_DIR":
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"KUBECONFIG", "SSH_AUTH_SOCK", "SSL_CERT_FILE", "SSL_CERT_DIR":
 		return true
 	default:
 		return false

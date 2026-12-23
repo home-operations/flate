@@ -201,9 +201,10 @@ func (s *Store) changedTargets(prev, proposal *Emission, storage []regionState) 
 	add := func(entry admission, direct bool) {
 		changed = changed.add(entry.child.Obj.Named(), direct, entry.independent)
 		for _, target := range entry.targets {
+			// Runtime data producers can change the available keys. A source prediction carries no content.
 			changed = changed.add(
 				target.NamedResource,
-				direct,
+				direct && target.KindInfo().Data,
 				RawDeclarationAuthority(s.index.Load(), target.NamedResource, false),
 			)
 		}
@@ -354,11 +355,13 @@ func (s *Store) retireMembersLocked(
 			!slices.ContainsFunc(proposal.entries, func(entry admission) bool { return entry.child.Obj.Named() == support })) {
 			continue
 		}
-		for ancestor, inside := region.position(support); inside; {
+		ancestor, inside := region.position(support)
+		if !inside || region.states[ancestor].before == nil {
+			continue
+		}
+		// An owner supports the publication even while a replaced source hides its own declaration.
+		for inside && !region.states[ancestor].supportsProducer {
 			state := &region.states[ancestor]
-			if state.before == nil || state.supportsProducer {
-				break
-			}
 			state.supportsProducer = true
 			if state.owner == nil {
 				break
@@ -410,10 +413,10 @@ func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectR
 			continue
 		}
 		position, _ := region.position(target)
-		physical := region.states[position].supportsProducer && cell.bound()
+		physical := region.states[position].supportsProducer
 		checkoutRoot := aliasesBootstrap && cell.binding == nil && cell.reconcile && entry.independent &&
 			record.File != "" && manifest.KindOf(entry.child.Obj).Parent
-		unchanged := (physical || checkoutRoot) &&
+		unchanged := (physical && cell.bound() || checkoutRoot) &&
 			reconcileEqual(Child{Obj: cell.static, Doc: cell.document, Warnings: cell.warnings}, entry.child)
 		switch {
 		case unchanged && checkoutRoot:

@@ -26,9 +26,11 @@ func (a *Admission) fullCheckoutView(
 	if request.reads != nil && needsSourcePolicy(view) && a.resolvedSources.snapshot()[id].input == view {
 		view = a.Input()
 	}
-	composition := candidate.object.Composition()
-	if view.Available() && gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey &&
-		composition.Ignore == "" && !composition.Composed() {
+	if !view.Available() || candidate.object.Composition().Composed() {
+		return nil
+	}
+	if gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey ||
+		view != candidate.input && gittree.PreservesFiles(candidate.input, view) {
 		return view
 	}
 	return nil
@@ -159,13 +161,19 @@ func (a *Admission) checkoutMount(candidate *entryResolution, input fs.FS, alias
 			return alias
 		}
 	}
-	if a.loader != nil {
-		if record, _ := a.loader.Index.Lookup(id); record.File != "" {
-			file, _ := candidate.input.SourcePath(root, record.File)
-			if _, statErr := fs.Stat(input, file); statErr != nil {
-				return alias
-			}
-		}
+	if a.loader == nil {
+		return root
+	}
+	record, _ := a.loader.Index.Lookup(id)
+	if record.File == "" {
+		return root
+	}
+	if a.loader.HidesOtherDeclaration(id, record.Path, input) {
+		return alias
+	}
+	file, _ := candidate.input.SourcePath(root, record.File)
+	if _, err := fs.Stat(input, file); err != nil {
+		return alias
 	}
 	return root
 }

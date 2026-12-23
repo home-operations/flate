@@ -309,7 +309,7 @@ func incomingAdmissionsUnchanged(candidate, next, prev *Emission) bool {
 	childValues2 := candidate.Children
 	for i := range childValues2 {
 		child := childValues2[i]
-		incoming := admission{child: child, binding: next.binding}
+		incoming := admission{child: child, binding: next.childBinding(&child)}
 		equal := i < len(prev.entries) && admissionEqual(incoming, prev.entries[i])
 		if !equal && !next.Complete {
 			equal = slices.ContainsFunc(
@@ -517,7 +517,7 @@ func (s *Store) compactAdmissions(
 				continue
 			}
 			child.Productions = slices.Clone(child.Productions)
-			entry.child, entry.binding = child, next.binding
+			entry.child, entry.binding = child, next.childBinding(&child)
 			projections = projectAdmissionInput(&entry, projections, len(prepared), len(compacted))
 			if position, exists := byID[child.Obj.Named()]; exists &&
 				(child.Generated || compacted[position].child.Generated) {
@@ -534,6 +534,14 @@ func (s *Store) compactAdmissions(
 	}
 	prepared = compacted
 	return prepared, dynamic
+}
+
+func (e *Emission) childBinding(child *Child) sourceBinding {
+	// A generated prerequisite comes from the producer's declaration, before it reads the render source.
+	if child.Generated && !child.VisibleGeneration {
+		return e.inputHead.binding
+	}
+	return e.binding
 }
 
 func collectCurrentReferences(next *Emission, refs []manifest.NamedResource) []manifest.NamedResource {

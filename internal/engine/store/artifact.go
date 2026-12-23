@@ -339,6 +339,17 @@ func BootstrapInput(
 	return input
 }
 
+// HidesGeneratedSource reports whether construction supplied material for a withdrawn generated declaration.
+func (s *Store) HidesGeneratedSource(id manifest.NamedResource, material *SourceArtifact) bool {
+	sh := s.shardFor(id)
+	sh.mu.RLock()
+	cell := sh.cells[id]
+	hidden := cell.hidden && cell.static == nil && material != nil &&
+		sh.artifacts[id].value.SameMaterial(material, ArtifactContent|ArtifactRevision|ArtifactOrigin)
+	sh.mu.RUnlock()
+	return hidden
+}
+
 // GetArtifact returns the artifact for id, or nil if none was set.
 func (s *Store) GetArtifact(id manifest.NamedResource, _ ArtifactRead) Artifact {
 	sh := s.shardFor(id)

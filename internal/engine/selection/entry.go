@@ -107,25 +107,83 @@ func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {
 	return c.session.request.MatchesScope(id)
 }
 
+// A runnable declaration is also output of the generated sync root that applies it.
+func (c *admissionClosure) admitChangedSyncRoots() {
+	delta, _, _ := c.delta(manifest.BootstrapSourceID)
+	if delta.Len() == 0 {
+		return
+	}
+	for _, identity := range c.identities {
+		id := identity.id
+		if id.CanDeclareGeneratedEntry() {
+			object := c.catalogObject(id)
+			if object == nil {
+				object = c.object(id)
+			}
+			c.admitChangedSync(id, object)
+		}
+		for _, object := range c.context.TemplateProjections[id].Objects {
+			if object.Named().CanDeclareGeneratedEntry() {
+				if object.Named().Namespace == "" {
+					object = object.WithNamespace(id.Namespace)
+				}
+				c.admitChangedSync(id, object)
+			}
+		}
+	}
+}
+
+func (c *admissionClosure) admitChangedSync(owner manifest.NamedResource, object manifest.BaseManifest) {
+	root := c.localApplicationRoot(object)
+	if root == "" {
+		return
+	}
+	delta, _, _ := c.delta(manifest.BootstrapSourceID)
+	if !delta.ComparePaths(func(file string) bool {
+		path := filepath.Join(c.context.Root, filepath.FromSlash(file))
+		return file != "" && containsPath(c.context.EntryPath, path) && containsPath(root, path)
+	}).Changed {
+		return
+	}
+	for _, target := range c.referenceTargets(owner, object) {
+		if target.KindInfo().Structural && c.session.request.Matches(target.NamedResource) {
+			c.add(target.NamedResource, admissionRole{needed: true, ordinary: true, dirty: true, selected: true})
+			c.add(owner, admissionRole{needed: true, ordinary: true, dirty: true})
+		}
+	}
+}
+
+func (c *admissionClosure) localApplicationRoot(object manifest.BaseManifest) string {
+	application, valid := manifest.ApplicationFor(object)
+	if !valid {
+		return ""
+	}
+	source := c.boundSource(application.Source)
+	root := filepath.Join(source.Origin, manifest.NormalizeClaimBase(application.Path))
+	if source.Pinned || source.External || !containsPath(source.Origin, root) {
+		return ""
+	}
+	return root
+}
+
 func (c *admissionClosure) entryFileDemand(file string) bool {
-	if file == "" || !containsPath(c.context.EntryPath, filepath.Join(c.context.Root, filepath.FromSlash(file))) {
+	if file == "" {
 		return false
+	}
+	path := filepath.Join(c.context.Root, filepath.FromSlash(file))
+	if !containsPath(c.context.EntryPath, path) {
+		return c.context.NativeEntry && c.projectedEntryReads(path)
 	}
 	index := *c.facts.SelectionIndex()
 	index.Readers = nil
 	localOwners := false
 	for _, id := range index.OwnersOfFile(file).Owners {
-		application, valid := manifest.ApplicationFor(c.catalogObject(id))
-		if !valid {
-			continue
-		}
-		source := c.boundSource(application.Source)
-		if source.Pinned || source.External {
+		target := c.localApplicationRoot(c.catalogObject(id))
+		if target == "" {
 			continue
 		}
 		localOwners = true
-		target := filepath.Join(source.Origin, manifest.NormalizeClaimBase(application.Path))
-		if containsPath(source.Origin, target) && target == c.context.EntryPath {
+		if target == c.context.EntryPath {
 			return true
 		}
 	}
@@ -142,6 +200,27 @@ func (c *admissionClosure) entryFileDemand(file string) bool {
 		record := c.facts.SelectionIndex().Records[id]
 		if record.File == file && containsPath(c.context.EntryPath, record.Path) {
 			return true
+		}
+	}
+	return false
+}
+
+// The native entry must publish its generators before a projected reader can claim files outside it.
+func (c *admissionClosure) projectedEntryReads(path string) bool {
+	for _, identity := range c.identities {
+		projection, known := c.context.TemplateProjections[identity.id]
+		if !known {
+			continue
+		}
+		record, _ := c.indexedRecord(identity.id)
+		if !containsPath(c.context.EntryPath, filepath.Join(c.context.Root, record.File)) {
+			continue
+		}
+		for _, object := range projection.Objects {
+			root := c.localApplicationRoot(object)
+			if root != "" && manifest.KindOf(object).Runnable && containsPath(root, path) {
+				return true
+			}
 		}
 	}
 	return false

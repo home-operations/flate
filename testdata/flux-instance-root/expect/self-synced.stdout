@@ -1,0 +1,6 @@
+
+data.image  (v1/ConfigMap/default/demo)
+  ± value change
+    - demo:1.0.0
+    + demo:1.0.1
+

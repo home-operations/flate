@@ -634,11 +634,18 @@ func (a *Admission) resolve(
 		candidate.artifact != nil {
 		return candidate, err
 	}
-	if view := a.fullCheckoutView(id, &candidate, request); view != nil {
+	view := a.fullCheckoutView(id, &candidate, request)
+	if view != nil && candidate.object.Composition().Ignore == "" {
 		candidate.provider, candidate.artifact = store.ProviderInput, view
 		return candidate, ctx.Err()
 	}
 	artifact, key, err := a.entrySourceView(ctx, &candidate)
+	// A generated source MUST NOT invalidate its installer when its ignore rules retain every input file.
+	if err == nil && view != nil && gittree.PreservesFiles(bootstrap, view) &&
+		gittree.PreservesMembers(bootstrap.FS, artifact.FS) {
+		candidate.provider, candidate.artifact = store.ProviderInput, view
+		return candidate, nil
+	}
 	candidate.artifact, candidate.viewKey = artifact, key
 	if isSourceDirectoryError(err) {
 		err = sourcePathError(id, candidate.directory, err)

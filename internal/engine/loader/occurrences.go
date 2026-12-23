@@ -3,6 +3,7 @@ package loader
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -637,6 +638,22 @@ func catalogOccurrence(
 		}
 	}
 	return authoredOccurrence{}, false
+}
+
+// HidesOtherDeclaration must check beyond the index because multiple clusters can declare the same source ID.
+func (l *Loader) HidesOtherDeclaration(id manifest.NamedResource, path string, view fs.FS) bool {
+	for file := range l.documents.cache {
+		doc := l.documents.cache[file]
+		if file == path || !doc.loaded || doc.eligible == selection.RootInactive {
+			continue
+		}
+		if object, found := l.authoredOccurrence(file, id); found {
+			if _, err := fs.Stat(view, object.fact.Declaration.File); err != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsFileIndexed reports whether source input supplies an authoritative declaration for id.

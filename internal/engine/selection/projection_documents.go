@@ -319,7 +319,9 @@ func (b *batchSelection) includesDocument(
 	c := b.collection
 	s := c.side
 	projection := owner.projection
-	scoped := b.scopesDocument(owner)
+	namedEntry := c.intent.Roots[0].Name != "" && b.object.Named() == s.run.Entry.Producer &&
+		c.intent.Matches(b.object.Named())
+	scoped := !namedEntry && b.scopesDocument(owner)
 	if scoped && (!c.structural || c.intent.Roots[0].Name != "" || projection&documentRootExcluded != 0) {
 		return false
 	}

@@ -32,9 +32,78 @@
       "refs": [
         "refs/heads/main"
       ]
+    },
+    {
+      "repository": "repo",
+      "name": "authored-entry",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:01:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "authored-entry"
+    },
+    {
+      "repository": "repo",
+      "name": "interval",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:02:00Z",
+      "parents": [
+        "authored-entry"
+      ],
+      "overlay": "interval"
+    },
+    {
+      "repository": "repo",
+      "name": "unlisted-declaration",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:03:00Z",
+      "parents": [
+        "authored-entry"
+      ],
+      "overlay": "unlisted-declaration"
+    },
+    {
+      "repository": "repo",
+      "name": "nested-installer",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:04:00Z",
+      "parents": [
+        "authored-entry"
+      ],
+      "overlay": "nested-installer"
     }
   ],
-  "overlays": [],
+  "overlays": [
+    {
+      "name": "authored-entry",
+      "directory": "overlays/authored-entry"
+    },
+    {
+      "name": "interval",
+      "directory": "overlays/interval"
+    },
+    {
+      "name": "unlisted-declaration",
+      "directory": "overlays/unlisted-declaration"
+    },
+    {
+      "name": "nested-installer",
+      "directory": "overlays/nested-installer",
+      "operations": [
+        {
+          "rename": {
+            "from": "repo/kubernetes/apps/flux-system/flux-instance/ks.yaml",
+            "to": "repo/kubernetes/flux-install/instance-ks.yaml"
+          }
+        }
+      ]
+    }
+  ],
   "cases": [
     {
       "name": "sync-folder",
@@ -105,14 +174,242 @@
           }
         }
       ]
+    },
+    {
+      "name": "authored-entry",
+      "description": "Test from the sync folder and build from the repository root when an authored package lists the installer and workload packages.",
+      "setup": [
+        {
+          "commit": "authored-entry"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/sync-folder.stdout",
+              "stderr": "expect/authored-entry.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/authored-entry-build.stdout",
+              "stderr": "expect/authored-entry.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "authored-entry-diff",
+      "description": "Compare a workload declaration edit under the authored package.",
+      "setup": [
+        {
+          "commit": "interval"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff-all",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:authored-entry@@",
+              "--path",
+              "kubernetes/apps",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/authored-entry-diff.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "unlisted-declaration",
+      "description": "Test from the sync folder when the workload package no longer lists its own declaration.",
+      "setup": [
+        {
+          "commit": "unlisted-declaration"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/sync-folder.stdout",
+              "stderr": "expect/authored-entry.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "nested-installer",
+      "description": "Test from the sync folder and build from the repository root when an installer listed by the authored package declares the instance Kustomization outside it.",
+      "setup": [
+        {
+          "commit": "nested-installer"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/nested-installer.stdout",
+              "stderr": "expect/nested-installer.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "build-all",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/nested-installer-build.stdout",
+              "stderr": "expect/nested-installer.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
     {
+      "path": "expect/authored-entry-build.stdout",
+      "cases": [
+        "authored-entry"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/authored-entry-diff.stdout",
+      "cases": [
+        "authored-entry-diff"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/authored-entry.stderr",
+      "cases": [
+        "authored-entry",
+        "unlisted-declaration"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/nested-installer-build.stdout",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/nested-installer.stderr",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/nested-installer.stdout",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
       "path": "expect/quiet.stderr",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry-diff"
       ],
       "purpose": "Independently derived complete result."
     },
@@ -120,15 +417,66 @@
       "path": "expect/sync-folder.stdout",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "unlisted-declaration"
       ],
       "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "overlays/authored-entry/repo/kubernetes/apps/kustomization.yaml",
+      "cases": [
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
+      ],
+      "purpose": "Authored sync folder package from issue #1806."
+    },
+    {
+      "path": "overlays/interval/repo/kubernetes/apps/network/sample/ks.yaml",
+      "cases": [
+        "authored-entry-diff"
+      ],
+      "purpose": "Workload declaration edit."
+    },
+    {
+      "path": "overlays/nested-installer/repo/kubernetes/apps/flux-system/flux-install/ks.yaml",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Installer declared by the authored package from issue #1806."
+    },
+    {
+      "path": "overlays/nested-installer/repo/kubernetes/apps/flux-system/kustomization.yaml",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Authored flux-system package that lists only the installer declaration."
+    },
+    {
+      "path": "overlays/nested-installer/repo/kubernetes/flux-install/kustomization.yaml",
+      "cases": [
+        "nested-installer"
+      ],
+      "purpose": "Installer target package outside the authored package."
+    },
+    {
+      "path": "overlays/unlisted-declaration/repo/kubernetes/apps/network/sample/kustomization.yaml",
+      "cases": [
+        "unlisted-declaration"
+      ],
+      "purpose": "Workload package without its own declaration."
     },
     {
       "path": "repo/kubernetes/apps/flux-system/flux-instance/fluxinstance.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -136,7 +484,11 @@
       "path": "repo/kubernetes/apps/flux-system/flux-instance/ks.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -144,7 +496,11 @@
       "path": "repo/kubernetes/apps/flux-system/flux-instance/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -152,7 +508,11 @@
       "path": "repo/kubernetes/apps/flux-system/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -160,7 +520,11 @@
       "path": "repo/kubernetes/apps/network/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -168,7 +532,11 @@
       "path": "repo/kubernetes/apps/network/sample/configmap.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -176,7 +544,11 @@
       "path": "repo/kubernetes/apps/network/sample/ks.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -184,7 +556,11 @@
       "path": "repo/kubernetes/apps/network/sample/kustomization.yaml",
       "cases": [
         "sync-folder",
-        "detached-root"
+        "detached-root",
+        "authored-entry",
+        "authored-entry-diff",
+        "unlisted-declaration",
+        "nested-installer"
       ],
       "purpose": "Reduced authored package input."
     }

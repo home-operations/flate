@@ -481,6 +481,8 @@ The OCI case serves the generator chart archive from fixed registry responses. T
 
 The descendant case requests `kubernetes/apps/media`. The FluxInstance sync root covers that directory. Two builds share one cache and show one sync root and the patched Plex HelmRelease. The sibling package stays outside the output.
 
+The self-synced case reduces `szinn/k8s-homelab@6378b736` from issue #1770. An inline OCI chart from the same registry responses installs the FluxInstance from a HelmRelease inside its own sync folder. The FluxInstance patches every child Kustomization, and a root `.sourceignore` gives the generated sync GitRepository a different artifact than the checkout that admitted the installer. The diff requests the parent of the sync folder and edits one workload value. The release and installer cases edit the installer package instead: the retry interval that the FluxInstance patches into every child Kustomization, or the installer interval. The changed installer is then admitted as a declaration and not as a package operand. The spec.ignore case drops the root `.sourceignore` and filters the generated GitRepository through a FluxInstance `spec.ignore` patch.
+
 The `flux-instance-authored-parent/` fixture requests a cluster directory without a Kustomize builder. The generated sync root publishes `cluster-apps` and the `cluster-info` ConfigMap. The authored parent uses the ConfigMap to substitute the child path and add a post-build value. The child renders one ConfigMap with that value. Both builds share one cache. The aggregate-values fixture also applies two chart edits. One settles on its third input. The other returns to its first input and reports `DependencyCycle`.
 
 The `sync-overlap` case adds a nested cluster package that both the generated sync root and an authored Kustomization build. The HelmRelease and OCIRepository in that package are suspended so the case runs offline. Two builds require the generated root's full document and one conflict warning for each shared resource.
@@ -2487,6 +2489,10 @@ The `entry-unknown-projection/` fixture covers the replacement overlay from issu
 | `flux-instance-root/named-oci-valuesfrom` | Compare the full and named Plex HelmRelease when a ConfigMap supplies the sync path. Each build uses a separate cold cache. |
 | `flux-instance-root/changed-only-authored-crds` | The generated root's patch makes the authored CRD edit a no-op. |
 | `flux-instance-root/changed-only-interval` | The interval edit reports only the Plex Kustomization under the generated root. |
+| `flux-instance-root/changed-only-self-synced` | The changed-only diff converges after the generated sync source replaces the checkout that admitted the installer. It reports only the workload edit and exits 0. |
+| `flux-instance-root/changed-only-self-synced-release` | The changed-only diff converges after the release value edit. It reports the retry interval in the HelmRelease, the FluxInstance, the generated sync Kustomization and both child Kustomizations, and exits 0. |
+| `flux-instance-root/changed-only-self-synced-installer` | The changed-only diff converges after the installer interval edit. It reports only that interval and exits 0. |
+| `flux-instance-root/changed-only-self-synced-spec-ignore` | The changed-only diff converges when a FluxInstance `spec.ignore` patch filters the generated sync source. It reports only the workload edit and exits 0. |
 | `flux-instance-root/named-restore` | Compare both named renders after the generator returns. |
 | `flux-instance-root/descendant` | Build a requested descendant twice through its generated sync root. Keep the sibling outside the output. |
 | `flux-instance-ancestor/ancestor` | Render the sync root at the repository root. Preserve standalone output at both narrow paths. |
@@ -2498,12 +2504,16 @@ The `entry-unknown-projection/` fixture covers the replacement overlay from issu
 | `entry-unknown-projection/rootless` | List the transformed child and compare its workload when the requested path has no builder. |
 | `entry-unknown-projection/real-parent` | List the physical parent and make the same workload comparison. |
 
-The `self-synced-flux-instance/` fixture covers issue #1712. It follows the installer and sync layout from `rcdailey/home-ops@160d87b0`.
+The `self-synced-flux-instance/` fixture covers issues #1712 and #1806. It follows the installer and sync layout from `rcdailey/home-ops@160d87b0`.
 
 | Case | Behavior |
 | --- | --- |
 | `self-synced-flux-instance/sync-folder` | Render the installer, generated sync, and a sibling workload from the sync folder. The instance lives in the installer target package. The workload package includes its own declaration. |
 | `self-synced-flux-instance/detached-root` | Render the same cluster from the repository root at a detached HEAD. The origin matches the generated GitRepository URL. |
+| `self-synced-flux-instance/authored-entry` | Add an authored package at the sync folder that lists the installer and workload packages. The workload declaration is a member of two packages that set different namespaces. Test from the sync folder and build from the repository root. Both finish with the namespaced installer and workload. The authored entry and the generated sync both apply the folder, so the installer and the workload each get one `ConflictingProducers` warning. |
+| `self-synced-flux-instance/authored-entry-diff` | Compare an interval edit in the workload declaration under the authored package. |
+| `self-synced-flux-instance/unlisted-declaration` | Test the authored package after the workload package stops listing its own declaration. The entry does not wait for the installer it declares. |
+| `self-synced-flux-instance/nested-installer` | Move the instance declaration into an installer package outside the sync folder. The authored package lists only the installer. Test from the sync folder and build from the repository root. Both finish, because the entry does not wait for the instance that its installer applies. The installer and the workload each get one `ConflictingProducers` warning. |
 
 The generated chart fixture and its two output pairs come from hatemosphere's PR #1640 at `561b07b52e995f1b76200921c88b20aafbfb93bd`.
 The related CLI tests also edit only the library, edit a source-root values file, and compare charts that read generated artifacts.

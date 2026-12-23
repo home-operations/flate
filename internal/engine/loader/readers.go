@@ -117,6 +117,7 @@ func (l *Loader) finalizeRecords(
 		rf.setRecordInputs(id, &r)
 		rf.loader.Index.Records[id] = r
 	}
+	l.excludeEntryDescendants()
 	return nil
 }
 

@@ -70,6 +70,9 @@ func (d *Session) clusterRoots(ctx context.Context) ([]clusterRoot, error) {
 	}
 	planner := d.planner
 	for planner.index < len(planner.roots) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		root := &planner.roots[planner.index]
 		if !planner.started {
 			if err := planner.start(ctx, root); err != nil {
@@ -80,8 +83,7 @@ func (d *Session) clusterRoots(ctx context.Context) ([]clusterRoot, error) {
 		if err := planner.reach(ctx, root); err != nil {
 			return nil, err
 		}
-		if len(root.anchors) > 1 {
-			split := root.partitionAnchors(d.cfg.Input)
+		if split := root.partitionAnchors(d.cfg.Input); len(split) > 1 {
 			planner.roots = slices.Replace(planner.roots, planner.index, planner.index+1, split...)
 			planner.started = false
 			continue

@@ -392,7 +392,6 @@ func TestClusterRoots_PartitionAnchors(t *testing.T) {
 		root.seeds = append(root.seeds, selection.OccurrenceFacts{Declaration: declaration})
 	}
 	partitions := root.partitionAnchors(input)
-	assert.Equal(t, len(partitions), len(root.anchors))
 	wantPartitions := [][]selection.OccurrenceID{
 		declarations[:1], declarations[1:3], nil, nil, declarations[3:5],
 		declarations[5:6], nil, nil, declarations[6:],
@@ -403,14 +402,24 @@ func TestClusterRoots_PartitionAnchors(t *testing.T) {
 		wantPartitions[5] = nil
 		wantPartitions[6] = declarations[5:6]
 	}
+	next := 0
 	for i, want := range wantPartitions {
-		assert.Equal(t, partitions[i].Path, root.anchors[i].target)
-		var got []selection.OccurrenceID
-		for j := range partitions[i].seeds {
-			got = append(got, partitions[i].seeds[j].Declaration)
+		if len(want) == 0 {
+			continue
+		}
+		assert.FatalIf(t, next >= len(partitions), "missing partition for %s", root.anchors[i].target)
+		part := &partitions[next]
+		assert.Equal(t, part.Path, root.anchors[i].target)
+		got := make([]selection.OccurrenceID, 0, len(part.seeds))
+		for j := range part.seeds {
+			got = append(got, part.seeds[j].Declaration)
 		}
 		assert.Diff(t, got, want)
+		next++
 	}
+	assert.Equal(t, len(partitions), next)
+	root.seeds = root.seeds[1:3]
+	assert.Equal(t, len(root.partitionAnchors(input)), 1)
 }
 
 func TestPlan_ClusterRootsWithAppBases(t *testing.T) {

@@ -164,8 +164,16 @@ func (l *Loader) projectTemplate(
 		object = object.WithNamespace(owner.Namespace)
 		id = object.Named()
 	}
-	// A values projection carries a possible application without an emitted identity.
-	if id == owner || id.Name == "" {
+	if id.Name == "" {
+		// Anonymous values can identify a runnable sync root without declaring its source.
+		targets, _ := manifest.GeneratedTargets(object)
+		targets = slices.DeleteFunc(targets, func(target manifest.ProducerTarget) bool {
+			return !target.KindInfo().Render
+		})
+		l.retainTemplateProjection(owner, &manifest.TemplateProjection{Targets: targets})
+		return
+	}
+	if id == owner {
 		return
 	}
 	previous, known := l.Index.Lookup(id)

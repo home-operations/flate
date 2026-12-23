@@ -83,6 +83,18 @@ func TestExtract_DeclaredAndFullReferences(t *testing.T) {
 			want: []string{"quay.io/ceph/ceph:v19"},
 		},
 		{
+			name: "split image fields",
+			doc: map[string]any{"spec": map[string]any{
+				"dcgmExporter": map[string]any{
+					"repository": "nvcr.io/nvidia/k8s", "image": "dcgm-exporter", "version": "4.7.0-4.9.0-distroless",
+				},
+				"override": map[string]any{
+					"repository": "nvcr.io/nvidia/k8s", "image": "quay.io/demo/exporter:2", "version": "ignored",
+				},
+			}},
+			want: []string{"nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0-distroless", "quay.io/demo/exporter:2"},
+		},
+		{
 			name: "CatalogSource and ClusterVersion",
 			doc: map[string]any{"spec": map[string]any{
 				"image":         "quay.io/example/catalog:v1",

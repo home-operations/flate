@@ -219,6 +219,9 @@ func testGeneratedSyncConflict(t *testing.T, reverse bool) {
 	authored := &manifest.Kustomization{Name: "authored", Namespace: "apps"}
 	syncRoot := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
 	s.AddObject(generator)
+	s.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		generator.Named(): {Productions: []manifest.Production{{Source: manifest.BootstrapSourceID}}},
+	}})
 	s.AddObject(authored)
 	accept(t, s, generator.Named(), &Emission{
 		Children: []Child{{Obj: syncRoot, Generated: true, VisibleGeneration: true}},
@@ -232,9 +235,9 @@ func testGeneratedSyncConflict(t *testing.T, reverse bool) {
 	for _, producer := range producers {
 		id := producer.Named()
 		docs := testutil.DocumentOccurrences([]map[string]any{{
-			"apiVersion": "monitoring.coreos.com/v1",
-			"kind":       "PrometheusRule",
-			"metadata":   map[string]any{"namespace": "apps", "name": "shared"},
+			"apiVersion": generator.APIVersion,
+			"kind":       generator.Kind,
+			"metadata":   map[string]any{"namespace": generator.Namespace, "name": generator.Name},
 		}})
 		producer.EmissionPolicy().Stamp(docs)
 		parsed, err := manifest.ParseDoc(docs[0].Document, manifest.ParseDocOptions{})
@@ -243,9 +246,15 @@ func testGeneratedSyncConflict(t *testing.T, reverse bool) {
 		children[id] = child
 		_, _, output := s.GetEmission(id)
 		output.Children, output.Manifests, output.Complete = []Child{child}, docs, true
+		if producer == syncRoot {
+			output.Children = append(output.Children, Child{Obj: authored})
+		}
 		output.Fingerprint = manifest.Fingerprint(docs)
 		accept(t, s, id, &output)
 		output.Finish()
+		if reverse && producer == syncRoot {
+			assert.Equal(t, s.GetObject(generator.Named()), manifest.BaseManifest(generator))
+		}
 	}
 	winner := children[syncRoot.Named()]
 	id := winner.Obj.Named()

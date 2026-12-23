@@ -219,10 +219,7 @@ func (p *entryPlanner) preparedOccurrences(
 func (a *Admission) classifyEmittedSource(
 	id manifest.NamedResource, candidate, previous *entryResolution, reads *store.ReadSet,
 ) bool {
-	owner := a.store.EmissionOwner(id)
-	if owner == (manifest.NamedResource{}) && previous.sync.emitted() && previous.sameDeclaration(candidate) {
-		owner = previous.sync.owner
-	}
+	owner := a.emittedSourceOwner(id, candidate, previous)
 	if owner == (manifest.NamedResource{}) {
 		return false
 	}
@@ -235,11 +232,14 @@ func (a *Admission) classifyEmittedSource(
 	output, _ := a.store.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
 	priorOwned := previous.sync.emitted() && previous.sync.owner == owner
 	if output == nil || !output.Complete {
-		if !priorOwned {
+		if priorOwned {
+			candidate.provider, candidate.entry = store.ProviderGenerator, false
+			return true
+		}
+		output = a.keepCheckout(id, owner, candidate, reads)
+		if output == nil {
 			return false
 		}
-		candidate.provider, candidate.entry = store.ProviderGenerator, false
-		return true
 	}
 	// The checkout can invalidate the producer's reads without changing either declaration.
 	// Both declarations MUST still belong to the complete inventory.
@@ -270,6 +270,37 @@ func (a *Admission) classifyEmittedSource(
 		return true
 	}
 	return false
+}
+
+func (a *Admission) emittedSourceOwner(
+	id manifest.NamedResource, candidate, previous *entryResolution,
+) manifest.NamedResource {
+	owner := a.store.EmissionOwner(id)
+	if owner == (manifest.NamedResource{}) && previous.sync.emitted() && previous.sameDeclaration(candidate) {
+		return previous.sync.owner
+	}
+	return owner
+}
+
+// A producer that is republishing MUST NOT turn its checkout into a remote source.
+func (a *Admission) keepCheckout(
+	id, owner manifest.NamedResource, candidate *entryResolution, reads *store.ReadSet,
+) *store.Emission {
+	current, _ := a.store.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
+	if !current.WorkingTree() {
+		return nil
+	}
+	// DeclarationProducers subscribes to the producer. It MUST precede the read, or an
+	// output that completes between them never reclassifies the source.
+	if reads != nil {
+		reads.DeclarationProducers(id)
+	}
+	output, _ := a.store.GetArtifact(owner, store.ArtifactContent).(*store.Emission)
+	if output == nil || !output.Complete {
+		candidate.provisional = true
+		return nil
+	}
+	return output
 }
 
 func (a *Admission) syncOccurrence(id manifest.NamedResource, reads *store.ReadSet) selection.OccurrenceFacts {

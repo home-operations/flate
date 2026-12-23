@@ -630,7 +630,7 @@ func (c *admissionClosure) materializerSourceMatches(
 			source = manifest.BootstrapSourceID
 		}
 		_, input, _ := c.delta(source)
-		if input == nil || demand.ordering && occurrence.Traversed {
+		if input == nil || demand.ordering && occurrence.Traversed && !c.transformsOrderingTarget(&demand, id) {
 			return false
 		}
 		if input.OriginPath(input.LocalPath) != demand.source {
@@ -665,11 +665,19 @@ func (c *admissionClosure) opaqueMaterializerPending(
 	}
 	source, _, pathBearing := facts.SourcePath()
 	sharedPackage := pathBearing && facts.Policy != nil && facts.Policy.MatchesNamespace(target) &&
-		c.sharedMaterializerSource(demand.consumer, source)
-	if !sharedPackage && !opaqueOccurrence(facts, templates) {
+		(c.sharedMaterializerSource(demand.consumer, source) || c.transformsOrderingTarget(&demand, id))
+	if !sharedPackage && (demand.ordering || !opaqueOccurrence(facts, templates)) {
 		return false
 	}
 	return c.producerInventoryPending(id)
+}
+
+func (c *admissionClosure) transformsOrderingTarget(demand *materializerDemand, id manifest.NamedResource) bool {
+	if !demand.ordering || !demand.required {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(c.context.TransformingProducers, id, manifest.NamedResource.Compare)
+	return found
 }
 
 func (c *admissionClosure) requireDeclarationParent(

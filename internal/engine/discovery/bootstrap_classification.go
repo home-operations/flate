@@ -150,7 +150,7 @@ func (r *entryResolution) classifyCheckout(id manifest.NamedResource, remotes []
 	source, hasDescriptor := r.object.(entrySource)
 	// A predicted sync MUST preserve checkout descriptors' own eligibility rules.
 	syncEntry := r.sync != nil && (!r.sync.predicted || !hasDescriptor)
-	entry := syncEntry || r.entry && (!pending || hasDescriptor)
+	entry := syncEntry || (r.entry || r.provisional) && (!pending || hasDescriptor)
 	if !r.synthetic && !manifest.BootstrapSourceEligible(r.object, entry || r.directory != "", remotes) {
 		return false
 	}
@@ -162,13 +162,19 @@ func (r *entryResolution) classifyCheckout(id manifest.NamedResource, remotes []
 			r.checkout = checkoutDefaultSync
 		}
 	}
-	if source != nil {
-		_, r.git = source.BootstrapAlias(r.input.LocalPath)
-		if r.git.BootstrapPinned() {
-			r.provider = store.ProviderCommit
-		}
+	if source == nil {
+		return true
+	}
+	_, r.git = source.BootstrapAlias(r.input.LocalPath)
+	if r.usesPinnedCheckout(remotes) {
+		r.provider = store.ProviderCommit
 	}
 	return true
+}
+
+func (r *entryResolution) usesPinnedCheckout(remotes []string) bool {
+	return r.git.BootstrapPinned() &&
+		(r.directory != "." || r.git.RecurseSubmodules || !manifest.BootstrapSourceEligible(r.object, false, remotes))
 }
 
 func (r *entryResolution) requiresGitResolution() bool {
@@ -326,7 +332,7 @@ func (r *entryResolution) isProjected(
 
 func (r *entryResolution) sameClassification(candidate *entryResolution) bool {
 	sameRole := r.entry == candidate.entry && r.entryScoped == candidate.entryScoped &&
-		r.projected == candidate.projected
+		r.projected == candidate.projected && r.provisional == candidate.provisional
 	return sameRole && r.sync.equal(candidate.sync) && r.object == candidate.object &&
 		r.directory == candidate.directory
 }

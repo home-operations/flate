@@ -181,7 +181,13 @@ func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource
 		return production.Declaration != (manifest.NamedResource{}) && production.Declaration != source
 	}
 	record, _ := c.facts.SelectionIndex().Lookup(source)
-	return slices.ContainsFunc(c.productions(source), generated) || slices.ContainsFunc(record.Productions, generated)
+	if slices.ContainsFunc(c.productions(source), generated) || slices.ContainsFunc(record.Productions, generated) {
+		return true
+	}
+	// A generator can declare the source before its package contributes indexed productions.
+	return bound.Input == nil && c.materializers(materializerDemand{
+		target: source, source: c.declarationSource(id), inputChecked: true,
+	}, id)
 }
 
 func (c *admissionClosure) lookupEligible(id manifest.NamedResource) bool {

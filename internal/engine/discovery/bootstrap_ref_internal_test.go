@@ -165,9 +165,11 @@ func TestAliasBootstrapSources_AuthoredEntryNames(t *testing.T) {
 				name, want string
 				ref        *sourcev1.GitRepositoryRef
 				provider   store.SourceProvider
+				override   bool
 			}{
-				{"named branch", "dirty", &sourcev1.GitRepositoryRef{Name: "refs/heads/master"}, store.ProviderAlias},
-				{"tag at HEAD", "B", &sourcev1.GitRepositoryRef{Tag: "v2.0.0"}, store.ProviderCommit},
+				{"named branch", "dirty", &sourcev1.GitRepositoryRef{Name: "refs/heads/master"}, store.ProviderAlias, false},
+				{"tag at HEAD", "B", &sourcev1.GitRepositoryRef{Tag: "v2.0.0"}, store.ProviderCommit, false},
+				{"preview semver", "dirty", &sourcev1.GitRepositoryRef{SemVer: ">=0.0.0"}, store.ProviderAlias, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -176,9 +178,14 @@ func TestAliasBootstrapSources_AuthoredEntryNames(t *testing.T) {
 					repository.Reference = tc.ref
 					st := store.New()
 					st.AddObject(repository)
-					d := newDiscoverer(&Config{
-						Path: root, Store: st, SelfURLs: []string{repository.URL},
-					})
+					cfg := Config{Path: root, Store: st, SelfURLs: []string{repository.URL}}
+					if tc.override {
+						statements, err := ParseSourceRoots([]string{repository.Namespace + "/" + name + "=."})
+						assert.NoError(t, err)
+						cfg.PreparedSourceRoots, err = statements.Prepare(root)
+						assert.NoError(t, err)
+					}
+					d := newDiscoverer(&cfg)
 					t.Cleanup(d.Close)
 					_, err := d.resolveTestSources(t.Context(), false)
 					assert.NoError(t, err)

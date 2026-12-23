@@ -1,0 +1,175 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "b30836831b3c7af76e54deb66b6fc92e1144f2e5",
+    "paths": [
+      "internal/engine/discovery/bootstrap.go"
+    ],
+    "reductions": "Reduce a flux-operator chart bump from issue #1774 to one emitted OCIRepository and its HelmRelease under a Kustomization with commonMetadata, targetNamespace, an unreadable substituteFrom Secret, and a substituted source URL. A GitRepository for the fixture's own remote joins them."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://origin.example.invalid/withheld-source-emission.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "name": "base",
+      "repository": "repo",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/base"
+      ]
+    },
+    {
+      "name": "head",
+      "repository": "repo",
+      "overlay": "head",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:01Z",
+      "parents": [
+        "base"
+      ],
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "head",
+      "directory": "overlays/head"
+    }
+  ],
+  "cases": [
+    {
+      "name": "reported",
+      "description": "The changed source runs from its Kustomization's emission on both snapshots.",
+      "setup": [
+        {
+          "commit": "head"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "reported",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "-o",
+              "json",
+              "--base",
+              "@@commit:base@@",
+              "--path",
+              "@@repo@@/clusters",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "@@cache@@"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/diff.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "repo/clusters/ks.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Declare the entry Kustomization that applies the application Kustomizations."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Select the flux-system package."
+    },
+    {
+      "path": "repo/apps/flux-system/kustomization.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Apply the application Kustomization and its substitution Secret in flux-system."
+    },
+    {
+      "path": "repo/apps/flux-system/cluster-secrets.sops.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Keep the substitution input unreadable with fake SOPS data."
+    },
+    {
+      "path": "repo/apps/flux-system/flux-operator/ks.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Emit the source with commonMetadata, targetNamespace and substituteFrom, and substitute its URL, so the emitted declaration differs from the file declaration."
+    },
+    {
+      "path": "repo/apps/flux-system/flux-operator/app/kustomization.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Select the source, its HelmRelease and the checkout source."
+    },
+    {
+      "path": "repo/apps/flux-system/flux-operator/app/gitrepository.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Declare a GitRepository for the fixture's own remote under the same Kustomization. Discovery supplies it from the working tree, so it never waits for the emission."
+    },
+    {
+      "path": "repo/apps/flux-system/flux-operator/app/helmrelease.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Declare the emitted OCIRepository and the HelmRelease that waits on it at the base tag. Only the emitted declaration has a parseable URL."
+    },
+    {
+      "path": "overlays/head/repo/apps/flux-system/flux-operator/app/helmrelease.yaml",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Change only the OCIRepository tag."
+    },
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Require the complete tag change."
+    },
+    {
+      "path": "expect/diff.stderr",
+      "cases": [
+        "reported"
+      ],
+      "purpose": "Require the fetch failure of the emitted declaration on both snapshots, never a missing dependency or the unsubstituted URL."
+    }
+  ]
+}

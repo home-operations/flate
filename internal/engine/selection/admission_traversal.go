@@ -562,7 +562,10 @@ func (c *admissionClosure) prepareReferenceInput(
 		}
 		if c.needsOrderingMaterializer(id, ref.NamedResource) {
 			materializers(
-				materializerDemand{target: ref.NamedResource, source: c.declarationSource(id), ordering: true},
+				materializerDemand{
+					target: ref.NamedResource, source: c.declarationSource(id), ordering: true,
+					required: c.session.request.Changed,
+				},
 				id,
 			)
 		}

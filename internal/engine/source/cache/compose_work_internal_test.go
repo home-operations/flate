@@ -97,13 +97,15 @@ func TestCompose_ImmutableInputsCoalesce(t *testing.T) {
 
 func TestCompose_MutableInputsRefresh(t *testing.T) {
 	t.Parallel()
-	owner := cachetest.New(t, "", New)
+	root := t.TempDir()
+	owner := cachetest.New(t, root, New)
+	before := sweepSnapshot(t, root)
 	files := fstest.MapFS{"plain": {Data: []byte("aaa"), Mode: 0o640}, "archive.tgz": {}}
 	var recorder manifest.WorkRecorder
 	work := manifest.AcquisitionWork{Scope: recorder.Scope()}
 	policy := Policy{MaxAge: Forever, Work: &work}
 	request := Composition{
-		Inputs: []CompositionInput{{FS: files}},
+		Inputs: []CompositionInput{{FS: files, Backing: t.TempDir()}},
 		Copies: []Copy{
 			{From: "plain", To: "plain"},
 			{From: "archive.tgz", To: "out", Mode: ExtractArchive},
@@ -145,6 +147,8 @@ func TestCompose_MutableInputsRefresh(t *testing.T) {
 		manifest.WorkCounts{Attempts: 4, Completed: 4, LocalAcquisitions: 2},
 	)
 	assert.Equal(t, phaseWork(records, manifest.WorkEvaluation), manifest.WorkCounts{Attempts: 2, Completed: 2})
+	assert.NoError(t, owner.Close())
+	assert.Diff(t, sweepSnapshot(t, root), before)
 }
 
 func TestCompose_ExtractionWorkAndPolicy(t *testing.T) {

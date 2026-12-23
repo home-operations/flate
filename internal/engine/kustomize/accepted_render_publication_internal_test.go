@@ -51,8 +51,7 @@ func (h *acceptedHistoryCase) publication(t *testing.T) {
 		docs, receipt, err := testutil.RenderMaps(Render(t.Context(), p.renderer, p.req, sourcecache.RetryConfig{}))
 		assert.NoError(t, err)
 		assert.Diff(t, docs, h.raw)
-		closeTestTreeCache(t, p.renderer)
-		p.renderer = newTestTreeCache(t, directory)
+		p.reopen(t)
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
 		foreign := p.owner
@@ -99,10 +98,17 @@ func (h *acceptedHistoryCase) publication(t *testing.T) {
 		}))
 		return
 	}
+	p.reopen(t)
 	p.initialKey = p.storedKey(t)
 	p.warm(t)
 	p.change(t)
 	p.failures(t)
+}
+
+func (p *acceptedHistoryPublication) reopen(t *testing.T) {
+	t.Helper()
+	closeTestTreeCache(t, p.renderer)
+	p.renderer = newTestTreeCache(t, p.directory)
 }
 
 func (p *acceptedHistoryPublication) storedKey(t *testing.T) string {
@@ -152,6 +158,7 @@ func (p *acceptedHistoryPublication) unchanged(t *testing.T) func() {
 	assert.NoError(t, err)
 	return func() {
 		t.Helper()
+		p.reopen(t)
 		after, err := os.Stat(p.indexPath)
 		assert.NoError(t, err)
 		current, err := os.ReadFile(p.indexPath)
@@ -216,8 +223,7 @@ func (p *acceptedHistoryPublication) warm(t *testing.T) {
 		Content: p.content,
 	}))
 	assert.Equal(t, p.storedKey(t), p.initialKey)
-	closeTestTreeCache(t, p.renderer)
-	p.renderer = newTestTreeCache(t, p.directory)
+	p.reopen(t)
 	assert.Equal(t, p.storedKey(t), p.initialKey)
 	check = p.unchanged(t)
 	assert.NoError(t, p.renderer.owner.RecordRender(t.Context(), sourcecache.RenderAcceptance{
@@ -241,14 +247,17 @@ func (p *acceptedHistoryPublication) change(t *testing.T) {
 		Records: emptyRenderInventory,
 		Content: p.content,
 	}))
-	changedIndex, err := os.ReadFile(p.indexPath)
-	assert.NoError(t, err)
+	changedKey := p.storedKey(t)
 	assert.FatalIf(
 		t,
-		p.storedKey(t) == p.initialKey,
+		changedKey == p.initialKey,
 		"%s",
 		"changed accepted frame retained the previous content key",
 	)
+	p.reopen(t)
+	assert.Equal(t, p.storedKey(t), changedKey)
+	changedIndex, err := os.ReadFile(p.indexPath)
+	assert.NoError(t, err)
 	assert.FatalIf(t, bytes.Equal(initialIndex, changedIndex), "%s", "changed accepted frame was not published")
 	previous, complete := p.renderer.previousHistory(t.Context(), &p.req, p.owner, p.content)
 	assert.Equal(t, complete && previous != nil, true)
@@ -282,6 +291,7 @@ func (p *acceptedHistoryPublication) change(t *testing.T) {
 	assert.Equal(t, complete, true)
 	got := maps.Collect(previous)
 	assert.Diff(t, got, p.records)
+	p.reopen(t)
 	check := p.unchanged(t)
 	assert.NoError(t, p.renderer.owner.RecordRender(t.Context(), sourcecache.RenderAcceptance{
 		Sources: []manifest.SourceEvidence{},
@@ -334,7 +344,6 @@ func (p *acceptedHistoryPublication) failures(t *testing.T) {
 		assert.FatalIf(t, !errors.Is(err, manifest.ErrFlux), "closed owner lookup: %v", err)
 	}
 	check()
-	p.renderer = newTestTreeCache(t, p.directory)
 	previous, complete := p.renderer.previousHistory(t.Context(), &p.req, p.owner, p.content)
 	assert.Equal(t, complete, true)
 	got := maps.Collect(previous)

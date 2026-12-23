@@ -43,7 +43,8 @@ type Policy struct {
 	// MaxAge bounds freshness; Forever retains immutable pins.
 	MaxAge time.Duration
 	// Retry applies only to producer failures.
-	Retry RetryConfig
+	Retry      RetryConfig
+	memoryOnly bool
 }
 
 // TerminalError prevents an outer acquisition from repeating a completed sequence.

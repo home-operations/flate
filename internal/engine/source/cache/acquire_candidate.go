@@ -104,7 +104,7 @@ func (h *attemptHistory) persistOutcome(
 	key *acquireKey,
 	err error,
 ) (ocispec.Descriptor, *outcome, error) {
-	if c.store == nil || key.memoryOnly || ctx.Err() != nil {
+	if c.store == nil || key.policy.memoryOnly || ctx.Err() != nil {
 		return ocispec.Descriptor{}, nil, nil //nolint:nilerr // Only producer failures are eligible for a persisted negative outcome.
 	}
 	if _, producer := errors.AsType[*producerError](err); !producer {
@@ -174,7 +174,13 @@ func (c *Cache) waveCandidate(ctx context.Context, key *acquireKey, observed *en
 func (c *Cache) freshCandidate(ctx context.Context, key *acquireKey, e *entry,
 	validate func(context.Context, *entry) (bool, error),
 ) (*entry, error) {
-	if err := c.touch(key, e); err != nil {
+	if e.unverified && !key.metadataOnly {
+		if err := c.verifyBlob(ctx, &e.stored); err != nil {
+			return nil, &Error{err}
+		}
+		e.unverified = false
+	}
+	if err := c.touch(e); err != nil {
 		if !key.lookupOnly {
 			c.entries.Store(key.id, &entry{stored: e.stored})
 		}

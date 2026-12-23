@@ -198,6 +198,7 @@ func TestTestDuration_Grammar(t *testing.T) {
 func TestCase_RestoresProcessState(t *testing.T) {
 	t.Setenv("FLATE_PATH", "/inherited")
 	t.Setenv("AWS_ACCESS_KEY_ID", "credential-canary")
+	t.Setenv("SSH_AUTH_SOCK", "/inherited/agent")
 	directory, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -217,6 +218,7 @@ func TestCase_RestoresProcessState(t *testing.T) {
 			fixture := tc.open(t, "literal-app")
 			assert.Equal(t, os.Getenv("FLATE_PATH"), "")
 			assert.Equal(t, os.Getenv("AWS_ACCESS_KEY_ID"), "")
+			assert.Equal(t, os.Getenv("SSH_AUTH_SOCK"), "")
 			fixture.fixture.Plan.Directory = "@@repo@@"
 			want := fixture.expectations(t)
 			for range 2 {
@@ -229,6 +231,7 @@ func TestCase_RestoresProcessState(t *testing.T) {
 		})
 		assert.Equal(t, os.Getenv("FLATE_PATH"), "/inherited")
 		assert.Equal(t, os.Getenv("AWS_ACCESS_KEY_ID"), "credential-canary")
+		assert.Equal(t, os.Getenv("SSH_AUTH_SOCK"), "/inherited/agent")
 		assert.Equal(t, http.DefaultTransport, transport)
 	}
 }

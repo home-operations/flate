@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/home-operations/flate/internal/engine/helm"
 	engine "github.com/home-operations/flate/internal/engine/orchestrator"
@@ -11,6 +13,16 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+// SweepCache requires exclusive access to cacheDir. Call it between runs after
+// closing every Run that shares the directory. A busy store returns an error.
+// A positive maxAge retires entries unused for that duration, allowing one
+// second for coalesced accesses. Zero collects only unreachable data.
+// The count includes selected tags and Git generations, even on partial failure.
+func SweepCache(ctx context.Context, cacheDir string, maxAge time.Duration) (int, error) {
+	result, err := sourcecache.Sweep(ctx, cacheDir, sourcecache.SweepOpts{MaxAge: maxAge})
+	return len(result.Removed), errors.Join(append(result.Errors, err)...)
+}
 
 // RenderTrees requires Close for every non-nil run, including returns with an error.
 func RenderTrees(

@@ -42,8 +42,14 @@ type SweepResult struct {
 // Destructive sweeps require exclusive store ownership; dry-run never writes.
 func Sweep(ctx context.Context, root string, opts SweepOpts) (SweepResult, error) {
 	var res SweepResult
+	if err := ctx.Err(); err != nil {
+		return res, &Error{err}
+	}
 	if root == "" {
 		return res, &Error{errors.New("sweep: empty cache root")}
+	}
+	if opts.MaxAge < 0 {
+		return res, &Error{errors.New("sweep: max age must be non-negative")}
 	}
 	if _, err := os.Stat(root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -102,11 +108,18 @@ type sweepSelection struct {
 
 func (s *sweepSelection) apply(ctx context.Context) (SweepResult, error) {
 	res, r := s.result, s.root
+	if err := ctx.Err(); err != nil {
+		return res, &Error{err}
+	}
 	writable, err := oci.NewWithContext(ctx, filepath.Join(r.Name(), ociDir))
 	if err != nil {
 		return res, &Error{fmt.Errorf("open sweep store: %w", err)}
 	}
+	writable.AutoSaveIndex = false
 	for _, tag := range s.tags {
+		if err := ctx.Err(); err != nil {
+			return res, &Error{err}
+		}
 		if err := writable.Untag(ctx, tag); err != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("untag %q: %w", tag, err))
 		}
@@ -115,21 +128,40 @@ func (s *sweepSelection) apply(ctx context.Context) (SweepResult, error) {
 	if len(res.Errors) > 0 {
 		return res, nil
 	}
-	if err := writable.GC(ctx); err != nil {
-		res.Errors = append(res.Errors, fmt.Errorf("collect store blobs: %w", err))
-		return res, nil
-	}
-	if err := writable.SaveIndex(); err != nil {
+	// A canceled GC may already have deleted some blobs. Only retained tags
+	// may be visible on disk before allowing ORAS to start reclamation.
+	if _, err := publishIndex(ctx, r, writable); err != nil {
+		if ctx.Err() != nil {
+			return res, &Error{err}
+		}
 		res.Errors = append(res.Errors, fmt.Errorf("save swept index: %w", err))
 		return res, nil
 	}
+	if err := writable.GC(ctx); err != nil {
+		if ctx.Err() != nil {
+			return res, &Error{err}
+		}
+		res.Errors = append(res.Errors, fmt.Errorf("collect store blobs: %w", err))
+		return res, nil
+	}
+	return s.collectGit(ctx)
+}
+
+func (s *sweepSelection) collectGit(ctx context.Context) (SweepResult, error) {
+	res, r := s.result, s.root
 	for _, path := range s.generations {
+		if err := ctx.Err(); err != nil {
+			return res, &Error{err}
+		}
 		if err := r.RemoveAll(path); err != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("remove git generation: %w", err))
 		}
 	}
 	if len(res.Errors) == 0 {
 		for _, path := range s.gitDirs {
+			if err := ctx.Err(); err != nil {
+				return res, &Error{err}
+			}
 			if err := r.Remove(path); err != nil {
 				res.Errors = append(res.Errors, fmt.Errorf("remove empty git lookup directory: %w", err))
 			}

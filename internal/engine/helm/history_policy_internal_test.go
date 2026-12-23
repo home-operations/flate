@@ -79,9 +79,17 @@ func TestTemplate_HistoryPolicyProjection(t *testing.T) {
 		assert.Diff(t, maps.Collect(initial), records)
 	}
 	frame := receipt.Value().(renderFrame)
+	assert.NoError(t, renderer.cache.Close())
+	renderer = NewClient(cachetest.New(t, directory, cache.New), nil)
 	indexPath := filepath.Join(directory, "oci", "index.json")
 	index, err := os.ReadFile(indexPath)
 	assert.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, renderer.cache.Close())
+		after, readErr := os.ReadFile(indexPath)
+		assert.NoError(t, readErr)
+		assert.Equal(t, bytes.Equal(index, after), true)
+	})
 	input.Admit = func(RenderAdmission) (bool, error) { t.Fatal("history called Admit"); return false, nil }
 	for _, tc := range []struct {
 		name, patch string
@@ -162,13 +170,11 @@ func TestTemplate_HistoryPolicyProjection(t *testing.T) {
 			testTemplateHistoryPolicyProjectionCase(
 				t,
 				&testTemplateHistoryPolicyProjectionCaseInputs{
-					renderer:  &renderer,
-					frame:     &frame,
-					hr:        &hr,
-					input:     &input,
-					indexPath: &indexPath,
-					index:     &index,
-					tc:        &tc,
+					renderer: &renderer,
+					frame:    &frame,
+					hr:       &hr,
+					input:    &input,
+					tc:       &tc,
 				},
 			)
 		},
@@ -405,13 +411,11 @@ func TestPreviousRender_InlineOCITemplatePolicy(t *testing.T) {
 }
 
 type testTemplateHistoryPolicyProjectionCaseInputs struct {
-	renderer  **Client
-	frame     *renderFrame
-	hr        **manifest.HelmRelease
-	input     *RenderOptions
-	indexPath *string
-	index     *[]byte
-	tc        *struct {
+	renderer **Client
+	frame    *renderFrame
+	hr       **manifest.HelmRelease
+	input    *RenderOptions
+	tc       *struct {
 		name     string
 		patch    string
 		complete bool
@@ -443,9 +447,6 @@ func testTemplateHistoryPolicyProjectionCase(
 	previous, complete := (*testCaseInput.renderer).PreviousRender(t.Context(), changed, nil, (*testCaseInput.input))
 	assert.Equal(t, complete, false)
 	assert.Equal(t, previous == nil, true)
-	after, err := os.ReadFile((*testCaseInput.indexPath))
-	assert.NoError(t, err)
-	assert.Equal(t, bytes.Equal((*testCaseInput.index), after), true)
 }
 
 type testTemplateHistoryPolicyProjectionCase2Inputs struct {
@@ -520,10 +521,13 @@ func testTemplateHistoryPolicyProjectionMetadataAcceptanceWritesNothing(
 	assert.NoError(t, renderer.cache.RecordRender(t.Context(), acceptance))
 	_, complete = renderer.PreviousRender(t.Context(), changed, nil, input)
 	assert.Equal(t, complete, persistent)
+	assert.NoError(t, renderer.cache.Close())
+	renderer = NewClient(cachetest.New(t, directory, cache.New), nil)
 	indexPath := filepath.Join(directory, "oci", "index.json")
 	index, err := os.ReadFile(indexPath)
 	assert.NoError(t, err)
 	assert.NoError(t, renderer.cache.RecordRender(t.Context(), acceptance))
+	assert.NoError(t, renderer.cache.Close())
 	after, err := os.ReadFile(indexPath)
 	assert.NoError(t, err)
 	assert.Equal(t, bytes.Equal(index, after), true)

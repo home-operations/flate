@@ -21,6 +21,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	orascontent "oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote/auth"
 
@@ -462,6 +463,61 @@ func TestBlob_ConcurrentPayloads(t *testing.T) {
 	ready.Wait()
 	close(start)
 	joined.Wait()
+}
+
+func TestAcquire_PersistedIntegrity(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	c := cachetest.New(t, root, New)
+	key := ArchiveKey{Content: "archive"}
+	data := orderedArchive(t, "file", "old")
+	_, _, _, err := c.Acquire(t.Context(), key, &Policy{}, producer(data, &ocispec.Descriptor{}))
+	assert.NoError(t, err)
+	assert.NoError(t, c.Close())
+	path := filepath.Join(root, blobPath(digest.FromBytes(data)))
+	assert.NoError(t, os.Chmod(path, 0o600))
+	testutil.WriteFileAt(t, path, string(orderedArchive(t, "file", "new")))
+	c = cachetest.New(t, root, New)
+	view, _, _, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, nil)
+	assert.Equal(t, view == nil, true)
+	assert.Equal(t, errors.Is(err, orascontent.ErrMismatchedDigest), true)
+}
+
+func TestBlob_PersistedIntegrity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, data string
+		want       error
+	}{
+		{"same size", "changed", orascontent.ErrMismatchedDigest},
+		{"truncated", "pay", io.ErrUnexpectedEOF},
+		{"appended", "payload!", orascontent.ErrTrailingData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			c := cachetest.New(t, root, New)
+			key := BlobKey{Content: "persisted"}
+			data := []byte("payload")
+			_, _, _, err := c.Blob(t.Context(), key, &Policy{}, producer(data, &ocispec.Descriptor{}))
+			assert.NoError(t, err)
+			assert.NoError(t, c.Close())
+			path := filepath.Join(root, blobPath(digest.FromBytes(data)))
+			assert.NoError(t, os.Chmod(path, 0o600))
+			testutil.WriteFileAt(t, path, tc.data)
+			c = cachetest.New(t, root, New)
+			key.Validate = func(context.Context, fs.FS) (bool, error) {
+				t.Fatal("unverified content reached validation")
+				return false, nil
+			}
+			for range 2 {
+				view, _, _, err := c.Blob(t.Context(), key, &Policy{MaxAge: Forever}, nil)
+				assert.Equal(t, view == nil, true)
+				assert.Equal(t, errors.Is(err, tc.want), true)
+				assert.Equal(t, errors.Is(err, manifest.ErrFlux), true)
+			}
+		})
+	}
 }
 
 func TestBlob_Revalidation(t *testing.T) {

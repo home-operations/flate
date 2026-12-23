@@ -17,6 +17,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/errgroup"
+	"oras.land/oras-go/v2/content"
 
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -103,7 +104,7 @@ func (p ProducerInput) restorePrevious(ctx context.Context) (*entry, error) {
 	s := p.payload
 	e := s.previous
 	prior := &entry{fs: e.fs, git: e.git, descriptor: e.descriptor, stored: e.stored, resolved: e.resolved}
-	if p.cache.store == nil || s.key.memoryOnly {
+	if p.cache.store == nil || s.key.policy.memoryOnly {
 		return prior, nil
 	}
 	upstream, at, valid := decode(&e.stored, s.key.required)
@@ -124,6 +125,12 @@ func (p ProducerInput) restorePrevious(ctx context.Context) (*entry, error) {
 		if err := s.key.producer.restore(ctx, p.cache, e.stored, prior); err != nil {
 			return nil, &Error{err}
 		}
+	}
+	if e.unverified || prior.unverified {
+		if err := p.cache.verifyBlob(ctx, &e.stored); err != nil {
+			return nil, &Error{err}
+		}
+		prior.unverified = false
 	}
 	return prior, nil
 }
@@ -240,7 +247,10 @@ func (p archiveProducer) produce(
 		staged.hash = digest.SHA256.Digester()
 		staged.writer = staged.hash.Hash()
 	}
-	index := &tarFS{root: c.root}
+	index := &tarFS{}
+	if staged.disk != nil {
+		index.root = c.root
+	}
 	pr, pw := io.Pipe()
 	g, gctx := errgroup.WithContext(ctx)
 	cancelDone := make(chan struct{})
@@ -302,7 +312,7 @@ func (p archiveProducer) produce(
 }
 
 //nolint:gocritic // A value descriptor preserves its snapshot without allocating through the dynamic producer interface.
-func (p archiveProducer) restore(_ context.Context, c *Cache, stored ocispec.Descriptor, e *entry) error {
+func (p archiveProducer) restore(ctx context.Context, c *Cache, stored ocispec.Descriptor, e *entry) error {
 	if e.fs != nil {
 		index := e.fs.(*tarFS) //nolint:errcheck // archiveProducer restores *tarFS generations; corruption must panic.
 		index.digest = stored.Digest
@@ -318,12 +328,43 @@ func (p archiveProducer) restore(_ context.Context, c *Cache, stored ocispec.Des
 	if err != nil {
 		return err //nolint:wrapcheck // archiveProducer.restore forwards the rooted blob Open PathError.
 	}
-	loaded, err := readArchive(file, p.key, index)
+	reader := content.NewVerifyReader(file, stored)
+	loaded, err := readArchive(reader, p.key, index)
+	if err == nil {
+		err = finishVerification(ctx, reader)
+	}
 	err = errors.Join(err, file.Close())
 	if err == nil {
 		e.fs = loaded
 	}
 	return err
+}
+
+func (c *Cache) verifyBlob(ctx context.Context, desc *ocispec.Descriptor) error {
+	file, err := c.root.Open(blobPath(desc.Digest))
+	if err != nil {
+		return fmt.Errorf("open cached blob: %w", err)
+	}
+	err = finishVerification(ctx, content.NewVerifyReader(file, *desc))
+	if err = errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("verify cached blob %s: %w", desc.Digest, err)
+	}
+	return nil
+}
+
+func finishVerification(ctx context.Context, reader *content.VerifyReader) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		const chunkSize = 1 << 20
+		if _, err := io.CopyN(io.Discard, reader, chunkSize); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return fmt.Errorf("read cached content: %w", err)
+			}
+			return reader.Verify() //nolint:wrapcheck // The caller adds the payload identity to ORAS verification errors.
+		}
+	}
 }
 
 type blobProducer struct {
@@ -359,7 +400,7 @@ func (p blobProducer) produce(
 	if staged.unchanged {
 		return e, nil
 	}
-	if c.store == nil || staged.key.memoryOnly {
+	if c.store == nil || staged.key.policy.memoryOnly {
 		data := staged.memory.Bytes()
 		e.fs = fileFS{
 			name:     payloadName,
@@ -388,6 +429,9 @@ func (p blobProducer) restore(_ context.Context, c *Cache, stored ocispec.Descri
 		return root.err
 	}
 	name := stored.Digest.Encoded()
+	// ORAS verifies new pushes. A restored descriptor may serve metadata
+	// probes, but its bytes must pass verification before payload reuse.
+	e.unverified = e.stored.Digest != ""
 	e.fs = fileFS{
 		backingPath: blobPath(stored.Digest),
 		name:        payloadName,

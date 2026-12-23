@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Masterminds/semver/v3"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/internal/core/keylock"
@@ -43,7 +44,7 @@ type Config struct {
 	Network *source.Network
 	// Concurrency is the invocation's task budget, from which index decoding borrows a smaller share.
 	Concurrency int
-	// DisableChartDigestTracking makes exact chart versions immutable cache pins.
+	// OCI versions remain mutable while Flux tracks their digests.
 	DisableChartDigestTracking bool
 }
 
@@ -131,13 +132,16 @@ func (f *operation) fetchRepository(
 	policy.HistoryWork = &f.indexWork
 
 	policy.MaxAge = r.SourceInterval()
-	if f.disableChartDigestTracking && hc.ExactVersion() {
-		policy.MaxAge = cache.Forever
-	}
 	if r.IsOCI() {
+		if f.disableChartDigestTracking && hc.ExactVersion() {
+			policy.MaxAge = cache.Forever
+		}
 		return f.fetchOCIChart(ctx, hc, r, &policy)
 	}
-
+	// Helm resolves partial HTTP versions as constraints when no literal match exists.
+	if _, err := semver.StrictNewVersion(strings.TrimPrefix(hc.Version, "v")); err == nil {
+		policy.MaxAge = cache.Forever
+	}
 	return f.fetchHTTPSource(hc, r, &policy)
 }
 

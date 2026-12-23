@@ -47,6 +47,9 @@ To keep downloaded sources and render results across runs, set `cache: true`. Th
 
 If you manage the cache in a separate step, leave `cache: false`. Use `${{ env.FLATE_CACHE_DIR }}` as the path in that step.
 
+To limit growth across restores, run `flate cache gc --max-age 24h` after the last flate command
+and before saving the cache. Adjust the age to keep sources you may need offline.
+
 ## Outputs
 
 | Output      | Value                                                                                             |

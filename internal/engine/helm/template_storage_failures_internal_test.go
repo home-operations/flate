@@ -56,7 +56,10 @@ func testTemplateCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 	cliSources := localChartResolver(t, "chart-repo", "flux-system", chartDir)
 	hr := newHR()
 	var contentKey string
+	wantDocuments := 0
 	switch *testCaseInput {
+	case "publication":
+		wantDocuments = 1
 	case "lookup", "read":
 		testTemplateCacheStorageFailuresCaseLoop(t, struct {
 			cli        **Client
@@ -141,10 +144,6 @@ func testTemplateCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 				"construction" && !errors.Is(err, manifest.ErrInput), "construction did not precede publication: %v",
 			err,
 		)
-		wantDocuments := 0
-		if (*testCaseInput) == "publication" {
-			wantDocuments = 1
-		}
 		assert.FatalIf(t, len(out) != wantDocuments || !errors.Is(err, manifest.ErrFlux) ||
 			errors.Is(
 				err,
@@ -165,6 +164,9 @@ func testTemplateCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 		assert.Equal(t, err, admissionErr)
 		assert.Equal(t, docs == nil, true)
 		assert.Equal(t, receipt == nil, true)
+	}
+	if persistent && *testCaseInput == "lookup" {
+		assert.Equal(t, errors.Is(owner.Close(), fs.ErrNotExist), true)
 	}
 }
 

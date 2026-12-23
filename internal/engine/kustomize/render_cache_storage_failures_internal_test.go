@@ -81,11 +81,8 @@ func testRenderCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 
 	if (*testCaseInput) != "publication" {
 		docs, receipt26, err := Render(t.Context(), cache, req, sourcecache.RetryConfig{})
-		if err == nil {
-			recordErr := publish(docs, receipt26)
-			assert.NoError(t, recordErr)
-		}
 		assert.NoError(t, err)
+		assert.NoError(t, publish(docs, receipt26))
 	}
 	switch *testCaseInput {
 	case "read":
@@ -148,5 +145,9 @@ func testRenderCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 				err,
 				errdef.ErrNotFound,
 			), "%s fault returned output %q, error %v", (*testCaseInput), out, err)
+	}
+	if persistent && *testCaseInput == "lookup" {
+		cache.remoteInputs.Close()
+		assert.Equal(t, errors.Is(cache.owner.Close(), fs.ErrNotExist), true)
 	}
 }

@@ -254,9 +254,9 @@ func TestRecordInventory_RenderAddresses(t *testing.T) {
 	assert.NoError(t, err)
 	pending := acquireKey{
 		producer: blobProducer{content: content, render: RenderPending},
-		id:       pendingLookup, lookupOnly: true, memoryOnly: true, render: true,
+		id:       pendingLookup, lookupOnly: true, render: true,
 	}
-	policy.MaxAge = Forever
+	policy.MaxAge, policy.memoryOnly = Forever, true
 	hit, hitLookup, err := c.acquire(t.Context(), &pending, &policy, acquisitionCallbacks{})
 	assert.NoError(t, err)
 	assert.Equal(t, hitLookup, pendingLookup)

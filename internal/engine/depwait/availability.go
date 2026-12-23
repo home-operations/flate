@@ -19,7 +19,8 @@ type DataDependency struct {
 	Result values.Result
 }
 
-type availability struct {
+// Availability must retain Result even on dependency failure so callers can recover the original cause.
+type Availability struct {
 	Err     error
 	Kind    schedule.Kind
 	Reason  manifest.DiagnosticReason
@@ -30,24 +31,24 @@ type availability struct {
 
 // Available MUST combine structural settlement with the captured values decision.
 //
-//nolint:gocritic // The SDK accepts a value snapshot; a pointer would share caller-owned policy fields.
-func (w *Waiter) Available(ctx context.Context, dep DataDependency, level manifest.DrainLevel) availability {
+//nolint:gocritic // Settling the value snapshot MUST preserve the caller's policy fields.
+func (w *Waiter) Available(ctx context.Context, dep DataDependency, level manifest.DrainLevel) Availability {
 	return w.available(ctx, &dep, level)
 }
 
-func (w *Waiter) available(ctx context.Context, dep *DataDependency, level manifest.DrainLevel) availability {
+func (w *Waiter) available(ctx context.Context, dep *DataDependency, level manifest.DrainLevel) Availability {
 	if message := w.Store.Preflight(w.Parent).Message; message != "" {
-		return availability{Err: manifest.NewError(manifest.ErrInput, nil, message)}
+		return Availability{Err: manifest.NewError(manifest.ErrInput, nil, message)}
 	}
 	request := values.ResolveRequest{Reference: dep.Reference, Facts: dep.Input, Permission: w.Missing}
 	if dep.Result.Effect() == 0 {
 		dep.Result = values.Resolve(&request)
 	}
 	if err := w.settleMaterializers(ctx, dep, level, &request); err != nil {
-		return availability{Err: err}
+		return Availability{Err: err}
 	}
 	if err := w.settleAbsent(ctx, dep, level, &request); err != nil {
-		return availability{Err: err}
+		return Availability{Err: err}
 	}
 	failure, _ := errors.AsType[*manifest.DependencyFailedError](request.Settlement.Failure)
 	if dep.Result.NeedsInput() && failure != nil {
@@ -59,9 +60,9 @@ func (w *Waiter) available(ctx context.Context, dep *DataDependency, level manif
 	}
 	switch result.Effect() {
 	case values.Deferred:
-		return availability{Kind: schedule.Blocked, Blocked: result.Pending(), Result: result}
+		return Availability{Kind: schedule.Blocked, Blocked: result.Pending(), Result: result}
 	case values.Used, values.Omitted:
-		return availability{Kind: schedule.Terminal, Result: result}
+		return Availability{Kind: schedule.Terminal, Result: result}
 	case values.Failed:
 	default:
 		panic("depwait: unresolved values assessment")
@@ -82,7 +83,7 @@ func (w *Waiter) available(ctx context.Context, dep *DataDependency, level manif
 			reason.Causes = append(reason.Causes, captured)
 		}
 	}
-	return availability{Kind: schedule.DependencyFailed, Failed: failed, Result: result, Reason: reason}
+	return Availability{Kind: schedule.DependencyFailed, Failed: failed, Result: result, Reason: reason}
 }
 
 func (w *Waiter) missingDataFailure(dep *DataDependency, failure *manifest.DependencyFailedError) error {

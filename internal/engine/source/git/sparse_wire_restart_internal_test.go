@@ -59,7 +59,13 @@ func testSparseWireRestartWithReader(t *testing.T) {
 	first, err := fetch()
 	assert.NoError(t, err)
 	assert.Equal(t, first.Revision, fixture.Head.String())
+	assert.NoError(t, f.Cache.Close())
 	old := sparseWireMarker(t, root, first.Key)
+	f.Cache = cachetest.New(t, root, sourcecache.New)
+	first, err = fetchtest.Fetch(
+		ctx, f.Fetch, spec, inputs.readSet(spec), &sourcecache.Policy{MaxAge: sourcecache.Forever}, nil,
+	)
+	assert.NoError(t, err)
 	const file = "app/input.yaml"
 	want, err := os.ReadFile(filepath.Join(fixture.Root, file))
 	assert.NoError(t, err)

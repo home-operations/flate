@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"io/fs"
+	"slices"
 	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -125,14 +126,12 @@ func (c *Cache) Compose(
 	policyValue *Policy,
 ) (fs.FS, ocispec.Descriptor, string, error) {
 	policy := *policyValue
-	if request.Base.FS != nil && request.Base.Content == "" {
+	// Mutable recipes are always rebuilt. Their checkout paths distinguish
+	// concurrent work but cannot authorize reuse by another cache owner.
+	policy.memoryOnly = request.Base.FS != nil && request.Base.Content == "" ||
+		slices.ContainsFunc(request.Inputs, func(input CompositionInput) bool { return input.Content == "" })
+	if policy.memoryOnly {
 		policy.MaxAge = 0
-	}
-	for _, input := range request.Inputs {
-		if input.Content == "" {
-			policy.MaxAge = 0
-			break
-		}
 	}
 	maxAge := policy.MaxAge
 	return c.Acquire(ctx, request.key(), &policy,

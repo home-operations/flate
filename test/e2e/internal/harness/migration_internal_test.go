@@ -134,7 +134,7 @@ func migrationSelectorViolation(imported, name string, generated bool) string {
 		switch name {
 		case "Open", "Prepare", "Case", "Result", "CheckResults":
 			return ""
-		case "CheckGenerated":
+		case "CheckGenerated", "GeneratedCatalog":
 			if generated {
 				return ""
 			}
@@ -142,7 +142,7 @@ func migrationSelectorViolation(imported, name string, generated bool) string {
 		return "use Open or Prepare with Case.Check, or CheckGenerated for generated inputs"
 	case fluxgenPath:
 		switch name {
-		case "Generate", "Single", "PerPRSingleSeeds", "Spec":
+		case "Generate", "Single", "Spec":
 			return ""
 		default:
 			return "use fluxgen only to specify generated inputs"
@@ -197,7 +197,7 @@ func TestMigrationGuard_GeneratedInputs(t *testing.T) {
 		generated  bool
 		valid      bool
 	}{
-		{"generated replay", "for _, seed := range g.PerPRSingleSeeds() { spec := g.Generate(seed, g.Single); h.CheckGenerated(nil, &spec, cutoff) }", true, true},
+		{"generated replay", "for _, tier := range h.GeneratedCatalog() { for _, seed := range tier.Seeds { spec := g.Generate(seed, tier.Tier); h.CheckGenerated(nil, &spec, cutoff) } }", true, true},
 		{"saved input", "var spec g.Spec; h.CheckGenerated(nil, &spec, cutoff)", true, true},
 		{"authored file", "spec := g.Generate(174, g.Single); h.CheckGenerated(nil, &spec, cutoff)", false, false},
 		{"fixture write", "spec := g.Generate(174, g.Single); spec.Write(nil)", true, false},

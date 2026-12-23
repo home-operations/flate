@@ -19,11 +19,11 @@ func (c *Case) CheckWithSparseGit(t *testing.T, endpoint string, witnesses map[s
 
 func (c *Case) check(t *testing.T, flags []string, between func()) []Result {
 	t.Helper()
-	first := c.run(t, flags, false)
+	first := c.run(t, flags, firstReplay)
 	if between != nil {
 		between()
 	}
-	second := c.run(t, flags, true)
+	second := c.run(t, flags, deterministicReplay)
 	if !slices.Equal(first, second) {
 		t.Fatalf("fixture %q case %q: complete replay results differ\nfirst %#v\nsecond %#v",
 			c.scenario, c.fixture.Plan.Name, first, second)

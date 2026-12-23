@@ -32,15 +32,17 @@ func generatedCutoff(t *testing.T) time.Time {
 //nolint:paralleltest // CLI fixtures change process-wide state.
 func TestE2E_Generated(t *testing.T) {
 	cutoff := generatedCutoff(t)
-	t.Run("Single", func(t *testing.T) {
-		for _, seed := range fluxgen.PerPRSingleSeeds() {
-			//nolint:thelper // runGeneratedCase passes the callback to t.Run.
-			runGeneratedCase(t, cutoff, strconv.FormatUint(seed, 10), func(t *testing.T) {
-				spec := fluxgen.Generate(seed, fluxgen.Single)
-				harness.CheckGenerated(t, &spec, cutoff)
-			})
-		}
-	})
+	for _, catalog := range harness.GeneratedCatalog() {
+		t.Run(catalog.Name, func(t *testing.T) {
+			for _, seed := range catalog.Seeds {
+				//nolint:thelper // runGeneratedCase passes the callback to t.Run.
+				runGeneratedCase(t, cutoff, strconv.FormatUint(seed, 10), func(t *testing.T) {
+					spec := fluxgen.Generate(seed, catalog.Tier)
+					harness.CheckGenerated(t, &spec, cutoff)
+				})
+			}
+		})
+	}
 }
 
 type generatedCaseParent interface {

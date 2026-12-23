@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,22 +34,31 @@ func (r Result) KustomizeBuildCount() int {
 	return len(testutil.KustomizeBuildPaths(r.Stderr))
 }
 
-// ReconcileWork groups paired work by tree side, owner, and phase. Counts hold attempts and cache service.
-func (r Result) ReconcileWork(t *testing.T) map[[3]string][2]int {
+// ReconcileRows keeps individual source and input identities available for work assertions.
+type ReconcileRows []testutil.ReconcileRecord
+
+// ReconcileWork requires two summaries even when one side does no work.
+func (r Result) ReconcileWork(t *testing.T) ReconcileRows {
 	t.Helper()
 	decoded, err := testutil.DecodeReconcileWork(r.Stderr)
 	assert.NoError(t, err)
-	work := make(map[[3]string][2]int)
-	for _, row := range decoded.Records {
-		key := [3]string{row.Side, row.Owner, row.Phase}
+	const pairedTrees = 2
+	assert.Equal(t, decoded.Summaries, pairedTrees)
+	return decoded.Records
+}
+
+// ByOwner projects attempts and cache service for owner-level fixture assertions.
+func (rs ReconcileRows) ByOwner() map[[3]string][2]uint64 {
+	work := make(map[[3]string][2]uint64)
+	for i := range rs {
+		row := &rs[i]
+		key := [3]string{strconv.Itoa(int(row.Tree.Side)), row.Owner, string(row.Phase)}
 		current := work[key]
-		current[0] += row.Attempts
-		current[1] += row.CacheService
-		if current != ([2]int{}) {
+		current[0] += row.Counts.Attempts
+		current[1] += row.Counts.CacheService
+		if current != ([2]uint64{}) {
 			work[key] = current
 		}
 	}
-	const pairedTrees = 2
-	assert.Equal(t, decoded.Summaries, pairedTrees)
 	return work
 }

@@ -3,9 +3,7 @@ package fluxgen
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"path"
-	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil"
@@ -108,14 +106,11 @@ func copyFiles(dst map[string]string, dir string, src map[string]string) {
 
 func writeOverlay(files map[string]string, name string, from, to map[string]string) testfixture.Overlay {
 	overlay := testfixture.Overlay{Name: name}
-	for p, body := range to {
-		if original, exists := from[p]; !exists || original != body {
+	for _, p := range changedFiles(from, to) {
+		if body, exists := to[p]; exists {
 			overlay.Directory = "overlays/" + name
 			files[path.Join(overlay.Directory, repository, p)] = body
-		}
-	}
-	for _, p := range slices.Sorted(maps.Keys(from)) {
-		if _, exists := to[p]; !exists {
+		} else {
 			overlay.Operations = append(overlay.Operations, testfixture.Operation{Delete: path.Join(repository, p)})
 		}
 	}
@@ -139,6 +134,15 @@ func (s *Spec) steps(input comparisonInput) []testfixture.Step {
 		invoke("test", headExit, "test", "all"),
 		invoke("diff", s.Exits.Diff, "diff", "all", "-o", "json"),
 		invoke("images", s.Exits.Diff, "diff", "images", "--include-removed", "-o", "json"),
+	)
+	if s.Tier == Pair {
+		owner := &s.Owners[s.Edit.Owner]
+		exits := s.scopedExits(s.Edit.Owner)
+		step := invoke("scoped", exits.Diff, "diff", "ks", owner.Name, "--namespace="+owner.Namespace, "-o", "json")
+		step.Invoke.ProbeExits = exits.ProbeExits
+		steps = append(steps, step)
+	}
+	steps = append(steps,
 		testfixture.Step{ID: "restore-base", Edit: input.restore},
 		invoke("noop", 0, "diff", "all", "-o", "json"),
 	)
@@ -150,9 +154,25 @@ func (s *Spec) steps(input comparisonInput) []testfixture.Step {
 		if input.flag != "" {
 			step.Invoke.Argv = append(step.Invoke.Argv, input.flag)
 		}
-		if step.ID != "noop" {
+		switch step.ID {
+		case "diff":
+			step.Invoke.Cache.Reset = true
 			step.Invoke.ProbeExits = s.Exits.ProbeExits
+		case "images":
+			step.Invoke.ProbeExits = s.Exits.ProbeExits
+		case "noop":
+			step.Invoke.Cache.Reset = true
 		}
 	}
 	return steps
+}
+
+func (s *Spec) scopedExits(owner int) Exits {
+	if s.Edit.MissingInput {
+		placement := s.Placements[0]
+		if owner == placement.Subject || owner == placement.Peer {
+			return s.Exits
+		}
+	}
+	return Exits{}
 }

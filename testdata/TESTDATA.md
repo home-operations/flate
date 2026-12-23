@@ -13,6 +13,9 @@ with `go test -race ./test/e2e/...`.
 | `helm` | Helm listing, builds, diagnostics and stale values |
 | `crds` | ResourceSet expansion and CRD availability |
 | `substitution` | Substitution producers, data reading and inherited patches |
+| `generated` | Generated Flux layouts, conflict warnings and changed-only work bounds |
+
+Run the full generated Single and Pair catalogs with `FLATE_TEST_GENERATED_ALL=1 go test ./test/e2e/generated`.
 
 ## Layout
 

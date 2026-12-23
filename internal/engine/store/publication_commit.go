@@ -373,11 +373,8 @@ func (s *Store) retireMembersLocked(
 		state := &region.states[i]
 		sh := s.shardFor(state.id)
 		cell := sh.cells[state.id]
-		if cell.links != nil && cell.links.retained.Load() && !state.supportsProducer {
-			cell.links.retained.Store(false)
-			cell.retired = true
-			sh.cells[state.id] = cell
-			state.seed = true
+		if cell.retainsSeed() && !state.supportsProducer {
+			sh.retireSeedLocked(&cell, state)
 		}
 	}
 	s.retireBootstrapMembersLocked(proposal, region)
@@ -398,7 +395,7 @@ func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectR
 		switch {
 		case cell.static == nil, cell.retired:
 			continue
-		case cell.operand:
+		case cell.operand && !cell.retainsSeed():
 			// Physical support stays live while the emission supplies the effective declaration.
 			cell.rooted, cell.retired = false, true
 			sh.cells[target] = cell
@@ -426,18 +423,26 @@ func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectR
 			// A retained seed would mask the elected owner when another producer also emits it.
 			sh.installObjectHeadLocked(&cell)
 			cell.links.retained.Store(true)
+			// An equal child must still support the cycle if the source changes after publication.
+			cell.operand = cell.binding != nil
 			sh.cells[target] = cell
 			continue
 		}
-		cell.operand = physical
-		if cell.links != nil {
-			cell.links.retained.Store(false)
-		}
-		cell.retired = true
-		sh.cells[target] = cell
-		region.states[position].seed = true
+		sh.retireSeedLocked(&cell, &region.states[position])
 	}
 	s.retireSourceSupportLocked(proposal, region)
+}
+
+func (sh *shard) retireSeedLocked(cell *objectCell, state *regionState) {
+	// Only a direct takeover of the bound seed can revoke its physical support.
+	keepOperand := cell.operand && (!state.direct || !cell.bound())
+	cell.operand = state.supportsProducer || keepOperand
+	if cell.links != nil {
+		cell.links.retained.Store(false)
+	}
+	cell.retired = true
+	sh.cells[state.id] = *cell
+	state.seed = true
 }
 
 func (s *Store) retireSourceSupportLocked(proposal *Emission, region *objectRegion) {

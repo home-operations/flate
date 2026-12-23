@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sync"
 	"testing"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -111,4 +112,52 @@ func TestRecordEmitted_PackageOperandSourceReplacement(t *testing.T) {
 			assert.Equal(t, s.GetObject(applier.Named()), tc.remains)
 		})
 	}
+}
+
+func TestRecordEmitted_RetainedSeedSourceReplacement(t *testing.T) {
+	t.Parallel()
+	s := New()
+	source := manifest.BootstrapSourceID
+	seed := &manifest.Kustomization{Name: "generator", Namespace: "apps"}
+	applier := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
+	applier.SourceRef = kustomizev1.CrossNamespaceSourceReference{
+		Kind: source.Kind, Name: source.Name, Namespace: source.Namespace,
+	}
+	s.SetArtifact(source, &SourceArtifact{Content: "old package"})
+	var reads ReadSet
+	reads.Init(s, seed.Named(), nil)
+	reads.Admit(Child{Obj: seed, SourceSupport: source}, source, manifest.NamedResource{})
+	reads.Close()
+	s.RecordEmitted(seed.Named(), &Emission{Children: []Child{{Obj: applier}}, Complete: true}, nil)
+
+	published, resume := make(chan struct{}), make(chan struct{})
+	stop := s.AddListener(EventArtifactUpdated, func(id manifest.NamedResource, _ any) {
+		if id == applier.Named() {
+			close(published)
+			<-resume
+		}
+	}, false)
+	_, _, next := s.GetEmission(applier.Named())
+	defer next.Finish()
+	supplied := seed.Clone()
+	next.Children, next.Complete = []Child{{Obj: supplied}}, true
+	var wg sync.WaitGroup
+	wg.Go(func() { s.RecordEmitted(applier.Named(), &next, nil) })
+	<-published
+	assert.Equal(t, s.EmissionOwner(seed.Named()), manifest.NamedResource{})
+	s.SetArtifact(source, &SourceArtifact{Content: "new package"})
+	close(resume)
+	wg.Wait()
+	stop()
+
+	child := &manifest.ConfigMap{Name: "demo", Namespace: "apps"}
+	s.RecordEmitted(seed.Named(), &Emission{Children: []Child{{Obj: applier}, {Obj: child}}, Complete: true}, nil)
+	assert.Equal(t, s.EmissionOwner(seed.Named()), applier.Named())
+	assert.Equal(t, s.GetObject(seed.Named()), manifest.BaseManifest(supplied))
+	assert.Equal(t, s.GetObject(applier.Named()), manifest.BaseManifest(applier))
+	assert.Equal(t, s.GetObject(child.Named()), manifest.BaseManifest(child))
+	s.RecordEmitted(applier.Named(), &Emission{Complete: true}, nil)
+	assert.Equal(t, s.GetObject(seed.Named()), nil)
+	assert.Equal(t, s.GetObject(applier.Named()), nil)
+	assert.Equal(t, s.GetObject(child.Named()), nil)
 }

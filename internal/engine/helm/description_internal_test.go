@@ -384,7 +384,7 @@ func testDescriptionHitHydrationCase(t *testing.T, testCaseInput *bool,
 		if !(*testCaseInput) || i == 0 {
 			assert.FatalIf(
 				t,
-				d.analysis == nil || d.captured.files != nil || d.captured.archive != nil,
+				d.analysis == nil || !d.captured.input.Empty(),
 				"%s",
 				"decoded generation lost analysis or retained captured input",
 			)
@@ -497,7 +497,7 @@ func testDescriptionHydrationKeepsDecodedCase(
 	assert.NoError(t, decodeErr)
 	assert.FatalIf(
 		t,
-		decoded.captured.files != nil || decoded.captured.archive != nil,
+		!decoded.captured.input.Empty(),
 		"%s",
 		"decode retained captured input",
 	)
@@ -523,7 +523,7 @@ func testDescriptionHydrationKeepsDecodedCase(
 	)
 	assert.FatalIf(
 		t,
-		current.captured.files != nil || current.captured.archive != nil,
+		!current.captured.input.Empty(),
 		"%s",
 		"stale publication restored captured input after decode",
 	)
@@ -532,7 +532,7 @@ func testDescriptionHydrationKeepsDecodedCase(
 	assert.NoError(t, err)
 	assert.FatalIf(
 		t,
-		reused.chart != current.chart || reused.captured.files != nil || reused.captured.archive != nil,
+		reused.chart != current.chart || !reused.captured.input.Empty(),
 		"%s",
 		"decode reuse retained stale captured input",
 	)

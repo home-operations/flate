@@ -39,7 +39,7 @@ func chartFiles(
 ) (chartReaders, [][]byte, error) {
 	var names chartReaders
 	var templates [][]byte
-	description, parentMissing, describeErr := chartinput.Describe(ctx, input.fs, chartinput.Options{
+	description, parentMissing, describeErr := chartinput.Describe(ctx, input.fs, &chartinput.Options{
 		Name: input.name,
 	}, func(file string, _ fs.FileInfo, data []byte) {
 		names.names = append(names.names, path.Join(chartPath, file))

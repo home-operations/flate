@@ -7,7 +7,6 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 
 	"github.com/home-operations/flate/internal/core/chartrevision"
-	"github.com/home-operations/flate/internal/engine/helm/chartinput"
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -321,7 +320,7 @@ func (p *Preparation) AcceptChartDependency(ctx context.Context, artifact *store
 	if dep == nil {
 		panic("chart dependency completion without a pending dependency")
 	}
-	dep.Capture = chartinput.Capture{Files: captured.files, Archive: captured.archive}
+	dep.Capture = captured.input
 	p.loaded.captured.dependencies = &built
 	p.loaded.remote = true
 	p.loaded.fingerprint = p.loaded.captured.fingerprint()

@@ -174,10 +174,10 @@ func (c *Client) describeCaptured(
 	loaded *chartDescription,
 	auto bool,
 ) (chartDescription, error) {
-	if !auto && loaded.captured.files != nil {
-		options := chartinput.Options{
+	if !auto && loaded.captured.input.Files != nil {
+		options := &chartinput.Options{
 			Name:   loaded.location,
-			Parent: loaded.captured.files,
+			Parent: loaded.captured.input,
 		}
 		description, _, err := chartinput.Describe(ctx, input, options, nil)
 		if err != nil {

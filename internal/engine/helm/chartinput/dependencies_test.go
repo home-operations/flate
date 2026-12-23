@@ -71,7 +71,7 @@ func testDescribeMissingDependenciesCase(t *testing.T, tc *struct {
 	description, missing, err := chartinput.Describe(
 		t.Context(),
 		input,
-		chartinput.Options{Name: "parent"},
+		&chartinput.Options{Name: "parent"},
 		nil,
 	)
 	assert.FatalIf(t, err != nil || missing, "description: missing=%v err=%v", missing, err)
@@ -112,7 +112,7 @@ dependencies:
 		},
 		"child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
 	}
-	initial, _, err := chartinput.Describe(t.Context(), input, chartinput.Options{Name: "parent"}, nil)
+	initial, _, err := chartinput.Describe(t.Context(), input, &chartinput.Options{Name: "parent"}, nil)
 	assert.NoError(t, err)
 	for _, tc := range []struct {
 		name, parent, repository, path string
@@ -154,7 +154,7 @@ func TestDescribe_EmptyRepositoryMissing(t *testing.T) {
 	description, missing, err := chartinput.Describe(
 		t.Context(),
 		input,
-		chartinput.Options{Name: "parent"},
+		&chartinput.Options{Name: "parent"},
 		nil,
 	)
 	if !errors.Is(err, fs.ErrNotExist) || missing {
@@ -177,7 +177,7 @@ func TestDescribe_PartialInputs(t *testing.T) {
 	description, _, err := chartinput.Describe(
 		t.Context(),
 		input,
-		chartinput.Options{Name: "parent"},
+		&chartinput.Options{Name: "parent"},
 		nil,
 	)
 	if !errors.Is(err, fs.ErrNotExist) {

@@ -213,9 +213,9 @@ func testLoadFSChartCaptureIdentityCase(t *testing.T, testCaseInput *testLoadFSC
 }
 
 func chartFilesInFS(ctx context.Context, input fs.FS, archiveShape bool) ([]*archive.BufferedFile, error) {
-	files, err := chartinput.Files(ctx, input, archiveShape)
+	captured, _, _, err := chartinput.CaptureAt(ctx, input, &chartinput.Options{Name: ".", Archive: archiveShape}, nil)
 	if err != nil {
 		return nil, manifest.NewError(manifest.ErrInput, err, "")
 	}
-	return files, nil
+	return captured.Files, nil
 }

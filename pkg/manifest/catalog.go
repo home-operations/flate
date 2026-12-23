@@ -24,6 +24,7 @@ func (h *HelmRelease) catalog(id NamedResource) BaseManifest {
 	out := &HelmRelease{Name: id.Name, Namespace: id.Namespace, Labels: maps.Clone(h.Labels)}
 	out.Suspend, out.TargetNamespace, out.HelmReleaseSpec.ReleaseName = h.Suspend, h.TargetNamespace, h.HelmReleaseSpec.ReleaseName
 	out.ChartRef = h.ChartRef
+	out.KubeConfig = h.KubeConfig
 	if template := h.HelmReleaseSpec.Chart; template != nil {
 		out.HelmReleaseSpec.Chart = &helmv2.HelmChartTemplate{Kind: template.Kind}
 		out.HelmReleaseSpec.Chart.Spec.Chart, out.HelmReleaseSpec.Chart.Spec.Version = template.Spec.Chart, template.Spec.Version

@@ -6,9 +6,9 @@ type EntryApplication struct {
 	Path   string
 }
 
-// EntryApplication returns the authored application of a non-internal Kustomization.
+// EntryApplication returns the authored application of a local, non-internal Kustomization.
 func (k *Kustomization) EntryApplication() (EntryApplication, bool) {
-	if k.IsFragment() || k.Named().ReportHidden() {
+	if k.IsFragment() || k.Named().ReportHidden() || k.EmissionPolicy().Remote {
 		return EntryApplication{}, false
 	}
 	return EntryApplication{Source: k.EffectiveSourceID(), Path: k.Path}, true

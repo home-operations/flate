@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -356,4 +357,80 @@ func TestReferenceFacts_SelectsOneProducerKeySet(t *testing.T) {
 	facts := st.ReferenceFacts(target, nil, manifest.NamedResource{})
 	assert.Diff(t, facts.Keys, manifest.KeySet{Names: []string{"FIRST"}})
 	assert.Equal(t, facts.Data == nil, true)
+}
+
+func TestReferenceFacts_GeneratedTargetPrecedesFile(t *testing.T) {
+	t.Parallel()
+	source := manifest.BootstrapSourceID
+	data := &manifest.ConfigMap{Name: "settings", Namespace: "apps", Data: map[string]any{"VALUE": "file"}}
+	target := data.Named()
+	owner := &manifest.Kustomization{Name: "inputs", Namespace: target.Namespace}
+	declaration := &manifest.RawObject{
+		APIVersion: "objectbucket.io/v1alpha1",
+		Kind:       "ObjectBucketClaim",
+		Name:       target.Name,
+		Namespace:  target.Namespace,
+	}
+	generated := manifest.Production{Owner: owner.Named(), Declaration: declaration.Named(), Source: source}
+	predicted := generated
+	predicted.File = "producer.yaml"
+	file := manifest.Production{Authored: target, Source: source, Path: "/settings.yaml", File: "settings.yaml"}
+	other := file
+	other.Source.Name = "alternate"
+	for _, tc := range []struct {
+		name          string
+		indexed, want []manifest.Production
+		data          manifest.Data
+	}{
+		{
+			name: "same source", indexed: []manifest.Production{file, predicted},
+			want: []manifest.Production{generated},
+		},
+		{
+			name: "different source", indexed: []manifest.Production{other, predicted},
+			want: []manifest.Production{other, generated}, data: data,
+		},
+		{
+			name: "mixed sources", indexed: []manifest.Production{other, file, predicted},
+			want: []manifest.Production{other, generated}, data: data,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := New()
+			productions := slices.Clone(tc.indexed)
+			st.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				target: {
+					Declaration: data, Path: file.Path, Productions: productions,
+					ReferenceData: []manifest.ReferenceData{
+						{Production: file, OfflineData: data},
+						{Production: other, OfflineData: data},
+					},
+				},
+			}})
+			consumer := ownerID("consumer")
+			assert.Equal(t, st.ReferenceFacts(target, nil, consumer).Data, manifest.Data(data))
+			suspended := owner.Clone()
+			suspended.Suspend = true
+			st.AddObject(suspended)
+			assert.Equal(t, st.ReferenceFacts(target, nil, consumer).Data, manifest.Data(data))
+			st.AddObject(owner)
+			assert.Equal(t, st.ReferenceFacts(target, nil, consumer).Data, manifest.Data(data))
+			_, _, output := st.GetEmission(owner.Named())
+			defer output.Finish()
+			output.Children, output.Complete = []Child{{Obj: declaration}}, true
+			st.RecordEmitted(owner.Named(), &output, nil)
+			assert.Equal(t, output.accepted, true)
+			var reads ReadSet
+			reads.Init(st, consumer, nil)
+			defer reads.Retire()
+			assert.Diff(t, reads.Promotions(target, nil), tc.want)
+			assert.Equal(t, st.ReferenceFacts(target, nil, consumer).Data, tc.data)
+			facts := reads.ReferenceFacts(target, nil, consumer)
+			assert.Equal(t, facts.Data, tc.data)
+			assert.Diff(t, facts.Productions, tc.want)
+			assert.Equal(t, facts.Generated, true)
+			assert.Diff(t, productions, tc.indexed)
+		})
+	}
 }

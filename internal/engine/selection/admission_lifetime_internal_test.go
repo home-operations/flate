@@ -15,11 +15,10 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+//nolint:paralleltest // Other tests must not trigger GC during the lifetime check.
 func TestCommit_ProposalLifetime(t *testing.T) {
-	t.Parallel()
 	for _, outcome := range []string{"success", "retry", "cancel", "abandon", "stale"} {
 		t.Run(outcome, func(t *testing.T) {
-			t.Parallel()
 			st := store.New()
 			st.SetArtifact(
 				manifest.BootstrapSourceID,
@@ -116,6 +115,9 @@ func TestCommit_ProposalLifetime(t *testing.T) {
 			st.DeleteObject(testutil.KustomizationID("apps", "entry"))
 			for range st.Sweep() {
 			}
+			assert.FatalIf(t, declaration == (weak.Pointer[manifest.Kustomization]{}), "missing declaration handle")
+			// A conservative stack scan can keep the declaration alive for one cycle.
+			runtime.GC()
 			runtime.GC()
 			assert.Equal(t, declaration.Value(), nil)
 			runtime.KeepAlive(proposal)

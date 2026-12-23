@@ -74,6 +74,7 @@ repos:
 - flate renders the Namespaces that an ArtifactGenerator currently targets. Flux uses `spec.managedNamespaces.prune` to control live deletion.
 - Private sources need credentials from your repository, supplied objects, or the machine that runs flate.
 - Helm renders each release as a new install. Use `--kube-version` and `--api-versions` to match the target cluster.
+- For a Kustomization or HelmRelease with `spec.kubeConfig`, flate shows the direct output. Build the remote cluster from its own path to follow its Flux resources.
 - flate skips Git and OCI signature checks.
 - By default, flate omits Secrets and CustomResourceDefinitions from the output.
 

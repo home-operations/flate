@@ -142,6 +142,7 @@ func (f *occurrenceFacts) compactOccurrence(
 			Namespace:         policy.Namespace,
 			InternalNamespace: policy.InternalNamespace,
 			ExcludeChildren:   policy.ExcludeChildren,
+			Remote:            policy.Remote,
 		}
 	}
 	if manifest.KindOf(f.catalog).TypedLabels {

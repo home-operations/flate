@@ -31,6 +31,8 @@ type EmissionPolicy struct {
 	ExcludeChildren             bool
 	StringLabels                bool
 	DocumentScope               bool
+	// Remote output is visible but MUST NOT supply declarations to the local cluster.
+	Remote bool
 }
 
 // SelectDocument reports output and child admission for a document.
@@ -38,7 +40,7 @@ type EmissionPolicy struct {
 //nolint:gocritic // The SDK preserves value method sets and immutable value snapshots.
 func (p EmissionPolicy) SelectDocument(doc map[string]any, skipKinds []string) (bool, bool) {
 	visible := len(skipKinds) == 0 || !slices.Contains(skipKinds, DocKind(doc))
-	return visible, visible || !p.ExcludeChildren
+	return visible, !p.Remote && (visible || !p.ExcludeChildren)
 }
 
 // EmittedIdentity preserves internal namespaces without changing output documents.
@@ -100,6 +102,7 @@ func (k *Kustomization) EmissionPolicy() EmissionPolicy {
 		OwnerValues: [2]string{k.Name, k.Namespace},
 		Owner:       k.Name != "" && !k.hasDiagnostic,
 		Namespace:   k.TargetNamespace,
+		Remote:      k.KubeConfig != nil,
 	}
 	p.DocumentScope = k.hasDiagnostic
 	if k.CommonMetadata != nil {
@@ -115,6 +118,7 @@ func (h *HelmRelease) EmissionPolicy() EmissionPolicy {
 		OwnerKeys: ownershipKeys[1], OwnerValues: [2]string{h.Name, h.Namespace}, Owner: true,
 		CommonFirst: true, HookAnnotation: "helm.sh/hook", CommonExcludedKind: KindCustomResourceDefinition,
 		PreserveEmptyOwnerNamespace: true, Namespace: h.ReleaseNamespace(), ExcludeChildren: true,
+		Remote: h.KubeConfig != nil,
 	}
 	if h.CommonMetadata != nil {
 		p.Labels, p.Annotations = h.CommonMetadata.Labels, h.CommonMetadata.Annotations
@@ -166,6 +170,9 @@ func (*RawObject) EmissionPolicy() EmissionPolicy { return EmissionPolicy{} }
 
 // MatchesNamespace reports whether the target can belong to the producer's namespace projection.
 func (p EmissionPolicy) MatchesNamespace(target NamedResource) bool {
+	if p.Remote {
+		return false
+	}
 	return p.InternalNamespace || p.ExcludeChildren || p.Namespace == "" || HasEnvsubstReference(p.Namespace) ||
 		target.Namespace == "" || !target.KindInfo().Namespaced() || target.Namespace == p.Namespace
 }

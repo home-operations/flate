@@ -216,12 +216,12 @@ func TestLoadFSChart_ArchiveSizeLimit(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, loaded.Metadata.Name, "chart")
 		assert.Equal(t, loaded.Metadata.Version, "1.0.0")
-		assert.Equal(t, bytes.Equal(captured.archive, payload), true)
+		assert.Equal(t, bytes.Equal(captured.input.Archive, payload), true)
 		warm, missing, err := captureChart(t.Context(), input, "chart.tgz", false)
 		assert.NoError(t, err)
 		assert.Equal(t, missing, false)
 		assert.Equal(t, warm.fingerprint(), captured.fingerprint())
-		assert.Equal(t, bytes.Equal(warm.archive, captured.archive), true)
+		assert.Equal(t, bytes.Equal(warm.input.Archive, captured.input.Archive), true)
 	})
 }
 
@@ -240,6 +240,29 @@ func TestLoadFSChart_DecompressedBudgetMatchesHelm(t *testing.T) {
 			},
 			)
 		}
+	}
+}
+
+//nolint:paralleltest // The decompression limit is process-wide.
+func TestLoadFSChart_NestedArchiveBudget(t *testing.T) {
+	old := archive.MaxDecompressedChartSize
+	defer func() { archive.MaxDecompressedChartSize = old }()
+	const parent = "\xef\xbb\xbfapiVersion: v2\nname: parent\nversion: 1.0.0\n"
+	const child = "apiVersion: v2\nname: child\nversion: 1.0.0\n"
+	packed := testutil.TarGz(t, map[string]string{"child/Chart.yaml": child}, 0o644, gzip.DefaultCompression)
+	root := testutil.WriteTree(t, map[string]string{"Chart.yaml": parent, "charts/child-1.0.0.tgz": string(packed)})
+	for _, delta := range []int{0, 1} {
+		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
+			archive.MaxDecompressedChartSize = int64(len(parent) + len(packed) + len(child) - delta)
+			_, wantErr := loader.LoadDir(root)
+			assert.Equal(t, wantErr != nil, delta > 0)
+			captured, _, err := captureChart(t.Context(), os.DirFS(root), ".", false)
+			assert.NoError(t, err)
+			for range 2 {
+				_, err = captured.load()
+				assert.Equal(t, err != nil, wantErr != nil)
+			}
+		})
 	}
 }
 
@@ -575,11 +598,7 @@ func testLoadFSChartDecompressedBudgetMatchesHelmCase(
 	if gotErr == nil {
 		_, gotErr = captured.load()
 	}
-	assert.Equal(
-		t,
-		wantErr != nil,
-		(*testCaseInput.delta) > 0 || (*testCaseInput.automatic) && (*testCaseInput.delta) == 0,
-	)
+	assert.Equal(t, wantErr != nil, *testCaseInput.delta > 0)
 	assert.Equal(t, gotErr != nil, wantErr != nil)
 	assert.FatalIf(
 		t,

@@ -25,10 +25,11 @@ import (
 type Capture struct {
 	Files   []*archive.BufferedFile
 	Archive []byte
+	budget  archive.BudgetedReader
 }
 
 // Empty MUST distinguish absent content from a present, zero-byte archive.
-func (c Capture) Empty() bool {
+func (c *Capture) Empty() bool {
 	return c.Files == nil && c.Archive == nil
 }
 
@@ -56,9 +57,11 @@ type Description struct {
 // Load MUST preserve Helm diagnostics for the chart owner to classify.
 //
 //nolint:wrapcheck // The chart owner adds the structural error category without changing Helm diagnostics.
-func (c Capture) Load() (*chart.Chart, error) {
+func (c *Capture) Load() (*chart.Chart, error) {
 	if c.Files != nil {
-		return loader.LoadFiles(c.Files)
+		// Each load MUST start with the allowance left by capture.
+		budget := c.budget
+		return loader.LoadFilesWithBudget(c.Files, &budget)
 	}
 	return loader.LoadArchive(bytes.NewReader(c.Archive))
 }
@@ -67,23 +70,21 @@ func (c Capture) Load() (*chart.Chart, error) {
 type Options struct {
 	Name    string
 	Archive bool
-	Parent  []*archive.BufferedFile
+	Parent  Capture
 }
 
 // Describe retains partial dependency coordinates when reconciliation must report a read failure.
 func Describe(
 	ctx context.Context,
 	input fs.FS,
-	options Options,
+	options *Options,
 	visit func(string, fs.FileInfo, []byte),
 ) (Description, bool, error) {
-	var parent Capture
-	var directory, missing bool
+	parent := options.Parent
+	directory := parent.Files != nil
+	var missing bool
 	var err error
-	if options.Parent != nil {
-		parent.Files = options.Parent
-		directory = true
-	} else {
+	if !directory {
 		parent, directory, missing, err = CaptureAt(ctx, input, options, visit)
 	}
 	d := Description{Parent: parent}
@@ -94,9 +95,7 @@ func Describe(
 		return d, false, nil
 	}
 	if visit != nil {
-		full := options
-		full.Parent = nil
-		parent, _, _, err = CaptureAt(ctx, input, full, nil)
+		parent, _, _, err = CaptureAt(ctx, input, options, nil)
 		if err != nil {
 			return d, false, err
 		}
@@ -231,7 +230,7 @@ func (d *Dependency) captureLocal(ctx context.Context, input fs.FS, parent strin
 		}
 		dir, remaining = path.Join(dir, part), rest
 	}
-	child, _, _, err := CaptureAt(ctx, input, Options{Name: local}, nil)
+	child, _, _, err := CaptureAt(ctx, input, &Options{Name: local}, nil)
 	if err != nil {
 		return fmt.Errorf("dependency %s at %s (%s): %w", d.Name, local, dep.Repository, err)
 	}
@@ -266,7 +265,7 @@ func (d *Dependency) captureLocal(ctx context.Context, input fs.FS, parent strin
 func CaptureAt(
 	ctx context.Context,
 	input fs.FS,
-	options Options,
+	options *Options,
 	visit func(string, fs.FileInfo, []byte),
 ) (Capture, bool, bool, error) {
 	name, archiveShape := options.Name, options.Archive
@@ -282,8 +281,8 @@ func CaptureAt(
 		if subErr != nil {
 			return Capture{}, true, false, subErr
 		}
-		files, captureErr := filesInFS(ctx, sub, archiveShape, visit)
-		return Capture{Files: files}, true, false, captureErr
+		captured, captureErr := filesInFS(ctx, sub, archiveShape, visit)
+		return captured, true, false, captureErr
 	}
 	if visit != nil && info.Mode().IsRegular() {
 		return Capture{Archive: []byte{}}, false, false, nil
@@ -296,19 +295,16 @@ func CaptureAt(
 	return Capture{Archive: data}, false, false, errors.Join(readErr, reader.Close())
 }
 
-// Files MUST apply the same Helm file policy to reader discovery and chart capture.
-func Files(ctx context.Context, input fs.FS, archiveShape bool) ([]*archive.BufferedFile, error) {
-	return filesInFS(ctx, input, archiveShape, nil)
-}
-
 func filesInFS(
 	ctx context.Context,
 	input fs.FS,
 	archiveShape bool,
 	projection func(string, fs.FileInfo, []byte),
-) ([]*archive.BufferedFile, error) {
-	files := []*archive.BufferedFile{}
-	remaining := archive.MaxDecompressedChartSize
+) (Capture, error) {
+	captured := Capture{
+		Files:  []*archive.BufferedFile{},
+		budget: *archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount),
+	}
 	var firstError error
 	visit := func(name string, info fs.FileInfo, data []byte) error {
 		if projection != nil {
@@ -326,37 +322,33 @@ func filesInFS(
 			}
 		}
 		file := &archive.BufferedFile{Name: rooted, ModTime: info.ModTime()}
-		files = append(files, file)
+		captured.Files = append(captured.Files, file)
 		// Failed capture MUST retain admitted coordinates for change detection without reading more payloads.
 		if firstError != nil {
 			//nolint:nilerr // Capture MUST retain all coordinates before returning its read failure.
 			return nil
 		}
-		data, firstError = readFile(input, name, data, remaining)
-		remaining -= int64(len(data))
-		if remaining < 0 || archiveShape && remaining == 0 {
-			firstError = fmt.Errorf("chart exceeds maximum decompressed size")
-		}
+		data, firstError = captured.readFile(input, name, data, info.Size())
 		file.Data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 		return nil
 	}
 	err := Walk(ctx, input, !archiveShape, visit)
 	if firstError != nil {
-		return files, firstError
+		return captured, firstError
 	}
-	return files, err
+	return captured, err
 }
 
 //nolint:wrapcheck // The chart owner retains filesystem causes and Helm-compatible diagnostics.
-func readFile(input fs.FS, name string, data []byte, remaining int64) ([]byte, error) {
+func (c *Capture) readFile(input fs.FS, name string, data []byte, size int64) ([]byte, error) {
 	if data != nil {
-		return data, nil
+		return c.budget.ReadWithBudget(bytes.NewReader(data), size)
 	}
 	reader, err := input.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(reader, remaining+1))
+	data, readErr := c.budget.ReadWithBudget(reader, size)
 	return data, errors.Join(readErr, reader.Close())
 }
 

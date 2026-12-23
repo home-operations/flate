@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 
-	"helm.sh/helm/v4/pkg/chart/loader/archive"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/internal/engine/helm/chartinput"
@@ -13,8 +12,7 @@ import (
 )
 
 type capturedChart struct {
-	files        []*archive.BufferedFile
-	archive      []byte
+	input        chartinput.Capture
 	dependencies *chartinput.Description
 	parent       *chart.Chart
 }
@@ -45,11 +43,11 @@ func unresolvedDependency(dep *chartinput.Dependency) error {
 
 func (c *capturedChart) fingerprint() string {
 	var parent string
-	if c.files == nil {
-		parent = manifest.Fingerprint(c.archive)
+	if c.input.Files == nil {
+		parent = manifest.Fingerprint(c.input.Archive)
 	} else {
-		content := make([]chartFileContent, len(c.files))
-		for i, f := range c.files {
+		content := make([]chartFileContent, len(c.input.Files))
+		for i, f := range c.input.Files {
 			content[i] = chartFileContent{Name: f.Name, Data: f.Data}
 		}
 		parent = manifest.Fingerprint(content)
@@ -65,7 +63,7 @@ func (c *capturedChart) fingerprint() string {
 	children := make([]child, len(dependencies))
 	for i := range dependencies {
 		dep := &dependencies[i]
-		content := capturedChart{files: dep.Capture.Files, archive: dep.Capture.Archive}
+		content := capturedChart{input: dep.Capture}
 		children[i] = child{Name: dep.Name, Content: content.fingerprint()}
 	}
 	return manifest.Fingerprint(struct {
@@ -79,7 +77,7 @@ func (c *capturedChart) load() (*chart.Chart, error) {
 	parent := c.parent
 	if parent == nil {
 		var err error
-		parent, err = (chartinput.Capture{Files: c.files, Archive: c.archive}).Load()
+		parent, err = c.input.Load()
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +106,7 @@ func captureInput(ctx context.Context, input fs.FS, name string, archiveShape bo
 	parent, _, missing, err := chartinput.CaptureAt(
 		ctx,
 		input,
-		chartinput.Options{Name: name, Archive: archiveShape},
+		&chartinput.Options{Name: name, Archive: archiveShape},
 		nil,
 	)
 	if err != nil {
@@ -117,7 +115,7 @@ func captureInput(ctx context.Context, input fs.FS, name string, archiveShape bo
 		}
 		err = manifest.NewError(manifest.ErrInput, err, "")
 	}
-	return capturedChart{files: parent.Files, archive: parent.Archive}, missing, err
+	return capturedChart{input: parent}, missing, err
 }
 
 func (c *Client) completeDescription(
@@ -136,8 +134,7 @@ func (c *Client) completeDescription(
 		}
 	}
 	d.captured = capturedChart{
-		files:        built.Parent.Files,
-		archive:      built.Parent.Archive,
+		input:        built.Parent,
 		dependencies: &built,
 		parent:       built.Chart,
 	}

@@ -247,10 +247,10 @@ func captureChart(ctx context.Context, input fs.FS, name string, archiveShape bo
 	d, missing, err := chartinput.Describe(
 		ctx,
 		input,
-		chartinput.Options{Name: name, Archive: archiveShape},
+		&chartinput.Options{Name: name, Archive: archiveShape},
 		nil,
 	)
-	captured := capturedChart{files: d.Parent.Files, archive: d.Parent.Archive}
+	captured := capturedChart{input: d.Parent}
 	if len(d.Dependencies) != 0 {
 		captured.dependencies = &d
 	}

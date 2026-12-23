@@ -138,11 +138,33 @@ func (c *admissionClosure) admitChangedSync(owner manifest.NamedResource, object
 	if root == "" {
 		return
 	}
+	if containsPath(root, c.context.EntryPath) {
+		root = c.context.EntryPath
+	} else if !containsPath(c.context.EntryPath, root) {
+		return
+	}
+	relative, err := filepath.Rel(c.context.Root, root)
+	if err != nil || !filepath.IsLocal(relative) {
+		return
+	}
+	scope := SourceReadPaths{Roots: []string{filepath.ToSlash(relative)}}
 	delta, _, _ := c.delta(manifest.BootstrapSourceID)
-	if !delta.ComparePaths(func(file string) bool {
-		path := filepath.Join(c.context.Root, filepath.FromSlash(file))
-		return file != "" && containsPath(c.context.EntryPath, path) && containsPath(root, path)
-	}).Changed {
+	changed := delta.ComparePaths(scope.matches).Changed
+	if !changed {
+		// The generated sync still applies native packages after their construction reach expires.
+		index := c.facts.SelectionIndex()
+		for id := range index.Records {
+			if !id.ReportHidden() || id == manifest.BootstrapSourceID || !scope.matches(id.Name) {
+				continue
+			}
+			reads := SourceReadPaths{Roots: index.Records[id].ContentRoots[manifest.BootstrapSourceID]}
+			if delta.ComparePaths(reads.matches).Changed {
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
 		return
 	}
 	for _, target := range c.referenceTargets(owner, object) {

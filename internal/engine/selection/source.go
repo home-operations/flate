@@ -90,7 +90,8 @@ func (p *SourceReadPaths) matches(file string) bool {
 	}
 	for _, root := range p.Roots {
 		name := manifest.NormalizeClaimBase(root)
-		if name == "" || name == "." || file == name || strings.HasPrefix(file, name+"/") {
+		suffix, matched := strings.CutPrefix(file, name)
+		if name == "" || name == "." || matched && (suffix == "" || strings.HasPrefix(suffix, "/")) {
 			return true
 		}
 	}

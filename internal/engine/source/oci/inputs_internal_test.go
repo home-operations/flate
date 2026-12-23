@@ -96,7 +96,7 @@ func TestFetcher_InputsAcquisitionWaves(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		lists.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"name": "fixture", "tags": []string{}})
+		_, _ = io.WriteString(w, `{"name":"fixture","tags":[]}`+"\n")
 	}))
 	t.Cleanup(srv.Close)
 	host := mustURL(t, srv.URL).Host

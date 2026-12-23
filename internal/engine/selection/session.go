@@ -30,6 +30,19 @@ type Session struct {
 	comparisonOnly          bool
 }
 
+// New MUST retain an admission session for every request.
+func New(st *store.Store, facts census, request Request) (*Session, error) {
+	s := &Session{store: st, facts: facts, request: request}
+	s.decision.Store(
+		&Decision{
+			seed:         maphash.MakeSeed(),
+			unrestricted: !request.Changed && request.AllRoots(),
+			changedOnly:  request.Changed,
+		},
+	)
+	return s, nil
+}
+
 // DeferEntryComparison MUST precede dispatch of both trees.
 func (s *Session) DeferEntryComparison(pair *EntryApplicationPair) {
 	if s == nil || s.entryComparisonPending || pair == nil {
@@ -52,19 +65,6 @@ func (s *Session) EntryComparisonPending() bool { return s != nil && s.entryComp
 // ResolveEntryComparison MUST run after every render task in the pair drains.
 func (s *Session) ResolveEntryComparison(compared bool) {
 	s.entryComparisonPending, s.entryComparisonComplete = false, compared
-}
-
-// New MUST retain an admission session for every request.
-func New(st *store.Store, facts census, request Request) (*Session, error) {
-	s := &Session{store: st, facts: facts, request: request}
-	s.decision.Store(
-		&Decision{
-			seed:         maphash.MakeSeed(),
-			unrestricted: !request.Changed && request.AllRoots(),
-			changedOnly:  request.Changed,
-		},
-	)
-	return s, nil
 }
 
 // ComparesDeclarations MUST follow the immutable invocation request.

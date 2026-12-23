@@ -107,9 +107,6 @@ type FS struct {
 	content    atomic.Pointer[contentFingerprint]
 }
 
-// Location returns the resolved disk identity retained by admission.
-func (g *FS) Location() *gitrepo.Location { return g.location }
-
 type view interface {
 	fs.ReadFileFS
 	fs.ReadDirFS
@@ -183,6 +180,9 @@ func New(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, op
 	}
 	return newView(ctx, backing, commit, &opts)
 }
+
+// Location returns the resolved disk identity retained by admission.
+func (g *FS) Location() *gitrepo.Location { return g.location }
 
 func newView(
 	ctx context.Context, backing billy.Filesystem, commit plumbing.Hash, opts *ViewOptions,

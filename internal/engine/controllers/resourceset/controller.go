@@ -47,18 +47,18 @@ type execution struct {
 	next   int
 }
 
-func (c *Controller) newExecution(id manifest.NamedResource) *execution {
-	execution := &execution{Controller: c}
-	execution.run.Init(c.Controller, id)
-	return execution
-}
-
 // New constructs a ResourceSet controller.
 func New(s *store.Store, t *task.Service, owner *cache.Cache) *Controller {
 	return &Controller{
 		Controller: base.New(s, t),
 		cache:      owner,
 	}
+}
+
+func (c *Controller) newExecution(id manifest.NamedResource) *execution {
+	execution := &execution{Controller: c}
+	execution.run.Init(c.Controller, id)
+	return execution
 }
 
 // Owns reports whether id belongs to the ResourceSet controller.

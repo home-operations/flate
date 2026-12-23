@@ -199,6 +199,7 @@ func (n *Network) HTTPTransport(cfg HTTPTransportConfig) (http.RoundTripper, err
 		if tr.TLSClientConfig == nil {
 			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		}
+		//nolint:gosec // Flux OCI sources may explicitly opt out of TLS certificate verification.
 		tr.TLSClientConfig.InsecureSkipVerify = true
 	}
 	tr.Protocols = new(http.Protocols)

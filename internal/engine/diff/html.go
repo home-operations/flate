@@ -7,10 +7,10 @@ import (
 	"html/template"
 	"strings"
 
-	"github.com/alecthomas/chroma/v2"
-	chromahtml "github.com/alecthomas/chroma/v2/formatters/html"
-	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	chromahtml "github.com/alecthomas/chroma/v3/formatters/html"
+	"github.com/alecthomas/chroma/v3/lexers"
+	"github.com/alecthomas/chroma/v3/styles"
 	"github.com/pmezard/go-difflib/difflib"
 )
 
@@ -378,14 +378,14 @@ func runeDiffRange(a, b string) runeRanges {
 // (StandardTypes) so they match the embedded stylesheet.
 func (h *Highlighter) Emit(s string, lo, hi int) template.HTML {
 	s = strings.TrimRight(s, "\n")
-	it, err := h.lexer.Tokenise(nil, s)
+	tokens, err := h.lexer.Tokenise(s)
 	if err != nil {
 		return rawHTML(template.HTMLEscapeString(s))
 	}
 	esc := func(r []rune) string { return template.HTMLEscapeString(string(r)) }
 	var b strings.Builder
 	pos := 0
-	for t := it(); t != chroma.EOF; t = it() {
+	for t := range tokens {
 		rs := []rune(t.Value)
 		n := len(rs)
 		class := classFor(t.Type)

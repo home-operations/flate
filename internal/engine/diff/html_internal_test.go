@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 	xhtml "golang.org/x/net/html"
 	"sigs.k8s.io/yaml"
 
@@ -62,10 +62,10 @@ func TestRenderHTML_Changed(t *testing.T) {
 	assert.ErrorIf(t, !strings.Contains(out, css), "HTML is missing the generated stylesheet")
 
 	yamlLexer := chroma.Coalesce(lexers.Get("yaml"))
-	tokens, err := yamlLexer.Tokenise(nil, "  replicas: keep  red end")
+	tokens, err := yamlLexer.Tokenise("  replicas: keep  red end")
 	assert.NoError(t, err)
 	var keyClass string
-	for token := tokens(); token != chroma.EOF; token = tokens() {
+	for token := range tokens {
 		if token.Value == "replicas" {
 			keyClass = classFor(token.Type)
 			break

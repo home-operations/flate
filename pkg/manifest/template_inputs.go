@@ -143,12 +143,18 @@ func ProjectProducer(object BaseManifest, content iter.Seq[[]byte]) (TemplatePro
 }
 
 func (h *HelmRelease) entryPrecondition(content iter.Seq[[]byte]) bool {
+	if h.EmissionPolicy().Remote {
+		return false
+	}
 	declaration, err := json.Marshal(h)
 	return err != nil || application.Contains(declaration) || possibleApplication(content)
 }
 
 func (h *HelmRelease) templateProjection(authored bool) TemplateProjection {
 	var projection TemplateProjection
+	if h.EmissionPolicy().Remote {
+		return projection
+	}
 	visitValuesSyncSpecs(h.Values, func(spec, sync map[string]any) {
 		// Only a Git source can use the bootstrap tree. Helm must prove the kind from prepared values.
 		if _, specified := sync[kindKey]; authored && !specified {

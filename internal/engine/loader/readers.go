@@ -607,7 +607,11 @@ func (rf *readerFinalizer) observeChart(
 	}
 	namespace := reader.Reader.Namespace
 	if object := rf.object(reader.Reader); manifest.KindOf(object).Parent {
-		namespace = object.EmissionPolicy().Namespace
+		policy := object.EmissionPolicy()
+		if policy.Remote {
+			return nil
+		}
+		namespace = policy.Namespace
 	}
 	key := [2]string{location, namespace}
 	refs, seen := rf.templateRefs[key]

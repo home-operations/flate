@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/source/gitrepo"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,28 +24,46 @@ type sourceRootStatement struct {
 // SourceRootStatements holds parsed selectors and their original directories.
 type SourceRootStatements struct {
 	statements []sourceRootStatement
+	references []string
 }
 
 // PreparedSourceRoots holds immutable coordinates relative to the admitted input.
 type PreparedSourceRoots struct {
 	statements []sourceRootStatement
 	byName     map[string][]int
+	references []string
 }
 
 // ParseSourceRoots preserves directory text after the first equals sign.
 func ParseSourceRoots(input []string) (SourceRootStatements, error) {
+	var references []string
 	statements := make([]sourceRootStatement, 0, len(input))
 	seen := make(map[sourceRootStatement]struct{}, len(input))
 	for _, statement := range input {
-		selector, directory, _ := strings.Cut(statement, "=")
+		selector, directory, named := strings.Cut(statement, "=")
+		if !named && statement != "" {
+			root, err := gitrepo.Canonical(statement)
+			if err != nil {
+				return SourceRootStatements{}, manifest.NewError(manifest.ErrInput, err, "")
+			}
+			info, err := os.Stat(root)
+			if err != nil || !info.IsDir() {
+				return SourceRootStatements{}, manifest.NewError(
+					manifest.ErrInput, err, fmt.Sprintf("source root %q must be a directory", statement),
+				)
+			}
+			references = append(references, root)
+			continue
+		}
 		namespace, name, qualified := strings.Cut(selector, "/")
 		if !qualified {
 			namespace, name = "", selector
 		}
-		invalidSelector := name == "" || (qualified && namespace == "") || strings.Contains(name, "/")
+		invalidSelector := name == "" || strings.HasPrefix(selector, "/") || strings.Contains(name, "/")
 		if invalidSelector || directory == "" {
 			return SourceRootStatements{}, manifest.NewError(
-				manifest.ErrInput, nil, fmt.Sprintf("invalid source root %q: expected [namespace/]name=dir", statement),
+				manifest.ErrInput, nil,
+				fmt.Sprintf("invalid source root %q: expected dir or [namespace/]name=dir", statement),
 			)
 		}
 		parsed := sourceRootStatement{namespace: namespace, name: name, directory: directory}
@@ -52,7 +72,8 @@ func ParseSourceRoots(input []string) (SourceRootStatements, error) {
 			statements = append(statements, parsed)
 		}
 	}
-	return SourceRootStatements{statements: statements}, nil
+	slices.Sort(references)
+	return SourceRootStatements{statements: statements, references: slices.Compact(references)}, nil
 }
 
 // Prepare maps absolute directories once against the invocation checkout.
@@ -77,7 +98,7 @@ func (s SourceRootStatements) Prepare(root string) (*PreparedSourceRoots, error)
 	for i, statement := range statements {
 		byName[statement.name] = append(byName[statement.name], i)
 	}
-	return &PreparedSourceRoots{statements: statements, byName: byName}, nil
+	return &PreparedSourceRoots{statements: statements, byName: byName, references: s.references}, nil
 }
 
 func (s *PreparedSourceRoots) matches(id manifest.NamedResource) iter.Seq[int] {
@@ -128,7 +149,7 @@ type SourceRootEvidence struct {
 
 // SourceRootEvidence captures accepted sources before the loader closes.
 func (a *Admission) SourceRootEvidence() SourceRootEvidence {
-	if a == nil || a.sourceRoots == nil {
+	if a == nil || a.sourceRoots == nil || len(a.sourceRoots.statements) == 0 {
 		return SourceRootEvidence{}
 	}
 	ids := make(map[manifest.NamedResource]struct{})

@@ -33,7 +33,7 @@ func Locate(ctx context.Context, path, contentRoot string) (*Location, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("locate input: %w", err)
 	}
-	scan, err := canonical(path)
+	scan, err := Canonical(path)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func Locate(ctx context.Context, path, contentRoot string) (*Location, error) {
 	case contentRoot != "" && (contentRoot == path || filepath.Clean(contentRoot) == scan):
 		location.ContentRoot = scan
 	case contentRoot != "":
-		location.ContentRoot, err = canonical(contentRoot)
+		location.ContentRoot, err = Canonical(contentRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +62,8 @@ func Locate(ctx context.Context, path, contentRoot string) (*Location, error) {
 	return location, nil
 }
 
-func canonical(name string) (string, error) {
+// Canonical resolves input coordinates without probing repository metadata.
+func Canonical(name string) (string, error) {
 	abs, err := filepath.Abs(name)
 	if err != nil {
 		return "", fmt.Errorf("absolute input %q: %w", name, err)

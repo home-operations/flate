@@ -47,7 +47,7 @@ type Config struct {
 	Projections *manifest.ProducerProjections
 	// Declarations contains immutable invocation references admitted before discovery.
 	Declarations []store.Declaration
-	// SourceRoots names checkout directories as [namespace/]name=dir.
+	// SourceRoots accepts local reference directories and [namespace/]name=dir mappings.
 	SourceRoots []string
 	// PreparedSourceRoots retains coordinates prepared before the comparison sides split.
 	PreparedSourceRoots *PreparedSourceRoots

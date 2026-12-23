@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/engine/tree"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -45,6 +46,12 @@ type mountOrigin struct {
 }
 
 func newTreeFS(lower fs.FS, root string, rec *readSet) *treeFS {
+	if mounted, ok := lower.(*gittree.ReferenceTree); ok {
+		root = mounted.Root
+		if rec != nil {
+			rec.references = true
+		}
+	}
 	return &treeFS{upper: tree.NewBuilder(lower), lower: lower, root: root, rec: rec}
 }
 

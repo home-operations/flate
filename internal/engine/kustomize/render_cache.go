@@ -111,7 +111,7 @@ func (c *TreeCache) PreviousRender(
 		if len(header.Reads.Remotes) != 0 {
 			return false, nil
 		}
-		return header.Reads.localsValid(ctx, prepared.lower, req.Source.Content != "")
+		return header.Reads.localsValid(ctx, prepared.lower, prepared.immutable())
 	}
 	var binding *sourcecache.RenderBinding[renderPolicy]
 	if req.Preparation != nil {

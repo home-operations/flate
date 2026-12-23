@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 	"sync"
 
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -45,8 +47,9 @@ func hashEntries(entries []string) string {
 // readSet accumulates a build's disk reads. Safe for the concurrent access a
 // single krusty build performs through the overlay.
 type readSet struct {
-	root      string // source root; recorded paths are stored relative to it
-	immutable bool
+	root       string // source root; recorded paths are stored relative to it
+	immutable  bool
+	references bool
 
 	mu    sync.Mutex
 	files map[string]string   // relpath -> sha256(content), or "" when the read errored
@@ -66,11 +69,10 @@ func newReadSet(root string) *readSet {
 	}
 }
 
-// rel converts an absolute path the overlay saw into a slash-relative path under
-// root. treeFS rejects escaping paths before observing source content.
+// Paths outside the checkout are valid only in the restricted reference tree.
 func (rs *readSet) rel(abs string) (string, bool) {
 	r, err := filepath.Rel(rs.root, abs)
-	if err != nil || safepath.Escaped(r) {
+	if err != nil || !rs.references && safepath.Escaped(r) {
 		return "", false
 	}
 	return filepath.ToSlash(r), true
@@ -235,6 +237,13 @@ func (rs readSetSnapshot) stillValid(
 	return rs.validateRemotes(ctx, cache, input)
 }
 
+func sourceReadPath(lower fs.FS, name string) string {
+	if mounted, ok := lower.(*gittree.ReferenceTree); ok {
+		return path.Join(mounted.Checkout, name)
+	}
+	return name
+}
+
 //nolint:gocritic // Filesystem callbacks must observe the captured read-set value snapshot.
 func (rs readSetSnapshot) localsValid(ctx context.Context, lower fs.FS, immutable bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -244,7 +253,7 @@ func (rs readSetSnapshot) localsValid(ctx context.Context, lower fs.FS, immutabl
 		return ctx.Err() == nil, ctx.Err()
 	}
 	for _, f := range rs.Files {
-		b, err := fs.ReadFile(lower, f.Path)
+		b, err := fs.ReadFile(lower, sourceReadPath(lower, f.Path))
 		if (err != nil) != (f.Hash == "") {
 			return false, ctx.Err()
 		}
@@ -253,7 +262,7 @@ func (rs readSetSnapshot) localsValid(ctx context.Context, lower fs.FS, immutabl
 		}
 	}
 	for _, d := range rs.Dirs {
-		entries, err := fs.ReadDir(lower, d.Path)
+		entries, err := fs.ReadDir(lower, sourceReadPath(lower, d.Path))
 		if err != nil {
 			return false, ctx.Err()
 		}
@@ -262,7 +271,7 @@ func (rs readSetSnapshot) localsValid(ctx context.Context, lower fs.FS, immutabl
 		}
 	}
 	for _, n := range rs.Nodes {
-		info, err := fs.Stat(lower, n.Path)
+		info, err := fs.Stat(lower, sourceReadPath(lower, n.Path))
 		if observedKind(err == nil, err == nil && info.IsDir()) != n.Kind {
 			return false, ctx.Err()
 		}

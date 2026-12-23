@@ -63,7 +63,7 @@ func (r *ReadSet) AdmitConstructed(child *Child) {
 	r.Admit(*child, source, manifest.NamedResource{})
 }
 
-// AdmitOperand retains physical support under the captured source while an emission supplies the value.
+// AdmitOperand retains physical support across an emitted source replacement while an emission supplies the value.
 func (r *ReadSet) AdmitOperand(child *Child, source manifest.NamedResource) {
 	r.admit(*child, source, manifest.NamedResource{}, admitGeneratedOperand)
 }

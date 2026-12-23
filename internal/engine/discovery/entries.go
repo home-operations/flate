@@ -435,6 +435,9 @@ func (e *Entry) plannedBootstrapPath(coordinate string, roots []clusterRoot, bui
 }
 
 func (r *clusterRoot) partitionAnchors(input *store.SourceArtifact) []clusterRoot {
+	if len(r.anchors) < 2 || len(r.seeds) < 2 {
+		return nil
+	}
 	type anchorOwner struct {
 		index, length int
 	}
@@ -467,7 +470,8 @@ func (r *clusterRoot) partitionAnchors(input *store.SourceArtifact) []clusterRoo
 			break
 		}
 	}
-	return roots
+	// Multiple routes back to the same seeds do not partition a package.
+	return slices.DeleteFunc(roots, func(part clusterRoot) bool { return len(part.seeds) == 0 })
 }
 
 func (r *clusterRoot) clusterAnchor(inputRoot, scan string) bootstrapAnchor {

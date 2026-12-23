@@ -52,7 +52,7 @@ func TestDiscovery_SkipsNonDiscoveryKinds(t *testing.T) {
 		testutil.WriteFile(
 			t,
 			dir,
-			tc.kind+".yaml",
+			tc.kind+"-fixture.yaml",
 			fmt.Sprintf(
 				"apiVersion: %s\nkind: %s\nmetadata: {name: fixture, namespace: flux-system}\n%s\n",
 				tc.api,
@@ -85,7 +85,7 @@ func TestDiscovery_SkipsNonDiscoveryKinds(t *testing.T) {
 			assert.Equal(t, indexed, true)
 		})
 	}
-	cached := l.documents.cache[filepath.Join(dir, manifest.KindGitRepository+".yaml")].objects
+	cached := l.documents.cache[filepath.Join(dir, manifest.KindGitRepository+"-fixture.yaml")].objects
 	assert.Equal(
 		t,
 		slices.ContainsFunc(

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -28,6 +29,61 @@ type completionCancellationData struct {
 	*manifest.ConfigMap
 
 	onNamed func()
+}
+
+func TestRenderTrees_WithdrawnSelfSyncSource(t *testing.T) {
+	t.Parallel()
+	const file, entry = "flux/instance.yaml", "clusters/test"
+	trees := make([]Tree, 2)
+	for side, version := range []string{"2.10.1", "2.10.2"} {
+		root := t.TempDir()
+		testutil.WriteFile(
+			t,
+			root,
+			entry+"/kustomization.yaml",
+			"resources: [../../fleet, ../../inventory/test.yaml]\n",
+		)
+		testutil.WriteFile(t, root, "inventory/test.yaml", `apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata: {name: test, namespace: flux-system, labels: {inputs: cluster}}
+spec: {type: Static, defaultValues: {management: true}}
+`)
+		testutil.WriteFile(t, root, "fleet/kustomization.yaml", "resources: [layers.yaml]\n")
+		testutil.WriteFile(t, root, "fleet/layers.yaml", `apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: layers, namespace: flux-system}
+spec:
+  inputsFrom: [{apiVersion: fluxcd.controlplane.io/v1, kind: ResourceSetInputProvider, selector: {matchLabels: {inputs: cluster}}}]
+  resourcesTemplate: |
+    <<- if true >>
+    ---
+    apiVersion: source.toolkit.fluxcd.io/v1
+    kind: GitRepository
+    metadata: {name: fleet-main, namespace: fleet}
+    spec: {interval: 1m, url: `+syncRepository+`, ref: {branch: main}}
+    ---
+    apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    metadata: {name: management, namespace: flux-system}
+    spec: {interval: 30m, sourceRef: {kind: GitRepository, name: flux-system}, path: ./management, prune: true}
+    <<- end >>
+`)
+		testutil.WriteFile(t, root, "management/kustomization.yaml", "resources: [clusters.yaml]\n")
+		testutil.WriteFile(t, root, "management/clusters.yaml", testutil.KustomizationYAML("test-flux", "fleet",
+			"  interval: 30m\n  sourceRef: {kind: GitRepository, name: fleet-main}\n  path: ./flux\n  prune: true\n"))
+		testutil.WriteFile(t, root, file, syncInstance(version, entry))
+		trees[side] = syncTree(t, root, entry, manifest.TreeSide(side))
+	}
+	pairSyncTrees(t, trees, file)
+	_, err := renderTreesForTest(
+		t.Context(),
+		t,
+		trees,
+		Config{Concurrency: 2, Selection: selection.Request{Changed: true}},
+	)
+	assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected a source construction error, got %v", err)
+	const diagnostic = "source construction cycle: GitRepository.source.toolkit.fluxcd.io/fleet/fleet-main"
+	assert.ErrorIf(t, !strings.Contains(err.Error(), diagnostic), "missing cycle participant: %v", err)
 }
 
 func (m *completionCancellationData) Named() manifest.NamedResource {

@@ -230,8 +230,19 @@ func (d *Session) finishDiscovery(
 	if err := d.acceptPrepared(ctx); err != nil {
 		return nil, err
 	}
-	if len(d.PendingSources()) != 0 {
-		return nil, errPendingSources
+	if pending := d.PendingSources(); len(pending) != 0 {
+		sources := d.resolvedSources.snapshot()
+		for _, id := range pending {
+			if !d.cfg.Store.HidesGeneratedSource(id, sources[id].artifact) {
+				return nil, errPendingSources
+			}
+		}
+		// Reconstructing identical material cannot make a withdrawn declaration visible.
+		message := fmt.Sprintf(
+			"source construction cycle: %s is waiting for its producer to publish its declaration",
+			pending[0],
+		)
+		return nil, manifest.NewError(manifest.ErrInput, nil, message)
 	}
 	if err := d.unresolvedEntry(); err != nil {
 		return nil, err

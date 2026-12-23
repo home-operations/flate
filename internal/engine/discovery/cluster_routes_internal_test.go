@@ -543,3 +543,44 @@ func TestEntryPlanner_ComparePublishedCheckoutOrigin(t *testing.T) {
 	assert.Equal(t, admission.entryOrigin(&application, nil), "")
 	assert.Diff(t, retained(), []manifest.NamedResource{narrowEntry.Identity})
 }
+
+func TestPlan_OverlappingAnchorsReachSameSeeds(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []string{"rendered-declaration-path", "rendered-declaration-site"} {
+		t.Run(fixture, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata", fixture, "repo"))
+			assert.NoError(t, err)
+			entries, err := Plan(t.Context(), Config{Path: root, Input: &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root),
+			}})
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(entries) != 1, "got %d entries for the same seeds", len(entries))
+			assert.Equal(t, entries[0].ID, manifest.ClusterID("layer/common"))
+		})
+	}
+}
+
+func TestPlan_PerClusterSourceIgnore(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		dir := "clusters/" + name
+		testutil.WriteFile(t, root, dir+"/flux/sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system}
+spec:
+  url: https://example.invalid/repo
+  ignore: |
+    /*
+    !/`+dir+"\n---\n"+testutil.KustomizationYAML("flux-system", "flux-system",
+			"  path: ./"+dir+"/flux\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
+	}
+	entries, err := Plan(t.Context(), Config{Path: root})
+	assert.NoError(t, err)
+	ids := make([]manifest.ClusterID, len(entries))
+	for i, entry := range entries {
+		ids[i] = entry.ID
+	}
+	assert.Diff(t, ids, []manifest.ClusterID{"clusters/a/flux", "clusters/b/flux"})
+}

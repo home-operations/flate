@@ -81,6 +81,23 @@ func TestRecordEmitted_ArtifactPredictions(t *testing.T) {
 		Namespace: "apps",
 		Name:      "app-api",
 	}
+	t.Run("independent target declaration", func(t *testing.T) {
+		t.Parallel()
+		s := New()
+		owner := &manifest.Kustomization{Name: "owner", Namespace: target.Namespace}
+		existing := &manifest.ExternalArtifact{Name: target.Name, Namespace: target.Namespace}
+		s.AddObject(owner)
+		s.AddObject(existing)
+		var reads ReadSet
+		reads.Init(s, ownerID("observer"), nil)
+		defer reads.Retire()
+		assert.Equal(t, reads.GetObject(target), manifest.BaseManifest(existing))
+		s.RecordEmitted(owner.Named(), &Emission{
+			Children: []Child{generator(target.Name), consumer(target.Name)}, Complete: true,
+		}, nil)
+		assert.Equal(t, len(s.Productions(target, nil)) != 0, true)
+		assert.Equal(t, reads.Valid(), true)
+	})
 	for _, mode := range []string{"proposal", "frozen", "other-owner", "other-source", "other-pin"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

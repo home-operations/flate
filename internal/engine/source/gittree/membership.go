@@ -88,8 +88,13 @@ func PreservesFiles(before, after *store.SourceArtifact) bool {
 	if before == nil || after == nil || before.LocalPath != after.LocalPath {
 		return false
 	}
-	view, native := after.FS.(*FS)
-	return native && view.sameFiles != nil && view.sameFiles == before.FS
+	return PreservesMembers(before.FS, after.FS)
+}
+
+// PreservesMembers ignores the mount path because a source alias can expose the same files at a different path.
+func PreservesMembers(before, after fs.FS) bool {
+	view, native := after.(*FS)
+	return native && view.sameFiles != nil && view.sameFiles == before
 }
 
 func openRegular(input fs.FS, name string) (fs.File, error) {

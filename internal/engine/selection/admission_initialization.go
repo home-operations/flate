@@ -273,6 +273,9 @@ func (c *admissionClosure) prepareEntryStart() {
 	if route.Application != nil {
 		c.prepareApplicationDemand(route, evidence)
 	}
+	if c.context.PlainEntry && c.session.request.Changed {
+		c.admitChangedSyncRoots()
+	}
 	if route.Selected {
 		return
 	}

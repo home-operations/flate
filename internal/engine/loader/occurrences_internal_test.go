@@ -70,6 +70,10 @@ func TestOccurrenceClaims_CapturedSubsetAndIdentity(t *testing.T) {
 	assert.Equal(t, len(one), 2)
 	assert.Equal(t, len(two), 2)
 	assert.FatalIf(t, len(one) != 2 || len(two) != 2, "%s", "same-identity declarations lost occurrence evidence")
+	current := filepath.Join(root, "one", "owners.yaml")
+	assert.Equal(t, l.HidesOtherDeclaration(one[0].Authored, current, input), false)
+	oneOnly := fstest.MapFS{"one/owners.yaml": input["one/owners.yaml"]}
+	assert.Equal(t, l.HidesOtherDeclaration(one[0].Authored, current, oneOnly), true)
 	repeated, err := l.Occurrences(t.Context(), filepath.Join(root, "one"), "")
 	assert.NoError(t, err)
 	assert.Equal(t, snapshotDiff(one, repeated), "")

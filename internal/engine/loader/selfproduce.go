@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
+	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -519,4 +520,29 @@ func (b *selfProduceBuilder) recordApplication(l *Loader, declaration *producerD
 		record.Productions = append(record.Productions, production)
 		b.idx.Records[entry] = record
 	}
+}
+
+// A generated installer can be indexed only after its producer's templates have been projected.
+// An authored entry MUST NOT wait on its own descendants.
+func (l *Loader) excludeEntryDescendants() {
+	if l.nativeEntry == nil {
+		return
+	}
+	entry := l.nativeEntry.Named()
+	record := l.Index.Records[entry]
+	if len(record.Productions) == 0 {
+		return
+	}
+	record.Productions = slices.DeleteFunc(record.Productions, func(p manifest.Production) bool {
+		var lineage []manifest.NamedResource
+		for id := p.Owner; id != (manifest.NamedResource{}) && !slices.Contains(lineage, id); {
+			owner := l.Index.Records[id]
+			if owner.Parent == entry || owner.Path != "" && safepath.Contains(l.entryPath, owner.Path) {
+				return true
+			}
+			lineage, id = append(lineage, id), owner.Parent
+		}
+		return false
+	})
+	l.Index.Records[entry] = record
 }

@@ -23,6 +23,27 @@ func TestRecordEmitted_PartialSubsetPreservesCompletedOutput(t *testing.T) {
 	}
 }
 
+func TestRecordEmitted_GeneratedPrerequisiteSurvivesRenderSourceChange(t *testing.T) {
+	t.Parallel()
+	s := New()
+	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+	s.AddObject(owner)
+	child := emissionChild("prerequisite", "stable")
+	child.Generated = true
+	_, _, partial := s.GetEmission(owner.Named())
+	partial.Children = []Child{child}
+	s.RecordEmitted(owner.Named(), &partial, nil)
+	var reads ReadSet
+	reads.Init(s, ownerID("observer"), nil)
+	defer reads.Retire()
+	assert.Equal(t, reads.GetObject(child.Obj.Named()), child.Obj)
+	_, _, completed := s.GetEmission(owner.Named())
+	completed.binding = sourceBinding{source: manifest.BootstrapSourceID, artifact: &SourceArtifact{Content: "chart"}}
+	completed.Children, completed.Complete = []Child{child}, true
+	s.RecordEmitted(owner.Named(), &completed, nil)
+	assert.Equal(t, reads.Valid(), true)
+}
+
 func testRecordEmittedPartialSubsetPreservesCompletedOutputCase(
 	t *testing.T,
 	testCaseInput *string,

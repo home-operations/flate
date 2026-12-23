@@ -422,7 +422,8 @@ func (s *Store) retireBootstrapMembersLocked(proposal *Emission, region *objectR
 		case unchanged && checkoutRoot:
 			// An emitted application cannot retire an unchanged checkout producer that can publish independently.
 			continue
-		case unchanged && physical:
+		case unchanged && physical && sh.captureMembersLocked(target, nil) == nil:
+			// A retained seed would mask the elected owner when another producer also emits it.
 			sh.installObjectHeadLocked(&cell)
 			cell.links.retained.Store(true)
 			sh.cells[target] = cell

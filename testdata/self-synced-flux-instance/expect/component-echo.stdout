@@ -1,0 +1,6 @@
+
+spec.address
+  ± value change
+    - http://alertmanager:9093/api/v2/alerts/
+    + http://alertmanager:9094/api/v2/alerts/
+

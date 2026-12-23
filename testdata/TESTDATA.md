@@ -2514,6 +2514,7 @@ The `self-synced-flux-instance/` fixture covers issues #1712 and #1806. It follo
 | `self-synced-flux-instance/authored-entry-diff` | Compare an interval edit in the workload declaration under the authored package. |
 | `self-synced-flux-instance/unlisted-declaration` | Test the authored package after the workload package stops listing its own declaration. The entry does not wait for the installer it declares. |
 | `self-synced-flux-instance/nested-installer` | Move the instance declaration into an installer package outside the sync folder. The authored package lists only the installer. Test from the sync folder and build from the repository root. Both finish, because the entry does not wait for the instance that its installer applies. The installer and the workload each get one `ConflictingProducers` warning. |
+| `self-synced-flux-instance/shared-component` | Edit a Component outside the generated sync path, shared by the network namespace package and the echo application. Diff the sync folder and repository root. Named selections keep only the requested workload. Based on phycoforce’s reproduction in #1804. |
 
 The generated chart fixture and its two output pairs come from hatemosphere's PR #1640 at `561b07b52e995f1b76200921c88b20aafbfb93bd`.
 The related CLI tests also edit only the library, edit a source-root values file, and compare charts that read generated artifacts.
@@ -2556,6 +2557,7 @@ The native entry still renders for discovery on both sides.
 | `external-artifact-reach/implicit-imported` | Edit an imported component outside the scan path. |
 | `external-artifact-reach/implicit-unread` | Edit an unread sibling and report zero builds. |
 | `external-artifact-reach/bound-entry-imported` | Edit a Provider that the generated sync entry imports from outside its path. |
+| `external-artifact-reach/bound-entry-imported-root` | Report the same Provider edit from the repository root. |
 | `external-artifact-reach/bound-entry-unread` | Edit an unread sibling of that Provider and report an empty diff. |
 | `external-artifact-reach/removed-import` | Compare the full builds and report only accepted removals. |
 | `external-artifact-reach/external-chart-directory` | Load the generated archive under `app/`. Render the vendored library and the version with the generated digest prefix. |

@@ -76,6 +76,28 @@
         "authored-entry"
       ],
       "overlay": "nested-installer"
+    },
+    {
+      "repository": "repo",
+      "name": "alerts",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:05:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "alerts"
+    },
+    {
+      "repository": "repo",
+      "name": "alerts-edit",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:06:00Z",
+      "parents": [
+        "alerts"
+      ],
+      "overlay": "alerts-edit"
     }
   ],
   "overlays": [
@@ -102,6 +124,14 @@
           }
         }
       ]
+    },
+    {
+      "name": "alerts",
+      "directory": "overlays/alerts"
+    },
+    {
+      "name": "alerts-edit",
+      "directory": "overlays/alerts-edit"
     }
   ],
   "cases": [
@@ -358,6 +388,119 @@
           }
         }
       ]
+    },
+    {
+      "name": "shared-component",
+      "description": "Change the Component read by the network package and echo application outside the generated sync path.",
+      "setup": [
+        {
+          "commit": "alerts-edit"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "sync-folder",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--base",
+              "@@commit:alerts@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/component-edit.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "repository-root",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "--path",
+              ".",
+              "--base",
+              "@@commit:alerts@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/component-edit.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "named-application",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "echo",
+              "-n",
+              "network",
+              "--path",
+              "kubernetes/apps",
+              "--base",
+              "@@commit:alerts@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/component-echo.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "unrelated-application",
+          "invoke": {
+            "argv": [
+              "diff",
+              "ks",
+              "sample",
+              "-n",
+              "network",
+              "--path",
+              "kubernetes/apps",
+              "--base",
+              "@@commit:alerts@@",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/empty.stdout",
+              "stderr": "expect/quiet.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -382,6 +525,27 @@
         "unlisted-declaration"
       ],
       "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/component-echo.stdout",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "The named application emits only the prefixed Provider."
+    },
+    {
+      "path": "expect/component-edit.stdout",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/empty.stdout",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "The selected workload does not read the edited Component."
     },
     {
       "path": "expect/nested-installer-build.stdout",
@@ -409,7 +573,8 @@
       "cases": [
         "sync-folder",
         "detached-root",
-        "authored-entry-diff"
+        "authored-entry-diff",
+        "shared-component"
       ],
       "purpose": "Independently derived complete result."
     },
@@ -422,6 +587,48 @@
         "unlisted-declaration"
       ],
       "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "overlays/alerts-edit/repo/kubernetes/components/alerts/provider.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Change the Provider address that the shared Component supplies."
+    },
+    {
+      "path": "overlays/alerts/repo/kubernetes/apps/network/echo/app/kustomization.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Application package that also includes the shared Component."
+    },
+    {
+      "path": "overlays/alerts/repo/kubernetes/apps/network/echo/ks.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Application that the network namespace package declares."
+    },
+    {
+      "path": "overlays/alerts/repo/kubernetes/apps/network/kustomization.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Include the shared Component in the namespace package and declare echo."
+    },
+    {
+      "path": "overlays/alerts/repo/kubernetes/components/alerts/kustomization.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Shared Component outside the sync folder."
+    },
+    {
+      "path": "overlays/alerts/repo/kubernetes/components/alerts/provider.yaml",
+      "cases": [
+        "shared-component"
+      ],
+      "purpose": "Provider that the Component adds to the namespace package and the echo application."
     },
     {
       "path": "overlays/authored-entry/repo/kubernetes/apps/kustomization.yaml",
@@ -476,7 +683,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -488,7 +696,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -500,7 +709,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -512,7 +722,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -524,7 +735,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -536,7 +748,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -548,7 +761,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -560,7 +774,8 @@
         "authored-entry",
         "authored-entry-diff",
         "unlisted-declaration",
-        "nested-installer"
+        "nested-installer",
+        "shared-component"
       ],
       "purpose": "Reduced authored package input."
     }

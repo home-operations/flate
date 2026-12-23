@@ -42,6 +42,13 @@ func TestRecordEmitted_GeneratedPrerequisiteSurvivesRenderSourceChange(t *testin
 	completed.Children, completed.Complete = []Child{child}, true
 	s.RecordEmitted(owner.Named(), &completed, nil)
 	assert.Equal(t, reads.Valid(), true)
+	changed := emissionChild("prerequisite", "changed")
+	changed.Generated = true
+	_, _, update := s.GetEmission(owner.Named())
+	defer update.Finish()
+	update.Children = []Child{changed}
+	s.RecordEmitted(owner.Named(), &update, nil)
+	assert.Equal(t, reads.Valid(), false)
 }
 
 func testRecordEmittedPartialSubsetPreservesCompletedOutputCase(
@@ -209,6 +216,77 @@ func TestRecordEmitted_OriginalsForEqualDocuments(t *testing.T) {
 			}
 			assert.Diff(t, got.Originals, want)
 			assert.Diff(t, prior.Originals, map[int]map[string]any{0: firstOriginal, 1: lastOriginal})
+		})
+	}
+}
+
+func TestRecordEmitted_PartialSourceReplacement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                          string
+		generated, visible, inherited bool
+	}{
+		{name: "prerequisite", generated: true},
+		{name: "inherited document", generated: true, inherited: true},
+		{name: "visible generation", generated: true, visible: true},
+		{name: "rendered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := New()
+			source := manifest.BootstrapSourceID
+			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
+			owner.SourceRef.Kind, owner.SourceRef.Name, owner.SourceRef.Namespace = source.Kind, source.Name, source.Namespace
+			s.AddObject(owner)
+			child := emissionChild("prerequisite", "stable")
+			child.Generated, child.VisibleGeneration = tc.generated, tc.visible
+			publish := func(complete bool) {
+				_, _, next := s.GetEmission(owner.Named())
+				defer next.Finish()
+				next.Children, next.Manifests, next.Complete = []Child{child}, nil, complete
+				s.RecordEmitted(owner.Named(), &next, nil)
+			}
+			s.SetArtifact(source, &SourceArtifact{Content: "first"})
+			if tc.inherited {
+				rendered := emissionChild("rendered", "initial")
+				_, _, initial := s.GetEmission(owner.Named())
+				initial.Children = []Child{child, rendered}
+				initial.Manifests = testutil.DocumentOccurrences([]map[string]any{rendered.Doc})
+				s.RecordEmitted(owner.Named(), &initial, nil)
+				initial.Finish()
+			}
+			publish(false)
+			for _, artifact := range []*SourceArtifact{{Content: "second"}, nil, {Content: "third"}} {
+				var material, observer ReadSet
+				material.Init(s, owner.Named(), nil)
+				material.GetArtifact(source, ArtifactContent)
+				observer.Init(s, source, nil)
+				assert.Equal(t, len(observer.Productions(child.Obj.Named(), nil)), 1)
+				s.SetArtifact(source, artifact)
+				assert.Equal(t, material.Valid(), false)
+				assert.Equal(t, observer.Valid(), true)
+				publish(false)
+				assert.Equal(t, observer.Valid(), tc.generated && !tc.visible)
+				observer.Retire()
+				material.Retire()
+			}
+			updated := owner.Clone()
+			updated.Path = "changed"
+			s.AddObject(updated)
+			s.SetArtifact(source, &SourceArtifact{Content: "replacement"})
+			publish(false)
+			_, _, current := s.GetEmission(owner.Named())
+			defer current.Finish()
+			assert.Equal(t, current.previous.binding.equal(&current.binding), true)
+
+			var observer ReadSet
+			observer.Init(s, source, nil)
+			defer observer.Retire()
+			observer.Productions(child.Obj.Named(), nil)
+			publish(false)
+			assert.Equal(t, observer.Valid(), true)
+			publish(true)
+			assert.Equal(t, observer.Valid(), false)
 		})
 	}
 }

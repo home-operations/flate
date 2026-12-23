@@ -41,12 +41,13 @@ func (s *Store) RecordEmitted(
 		selectCandidateOutput(&candidate, next, prev, payloads)
 		unchanged := candidateAdmissionsUnchanged(&candidate, next, prev)
 		proposal := prev
-		if !retainCandidateFingerprint(&candidate, prev, unchanged) {
+		if !retainEmissionOutput(&candidate, prev, unchanged) {
 			byID := make(map[manifest.NamedResource]int, len(next.Children))
 			prepared := s.prepareAdmissions(id, &candidate, prev, byID)
 			proposal = prepareEmission(&candidate, prev, prepared, byID)
+			// Partial inventories can omit documents and coverage restored by prepareEmission.
+			retainEmissionOutput(proposal, prev, unchanged)
 		}
-		retainProposalFingerprint(proposal, prev, unchanged)
 		state := emissionProposalState(proposal, prev)
 		unchanged = state.unchanged
 		if unchanged {
@@ -378,8 +379,7 @@ func (s *Store) candidateChildPayload(
 	return payload, output
 }
 
-// retainCandidateFingerprint reports whether an unchanged candidate keeps prev's output.
-func retainCandidateFingerprint(candidate, prev *Emission, unchanged bool) bool {
+func retainEmissionOutput(candidate, prev *Emission, unchanged bool) bool {
 	if !unchanged {
 		return false
 	}
@@ -387,20 +387,17 @@ func retainCandidateFingerprint(candidate, prev *Emission, unchanged bool) bool 
 		return candidate.sameOutput(prev)
 	}
 	candidate.Fingerprint = prev.Fingerprint
+	binding := candidate.binding
+	if !candidate.Complete {
+		// Matching partial admissions already carry their own bindings. A prerequisite can precede the render source.
+		candidate.binding = prev.binding
+	}
 	if candidate.sameOutput(prev) {
 		return true
 	}
+	candidate.binding = binding
 	candidate.Fingerprint = ""
 	return false
-}
-
-func retainProposalFingerprint(proposal, prev *Emission, unchanged bool) {
-	if unchanged && proposal.Fingerprint == "" && prev.Fingerprint != "" {
-		proposal.Fingerprint = prev.Fingerprint
-		if !proposal.sameOutput(prev) {
-			proposal.Fingerprint = ""
-		}
-	}
 }
 
 func rebindAcceptedEmission(next, prev, candidate *Emission) *Emission {

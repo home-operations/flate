@@ -23,11 +23,13 @@ type Tree struct {
 
 // Config collections MUST remain immutable until the returned run closes.
 type Config struct {
-	RecordWork          bool
-	Selection           SelectionRequest
-	HelmOptions         HelmOptions
-	AllowMissingKinds   []string
-	Supply              []SuppliedDocument
+	RecordWork        bool
+	Selection         SelectionRequest
+	HelmOptions       HelmOptions
+	AllowMissingKinds []string
+	Supply            []SuppliedDocument
+	// SourceRoots accepts [namespace/]name=dir mappings and local Kustomize reference
+	// directories. Bare directories are relative to the process working directory.
 	SourceRoots         []string
 	StrictSubstitutions bool
 	RestrictEgress      bool

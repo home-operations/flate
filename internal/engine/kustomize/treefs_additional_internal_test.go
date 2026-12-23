@@ -8,9 +8,13 @@ import (
 	"testing"
 
 	fluxfilesys "github.com/fluxcd/pkg/kustomize/filesys"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/storage/filesystem"
 
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -64,6 +68,61 @@ func TestRender_CacheMissesOnDirectoryMembership(t *testing.T) {
 		second,
 		err,
 	)
+}
+
+func TestRender_GitBaselineReferenceReads(t *testing.T) {
+	t.Parallel()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	assert.NoError(t, err)
+	project, shared := filepath.Join(workspace, "project"), filepath.Join(workspace, "shared")
+	testutil.WriteFile(t, project, "kustomization.yaml", "resources: [../shared/cm.yaml]\n")
+	testutil.WriteFile(t, shared, "cm.yaml", cmYAML("before"))
+	repo := testutil.GitInit(t, project)
+	commit := testutil.GitCommitAll(
+		t,
+		repo,
+		"base",
+		&git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e"}},
+	)
+	current := localSource(t, project)
+	input, content, err := gittree.New(t.Context(), repo.Storer.(*filesystem.Storage).Filesystem(), commit,
+		gittree.ViewOptions{Mode: gittree.Direct, Current: current.FS})
+	assert.NoError(t, err)
+	cache := newTestTreeCache(t, "")
+	cache.ReferenceRoots = []string{shared}
+	req := RenderRequest{SubPath: ".", Source: &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: project, FS: input, Content: content,
+	}}
+	first, receipt, err := testutil.RenderMaps(Render(t.Context(), cache, req, sourcecache.RetryConfig{}))
+	assert.NoError(t, err)
+	assert.Equal(t, hasRenderField(first, "name", "before"), true)
+	cache.recordTestRender(t, &req, receipt)
+	testutil.WriteFile(t, shared, "cm.yaml", cmYAML("after"))
+	second, _, err := testutil.RenderMaps(Render(t.Context(), cache, req, sourcecache.RetryConfig{}))
+	assert.NoError(t, err)
+	assert.Equal(t, hasRenderField(second, "name", "after"), true)
+
+	for _, tc := range []struct {
+		name     string
+		provider store.SourceProvider
+		input    fs.FS
+	}{
+		{name: "fetched", provider: store.ProviderFetch, input: input},
+		{name: "content only", provider: store.ProviderInput, input: current.FS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			isolated := req
+			isolated.Source = &store.SourceArtifact{
+				Provider:  tc.provider,
+				LocalPath: project,
+				FS:        tc.input,
+				Content:   content,
+			}
+			_, _, err := Render(t.Context(), cache, isolated, sourcecache.RetryConfig{})
+			assert.FatalIf(t, err == nil, "%s source read the granted checkout sibling", tc.name)
+		})
+	}
 }
 
 func TestTreeFS_LocalConstraints(t *testing.T) {

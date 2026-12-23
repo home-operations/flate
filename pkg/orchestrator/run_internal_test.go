@@ -725,3 +725,46 @@ func TestRun_SourceRoots(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, runValue(t, run.Results[0].Result.Manifests), "selected")
 }
+
+//nolint:paralleltest // RenderTrees sets the process-wide egress policy.
+func TestRun_ReferenceRoots(t *testing.T) {
+	workspace, cache := t.TempDir(), t.TempDir()
+	entry := filepath.Join(workspace, "project", "manifests")
+	trees := []Tree{{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, Path: entry}}
+	shared := filepath.Join(workspace, "shared")
+	testutil.WriteFile(t, entry, "kustomization.yaml", "resources: [../../shared]\n")
+	testutil.WriteFile(t, shared, "kustomization.yaml", "resources: [cm.yaml]\n")
+	testutil.WriteFile(t, shared, "other/flux.yaml",
+		testutil.KustomizationYAML("unrelated", "apps", "  path: ./missing\n"))
+	testutil.WriteFile(t, workspace, "sibling/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling}\n")
+	for _, tc := range []struct {
+		name, value string
+		roots       []string
+	}{
+		{name: "allowed", roots: []string{shared}, value: "first"},
+		{name: "edited", roots: []string{shared}, value: "second"},
+		{name: "explicit parent", roots: []string{workspace}, value: "third"},
+		{name: "revoked"},
+		{name: "other directory", roots: []string{filepath.Join(workspace, "sibling")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.value != "" {
+				testutil.WriteFile(t, shared, "cm.yaml",
+					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n"+
+						"data: {value: "+tc.value+"}\n")
+			}
+			run, err := RenderTrees(t.Context(), trees, Config{Concurrency: 2, CacheDir: cache, SourceRoots: tc.roots})
+			if run != nil {
+				t.Cleanup(func() { assert.NoError(t, run.Close()) })
+			}
+			if tc.value == "" {
+				assert.FatalIf(t, err == nil || !strings.Contains(err.Error(), "shared"),
+					"expected denied reference, got %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, len(run.Results), 1)
+			assert.Equal(t, runValue(t, run.Results[0].Result.Manifests), tc.value)
+		})
+	}
+}

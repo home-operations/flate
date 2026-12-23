@@ -68,6 +68,9 @@ func (c *entryContributors) resource(overlay *treeFS, path *inputPath) {
 		c.incomplete = true
 		return
 	}
+	if overlay.rec.references {
+		origin, _ = overlay.rec.rel(overlay.mount(origin))
+	}
 	c.files = append(c.files, origin)
 }
 
@@ -86,7 +89,7 @@ func (p *Preparation) EntryDocumentMembership(
 	if len(reads.Remotes) != 0 {
 		return nil
 	}
-	immutable := p.source.Content != ""
+	immutable := p.immutable()
 	valid, err := reads.localsValid(ctx, p.lower, immutable)
 	if err != nil || !valid {
 		return nil
@@ -180,7 +183,7 @@ func (c *entryContributors) singleDocuments(overlay *treeFS) bool {
 			return false
 		}
 		seen[file] = struct{}{}
-		body, err := overlay.upper.ReadFile(file)
+		body, err := overlay.upper.ReadFile(sourceReadPath(overlay.lower, file))
 		if err != nil {
 			return false
 		}

@@ -121,6 +121,11 @@ type Preparation struct {
 	lookups        sourcecache.RenderLookups
 }
 
+func (p *Preparation) immutable() bool {
+	_, references := p.lower.(*gittree.ReferenceTree)
+	return p.source.Content != "" && !references
+}
+
 type localPreparationFailure struct {
 	source *store.SourceArtifact
 	files  map[string]string
@@ -181,8 +186,17 @@ func (c *TreeCache) prepareRender(ctx context.Context, req *RenderRequest) (*ren
 		return nil, err
 	}
 	lower := req.Source.FS
+	authored := inputprojection.Authored(req.Source)
 	root, err := renderRoot(req)
-	policyKey := gittree.PolicyKey(inputprojection.Authored(req.Source).FS)
+	var references []string
+	if err == nil && len(c.ReferenceRoots) != 0 {
+		var mounted *gittree.ReferenceTree
+		mounted, err = gittree.MountReferences(authored, lower, c.ReferenceRoots)
+		if mounted != nil {
+			lower, root, references = mounted, filepath.Join(mounted.Root, mounted.Checkout), c.ReferenceRoots
+		}
+	}
+	policyKey := gittree.PolicyKey(authored.FS)
 	if err != nil {
 		work.Add(&manifest.WorkCounts{Attempts: 1, OwnerPrepares: 1})
 		work.Finish(err)
@@ -204,7 +218,7 @@ func (c *TreeCache) prepareRender(ctx context.Context, req *RenderRequest) (*ren
 		prepared.lower = lower
 	} else {
 		work.Add(&manifest.WorkCounts{Attempts: 1, OwnerPrepares: 1})
-		key = renderKey(req, root, policyKey)
+		key = renderKey(req, root, policyKey, references...)
 		work.Finish(nil)
 		prepared = Preparation{
 			cache: c.owner, label: req.Label, subPath: req.SubPath,
@@ -272,9 +286,9 @@ func (p *Preparation) bindSource(req *RenderRequest) {
 
 // Mutable files are validated by the read set; immutable generations are part
 // of the render content. Filesystem handles and retry/storage policy are never encoded.
-func renderKey(incoming *RenderRequest, root, policyKey string) string {
+func renderKey(incoming *RenderRequest, root, policyKey string, references ...string) string {
 	req := *incoming
-	if req.Label == "" && req.Source.CompleteCheckout() {
+	if len(references) == 0 && req.Label == "" && req.Source.CompleteCheckout() {
 		root = req.Source.OriginPath(root)
 	}
 	var immutable any
@@ -286,12 +300,13 @@ func renderKey(incoming *RenderRequest, root, policyKey string) string {
 		spec = req.Spec.Content(nil, nil, false)
 	}
 	return manifest.Fingerprint(struct {
-		Spec       any    `json:"Spec"`
-		SourceRoot string `json:"SourceRoot"`
-		SubPath    string `json:"SubPath"`
-		Policy     string `json:"Policy"`
-		Immutable  any    `json:"Immutable"`
-	}{spec, root, req.SubPath, policyKey, immutable})
+		Spec       any      `json:"Spec"`
+		SourceRoot string   `json:"SourceRoot"`
+		SubPath    string   `json:"SubPath"`
+		Policy     string   `json:"Policy"`
+		Immutable  any      `json:"Immutable"`
+		References []string `json:",omitempty"`
+	}{spec, root, req.SubPath, policyKey, immutable, references})
 }
 
 // RenderInputs returns source-relative observed paths and whether each read excludes descendants.
@@ -338,7 +353,7 @@ func (r *renderRequest) validate(
 			ctx,
 			cache,
 			&treeFS{lower: r.lower, retry: r.retry, maxAge: r.maxAge, work: r.request.Work.Attribution()},
-			r.request.Source.Content != "",
+			r.immutable(),
 		)
 	}
 	validated, err := renderDomain.Validate(ctx, &frame, &r.binding, sourcecache.RenderCheck[renderHeader]{
@@ -360,7 +375,7 @@ func (r *renderRequest) produce(
 	w sourcecache.ProducerInput,
 ) (sourcecache.ProducerResult, error) {
 	source := r.request.Source
-	immutable := source.Content != ""
+	immutable := r.immutable()
 	prior := r.failure
 	if prior != nil && (ctx.Err() != nil || !prior.source.Reads.Valid() || !source.Reads.Valid()) {
 		prior = nil
@@ -437,7 +452,8 @@ func prepareFilesAndPreflight(
 }
 
 func buildDirectory(memFS *treeFS, subPath string) (string, error) {
-	dir := memFS.root + string(filepath.Separator) + strings.TrimLeft(subPath, "/")
+	root := memFS.mount(sourceReadPath(memFS.lower, "."))
+	dir := root + string(filepath.Separator) + strings.TrimLeft(subPath, "/")
 	canonical, file, err := memFS.CleanedAbs(dir)
 	if err != nil {
 		return "", manifest.NewError(

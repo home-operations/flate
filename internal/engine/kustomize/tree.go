@@ -27,6 +27,8 @@ type GitBaseFetcher func(context.Context, GitBaseRequest, cache.RetryConfig) (*s
 // TreeCache borrows backing storage and HTTP inputs for one run's render state.
 // Callers MUST join renders before releasing borrowed dependencies.
 type TreeCache struct {
+	ReferenceRoots []string
+
 	// internal/engine/kustomize cannot import internal/engine/source/git (import cycle).
 	gitBase      GitBaseFetcher
 	tasks        *task.Service

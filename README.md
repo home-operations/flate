@@ -85,6 +85,11 @@ repos:
 
 ### Source roots
 
+Use `--source-root dir` to let local Kustomize builds read a directory outside the checkout.
+For example, `flate build -p project/manifests --source-root ./shared` lets the entry reference
+`../../shared` without scanning `shared` for additional entries. Relative directories are resolved
+from the working directory. Repeat the flag to allow more directories.
+
 If Flux publishes a source from a checkout subdirectory, use `--source-root [namespace/]name=dir`.
 To preview checkout changes for a pinned GitRepository, use `--source-root [namespace/]name=.`.
 This applies when the URL matches a checkout remote and the source does not recurse into submodules.

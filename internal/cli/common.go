@@ -97,7 +97,7 @@ func bindCommon(fs *pflag.FlagSet, f *commonFlags) {
 		&f.sourceRoots,
 		"source-root",
 		nil,
-		"Resolve a source's paths from this directory, as [namespace/]name=dir (repeatable flag)",
+		"Allow local Kustomize references under dir or map [namespace/]name=dir (repeatable flag)",
 	)
 	fs.BoolVar(
 		&f.strictSubstitutions,

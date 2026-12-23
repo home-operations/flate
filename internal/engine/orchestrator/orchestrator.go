@@ -59,7 +59,7 @@ type Config struct {
 	// Supply contains authoritative reference-only documents, snapshotted before tree preparation.
 	// Identity and payload come from Doc; later duplicates replace whole declarations.
 	Supply []store.Declaration
-	// SourceRoots names checkout directories as [namespace/]name=dir.
+	// SourceRoots accepts local reference directories and [namespace/]name=dir mappings.
 	SourceRoots []string
 	// StrictSubstitutions fails undefined postBuild variables without defaults.
 	StrictSubstitutions bool

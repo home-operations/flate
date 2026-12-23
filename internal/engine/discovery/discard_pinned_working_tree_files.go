@@ -184,6 +184,9 @@ func Begin(ctx context.Context, cfg Config) (*Session, error) {
 			return nil, err
 		}
 	}
+	if roots := d.cfg.PreparedSourceRoots; roots != nil && d.cfg.Trees != nil {
+		d.cfg.Trees.ReferenceRoots = roots.references
+	}
 	admission := d.admission()
 	if admission.entryDemandErr != nil {
 		return nil, admission.entryDemandErr

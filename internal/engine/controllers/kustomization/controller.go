@@ -58,18 +58,18 @@ type execution struct {
 	run base.Execution
 }
 
-func (c *Controller) newExecution(id manifest.NamedResource) *execution {
-	execution := &execution{Controller: c}
-	execution.run.Init(c.Controller, id)
-	return execution
-}
-
 // New constructs a Kustomization controller.
 func New(s *store.Store, t *task.Service, trees *kustomize.TreeCache) *Controller {
 	return &Controller{
 		Controller: base.New(s, t),
 		Trees:      trees,
 	}
+}
+
+func (c *Controller) newExecution(id manifest.NamedResource) *execution {
+	execution := &execution{Controller: c}
+	execution.run.Init(c.Controller, id)
+	return execution
 }
 
 // Configure installs the post-bootstrap state. Panics if called after

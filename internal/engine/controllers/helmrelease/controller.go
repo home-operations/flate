@@ -35,12 +35,6 @@ type execution struct {
 	replay *helm.RenderAdmission
 }
 
-func (c *Controller) newExecution(id manifest.NamedResource) *execution {
-	execution := &execution{Controller: c}
-	execution.run.Init(c.Controller, id)
-	return execution
-}
-
 // New requires that the index MUST remain immutable throughout controller dispatch.
 func New(controller *base.Controller, h *helm.Client, opts helm.Options, index *manifest.DiscoveryIndex) *Controller {
 	return &Controller{
@@ -49,6 +43,12 @@ func New(controller *base.Controller, h *helm.Client, opts helm.Options, index *
 		Options:    opts,
 		index:      index,
 	}
+}
+
+func (c *Controller) newExecution(id manifest.NamedResource) *execution {
+	execution := &execution{Controller: c}
+	execution.run.Init(c.Controller, id)
+	return execution
 }
 
 // ReconcileNode runs id's reconcile under the dag engine, returning the blocked

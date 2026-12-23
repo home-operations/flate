@@ -92,29 +92,36 @@ type providerReader interface {
 func StoreResolver(s providerReader) ProviderResolver {
 	var selectors providerSelectorCache
 	return func(ref fluxopv1.InputProviderReference, id manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {
-		if id.Name != "" {
-			obj, ok := s.GetObject(id).(*manifest.ResourceSetInputProvider)
-			if !ok {
-				return nil, nil
-			}
-			return []*manifest.ResourceSetInputProvider{obj}, nil
-		}
-		if ref.Selector == nil {
-			return nil, nil
-		}
-		compiled := selectors.compile(id, ref.Selector)
-		if compiled.err != nil {
-			return nil, compiled.err
-		}
-		var out []*manifest.ResourceSetInputProvider
-		for _, object := range s.ListObjects(id.Group, id.Kind) {
-			p, ok := object.(*manifest.ResourceSetInputProvider)
-			if ok && compiled.matcher.Matches(p.Named(), p.Labels) {
-				out = append(out, p)
-			}
-		}
-		return out, nil
+		query := providerQuery{id: id, selector: ref.Selector}
+		return selectedObjects[*manifest.ResourceSetInputProvider](s, query, selectors.compile(query))
 	}
+}
+
+func selectedObjects[T manifest.BaseManifest](
+	s providerReader,
+	query providerQuery,
+	compiled providerCompilation, //nolint:gocritic // Passing the snapshot by pointer allocates once per selector lookup.
+) ([]T, error) {
+	id := query.id
+	if id.Name != "" && id.Namespace != "*" {
+		if object, ok := s.GetObject(id).(T); ok {
+			return []T{object}, nil
+		}
+		return nil, nil
+	}
+	if query.selector == nil {
+		return nil, nil
+	}
+	if compiled.err != nil {
+		return nil, compiled.err
+	}
+	var out []T
+	for _, candidate := range s.ListObjects(id.Group, id.Kind) {
+		if object, ok := candidate.(T); ok && compiled.matcher.Matches(object.Named(), object.GetLabels()) {
+			out = append(out, object)
+		}
+	}
+	return out, nil
 }
 
 type providerCompilation struct {
@@ -133,8 +140,10 @@ type providerSelectorCache struct {
 	selectors        map[providerQuery]providerCompilation
 }
 
-func (c *providerSelectorCache) compile(id manifest.NamedResource, selector *metav1.LabelSelector) providerCompilation {
-	key := providerQuery{id: id, selector: selector}
+func (c *providerSelectorCache) compile(key providerQuery) providerCompilation {
+	if key.id.Name != "" && key.id.Namespace != "*" || key.selector == nil {
+		return providerCompilation{}
+	}
 	if key == c.firstQuery {
 		return c.firstCompilation
 	}
@@ -142,7 +151,7 @@ func (c *providerSelectorCache) compile(id manifest.NamedResource, selector *met
 		return compiled
 	}
 	var compiled providerCompilation
-	compiled.matcher, compiled.err = id.Matcher(selector)
+	compiled.matcher, compiled.err = key.id.Matcher(key.selector)
 	if c.firstQuery.selector == nil {
 		c.firstQuery, c.firstCompilation = key, compiled
 		return compiled

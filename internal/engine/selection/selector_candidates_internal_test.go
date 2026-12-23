@@ -483,7 +483,7 @@ func testSelectorProjectedOwners(t *testing.T, side manifest.TreeSide) {
 		Group: consumer.Group, Kind: manifest.KindResourceSetInputProvider, Namespace: consumer.Namespace,
 		Selector: selector,
 	}
-	assert.NoError(t, closure.selectReferenceInputs(consumer, &ref, nil))
+	assert.NoError(t, closure.selectReferenceInputs(consumer, &ref, closure.materializers))
 	//nolint:intrange // Owner demand extends the worklist during traversal.
 	for cursor := 0; cursor < len(closure.queue); cursor++ {
 		id := closure.queue[cursor]
@@ -541,12 +541,13 @@ func assertSelectorProviders(
 func TestAdmission_SelectorMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, value  string
-		known, match bool
+		name, value         string
+		known, match, named bool
 	}{
 		{name: "unknown default", value: "${ROLE:-selected}"},
 		{name: "known empty", value: "absent", known: true},
 		{name: "known match", value: "selected", known: true, match: true},
+		{name: "named provider", known: true, match: true, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -561,6 +562,9 @@ func TestAdmission_SelectorMembership(t *testing.T) {
 				InputsFrom: []fluxopv1.InputProviderReference{{
 					Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": tc.value}},
 				}},
+			}
+			if tc.named {
+				reader.InputsFrom[0] = fluxopv1.InputProviderReference{Name: provider.Name}
 			}
 			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 			st := store.New()
@@ -595,7 +599,7 @@ func TestAdmission_SelectorMembership(t *testing.T) {
 			searches := 0
 			assert.NoError(
 				t,
-				closure.selectReferenceInputs(
+				closure.walkReference(
 					reader.Named(),
 					&ref,
 					func(materializerDemand, manifest.NamedResource) bool {
@@ -605,7 +609,7 @@ func TestAdmission_SelectorMembership(t *testing.T) {
 				),
 			)
 			wantSearches := 0
-			if tc.known && !tc.match {
+			if tc.known && !tc.named {
 				wantSearches = 1
 			}
 			assert.Equal(t, searches, wantSearches)

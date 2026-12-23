@@ -98,20 +98,24 @@ func (c *execution) collect(ctx context.Context, rs *manifest.ResourceSet, level
 		input := &c.inputs[c.next]
 		provider := input.Declaration
 		plan, err := provider.InputPlan()
+		if err == nil {
+			switch plan.Kind {
+			case manifest.ProviderInputLiteral:
+				input.Inputs = plan.Inputs
+			case manifest.ProviderInputArtifacts:
+				input.Inputs, err = resourceset.ArtifactInputs(provider, &c.run.Reads)
+			case manifest.ProviderInputUnsupported:
+				input.State = resourceset.ProviderInputUnsupported
+			case manifest.ProviderInputRegistry:
+				return c.acquireProvider(ctx, rs, input, level)
+			}
+		}
 		if err != nil {
 			return manifest.NewError(
 				manifest.ErrInput,
 				fmt.Errorf("ResourceSetInputProvider %s: %w", provider.Named().NamespacedName(), err),
 				"",
 			)
-		}
-		input.Inputs = plan.Inputs
-		switch plan.Kind {
-		case manifest.ProviderInputUnsupported:
-			input.State = resourceset.ProviderInputUnsupported
-		case manifest.ProviderInputLiteral:
-		case manifest.ProviderInputRegistry:
-			return c.acquireProvider(ctx, rs, input, level)
 		}
 		c.next++
 	}

@@ -3,12 +3,14 @@ package manifest
 import (
 	"cmp"
 	"iter"
+	"maps"
 	"slices"
 	"strings"
 
 	meta "github.com/fluxcd/pkg/apis/meta"
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/home-operations/flate/internal/core/referencerole"
 )
@@ -171,7 +173,8 @@ type Reference struct {
 	DependencyRef
 
 	// Use is source, chart, dependsOn, valuesFrom, substituteFrom, secretRef,
-	// certSecretRef, proxySecretRef, inputsFrom, artifact, include, materializer or targetNamespace.
+	// certSecretRef, proxySecretRef, inputsFrom, selectors, namespaceSelector, artifact,
+	// include, materializer or targetNamespace.
 	// Empty selects an implicit gate only.
 	Use string
 	// Position indexes the authored field; credentials use secret=0, cert=1, proxy=2.
@@ -352,12 +355,13 @@ type RawObject struct {
 	Namespace  string         `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 	Spec       map[string]any `json:"spec,omitempty"      yaml:"spec,omitempty"`
 
+	labels    map[string]string
 	generator *artifactGeneratorDecode
 }
 
 func (r *RawObject) equal(other *RawObject) bool {
 	return r != nil && other != nil && r.Kind == other.Kind && r.APIVersion == other.APIVersion &&
-		r.Name == other.Name && r.Namespace == other.Namespace && ValueEqual(r.Spec, other.Spec)
+		r.Name == other.Name && r.Namespace == other.Namespace && maps.Equal(r.labels, other.labels) && ValueEqual(r.Spec, other.Spec)
 }
 
 func (r *RawObject) labelInput() map[string]any { return r.Spec }
@@ -370,8 +374,8 @@ func (r *RawObject) Named() NamedResource {
 // Suspended reports whether reconciliation is paused on this resource.
 func (r *RawObject) Suspended() bool { return false }
 
-// GetLabels returns nil because RawObject has no typed label storage.
-func (*RawObject) GetLabels() map[string]string { return nil }
+// GetLabels must preserve Namespace selector inputs across both sides of a comparison.
+func (r *RawObject) GetLabels() map[string]string { return r.labels }
 
 // ReconcileMetadata retains document inputs that affect artifact generation.
 type ReconcileMetadata struct {
@@ -417,13 +421,17 @@ func parseRawObject(doc map[string]any) (*RawObject, error) {
 	}
 	spec, _ := doc[specKey].(map[string]any)
 	spec = DeepCopyMap(spec)
-	return (&RawObject{
+	raw := &RawObject{
 		Kind:       kind,
 		APIVersion: apiVersion,
 		Name:       metadata.Name,
 		Namespace:  metadata.Namespace,
 		Spec:       spec,
-	}).initArtifactGeneratorSpec(), nil
+	}
+	if raw.Named().isNamespace() {
+		raw.labels = (&unstructured.Unstructured{Object: doc}).GetLabels()
+	}
+	return raw.initArtifactGeneratorSpec(), nil
 }
 
 func (r *RawObject) kind() KindInfo {
@@ -433,7 +441,7 @@ func (r *RawObject) kind() KindInfo {
 		info.apiVersion = r.APIVersion
 		return info
 	}
-	return KindInfo{Group: id.Group, Kind: id.Kind, apiVersion: r.APIVersion}
+	return KindInfo{Group: id.Group, Kind: id.Kind, apiVersion: r.APIVersion, TypedLabels: id.isNamespace()}
 }
 
 func (r *RawObject) isArtifactGenerator() bool {

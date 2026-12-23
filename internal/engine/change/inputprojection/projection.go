@@ -7,10 +7,11 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// Projection binds effective content to the immutable data used to derive it.
+// Projection must retain selector evidence even for inputs without a published declaration.
 type Projection struct {
-	Content any
-	Inputs  map[manifest.NamedResource]manifest.Data
+	Selector manifest.BaseManifest
+	Content  any
+	Inputs   map[manifest.NamedResource]manifest.Data
 }
 
 // Overlay MUST keep render-only files outside the authored discovery inventory.

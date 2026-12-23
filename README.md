@@ -69,7 +69,7 @@ repos:
 
 - Renders Flux Kustomizations, HelmReleases, and ResourceSets.
 - Fetches content from GitRepository, OCIRepository, HelmRepository, HelmChart, and Bucket sources.
-- Builds artifacts with ArtifactGenerator and reads them through ExternalArtifact.
+- Builds artifacts with ArtifactGenerator and reads them through ExternalArtifact. ResourceSet input providers can select declared and generated ExternalArtifacts by name, namespace, and labels.
 
 ### Differences from a live cluster
 

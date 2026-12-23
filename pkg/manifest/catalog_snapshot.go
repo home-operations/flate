@@ -90,6 +90,7 @@ func DecodeCatalog(data []byte) (BaseManifest, error) {
 			Name:       s.Identity.Name,
 			Namespace:  s.Identity.Namespace,
 			Spec:       spec,
+			labels:     s.Labels,
 		}).initArtifactGeneratorSpec(), nil
 	}
 	var object BaseManifest

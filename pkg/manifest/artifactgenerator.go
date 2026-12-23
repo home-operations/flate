@@ -340,23 +340,34 @@ func (r *RawObject) appendArtifactTargets(
 	}
 	bound := make([]string, len(captures))
 	for _, candidate := range candidates {
+		anyNamespace := candidate.Namespace == "*"
+		matchNamespace := dynamicNamespace && !anyNamespace
 		switch {
-		case candidate.Group != id.Group || candidate.Kind != id.Kind,
-			!dynamicNamespace && candidate.Namespace != id.Namespace,
-			len(validateName(candidate.Name, false)) != 0,
-			isNamespace && !managedNamespaceEligible(candidate.Name, r.Namespace):
+		case candidate.Group != id.Group, candidate.Kind != id.Kind,
+			!dynamicNamespace && !anyNamespace && candidate.Namespace != id.Namespace,
+			candidate.Name != "" && len(validateName(candidate.Name, false)) != 0,
+			isNamespace && candidate.Name != "" && !managedNamespaceEligible(candidate.Name, r.Namespace),
+			matchNamespace && len(apivalidation.ValidateNamespaceName(candidate.Namespace, false)) != 0:
 			continue
 		}
-		name := candidate.Name
-		if dynamicNamespace {
-			if len(apivalidation.ValidateNamespaceName(candidate.Namespace, false)) != 0 {
-				continue
-			}
+		// A selector constrains only the fields it supplies. Concrete identities
+		// must bind repeated captures across the namespace and name together.
+		name, pattern := candidate.Name, tokens
+		var field [8]artifactsyntax.Token
+		switch {
+		case matchNamespace && name == "":
+			name = candidate.Namespace
+			pattern, _, _ = artifactsyntax.Tokens(id.Namespace, captures, field[:0], false)
+		case matchNamespace:
 			name = candidate.Namespace + "/" + name
+		case name == "":
+			pattern = nil
+		case dynamicNamespace:
+			pattern, _, _ = artifactsyntax.Tokens(id.Name, captures, field[:0], false)
 		}
 		clear(bound)
 		budget := artifactMatchBudget
-		if artifactMatch(tokens, name, bound, &budget) {
+		if artifactMatch(pattern, name, bound, &budget) {
 			targets = append(targets, ProducerTarget{NamedResource: candidate})
 		}
 	}

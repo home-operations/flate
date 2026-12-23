@@ -180,7 +180,7 @@ func (c *admissionClosure) matchingInputs(
 	if manifest.HasEnvsubstReference(ref.Name) || manifest.HasEnvsubstReference(ref.Namespace) {
 		return nil, false, nil
 	}
-	if ref.Name != "" {
+	if ref.Name != "" && ref.Namespace != "*" {
 		c.inputScratch[0] = ref.NamedResource
 		return c.inputScratch[:], true, nil
 	}
@@ -197,8 +197,7 @@ func (c *admissionClosure) matchingInputs(
 	var inputs []manifest.NamedResource
 	target := ref.NamedResource
 	matches := func(source, id manifest.NamedResource) {
-		if id.Group != target.Group || id.Kind != target.Kind || id.Namespace != target.Namespace ||
-			slices.Contains(inputs, id) {
+		if !inReferenceScope(target, id) || slices.Contains(inputs, id) {
 			return
 		}
 		matched := c.selectorInputMatches(source, id, new(matcher), reverse)
@@ -210,13 +209,7 @@ func (c *admissionClosure) matchingInputs(
 		id := object.Named()
 		matches(c.source(id), id)
 	}
-	candidates := func(yield func(manifest.NamedResource) bool) {
-		c.yieldInputCandidates(yield)
-	}
-	if c.context.Frozen {
-		candidates = slices.Values(c.context.InputObjects[ref.NamedResource])
-	}
-	for id := range candidates {
+	for id := range c.indexedSelectorCandidates(target) {
 		matches(c.source(id), id)
 	}
 	if reverse && c.context.SideKnown {
@@ -434,7 +427,7 @@ func (c *admissionClosure) materializerTargetsMatch(
 		ref := produced.NamedResource
 		if (target.Kind == "" || ref.Group == target.Group && ref.Kind == target.Kind) &&
 			(target.Name == "" || ref.Name == target.Name) &&
-			(target.Namespace == "" || ref.Namespace == target.Namespace || ref.Namespace == "") {
+			(target.Namespace == "" || target.Namespace == "*" || ref.Namespace == target.Namespace || ref.Namespace == "") {
 			return true
 		}
 	}
@@ -594,24 +587,28 @@ func (c *admissionClosure) selectorInputMatches(
 	return matched
 }
 
-func (c *admissionClosure) yieldInputCandidates(yield func(manifest.NamedResource) bool) {
-	for id := range c.facts.SelectionIndex().Records {
-		if !yield(id) {
-			return
-		}
+func (c *admissionClosure) indexedSelectorCandidates(scope manifest.NamedResource) iter.Seq[manifest.NamedResource] {
+	if c.context.Frozen && scope.Namespace != "*" {
+		scope.Name = ""
+		return slices.Values(c.context.InputObjects[scope])
 	}
+	return maps.Keys(c.facts.SelectionIndex().Records)
 }
 
 func (c *admissionClosure) matchComparedInputs(
 	ref *manifest.Reference,
 	matches func(source, id manifest.NamedResource),
 ) {
+	target := ref.NamedResource
+	if target.Namespace == "*" {
+		target.Namespace = ""
+	}
 	for source := range c.proposal.Request.Changes.Sources() {
 		evidence := c.boundSource(source)
 		if !evidence.Paired {
 			continue
 		}
-		for id := range comparisonInputs(evidence.Delta, c.comparisonSlot(ref.NamedResource)) {
+		for id := range comparisonInputs(evidence.Delta, c.comparisonSlot(target)) {
 			matches(evidence.Source, id)
 		}
 	}
@@ -719,7 +716,7 @@ func (c *admissionClosure) acceptedMaterializerMatches(owner, target manifest.Na
 
 func matchesMaterializerIdentity(target, id manifest.NamedResource) bool {
 	return (target.Kind == "" || id.Group == target.Group && id.Kind == target.Kind) &&
-		(target.Namespace == "" || id.Namespace == "" || id.Namespace == target.Namespace) &&
+		(target.Namespace == "" || target.Namespace == "*" || id.Namespace == "" || id.Namespace == target.Namespace) &&
 		(target.Name == "" || id.Name == target.Name)
 }
 

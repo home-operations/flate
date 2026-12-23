@@ -1,0 +1,61 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "flux-operator",
+        "path": "apps/flux-system/flux-operator/app"
+      },
+      "apiVersion": "source.toolkit.fluxcd.io/v1",
+      "kind": "OCIRepository",
+      "namespace": "flux-system",
+      "name": "flux-operator",
+      "status": "changed",
+      "old": {
+        "apiVersion": "source.toolkit.fluxcd.io/v1",
+        "kind": "OCIRepository",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/name": "flux-operator",
+            "kustomize.toolkit.fluxcd.io/name": "flux-operator",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "flux-operator",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "5m",
+          "ref": {
+            "tag": "0.64.0"
+          },
+          "url": "oci://!"
+        }
+      },
+      "new": {
+        "apiVersion": "source.toolkit.fluxcd.io/v1",
+        "kind": "OCIRepository",
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/name": "flux-operator",
+            "kustomize.toolkit.fluxcd.io/name": "flux-operator",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "flux-operator",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "5m",
+          "ref": {
+            "tag": "0.65.0"
+          },
+          "url": "oci://!"
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

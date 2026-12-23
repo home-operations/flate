@@ -673,3 +673,41 @@ func testGeneratedSourceMaterializerEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestAdmission_LookupSearchesUnpublishedSourceProducer(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	source := (&manifest.ExternalArtifact{Name: "bundle", Namespace: "apps"}).Named()
+	reader := testutil.KustomizationID("apps", "reader")
+	generator := &manifest.RawObject{
+		APIVersion: manifest.SourceExtensionsDomain + "/v1beta1",
+		Kind:       manifest.KindArtifactGenerator,
+		Namespace:  "apps",
+		Name:       "generator",
+		Spec: map[string]any{
+			"pathPattern": "@checkout/{name}",
+			"artifacts":   []any{map[string]any{"name": "{name}"}},
+		},
+	}
+	generatorID := generator.Named()
+	const origin = "/checkout"
+	readerFacts := OccurrenceFacts{
+		Identity: reader, Source: source, HasPath: true, CatalogKnown: true,
+		Declaration: OccurrenceID{Source: origin}, Policy: &manifest.EmissionPolicy{Namespace: reader.Namespace},
+	}
+	facts := &solverFacts{store: st, index: manifest.DiscoveryIndex{
+		Records: map[manifest.NamedResource]manifest.DiscoveryRecord{generatorID: {File: "generator.yaml"}},
+	}, occurrences: map[manifest.NamedResource]OccurrenceFacts{
+		reader: readerFacts,
+		generatorID: {
+			Identity: generatorID, Catalog: generator, CatalogKnown: true, NeedsCandidates: true,
+			Declaration: OccurrenceID{Source: origin, File: "generator.yaml"},
+		},
+	}}
+	closure := solverClosure(t, st, facts)
+	other := testutil.HelmReleaseID("other", "release")
+	local := testutil.HelmReleaseID("apps", "release")
+	assert.Equal(t, closure.lookupPackageSource(reader, other, &readerFacts), false)
+	assert.Equal(t, closure.lookupPackageSource(reader, local, &readerFacts), true)
+	assert.Equal(t, closure.role(generatorID).ordinary, true)
+}

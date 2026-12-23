@@ -816,18 +816,23 @@ func (s *Store) SetIncluded(
 	if reset {
 		dispatch = sh.resetInclusion(s, id, &cell)
 	} else if indexed || included && !cell.hidden {
-		dispatch = sh.inclusionArrival(s, id, proof.Incoming, indexed)
+		proof.IndexedChanged = indexed
+		dispatch = sh.inclusionArrival(s, id, &cell, &proof)
 	}
 	sh.mu.Unlock()
 	dispatch.run()
 }
 
 func (sh *shard) inclusionArrival(
-	s *Store, id manifest.NamedResource, expected manifest.BaseManifest, indexed bool,
+	s *Store, id manifest.NamedResource, cell *objectCell, proof *InclusionEvidence,
 ) eventDispatch {
-	// Publication wakes the child after replacing its provisional declaration.
+	expected := proof.Incoming
+	if cell.rooted && !cell.operand && cell.binding == nil && cell.support == nil {
+		// Publication cannot replace an unbound root.
+		expected = nil
+	}
 	obj := sh.objectLocked(id)
-	if indexed || obj != nil && cmp.Or(expected, obj) == obj {
+	if proof.IndexedChanged || obj != nil && cmp.Or(expected, obj) == obj {
 		dispatch := fireUnderLock(s, EventObjectAdded, id)
 		dispatch.payload = obj
 		return dispatch

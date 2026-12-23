@@ -80,6 +80,8 @@ repos:
 ### Source roots
 
 If Flux publishes a source from a checkout subdirectory, use `--source-root [namespace/]name=dir`.
+To preview checkout changes for a pinned GitRepository, use `--source-root [namespace/]name=.`.
+This applies when the URL matches a checkout remote and the source does not recurse into submodules.
 Repeat the flag to name more sources. On Linux and macOS, `FLATE_SOURCE_ROOT` separates entries with a colon (`:`).
 If an entry contains a colon, pass it with `--source-root`. Explicit flags replace the environment list.
 

@@ -41,6 +41,15 @@ func (s *Store) GetDeclaration(id manifest.NamedResource) manifest.BaseManifest 
 // HasDeclaration reports whether static or accepted support authorizes the declaration.
 func (s *Store) HasDeclaration(id manifest.NamedResource) bool { return s.GetDeclaration(id) != nil }
 
+// Withheld distinguishes a hidden file from a missing one because re-adding the file can mask its owner's output.
+func (s *Store) Withheld(id manifest.NamedResource) bool {
+	sh := s.shardFor(id)
+	sh.mu.RLock()
+	cell := sh.cells[id]
+	sh.mu.RUnlock()
+	return cell.hidden && cell.static != nil
+}
+
 // RawDeclarationAuthority reports whether the indexed file can supply the declaration.
 // Raw self evidence MUST NOT override another builder's transformed declaration.
 func RawDeclarationAuthority(index *manifest.DiscoveryIndex, id manifest.NamedResource, classified bool) bool {
@@ -273,7 +282,7 @@ func (s *Store) Parent(id manifest.NamedResource, index *manifest.DiscoveryIndex
 	if record, _ := index.Lookup(id); record.Parent != (manifest.NamedResource{}) {
 		return record.Parent, true
 	}
-	result := productionResult{id: id, parentOnly: true}
+	result := productionResult{parentOnly: true}
 	s.visitProductions(id, index, &result)
 	return result.parent, result.parent != (manifest.NamedResource{})
 }
@@ -284,7 +293,7 @@ func (s *Store) RenderedParents(
 	index *manifest.DiscoveryIndex,
 ) iter.Seq[manifest.NamedResource] {
 	return func(yield func(manifest.NamedResource) bool) {
-		result := productionResult{id: id, parentOnly: true, allParents: true}
+		result := productionResult{parentOnly: true, allParents: true}
 		s.visitProductions(id, index, &result)
 		slices.SortFunc(result.parents, manifest.NamedResource.Compare)
 		for _, parent := range slices.Compact(result.parents) {
@@ -385,26 +394,26 @@ func (s *Store) visitProductions(id manifest.NamedResource, index *manifest.Disc
 		incoming := result.incomingProductions(id, reads, bare)
 		evidence, bare = incoming.evidence, incoming.bare
 	}
-	result.out = evidence
+	var storage [1]manifest.NamedResource
+	retired := storage[:0]
+	visit := func(p *manifest.Production) bool {
+		if binding := result.addVisibleProduction(s, p); binding != nil && productionRetiresSource(p, true) {
+			retired = append(retired, binding.source)
+		}
+		return true
+	}
+	result.out, result.id = evidence, id
 	sh := s.shardFor(id)
 	sh.mu.RLock()
 	result.classifyTarget(new(sh.cells[id]))
 	for i := range evidence {
 		if result.incoming == nil {
-			result.addVisibleProduction(s, id, &evidence[i], reads)
+			visit(&evidence[i])
 		} else {
 			result.add(&evidence[i])
 		}
 	}
-	s.visitBareProductions(
-		id,
-		[2][]manifest.Production{evidence, bare},
-		result.incoming != nil,
-		func(p *manifest.Production) bool {
-			result.addVisibleProduction(s, id, p, reads)
-			return true
-		},
-	)
+	s.visitBareProductions(id, [2][]manifest.Production{evidence, bare}, result.incoming != nil, visit)
 	if result.facts {
 		result.captureReferenceLocked(sh, id)
 	}
@@ -416,6 +425,7 @@ func (s *Store) visitProductions(id manifest.NamedResource, index *manifest.Disc
 		reads.activateProducers()
 	}
 	result.finishProductions()
+	result.retireShadowedFiles(retired)
 }
 
 func (r *productionResult) classifyTarget(cell *objectCell) {
@@ -715,16 +725,12 @@ func (s *Store) visitBareProductions(
 	}
 }
 
-func (r *productionResult) addVisibleProduction(
-	s *Store,
-	id manifest.NamedResource,
-	p *manifest.Production,
-	reads *ReadSet,
-) {
+func (r *productionResult) addVisibleProduction(s *Store, p *manifest.Production) *sourceBinding {
+	id := r.id
 	var omitted, pendingProduction bool
 	if c := s.coverage[p.Owner]; c != nil {
 		accepted, binding := c.slot.current.Load(), c.binding(p.Source)
-		if reads != nil {
+		if reads := r.reads; reads != nil {
 			reads.sample(id, c.slot, accepted, r.watch)
 		}
 		coverage := accepted.productionCoverage(p, binding, r.source, r.sourceSupport)
@@ -733,8 +739,11 @@ func (r *productionResult) addVisibleProduction(
 			r.open = r.open && r.qualified
 		}
 		otherDeclaration := p.Declaration != (manifest.NamedResource{}) && p.Declaration != id
-		if c.slot.hidden.Load() || omitted && (!r.retainOmitted || otherDeclaration) {
-			return
+		switch {
+		case c.slot.hidden.Load():
+			return nil
+		case omitted && (!r.retainOmitted || otherDeclaration):
+			return binding
 		}
 		pendingProduction = r.hideEvidence && !omitted && binding.bound() &&
 			s.projectionNeedsProducer(id, p)
@@ -744,6 +753,7 @@ func (r *productionResult) addVisibleProduction(
 	if omitted || visible && (!r.retiredStatic || externalOwner) {
 		r.add(p)
 	}
+	return nil
 }
 
 type incomingProductionEvidence struct {

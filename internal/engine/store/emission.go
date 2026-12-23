@@ -262,9 +262,11 @@ func (e *Emission) retainRender() {
 	e.renderCache.Store(&output)
 }
 
+// A refiltered checkout MUST NOT restore files that the output already replaced.
 func (e *Emission) shadows(bindingValue *sourceBinding) bool {
 	return e != nil && bindingValue != nil && slices.ContainsFunc(e.shadowed, func(other sourceBinding) bool {
-		return bindingValue.equal(&other)
+		return bindingValue.equal(&other) ||
+			bindingValue.source == other.source && bindingValue.artifact.sameCheckout(other.artifact)
 	})
 }
 
@@ -309,6 +311,33 @@ func (c *contributor) unambiguousSource() manifest.NamedResource {
 // An explicit output declaration retains precedence over an independently authored file.
 func productionRetiresSource(p *manifest.Production, sourceSupport bool) bool {
 	return !sourceSupport || p.Declaration != (manifest.NamedResource{})
+}
+
+// An accepted output can retire file support before the file has a store cell.
+// Ownerless files sort first and the discovery slice may still be borrowed.
+func (r *productionResult) retireShadowedFiles(sources []manifest.NamedResource) {
+	if len(sources) == 0 || r.incoming != nil || r.retiredStatic {
+		return
+	}
+	for i := 0; i < len(r.out); {
+		file := &r.out[i]
+		if file.Owner != (manifest.NamedResource{}) || file.Declaration != (manifest.NamedResource{}) {
+			break
+		}
+		if file.Path == "" || !slices.Contains(sources, file.Source) {
+			i++
+			continue
+		}
+		switch {
+		case i == 0:
+			r.out = r.out[1:]
+		case r.owned:
+			r.out = slices.Delete(r.out, i, i+1)
+		default:
+			r.out = slices.Concat(r.out[:i], r.out[i+1:])
+			r.owned = true
+		}
+	}
 }
 
 type indexedSourceSupport struct {

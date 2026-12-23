@@ -107,6 +107,12 @@ func (c *admissionClosure) start(
 	c.qualifyPossibleContentReaders()
 	c.qualifySelectionProducers()
 	c.admitTransformedOrdering()
+	if c.context.NativeEntry && c.session.request.Matches(manifest.NamedResource{}) {
+		owner := c.nativeEntryCoordinate().owner
+		if object := c.object(owner); object != nil && c.affected(owner, object) {
+			c.add(owner, admissionRole{needed: true, ordinary: true})
+		}
+	}
 	c.finishStart(known, materializers)
 
 	return nil
@@ -192,21 +198,16 @@ func (c *admissionClosure) finishStart(
 	known []bool,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) {
-	if c.context.NativeEntry && c.session.request.Matches(manifest.NamedResource{}) {
-		owner := c.nativeEntryCoordinate().owner
-		if object := c.object(owner); object != nil && c.affected(owner, object) {
-			c.add(owner, admissionRole{needed: true, ordinary: true})
-		}
-	}
 	slices.Sort(c.proposal.Namespaces)
 	c.proposal.Namespaces = slices.Compact(c.proposal.Namespaces)
 	for i, target := range c.session.request.Roots {
-		if known[i] && (target.Name != "" || target.Namespace == "") {
+		lookup := target.KindInfo().Render && (target.Name != "" || !c.session.request.Changed)
+		if known[i] && (target.Name != "" || target.Namespace == "" && !lookup) {
 			continue
 		}
 		materializers(
 			materializerDemand{
-				target: target, source: c.context.Root, lookup: target.Name != "" && target.KindInfo().Render,
+				target: target, source: c.context.Root, lookup: lookup,
 				required: target.Name != "",
 			},
 			manifest.NamedResource{},

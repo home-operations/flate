@@ -38,6 +38,7 @@ type entryResolution struct {
 	entry       bool
 	entryScoped bool // A scoped denial is authoritative for the selected declaration.
 	projected   bool
+	provisional bool // A checkout kept for incomplete output MUST be reconsidered when the output completes.
 	checkout    checkoutRole
 	provider    store.SourceProvider
 	artifact    *store.SourceArtifact
@@ -271,6 +272,11 @@ func (d *Session) entrySourceObject(
 		return obj
 	}
 	obj = group.object
+	// A withheld declaration MUST NOT be added again: the store would keep the file copy
+	// instead of the copy its owner emits.
+	if d.cfg.Store.Withheld(id) {
+		return obj
+	}
 	independentlyAdmitted := false
 	if restricted && obj != nil {
 		independentlyAdmitted = selection.Root(
@@ -330,6 +336,10 @@ func (d *Session) resolveEntrySource(
 		}
 		d.resolvedSources.record(id, &candidate)
 		return false, nil
+	}
+	// Construction reads a source that discovery supplies before its owner can emit it.
+	if obj != nil && !group.projected && d.cfg.Store.Withheld(id) {
+		d.cfg.Store.AddDeclaration(store.Declaration{Obj: obj, Doc: group.document})
 	}
 	published := d.publishResolvedSource(&candidate, group.projectedFromParent)
 	return published, d.requireSource(id)

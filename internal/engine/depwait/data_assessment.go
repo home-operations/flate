@@ -20,7 +20,7 @@ type DataAssessment struct {
 	Results []values.Result
 	causes  []error
 
-	settled  []availability
+	settled  []Availability
 	reads    *store.ReadSet
 	decision *selection.Decision
 	level    manifest.DrainLevel
@@ -28,7 +28,7 @@ type DataAssessment struct {
 
 type dataFailure struct {
 	position int
-	result   availability
+	result   Availability
 }
 
 // Settle applies the same availability and failure rules in live and detached assessments.
@@ -90,7 +90,7 @@ func (a *DataAssessment) settleInputs(
 	failures := failureStorage[:0]
 	for i := range a.Inputs {
 		input := &a.Inputs[i]
-		var result availability
+		var result Availability
 		if reuse {
 			result = a.reuseInput(i, sameSettlement)
 		}
@@ -121,7 +121,7 @@ func (a *DataAssessment) retainsSettlement(reads *store.ReadSet) bool {
 	return len(a.settled) != 0 && a.reads == reads
 }
 
-func (a *DataAssessment) reuseInput(position int, sameSettlement bool) availability {
+func (a *DataAssessment) reuseInput(position int, sameSettlement bool) Availability {
 	input := &a.Inputs[position].Input
 	saved := &a.settled[position]
 	capturedValue := saved.Result.Materialized() &&
@@ -129,10 +129,10 @@ func (a *DataAssessment) reuseInput(position int, sameSettlement bool) availabil
 	if sameSettlement || saved.Kind == schedule.Terminal && capturedValue {
 		return *saved
 	}
-	return availability{}
+	return Availability{}
 }
 
-func (a *DataAssessment) settleInput(w *Waiter, result *availability) error {
+func (a *DataAssessment) settleInput(w *Waiter, result *Availability) error {
 	var value values.Result
 	switch result.Kind {
 	case schedule.Blocked:
@@ -152,10 +152,10 @@ func (a *DataAssessment) settleInput(w *Waiter, result *availability) error {
 
 func (a *DataAssessment) retainInputs(failures []dataFailure) {
 	if len(a.settled) != len(a.Inputs) {
-		a.settled = make([]availability, len(a.Inputs))
+		a.settled = make([]Availability, len(a.Inputs))
 	}
 	for i := range a.Results {
-		a.settled[i] = availability{Kind: schedule.Terminal, Result: a.Results[i]}
+		a.settled[i] = Availability{Kind: schedule.Terminal, Result: a.Results[i]}
 	}
 	for i := range failures {
 		a.settled[failures[i].position] = failures[i].result
@@ -176,7 +176,7 @@ func requireData(reads *store.ReadSet, input *DataDependency, result *values.Res
 
 func (w *Waiter) mergeDataFailure(
 	failed *manifest.DependencyFailedError,
-	result *availability,
+	result *Availability,
 ) *manifest.DependencyFailedError {
 	if failed == nil {
 		failed = &manifest.DependencyFailedError{

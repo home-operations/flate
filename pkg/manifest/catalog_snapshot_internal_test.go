@@ -25,6 +25,7 @@ func TestCatalogCodec_RoundTrip(t *testing.T) {
 		&ResourceSetInputProvider{Name: "provider", Namespace: "apps"},
 		&ConfigMap{Name: "cm", Namespace: "apps"},
 		&Secret{Name: "secret", Namespace: "apps"},
+		&RawObject{Kind: namespaceKind, APIVersion: "v1", Name: "apps", labels: map[string]string{"env": "prod"}},
 		&RawObject{Kind: "Widget", APIVersion: "example.org/v1", Name: "widget", Namespace: "apps"},
 		&RawObject{
 			Kind: "FluxInstance", APIVersion: FluxOperatorDomain + "/v1", Name: "instance", Namespace: "apps",

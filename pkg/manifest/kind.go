@@ -156,8 +156,10 @@ func (n NamedResource) KindInfo() KindInfo {
 	if i, ok := kindIndex[n.Kind]; ok && kindTable[i].Group == n.Group {
 		return kindTable[i].KindInfo
 	}
-	return KindInfo{Group: n.Group, Kind: n.Kind}
+	return KindInfo{Group: n.Group, Kind: n.Kind, TypedLabels: n.isNamespace()}
 }
+
+func (n NamedResource) isNamespace() bool { return n.Kind == namespaceKind && n.Group == "" }
 
 // CanBindLocal reports whether the registered source kind can bind this identity locally.
 func (n NamedResource) CanBindLocal() bool {

@@ -86,6 +86,15 @@ func (e *ExternalArtifact) ReferenceCapacity() ReferenceLimits {
 
 // ReferenceCapacity bounds all references and data input uses without resolving identities.
 func (p *ResourceSetInputProvider) ReferenceCapacity() ReferenceLimits {
+	if p.inputKind() == ProviderInputArtifacts {
+		count := len(p.Selectors)
+		for i := range p.Selectors {
+			if p.Selectors[i].NamespaceSelector != nil {
+				count++
+			}
+		}
+		return ReferenceLimits{References: count}
+	}
 	if p.inputKind() == ProviderInputRegistry {
 		return ReferenceLimits{References: registryCredentialCapacity}
 	}

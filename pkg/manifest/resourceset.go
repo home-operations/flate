@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/adler32"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -135,7 +136,7 @@ func parseResourceSet(doc map[string]any) (*ResourceSet, error) {
 // inputs to one or more ResourceSets via spec.inputsFrom.
 //
 // Static inputs use defaultValues, and OCIArtifactTag inputs use registry tags.
-// Other dynamic types require pre-baked status.exportedInputs.
+// ExternalArtifact inputs select published artifacts. Other dynamic types use status.exportedInputs.
 type ResourceSetInputProvider struct {
 	Name      string `json:"name"                yaml:"name"`
 	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
@@ -197,9 +198,11 @@ const (
 	ProviderInputRegistry
 	// ProviderInputUnsupported contributes no offline inputs.
 	ProviderInputUnsupported
+	// ProviderInputArtifacts selects ExternalArtifacts from the reconciled inventory.
+	ProviderInputArtifacts
 )
 
-// ProviderInputPlan describes one provider's literal, registry or unsupported inputs.
+// ProviderInputPlan describes how a provider supplies inputs.
 type ProviderInputPlan struct {
 	Kind     ProviderInputKind
 	Inputs   []map[string]any
@@ -212,6 +215,9 @@ func (p *ResourceSetInputProvider) inputKind() ProviderInputKind {
 	}
 	if p.Type == fluxopv1.InputProviderOCIArtifactTag {
 		return ProviderInputRegistry
+	}
+	if p.Type == fluxopv1.InputProviderExternalArtifact {
+		return ProviderInputArtifacts
 	}
 	return ProviderInputUnsupported
 }
@@ -240,6 +246,13 @@ func (p *ResourceSetInputProvider) InputPlan() (ProviderInputPlan, error) {
 			Owner: DiagnosticFor(p.Named(), p), URL: p.URL, Namespace: p.Namespace,
 			SecretRef: p.SecretRef, CertSecretRef: p.CertSecretRef, Insecure: p.Insecure,
 			Timeout: operationTimeout(nil),
+		}
+	case ProviderInputArtifacts:
+		if len(p.Selectors) == 0 {
+			return plan, inputf("spec.selectors must be set for ExternalArtifact")
+		}
+		if p.URL != "" {
+			return plan, inputf("spec.url must be empty for ExternalArtifact")
 		}
 	case ProviderInputUnsupported:
 	}
@@ -296,12 +309,51 @@ func (p *ResourceSetInputProvider) TagInputs(tag, digest string) (fluxopv1.Resou
 		return nil, NewError(ErrInput, fmt.Errorf("defaultValues: %w", err), "")
 	}
 	inputs, err := fluxopv1.NewResourceSetInput(defaults, map[string]any{
-		"id": strconv.FormatUint(uint64(adler32.Checksum([]byte(tag))), 10), tagKey: tag, "digest": digest,
+		"id": providerInputID(tag), tagKey: tag, "digest": digest,
 	})
 	if err != nil {
 		return nil, NewError(ErrInput, fmt.Errorf("tag %q inputs: %w", tag, err), "")
 	}
 	return inputs, nil
+}
+
+func providerInputID(s string) string {
+	return strconv.FormatUint(uint64(adler32.Checksum([]byte(s))), 10)
+}
+
+// ArtifactInputs applies the limit after sorting the union of all selector matches.
+// The revision callback captures only artifacts whose inputs are exported.
+func (p *ResourceSetInputProvider) ArtifactInputs(matches map[NamedResource]*ExternalArtifact,
+	revision func(NamedResource) string,
+) ([]map[string]any, error) {
+	defaults, err := decodeResourceSetInputs([]fluxopv1.ResourceSetInput{p.DefaultValues})
+	if err != nil {
+		return nil, fmt.Errorf("defaultValues: %w", err)
+	}
+	cr := fluxopv1.ResourceSetInputProvider{Spec: p.ResourceSetInputProviderSpec}
+	ids := slices.SortedFunc(maps.Keys(matches), NamedResource.Compare)
+	for _, id := range ids[:min(len(ids), cr.GetFilterLimit())] {
+		e := matches[id]
+		fields, decodeErr := e.renderExportedInputs()
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		for key, value := range e.Labels {
+			fields[key] = value
+		}
+		fields["id"] = providerInputID(id.Namespace + "/" + id.Name)
+		fields["name"] = id.Name
+		fields["namespace"] = id.Namespace
+		if value := revision(id); value != "" {
+			fields["revision"] = value
+		}
+		input, exportErr := fluxopv1.NewResourceSetInput(defaults[0], fields)
+		if exportErr != nil {
+			return nil, fmt.Errorf("export artifact %s inputs: %w", id.NamespacedName(), exportErr)
+		}
+		cr.Status.ExportedInputs = append(cr.Status.ExportedInputs, input)
+	}
+	return decodeResourceSetInputs(cr.Status.ExportedInputs)
 }
 
 func decodeResourceSetInputs(inputs []fluxopv1.ResourceSetInput) ([]map[string]any, error) {
@@ -330,7 +382,34 @@ func (p *ResourceSetInputProvider) derivedID() string {
 }
 
 func (p *ResourceSetInputProvider) references(yield func(Reference) bool) {
-	if p.inputKind() == ProviderInputRegistry {
+	switch p.inputKind() {
+	case ProviderInputArtifacts:
+		for i := range p.Selectors {
+			sel := &p.Selectors[i]
+			ns := cmp.Or(sel.Namespace, p.Namespace)
+			if sel.NamespaceSelector != nil {
+				ns = "*"
+				if !yield(Reference{
+					Kind: namespaceKind, Selector: sel.NamespaceSelector,
+					Use: "namespaceSelector", Position: i, Content: true,
+				}) {
+					return
+				}
+			}
+			labels := &sel.LabelSelector
+			if sel.Name != "" && ns != "*" {
+				labels = nil
+			}
+			if !yield(Reference{
+				Group: SourceDomain, Kind: KindExternalArtifact,
+				Name: sel.Name, Namespace: ns, Selector: labels, Use: "selectors",
+				Position: i, Content: true, NamespaceDefault: sel.Namespace == "" && sel.NamespaceSelector == nil,
+			}) {
+				return
+			}
+		}
+	case ProviderInputLiteral, ProviderInputUnsupported:
+	case ProviderInputRegistry:
 		credentialReferences(yield, p.Namespace, p.SecretRef, p.CertSecretRef)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -109,6 +108,7 @@ func testStoreListObjectsByKindIndexCase(t *testing.T, testCaseInput *testStoreL
 	}
 	other := &manifest.Secret{Name: "s", Namespace: "ns1"}
 	s.AddObject(other)
+	sameManifest := cmp.Comparer(manifest.Equal)
 	for _, tt := range []struct {
 		name, group, kind string
 		want              []manifest.BaseManifest
@@ -122,16 +122,8 @@ func testStoreListObjectsByKindIndexCase(t *testing.T, testCaseInput *testStoreL
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			{
-				diff := cmp.Diff(
-					tt.want,
-					got,
-					cmp.AllowUnexported(manifest.Kustomization{}, manifest.ConfigMap{}, manifest.Secret{}),
-					cmpopts.IgnoreFields(manifest.Kustomization{}, "projection"),
-					cmpopts.IgnoreFields(manifest.RawObject{}, "generator"),
-				)
-				assert.FatalIf(t, diff != "", "listed objects changed (-want +got): %s", diff)
-			}
+			diff := cmp.Diff(tt.want, got, sameManifest)
+			assert.FatalIf(t, diff != "", "listed objects changed (-want +got): %s", diff)
 		})
 	}
 	inventory := []manifest.BaseManifest{typed, foreign, other}
@@ -139,16 +131,8 @@ func testStoreListObjectsByKindIndexCase(t *testing.T, testCaseInput *testStoreL
 		inventory,
 		func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) },
 	)
-	{
-		diff := cmp.Diff(
-			s.ListObjects("", ""),
-			inventory,
-			cmp.AllowUnexported(manifest.Kustomization{}, manifest.ConfigMap{}, manifest.Secret{}),
-			cmpopts.IgnoreFields(manifest.Kustomization{}, "projection"),
-			cmpopts.IgnoreFields(manifest.RawObject{}, "generator"),
-		)
-		assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
-	}
+	diff := cmp.Diff(inventory, s.ListObjects("", ""), sameManifest)
+	assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
 	pair = []manifest.BaseManifest{typed, foreign}
 	if *testCaseInput.withdrawForeignFirst {
 		pair[0], pair[1] = pair[1], pair[0]
@@ -161,26 +145,11 @@ func testStoreListObjectsByKindIndexCase(t *testing.T, testCaseInput *testStoreL
 		if i == 0 {
 			remaining := pair[1]
 			assert.Equal(t, s.GetObject(remaining.Named()), remaining)
-			{
-				diff := cmp.Diff(
-					s.ListObjects(remaining.Named().Group, id.Kind),
-					[]manifest.BaseManifest{remaining},
-					cmp.AllowUnexported(manifest.Kustomization{}, manifest.ConfigMap{}, manifest.Secret{}),
-					cmpopts.IgnoreFields(manifest.Kustomization{}, "projection"),
-					cmpopts.IgnoreFields(manifest.RawObject{}, "generator"),
-				)
-				assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
-			}
+			got := s.ListObjects(remaining.Named().Group, id.Kind)
+			diff = cmp.Diff([]manifest.BaseManifest{remaining}, got, sameManifest)
+			assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
 		}
 	}
-	{
-		diff := cmp.Diff(
-			s.ListObjects("", ""),
-			[]manifest.BaseManifest{other},
-			cmp.AllowUnexported(manifest.Kustomization{}, manifest.ConfigMap{}, manifest.Secret{}),
-			cmpopts.IgnoreFields(manifest.Kustomization{}, "projection"),
-			cmpopts.IgnoreFields(manifest.RawObject{}, "generator"),
-		)
-		assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
-	}
+	diff = cmp.Diff([]manifest.BaseManifest{other}, s.ListObjects("", ""), sameManifest)
+	assert.FatalIf(t, diff != "", "stored objects changed (-want +got): %s", diff)
 }

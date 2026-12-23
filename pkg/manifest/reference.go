@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"fmt"
+	"maps"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	klabels "k8s.io/apimachinery/pkg/labels"
 )
@@ -31,11 +33,19 @@ func (r NamedResource) Matcher(selector *metav1.LabelSelector) (ReferenceMatcher
 // Matches reports whether the identity and labels satisfy the reference.
 func (m ReferenceMatcher) Matches(id NamedResource, values map[string]string) bool {
 	if m.id.Name != "" {
-		return id == m.id
+		return id.Name == m.id.Name && id.Group == m.id.Group && id.Kind == m.id.Kind &&
+			(id.Namespace == m.id.Namespace || m.id.Namespace == "*")
 	}
-	if m.selector == nil || id.Namespace != m.id.Namespace ||
+	if m.selector == nil || id.Namespace != m.id.Namespace && m.id.Namespace != "*" ||
 		(m.id.Group != "" || m.id.Kind != "") && (id.Group != m.id.Group || id.Kind != m.id.Kind) {
 		return false
+	}
+	if id.isNamespace() && values[corev1.LabelMetadataName] != id.Name {
+		// Kubernetes supplies this label on every Namespace.
+		withName := make(map[string]string, len(values)+1)
+		maps.Copy(withName, values)
+		withName[corev1.LabelMetadataName] = id.Name
+		values = withName
 	}
 	return m.selector.Matches(klabels.Set(values))
 }

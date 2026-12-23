@@ -120,17 +120,17 @@ func (f *occurrenceFacts) compactOccurrence(
 ) authoredOccurrence {
 	path := objectPath(obj)
 	targets := manifest.ProducerTargets(obj)
+	kind := manifest.KindOf(obj)
 	*f = occurrenceFacts{
-		namespaced:      manifest.KindOf(obj).Namespaced(),
-		retained:        manifest.KindOf(obj).Tracked || path.hasPath,
+		namespaced:      kind.Namespaced(),
+		retained:        kind.Tracked || kind.TypedLabels || path.hasPath,
 		targets:         targets,
 		authoredTargets: targets,
 		needsCandidates: manifest.ProducerNeedsCandidates(obj),
 		roots:           slices.Collect(manifest.RenderRoots(obj)),
 	}
 	f.census = f
-	f.templateInputs = projection.Inputs
-	f.templateObjects = projection.Objects
+	f.templateInputs, f.templateObjects = projection.Inputs, projection.Objects
 	f.targets = append(f.targets, projection.Targets...)
 	generated, _ := manifest.GeneratedTargets(obj)
 	f.targets = append(f.targets, generated...)

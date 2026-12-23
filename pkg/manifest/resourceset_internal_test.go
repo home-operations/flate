@@ -26,6 +26,7 @@ func TestResourceSetInputProvider_InputPlan(t *testing.T) {
 		{"registry", fluxopv1.InputProviderOCIArtifactTag, nil, ProviderInputRegistry},
 		{"empty_status", fluxopv1.InputProviderOCIArtifactTag, []fluxopv1.ResourceSetInput{}, ProviderInputRegistry},
 		{"pre_baked_registry", fluxopv1.InputProviderOCIArtifactTag, []fluxopv1.ResourceSetInput{{"id": {Raw: []byte(`"exported-id"`)}}}, ProviderInputLiteral},
+		{"pre_baked_artifacts", fluxopv1.InputProviderExternalArtifact, []fluxopv1.ResourceSetInput{{"id": {Raw: []byte(`"exported-id"`)}}}, ProviderInputLiteral},
 		{"pre_baked_forge", fluxopv1.InputProviderGitHubTag, []fluxopv1.ResourceSetInput{{"id": {Raw: []byte(`"exported-id"`)}}}, ProviderInputLiteral},
 		{"acr", fluxopv1.InputProviderACRArtifactTag, nil, ProviderInputUnsupported},
 		{"ecr", fluxopv1.InputProviderECRArtifactTag, nil, ProviderInputUnsupported},
@@ -54,7 +55,7 @@ func TestResourceSetInputProvider_InputPlan(t *testing.T) {
 					assert.Equal(t, plan.Inputs[0]["name"], any("app"))
 					assert.Equal(t, len(plan.Inputs[0]["id"].(string)), 16)
 				}
-			case ProviderInputUnsupported:
+			case ProviderInputUnsupported, ProviderInputArtifacts:
 			case ProviderInputRegistry:
 				assert.Diff(t, *plan.Registry, RegistryAccess{
 					Owner: DiagnosticIdentity{ID: projected.Named(), Resource: projected.Named()},

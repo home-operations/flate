@@ -22,3 +22,8 @@ func selectorComplete(ref *manifest.Reference) bool {
 	}
 	return true
 }
+
+func inReferenceScope(scope, candidate manifest.NamedResource) bool {
+	return scope.Group == candidate.Group && scope.Kind == candidate.Kind &&
+		(scope.Namespace == "*" || scope.Namespace == candidate.Namespace)
+}

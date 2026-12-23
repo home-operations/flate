@@ -90,7 +90,13 @@ func (*Secret) catalog(id NamedResource) BaseManifest {
 }
 
 func (r *RawObject) catalog(id NamedResource) BaseManifest {
-	out := &RawObject{Kind: r.Kind, APIVersion: r.APIVersion, Name: id.Name, Namespace: id.Namespace}
+	out := &RawObject{
+		Kind:       r.Kind,
+		APIVersion: r.APIVersion,
+		Name:       id.Name,
+		Namespace:  id.Namespace,
+		labels:     maps.Clone(r.labels),
+	}
 	switch {
 	case r.isArtifactGenerator():
 		decoded := r.artifactGeneratorSpec()

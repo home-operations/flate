@@ -565,13 +565,10 @@ func (p *substitutionResolution) projectSubstitutions(
 		return err
 	}
 	if projection.known && projection.names != nil {
-		if p.projections == nil {
-			p.projections = map[manifest.NamedResource]inputprojection.Projection{}
-		}
-		p.projections[id] = inputprojection.Projection{
+		p.retainProjection(id, inputprojection.Projection{
 			Content: prepared.Content(nil, projection.names, active),
 			Inputs:  bindings,
-		}
+		})
 	}
 	return nil
 }
@@ -635,6 +632,13 @@ func (p *substitutionResolution) resolveInheritedPath(
 	return nil
 }
 
+func (p *substitutionResolution) retainProjection(id manifest.NamedResource, projection inputprojection.Projection) {
+	if p.projections == nil {
+		p.projections = map[manifest.NamedResource]inputprojection.Projection{}
+	}
+	p.projections[id] = projection
+}
+
 func (p *substitutionResolution) resolveRecord(
 	ctx context.Context,
 	id manifest.NamedResource,
@@ -643,7 +647,14 @@ func (p *substitutionResolution) resolveRecord(
 	l := p.loader
 
 	record := *recordValue
-	if !id.KindInfo().Structural {
+	kind := id.KindInfo()
+	if kind.TypedLabels && !kind.Tracked {
+		if occurrence, ok := l.catalogOccurrence(id); ok && occurrence.facts.labeled {
+			p.retainProjection(id, inputprojection.Projection{Selector: occurrence.facts.catalog})
+		}
+		return nil
+	}
+	if !kind.Structural {
 		return nil
 	}
 	child := l.pathDeclaration(id, new(record))

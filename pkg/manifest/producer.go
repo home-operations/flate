@@ -20,9 +20,8 @@ type ProducerTarget struct {
 	Keys KeySet
 }
 
-// ProducerTargets returns fixed outputs and matching concrete candidates declared by obj.
+// ProducerTargets must preserve selector scopes until publication supplies concrete identities.
 // Predictions establish identity only; they provide no generated content.
-// ArtifactGenerator contributes fixed outputs and compatible concrete candidates.
 //
 // SealedSecret produces template.metadata.name, defaulting to its own name, with
 // encryptedData keys. ObjectBucketClaim produces a same-named Secret and ConfigMap

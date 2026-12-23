@@ -214,7 +214,12 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 func (c *admissionClosure) selectInputReaders(id manifest.NamedResource, orderingOnly bool) error {
 	key := id
 	key.Name = ""
-	for _, readers := range [][]manifest.NamedResource{c.context.InputReaders[id], c.context.InputReaders[key]} {
+	wildcard, wildcardNamed := key, id
+	wildcard.Namespace, wildcardNamed.Namespace = "*", "*"
+	for _, readers := range [...][]manifest.NamedResource{
+		c.context.InputReaders[id], c.context.InputReaders[key],
+		c.context.InputReaders[wildcard], c.context.InputReaders[wildcardNamed],
+	} {
 		for _, reader := range readers {
 			if err := c.selectInputReader(id, reader, orderingOnly); err != nil {
 				return err
@@ -283,7 +288,7 @@ func (c *admissionClosure) selectInputReader(id, reader manifest.NamedResource, 
 func (c *admissionClosure) matchesReaderInput(
 	id, reader manifest.NamedResource, object manifest.BaseManifest, ref *manifest.Reference,
 ) (bool, error) {
-	if ref.Group != id.Group || ref.Kind != id.Kind || ref.Namespace != id.Namespace {
+	if !inReferenceScope(ref.NamedResource, id) {
 		return false, nil
 	}
 	if !c.reverse(reader, object, ref) {

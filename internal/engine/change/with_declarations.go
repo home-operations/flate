@@ -426,7 +426,7 @@ func (s *Set) OutputChanged(
 	return Comparison{Changed: fact.changed, Known: true}
 }
 
-// OppositeDeclaration returns the opposite declaration while the local identity and declaration apply.
+// OppositeDeclaration must never substitute compact selector evidence for a published declaration.
 // Source artifact applicability MUST be checked by the caller against ForSource first.
 func (s *Set) OppositeDeclaration(
 	side manifest.TreeSide,
@@ -440,7 +440,11 @@ func (s *Set) OppositeDeclaration(
 	if current != fact.objects[side] {
 		return nil
 	}
-	return fact.objects[manifest.TreeHead-side]
+	opposite := manifest.TreeHead - side
+	if current == nil && fact.objects[opposite] == nil {
+		return fact.inputContent[opposite].Selector
+	}
+	return fact.objects[opposite]
 }
 
 func referencesEqual(a, b *manifest.Reference) bool {

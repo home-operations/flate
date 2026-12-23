@@ -403,6 +403,22 @@ func TestArtifactMatch_Budget(t *testing.T) {
 
 func TestProducerTargets_ArtifactCandidates(t *testing.T) {
 	t.Parallel()
+	t.Run("selector scope", func(t *testing.T) {
+		t.Parallel()
+		raw := &RawObject{
+			APIVersion: SourceExtensionsDomain + "/v1beta1", Kind: KindArtifactGenerator, Namespace: "generator",
+			Spec: map[string]any{
+				"pathPattern": "@repo/{team}",
+				"artifacts":   []any{map[string]any{"name": "api-{team}", "namespace": "prod-{team}"}},
+			},
+		}
+		byNamespace := NamedResource{Group: SourceDomain, Kind: KindExternalArtifact, Namespace: "prod-one"}
+		byName := NamedResource{Group: SourceDomain, Kind: KindExternalArtifact, Namespace: "*", Name: "api-one"}
+		otherNamespace, otherName := byNamespace, byName
+		otherNamespace.Namespace, otherName.Name = "dev-one", "web"
+		assert.Diff(t, ProducerTargets(raw, byName, otherName, byNamespace, otherNamespace),
+			[]ProducerTarget{{NamedResource: byName}, {NamedResource: byNamespace}})
+	})
 	t.Run("identity_pair", func(t *testing.T) {
 		t.Parallel()
 		raw := &RawObject{

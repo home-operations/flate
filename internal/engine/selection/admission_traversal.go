@@ -177,9 +177,8 @@ func (c *admissionClosure) selectReferenceInputs(
 	for _, input := range inputs {
 		c.requireSelectorInput(input, false)
 	}
-	if len(inputs) == 0 {
-		materializers(materializerDemand{target: ref.NamedResource, source: c.declarationSource(id)}, id)
-	}
+	// A published match cannot rule out additional outputs from another producer.
+	materializers(materializerDemand{target: ref.NamedResource, source: c.declarationSource(id)}, id)
 	return nil
 }
 
@@ -512,7 +511,7 @@ func (c *admissionClosure) walkReference(
 	id manifest.NamedResource, ref *manifest.Reference,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) error {
-	if ref.Name == "" {
+	if ref.Name == "" || ref.Namespace == "*" {
 		if ref.Selector != nil {
 			return c.selectReferenceInputs(id, ref, materializers)
 		}

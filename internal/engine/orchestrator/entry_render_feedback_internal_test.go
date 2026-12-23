@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,11 +52,9 @@ func TestRenderTrees_EntryRenderFeedback(t *testing.T) {
 			run, witness := renderEntryFeedbackFixture(t, fixture.Repo, path, release)
 			cycle := tc.edit == "edit-cycle"
 			assert.Equal(t, run.Err != nil, cycle)
-			want := witness.expected(tc.accepted, tc.repeatMarker)
-			got := witness.acceptances()
-			assert.Diff(t, got, want)
+			want := witness.assertAcceptances(fixture.Repo, tc.accepted, tc.repeatMarker, tc.policyOnly)
 			assertEntryFeedbackWork(t, run, release, want)
-			t.Logf("accepted Helm keys and markers: %+v", got)
+			t.Logf("accepted Helm keys and markers: %+v", want)
 			witness.assertRejection(run, want[0].Key, cycle)
 			if tc.policyOnly {
 				effective, ok := run.store.GetDeclaration(release).(*manifest.HelmRelease)
@@ -131,33 +128,59 @@ func assertEntryFeedbackWork(
 	assert.Diff(t, got, want)
 }
 
-type entryFeedbackEmission struct {
-	declaration *manifest.HelmRelease
-	receipt     *manifest.RenderReceipt
-	marker      string
-}
-
 type entryFeedbackWitness struct {
 	t         *testing.T
 	o         *Orchestrator
 	release   manifest.NamedResource
 	probe     *helm.Client
-	emissions []entryFeedbackEmission
+	emissions []*store.Emission
 }
 
-func (w *entryFeedbackWitness) expected(markers []string, repeatMarker bool) []entryFeedbackAcceptance {
+func (w *entryFeedbackWitness) assertAcceptances(
+	repo string, markers []string, repeatMarker, policyOnly bool,
+) []entryFeedbackAcceptance {
 	w.t.Helper()
+	ctx := w.t.Context()
+	emissions := w.emissions
+	var previous *manifest.RenderReceipt
+	raw, err := os.ReadFile(filepath.Join(repo, "kubernetes", "apps", "ns", "instance-release.yaml"))
+	assert.NoError(w.t, err)
+	docs, err := testutil.SplitDocs(raw)
+	assert.NoError(w.t, err)
+	assert.FatalIf(w.t, len(docs) != 1, "expected one authored HelmRelease")
+	spec := docs[0]["spec"].(map[string]any)
+	values := spec["values"].(map[string]any)
+	readDeclaration := func() *manifest.HelmRelease {
+		parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
+		assert.NoError(w.t, err)
+		return parsed.Object.(*manifest.HelmRelease)
+	}
 	pairs := make([]entryFeedbackAcceptance, 0, len(markers))
 	for i, marker := range markers {
-		expected := w.emissions[0].declaration.Clone()
-		expected.Values = maps.Clone(expected.Values)
-		expected.Values["marker"] = marker
+		values["marker"] = marker
 		if repeatMarker && i == 1 {
-			expected.Values["sequence"] = "second"
+			values["sequence"] = "second"
 		}
-		key := w.probeAdmission(w.t.Context(), expected, nil).Key
+		expected := readDeclaration()
+		key := w.probeAdmission(ctx, expected, nil).Key
+		if i > 0 && marker == markers[i-1] {
+			assert.Equal(w.t, w.matchesReceipt(ctx, expected, key, previous), false)
+		}
+		start := len(emissions)
+		for len(emissions) > 0 && w.matchesReceipt(ctx, expected, key, emissions[0].Render) {
+			w.assertMarker(emissions[0], marker)
+			previous = emissions[0].Render
+			emissions = emissions[1:]
+			// The remediation edit changes the receipt content while preserving the Helm key.
+			if policyOnly && len(emissions) > 0 && !w.matchesReceipt(ctx, expected, key, emissions[0].Render) {
+				spec["upgrade"] = map[string]any{"remediation": map[string]any{"retries": 3}}
+				expected = readDeclaration()
+			}
+		}
+		assert.FatalIf(w.t, len(emissions) == start, "missing receipt for marker %q and key %q", marker, key)
 		pairs = append(pairs, entryFeedbackAcceptance{Key: key, Marker: marker})
 	}
+	assert.Equal(w.t, len(emissions), 0)
 	return pairs
 }
 
@@ -218,11 +241,12 @@ func (w *entryFeedbackWitness) observe(id manifest.NamedResource, payload any) {
 	if !ok || !emission.Complete || emission.Render == nil {
 		return
 	}
-	hr, ok := w.o.store.GetDeclaration(id).(*manifest.HelmRelease)
-	if !ok {
-		w.t.Error("accepted Helm emission is missing its declaration")
-		return
-	}
+	// Retain the accepted payload so assertions can run after later declarations have been published.
+	w.emissions = append(w.emissions, emission)
+}
+
+func (w *entryFeedbackWitness) assertMarker(emission *store.Emission, want string) {
+	w.t.Helper()
 	for i := range emission.Manifests {
 		doc := emission.Manifests[i].Document
 		if doc["kind"] != manifest.KindConfigMap || manifest.DocMetadata(doc).Name != "witness" {
@@ -230,38 +254,10 @@ func (w *entryFeedbackWitness) observe(id manifest.NamedResource, payload any) {
 		}
 		data, _ := doc["data"].(map[string]any)
 		marker, _ := data["marker"].(string)
-		w.emissions = append(
-			w.emissions,
-			entryFeedbackEmission{declaration: hr, receipt: emission.Render, marker: marker},
-		)
+		assert.Equal(w.t, marker, want)
 		return
 	}
 	w.t.Error("accepted Helm emission is missing the witness marker")
-}
-
-func (w *entryFeedbackWitness) acceptances() []entryFeedbackAcceptance {
-	w.t.Helper()
-	ctx := w.t.Context()
-	accepted := make([]entryFeedbackAcceptance, 0, len(w.emissions))
-	for i := range w.emissions {
-		emission := &w.emissions[i]
-		key := w.probeAdmission(ctx, emission.declaration, nil).Key
-		assert.FatalIf(w.t, !w.matchesReceipt(ctx, emission.declaration, key, emission.receipt),
-			"accepted Helm receipt does not match key %q", key)
-		item := entryFeedbackAcceptance{Key: key, Marker: emission.marker}
-		if n := len(accepted); n != 0 {
-			last := accepted[n-1]
-			if last == item {
-				continue
-			}
-			// Equal markers must not let a receipt from a different key pass.
-			if last.Marker == item.Marker {
-				assert.Equal(w.t, w.matchesReceipt(ctx, emission.declaration, key, w.emissions[i-1].receipt), false)
-			}
-		}
-		accepted = append(accepted, item)
-	}
-	return accepted
 }
 
 func renderEntryFeedbackFixture(

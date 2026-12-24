@@ -10,7 +10,6 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
-	objectcache "github.com/go-git/go-git/v6/plumbing/cache"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	gitindex "github.com/go-git/go-git/v6/plumbing/format/index"
 	"github.com/go-git/go-git/v6/plumbing/format/packfile"
@@ -19,12 +18,12 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/storage"
-	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/go-git/go-git/v6/storage/memory"
 	"github.com/go-git/go-git/v6/storage/transactional"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
+	"github.com/home-operations/flate/internal/engine/source/gitrepo"
 )
 
 const fullBaseRef plumbing.ReferenceName = "refs/flate/base-full"
@@ -104,7 +103,7 @@ func fetchBase(ctx context.Context, url, rev string, cfg Config) (*resolution, e
 }
 
 func validateBaseGeneration(ctx context.Context, g *sourcecache.GitGeneration, wants []plumbing.Hash) error {
-	upper := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+	upper := gitrepo.NewStorage(g.Backing)
 	err := verifyBaseObjects(ctx, upper, g.Commit, wants)
 	return errors.Join(err, upper.Close())
 }
@@ -205,7 +204,7 @@ func walkBaseTree(
 }
 
 func (r *resolution) adopt(lower storage.Storer) error {
-	upper := filesystem.NewStorageWithOptions(r.backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+	upper := gitrepo.NewStorage(r.backing)
 	_, err := upper.Reference(fullBaseRef)
 	switch {
 	case err == nil:

@@ -14,14 +14,13 @@ import (
 	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
-	objectcache "github.com/go-git/go-git/v6/plumbing/cache"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/storage"
-	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/home-operations/flate/internal/engine/source/gitrepo"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -253,7 +252,7 @@ func (p gitProducer) fetchGeneration(
 		return nil, err
 	}
 	g := e.git
-	storer := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+	storer := gitrepo.NewStorage(g.Backing)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, errors.Join(ctxErr, storer.Close())
 	}
@@ -283,7 +282,7 @@ func retainGitGeneration(ctx context.Context, ops *GitOperations, retained *GitG
 		return false
 	}
 	if retained.Worktree != nil {
-		storer := filesystem.NewStorageWithOptions(retained.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+		storer := gitrepo.NewStorage(retained.Backing)
 		checkout := gitCheckout{storer: storer, files: retained.Worktree}
 		if !checkout.complete(ctx, int(git.DefaultSubmoduleRecursionDepth), hash) {
 			return false
@@ -499,7 +498,7 @@ func (p gitProducer) loadCopy(c *Cache, id string, hash plumbing.Hash) (*GitGene
 		}
 	}
 	g := p.openBacking(c, id, hash)
-	storer := filesystem.NewStorageWithOptions(g.Backing, objectcache.NewObjectLRU(0), filesystem.Options{})
+	storer := gitrepo.NewStorage(g.Backing)
 	commit, err := object.GetCommit(storer, hash)
 	if err == nil {
 		_, err = commit.Tree()

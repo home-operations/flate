@@ -21,6 +21,7 @@ type entryQualification struct {
 	changedOnly     bool
 	packages        [][]selection.OccurrenceFacts
 	active          []manifest.NamedResource
+	nativeOperands  map[manifest.NamedResource]bool
 	preparation     *selection.Preparation
 	arrivals        *applicationEvidence
 	loader          *loader.Loader

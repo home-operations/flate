@@ -131,6 +131,7 @@ func (w *qualificationWalk) prepareProjectedOperands(ctx context.Context) {
 	if len(a.entryTargets) == 0 && !changedPath {
 		return
 	}
+	clear(q.nativeOperands)
 	qualifies := w.projectedApplication
 	if len(a.entryTargets) == 0 {
 		direct := *w
@@ -219,7 +220,7 @@ func (w *qualificationWalk) projectedOperand(
 		return selection.OccurrenceFacts{}, false
 	}
 	occurrence, known := l.Occurrence(id)
-	if !known || !occurrence.Located || occurrence.Mounted == nil ||
+	if !known || !occurrence.Located && !occurrence.RequiresBuild || occurrence.Mounted == nil ||
 		!containsDeclaration(entry, &occurrence.Declaration, occurrence.Mounted, nil) {
 		return selection.OccurrenceFacts{}, false
 	}
@@ -227,6 +228,14 @@ func (w *qualificationWalk) projectedOperand(
 		return selection.OccurrenceFacts{}, false
 	}
 	seen[id] = true
+	if occurrence.RequiresBuild {
+		// Only the built package can supply a transformed operand.
+		if w.q.nativeOperands == nil {
+			w.q.nativeOperands = map[manifest.NamedResource]bool{}
+		}
+		w.q.nativeOperands[id] = true
+		return selection.OccurrenceFacts{}, false
+	}
 	return occurrence, true
 }
 

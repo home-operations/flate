@@ -1,5 +1,69 @@
 # Changelog
 
+## [0.8.3](https://github.com/home-operations/flate/compare/v0.8.2...v0.8.3) (2026-12-24)
+
+
+### Features
+
+* **kustomize:** allow explicit directories for local references ([#1845](https://github.com/home-operations/flate/issues/1845)) ([33fb9dd](https://github.com/home-operations/flate/commit/33fb9ddab2309a03c5beb92a2909ab1f45eb196e))
+* **resourceset:** resolve ExternalArtifact input providers offline ([#1844](https://github.com/home-operations/flate/issues/1844)) ([9653303](https://github.com/home-operations/flate/commit/9653303c00a268be4464f6afc2e1079fd0209448))
+
+
+### Bug Fixes
+
+* **cache:** maintain persistent caches and verify cached charts ([#1842](https://github.com/home-operations/flate/issues/1842)) ([cc250d2](https://github.com/home-operations/flate/commit/cc250d2df218aec66e7900beef1ec3b7a369f99b))
+* **discovery:** converge self-synced Flux installations across cluster roots ([#1841](https://github.com/home-operations/flate/issues/1841)) ([dff7d54](https://github.com/home-operations/flate/commit/dff7d54f28b3504187ee6fa44d179210a1dc2cb5))
+* **images:** resolve split image references ([#1843](https://github.com/home-operations/flate/issues/1843)) ([5ecf553](https://github.com/home-operations/flate/commit/5ecf553d0ccfcc2a90d0f46b9086374d4d6c09a0))
+* **oci:** send a versioned flate registry User-Agent ([#1857](https://github.com/home-operations/flate/issues/1857)) ([63868d2](https://github.com/home-operations/flate/commit/63868d2f25f2c84742493178070231b6451ab12d))
+* **render:** keep remote kubeConfig output out of local reconciliation ([#1846](https://github.com/home-operations/flate/issues/1846)) ([96468a3](https://github.com/home-operations/flate/commit/96468a3399f82645f697d7fc74995cad85244396))
+* **selection:** admit generated sources and HelmRelease dependencies ([#1840](https://github.com/home-operations/flate/issues/1840)) ([3c6699a](https://github.com/home-operations/flate/commit/3c6699abf6239013817f3bb2fdc3e0a273dc163b))
+* **selection:** include native package reads in generated sync diffs ([#1855](https://github.com/home-operations/flate/issues/1855)) ([f82fc55](https://github.com/home-operations/flate/commit/f82fc55d236b526fbd4ab8c41b916d44b3c6a8ee))
+* **store:** elect a stable owner for bootstrap conflicts ([#1847](https://github.com/home-operations/flate/issues/1847)) ([0bf9ad6](https://github.com/home-operations/flate/commit/0bf9ad65e1fe63f855aac2810996468ddc920a5e))
+* **store:** keep self-synced installers reachable across source changes ([#1858](https://github.com/home-operations/flate/issues/1858)) ([a8f6c93](https://github.com/home-operations/flate/commit/a8f6c93cf01a201a14651b5157bc7e44856ca2d1))
+* **store:** prevent unchanged prerequisites from invalidating their source ([#1859](https://github.com/home-operations/flate/issues/1859)) ([7a3a8ee](https://github.com/home-operations/flate/commit/7a3a8ee831d5190e76225cb4b9d60319f8fcb566))
+* **store:** stop shard neighbours from invalidating root-identity reads ([#1854](https://github.com/home-operations/flate/issues/1854)) ([2f8d1e4](https://github.com/home-operations/flate/commit/2f8d1e419e6325fe63c7ffe645294c3230529996))
+
+
+### Tests
+
+* **e2e:** check conflicts and bounded work on generated Flux pairs ([#1768](https://github.com/home-operations/flate/issues/1768)) ([e15cfbf](https://github.com/home-operations/flate/commit/e15cfbf3def4993581abaf8ad3dad056a1ff31a6))
+* **orchestrator:** match Helm receipts to authored inputs ([#1856](https://github.com/home-operations/flate/issues/1856)) ([e639345](https://github.com/home-operations/flate/commit/e6393457720d60df9a874e85f06df49eadf44ca1))
+
+
+### Miscellaneous Chores
+
+* **cli:** update terminal and HTML output dependencies ([#1849](https://github.com/home-operations/flate/issues/1849)) ([ada9bf3](https://github.com/home-operations/flate/commit/ada9bf3416b93cedbb692f7166614ab136efae40))
+* **github-action:** update action docker/github-builder (v1.21.0 → v1.22.0) ([#1835](https://github.com/home-operations/flate/issues/1835)) ([6848c3d](https://github.com/home-operations/flate/commit/6848c3d7a6797c603908586613b163c7aa93549c))
+* **github-action:** update action googleapis/release-please-action (v5.0.0 → v5.0.1) ([#1815](https://github.com/home-operations/flate/issues/1815)) ([260c9d4](https://github.com/home-operations/flate/commit/260c9d4b8aea86d5047faae0582903fd0c739720))
+* **github-action:** update action googleapis/release-please-action (v5.0.1 → v5.0.2) ([#1818](https://github.com/home-operations/flate/issues/1818)) ([e0c4897](https://github.com/home-operations/flate/commit/e0c48970290c38c0f368cf201fa1033aaa08d7d1))
+* **github-action:** update action googleapis/release-please-action (v5.0.2 → v5.0.3) ([#1830](https://github.com/home-operations/flate/issues/1830)) ([b308368](https://github.com/home-operations/flate/commit/b30836831b3c7af76e54deb66b6fc92e1144f2e5))
+* **github-action:** update action jdx/mise-action (v5.6.0 → v5.6.1) ([#1829](https://github.com/home-operations/flate/issues/1829)) ([10ae4ca](https://github.com/home-operations/flate/commit/10ae4ca5b355c35697640222d3708c6714c0ac27))
+* **github-action:** update action jdx/mise-action (v5.6.1 → v5.6.2) ([#1833](https://github.com/home-operations/flate/issues/1833)) ([fdaea8f](https://github.com/home-operations/flate/commit/fdaea8f1182aa8a0f55a3b3c6789c5b4db061dc8))
+* **github-action:** update action jdx/packslip (v1.11.5 → v1.11.6) ([#1777](https://github.com/home-operations/flate/issues/1777)) ([0808961](https://github.com/home-operations/flate/commit/0808961cf405148b45815c2713c9e33703375f6b))
+* **github-action:** update action jdx/packslip (v1.12.0 → v1.12.1) ([#1832](https://github.com/home-operations/flate/issues/1832)) ([68b4709](https://github.com/home-operations/flate/commit/68b47096e9e20c5bdf9bbd20db483cad45911c10))
+* **github-action:** update github-actions ([#1780](https://github.com/home-operations/flate/issues/1780)) ([07f60ad](https://github.com/home-operations/flate/commit/07f60adfbd9468ae050e7818a939ea5a4fe0817f))
+* **github-action:** update github-actions ([#1811](https://github.com/home-operations/flate/issues/1811)) ([76045d6](https://github.com/home-operations/flate/commit/76045d616afa1a6fa65736b64a14c1450810e1c8))
+* **github-action:** update github-actions ([#1837](https://github.com/home-operations/flate/issues/1837)) ([7d906bf](https://github.com/home-operations/flate/commit/7d906bf67a23994ec1ec1d83c8f3b2b8f7fc83d2))
+* **go:** update Go networking and module dependencies ([#1848](https://github.com/home-operations/flate/issues/1848)) ([fc707f6](https://github.com/home-operations/flate/commit/fc707f6d034aa4efd1dc1be4c017b67a39e01c1d))
+* **go:** update go-git to v6.0.0-beta.2 ([#1861](https://github.com/home-operations/flate/issues/1861)) ([e6b7388](https://github.com/home-operations/flate/commit/e6b7388e6ca11cef6233ad06c25791e5e3a31302))
+* **go:** update Helm to v4.3.3 and helm-controller API to v1.7.3 ([#1853](https://github.com/home-operations/flate/issues/1853)) ([2ac794f](https://github.com/home-operations/flate/commit/2ac794f227e7566607a11578d12213b7a1c04297))
+* **go:** update module cel.dev/cel-go (v0.33.4 → v0.33.5) ([#1826](https://github.com/home-operations/flate/issues/1826)) ([2d84fdb](https://github.com/home-operations/flate/commit/2d84fdb5c95faa04042f2c8d85f649ddb9ccff56))
+* **go:** update module charm.land/bubbletea/v2 (v2.2.0 → v2.3.0) ([#1792](https://github.com/home-operations/flate/issues/1792)) ([2e69e67](https://github.com/home-operations/flate/commit/2e69e6769d9be4884b9b72497bfddfd03b0c237b))
+* **go:** update module charm.land/bubbletea/v2 (v2.3.0 → v2.4.1) ([#1828](https://github.com/home-operations/flate/issues/1828)) ([6aeb7d8](https://github.com/home-operations/flate/commit/6aeb7d88cb8451b9fef6cf322ebf5c422dd7ce5f))
+* **go:** update module github.com/controlplaneio-fluxcd/flux-operator (v0.64.0 → v0.64.1) ([#1787](https://github.com/home-operations/flate/issues/1787)) ([753c283](https://github.com/home-operations/flate/commit/753c28385c4e8b832cd7b6c04d80fcdeec55c382))
+* **go:** update module github.com/controlplaneio-fluxcd/flux-operator (v0.64.1 → v0.65.0) ([#1808](https://github.com/home-operations/flate/issues/1808)) ([df362e5](https://github.com/home-operations/flate/commit/df362e5765d53c9423c972e610f35b32ca30381e))
+* **go:** update module github.com/fluxcd/kustomize-controller/api (v1.10.2 → v1.10.3) ([#1801](https://github.com/home-operations/flate/issues/1801)) ([3680645](https://github.com/home-operations/flate/commit/368064503e240da306872c47d0dae2037098e07e))
+* **go:** update module github.com/fluxcd/source-controller/api (v1.10.2 → v1.10.3) ([#1802](https://github.com/home-operations/flate/issues/1802)) ([35efc84](https://github.com/home-operations/flate/commit/35efc84640d9af19e62cca1628d33e35594ca823))
+* **go:** update module github.com/fluxcd/source-watcher/api/v2 (v2.3.1 → v2.3.2) ([#1803](https://github.com/home-operations/flate/issues/1803)) ([00f9afb](https://github.com/home-operations/flate/commit/00f9afb98691c5b96a448c861085e974552b7a12))
+* **go:** update module golang.org/x/crypto (v0.59.0 → v0.60.0) ([#1783](https://github.com/home-operations/flate/issues/1783)) ([c520a3e](https://github.com/home-operations/flate/commit/c520a3ecef055536f5976c8f11fd24bea9986f51))
+* **go:** update module oras.land/oras-go/v2 (v2.7.0 → v2.7.1) ([#1790](https://github.com/home-operations/flate/issues/1790)) ([f3a4fb8](https://github.com/home-operations/flate/commit/f3a4fb818a9898842c1f760a444d55584ea2e372))
+* **mise:** update development tools ([#1850](https://github.com/home-operations/flate/issues/1850)) ([b913df2](https://github.com/home-operations/flate/commit/b913df2fc4549902881465e225bf66caea3566a9))
+* **mise:** update mise tools ([#1812](https://github.com/home-operations/flate/issues/1812)) ([9900496](https://github.com/home-operations/flate/commit/990049683af3e26ee69db0728aa744d483fe7bb5))
+* **mise:** update tool github:oxc-project/oxc (0.80.0 → 0.81.0) ([#1775](https://github.com/home-operations/flate/issues/1775)) ([fc03be1](https://github.com/home-operations/flate/commit/fc03be125394cae42203af92b27b1d79498ce76c))
+* **mise:** update tool go (1.27.4 → 1.27.5) ([#1816](https://github.com/home-operations/flate/issues/1816)) ([4537e40](https://github.com/home-operations/flate/commit/4537e401b2e850e4469ac14ca89fd5fe08871dfd))
+* **mise:** update tool lefthook (2.2.4 → 2.3.0) ([#1788](https://github.com/home-operations/flate/issues/1788)) ([9b9e7f5](https://github.com/home-operations/flate/commit/9b9e7f599e9bb4a425a8ceb3b06789226cb6bf71))
+* **mise:** update tool lefthook (2.3.0 → 2.3.1) ([#1789](https://github.com/home-operations/flate/issues/1789)) ([c99168e](https://github.com/home-operations/flate/commit/c99168ea677ec9808567d224dbe54b0d7502e1fb))
+
 ## [0.8.2](https://github.com/home-operations/flate/compare/v0.8.1...v0.8.2) (2026-12-01)
 
 

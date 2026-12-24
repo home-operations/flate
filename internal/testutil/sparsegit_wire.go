@@ -123,13 +123,13 @@ type sparseRequest struct {
 	haves   []plumbing.Hash
 }
 
-func (p *SparsePeer) readRequest(r io.Reader, request *sparseRequest) error {
+func (s *sparseRequest) read(r io.Reader) error {
 	for {
 		length, line, err := pktline.ReadLine(r)
 		if err != nil {
 			return err
 		}
-		if length == pktline.Flush && p.Version == protocol.V2 {
+		if length == pktline.Flush {
 			break
 		}
 		parts := strings.Fields(string(line))
@@ -138,21 +138,18 @@ func (p *SparsePeer) readRequest(r io.Reader, request *sparseRequest) error {
 		}
 		switch parts[0] {
 		case "command=ls-refs", "command=fetch":
-			request.command = parts[0]
+			s.command = parts[0]
 		case "want":
-			request.Wants = append(request.Wants, plumbing.NewHash(parts[1]))
+			s.Wants = append(s.Wants, plumbing.NewHash(parts[1]))
 		case "filter":
-			request.Filter = parts[1]
+			s.Filter = parts[1]
 		case "deepen":
-			request.Depth, err = strconv.Atoi(parts[1])
+			s.Depth, err = strconv.Atoi(parts[1])
 			if err != nil {
 				return err
 			}
 		case "have":
-			request.haves = append(request.haves, plumbing.NewHash(parts[1]))
-		}
-		if p.Version != protocol.V2 && parts[0] == "done" {
-			break
+			s.haves = append(s.haves, plumbing.NewHash(parts[1]))
 		}
 	}
 	return nil
@@ -161,7 +158,7 @@ func (p *SparsePeer) readRequest(r io.Reader, request *sparseRequest) error {
 // Respond writes the response to one Git request.
 func (p *SparsePeer) Respond(r io.Reader, w io.Writer) error {
 	var request sparseRequest
-	if err := p.readRequest(r, &request); err != nil {
+	if err := request.read(r); err != nil {
 		return err
 	}
 	if request.command == "command=ls-refs" {
@@ -175,11 +172,11 @@ func (p *SparsePeer) Respond(r io.Reader, w io.Writer) error {
 		return pktline.WriteFlush(w)
 	}
 
-	walk, err := p.packObjects(&request)
+	walk, err := p.negotiate(r, w, &request)
 	if err != nil {
 		return err
 	}
-	request.Exact, request.Shallows = walk.exact, walk.shallows
+	request.Exact = walk.exact
 	var mode string
 	if p.Reply != nil {
 		mode, err = p.Reply(&request.SparsePack)
@@ -211,6 +208,33 @@ func (p *SparsePeer) Respond(r io.Reader, w io.Writer) error {
 		p.Observe(&request.SparsePack)
 	}
 	return p.writePack(w, pack, request.Shallows)
+}
+
+func (p *SparsePeer) negotiate(r io.Reader, w io.Writer, request *sparseRequest) (*sparsePackWalk, error) {
+	walk, err := p.packObjects(request)
+	if err != nil {
+		return nil, err
+	}
+	request.Shallows = walk.shallows
+	if p.Version == protocol.V2 {
+		return walk, nil
+	}
+	// A stateful v0/v1 client waits for the shallow boundary before sending its haves.
+	if request.Depth > 0 {
+		update := packp.ShallowUpdate{Shallows: request.Shallows}
+		if err := update.Encode(w); err != nil {
+			return nil, err
+		}
+	}
+	var haves packp.UploadHaves
+	if err := haves.Decode(r); err != nil {
+		return nil, err
+	}
+	if len(haves.Haves) == 0 {
+		return walk, nil
+	}
+	request.haves = haves.Haves
+	return p.packObjects(request)
 }
 
 func (p *SparsePeer) packObjects(request *sparseRequest) (*sparsePackWalk, error) {
@@ -309,12 +333,6 @@ const sparseSidebandChunk = 32 << 10
 
 func (p *SparsePeer) writePack(w io.Writer, pack []byte, shallows []plumbing.Hash) error {
 	if p.Version != protocol.V2 {
-		if len(shallows) > 0 {
-			out := packp.ShallowUpdate{Shallows: shallows}
-			if err := out.Encode(w); err != nil {
-				return err
-			}
-		}
 		if _, err := pktline.Writeln(w, "NAK"); err != nil {
 			return err
 		}

@@ -47,7 +47,7 @@ func testGitViewSparseBodyReadsCase(t *testing.T, size *struct {
 	assert.NoError(t, err)
 	entry, err := tree.FindEntry("app/input.yaml")
 	assert.NoError(t, err)
-	reader, err := g.openBlob(entry.Hash)
+	reader, _, err := g.openBlob(entry.Hash)
 	assert.NoError(t, err)
 	data, err := io.ReadAll(reader)
 	assert.NoError(t, errors.Join(err, reader.Close()))

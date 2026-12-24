@@ -21,11 +21,9 @@ import (
 	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/cache"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/storer"
-	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/go-git/go-git/v6/storage/transactional"
 
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
@@ -290,9 +288,9 @@ func newTree(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash
 		input.worktree = combined.FS.memberFilesystem(opts.Worktree, opts.Worktree.Root())
 	}
 	input.newStorer = func() storer.EncodedObjectStorer {
-		upper := filesystem.NewStorageWithOptions(backing, cache.NewObjectLRU(0), filesystem.Options{})
+		upper := gitrepo.NewStorage(backing)
 		if native && current.backing != nil {
-			lower := filesystem.NewStorageWithOptions(current.backing, cache.NewObjectLRU(0), filesystem.Options{})
+			lower := gitrepo.NewStorage(current.backing)
 			return transactional.NewObjectStorage(lower, upper)
 		}
 		return storer.EncodedObjectStorer(upper)
@@ -369,6 +367,8 @@ func (g *gitView) walkCommit(
 	if err != nil {
 		return nil, fmt.Errorf("read tree %s: %w", hash, err)
 	}
+	parent := g.nodes[prefix]
+	parent.children = slices.Grow(parent.children, len(t.Entries))
 	var warnings []manifest.Warning
 	for _, entry := range t.Entries {
 		if entry.Name == "" || entry.Name == "." || entry.Name == ".." || strings.ContainsAny(entry.Name, "/\x00") {
@@ -390,7 +390,7 @@ func (g *gitView) walkCommit(
 			continue
 		}
 		g.nodes[name] = &gitNode{name: entry.Name, hash: entry.Hash, mode: mode}
-		g.nodes[prefix].children = append(g.nodes[prefix].children, gitEntry{g, name})
+		parent.children = append(parent.children, gitEntry{g, name})
 		if mode.IsDir() {
 			nested, err := g.walkCommit(ctx, objectStore, entry.Hash, name)
 			warnings = append(warnings, nested...)
@@ -399,7 +399,7 @@ func (g *gitView) walkCommit(
 			}
 		}
 	}
-	slices.SortFunc(g.nodes[prefix].children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	slices.SortFunc(parent.children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return warnings, nil
 }
 
@@ -502,9 +502,13 @@ func (g *gitView) Lstat(name string) (fs.FileInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("size %q: %w", name, err)
 	}
-	info := &gitInfo{node, size}
-	node.info.Store(info)
-	return info, nil
+	return node.cacheSize(size), nil
+}
+
+func (n *gitNode) cacheSize(size int64) *gitInfo {
+	info := &gitInfo{n, size}
+	n.info.Store(info)
+	return info
 }
 
 func (g *gitView) inspect(name string) (fs.FileInfo, string, error) {
@@ -539,25 +543,39 @@ func (g *gitView) openNode(name string) (*gitNode, error) {
 }
 
 // Open returns an independent cursor and retains backing through reader Close.
+//
+//nolint:wrapcheck // Open forwards the admitted filesystem's operation, path and concrete error.
 func (g *gitView) Open(name string) (fs.File, error) {
 	node, err := g.openNode(name)
 	if err != nil {
 		return nil, err
 	}
-	info, err := g.Lstat(name)
-	if err != nil {
-		return nil, err
+	f := &gitFile{input: g}
+	useCurrent := g.current != nil && !g.changes[name]
+	if node != nil && fs.ValidPath(name) && node.mode.IsRegular() && g.worktree == nil && !useCurrent {
+		var size int64
+		f.reader, size, err = g.openBlob(node.hash)
+		if err == nil && node.info.Load() == nil {
+			node.cacheSize(size)
+		}
 	}
-	f := &gitFile{info: info, input: g}
+	info, statErr := g.Lstat(name)
+	if statErr != nil {
+		if f.reader != nil {
+			_ = f.reader.Close()
+		}
+		return nil, statErr
+	}
+	f.info = info
 	switch {
+	case err != nil:
+		return nil, err
 	case info.IsDir():
 		f.entries = node.children
-	case g.current != nil && !g.changes[name]:
+	case useCurrent:
 		f.reader, err = g.current.Open(name)
 	case g.worktree != nil:
 		f.reader, err = g.worktree.Open(filepath.FromSlash(name))
-	default:
-		f.reader, err = g.openBlob(node.hash)
 	}
 	if err != nil {
 		return nil, err
@@ -565,20 +583,20 @@ func (g *gitView) Open(name string) (fs.File, error) {
 	return f, nil
 }
 
-func (g *gitView) openBlob(hash plumbing.Hash) (io.ReadCloser, error) {
+func (g *gitView) openBlob(hash plumbing.Hash) (io.ReadCloser, int64, error) {
 	// Upstream's streaming delta reader does not reset its position on backward copies.
 	borrowed := g.borrowStorer()
 	defer g.releaseStorer(borrowed)
 	objectStore := borrowed.storage
 	blob, err := object.GetBlob(objectStore, hash)
 	if err != nil {
-		return nil, fmt.Errorf("read blob %s: %w", hash, err)
+		return nil, 0, fmt.Errorf("read blob %s: %w", hash, err)
 	}
 	reader, err := blob.Reader()
 	if err != nil {
-		return reader, fmt.Errorf("open blob reader %s: %w", hash, err)
+		return reader, 0, fmt.Errorf("open blob reader %s: %w", hash, err)
 	}
-	return reader, nil
+	return reader, blob.Size, nil
 }
 
 type gitFile struct {
@@ -833,7 +851,7 @@ func (g *gitView) blobLink(name string) (string, error) {
 	if node.mode&fs.ModeSymlink == 0 {
 		return "", &fs.PathError{Op: readLinkOperation, Path: name, Err: fs.ErrInvalid}
 	}
-	r, err := g.openBlob(node.hash)
+	r, _, err := g.openBlob(node.hash)
 	if err != nil {
 		return "", err
 	}

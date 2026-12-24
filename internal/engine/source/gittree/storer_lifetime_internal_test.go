@@ -36,6 +36,32 @@ type blobReaderObject struct {
 
 func (o blobReaderObject) Reader() (io.ReadCloser, error) { return o.reader, o.err }
 
+func TestGitView_OpenUsesBlobSize(t *testing.T) {
+	t.Parallel()
+	const body = "stored blob"
+	obj := &plumbing.MemoryObject{}
+	obj.SetType(plumbing.BlobObject)
+	_, err := io.WriteString(obj, body)
+	assert.NoError(t, err)
+	storage := blobReaderStorer{EncodedObjectStorer: memory.NewStorage(), object: obj}
+	input := &FS{view: &gitView{
+		nodes:     map[string]*gitNode{"file": {name: "file", hash: obj.Hash()}},
+		newStorer: func() storer.EncodedObjectStorer { return storage },
+	}}
+	file, err := input.Open("file")
+	assert.NoError(t, err)
+	data, err := io.ReadAll(file)
+	assert.NoError(t, err)
+	assert.Equal(t, string(data), body)
+	info, err := file.Stat()
+	assert.NoError(t, err)
+	assert.Equal(t, info.Size(), int64(len(body)))
+	assert.NoError(t, file.Close())
+	info, err = fs.Stat(input, "file")
+	assert.NoError(t, err)
+	assert.Equal(t, info.Size(), int64(len(body)))
+}
+
 func TestGitView_BlobErrors(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []string{"lookup", "reader"} {
@@ -54,7 +80,7 @@ func TestGitView_BlobErrors(t *testing.T) {
 				want, operation = fs.ErrPermission, "open blob reader "
 			}
 			view := &gitView{newStorer: func() storer.EncodedObjectStorer { return storage }}
-			reader, err := view.openBlob(plumbing.ZeroHash)
+			reader, _, err := view.openBlob(plumbing.ZeroHash)
 			assert.Equal(t, reader, expected)
 			assert.Equal(t, errors.Is(err, want), true)
 			assert.Equal(t, strings.HasPrefix(err.Error(), operation), true)

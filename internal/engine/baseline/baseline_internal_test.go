@@ -408,9 +408,9 @@ func TestAutoResolve_NoGit(t *testing.T) {
 func TestAutoResolve_Shallow(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	initRepoWithFile(t, dir, "a.yaml", "x")
+	commit := initRepoWithFile(t, dir, "a.yaml", "x")
 	{
-		err := os.WriteFile(filepath.Join(dir, ".git", "shallow"), []byte("deadbeef\n"), 0o600)
+		err := os.WriteFile(filepath.Join(dir, ".git", "shallow"), []byte(commit.String()+"\n"), 0o600)
 		assert.FatalIf(t, err != nil, "%v", err)
 	}
 	_, err := AutoResolve(

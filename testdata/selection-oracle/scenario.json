@@ -1,0 +1,103 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/selection_oracle_internal_test.go"
+    ],
+    "reductions": "Move the authored two-producer input trees and annotation edits to disk for the CLI full-build comparison."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [
+    {
+      "name": "annotation-edit",
+      "directory": "overlays/annotation-edit"
+    }
+  ],
+  "cases": [
+    {
+      "name": "annotation-edit",
+      "description": "Edit the output annotation for two different producers.",
+      "setup": [
+        {
+          "noGit": "repo"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "annotation-edit",
+          "edit": {
+            "overlay": "annotation-edit"
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "overlays/annotation-edit/repo/app/output.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Edit the retained output annotation for apps/app."
+    },
+    {
+      "path": "overlays/annotation-edit/repo/unrelated/output.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Edit the retained output annotation for other/unrelated."
+    },
+    {
+      "path": "repo/app/kustomization.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Set the apps payload namespace."
+    },
+    {
+      "path": "repo/app/output.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Provide the original output for apps/app."
+    },
+    {
+      "path": "repo/flux/app.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Declare the apps/app producer."
+    },
+    {
+      "path": "repo/flux/unrelated.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Declare the other/unrelated producer."
+    },
+    {
+      "path": "repo/unrelated/kustomization.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Set the other payload namespace."
+    },
+    {
+      "path": "repo/unrelated/output.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Provide the original output for other/unrelated."
+    }
+  ]
+}

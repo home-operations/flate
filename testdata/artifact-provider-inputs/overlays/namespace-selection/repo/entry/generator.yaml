@@ -1,0 +1,9 @@
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata: {name: fixed, namespace: flux-system}
+spec:
+  sources: [{alias: repo, kind: GitRepository, name: flux-system}]
+  artifacts:
+    - name: fixed
+      namespace: blue
+      copy: [{from: "@repo/bootstrap/**", to: "@artifact/"}]

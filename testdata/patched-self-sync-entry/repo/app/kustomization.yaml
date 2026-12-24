@@ -1,0 +1,2 @@
+namespace: default
+resources: [cm.yaml]

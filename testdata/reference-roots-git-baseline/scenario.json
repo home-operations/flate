@@ -1,0 +1,162 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/reference_roots_internal_test.go"
+    ],
+    "reductions": "Move the explicit and automatic Git-baseline tests for a reference to a sibling package outside the checkout."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    },
+    {
+      "name": "shared",
+      "directory": "shared"
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/remotes/origin/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "change",
+      "directory": "overlays/change"
+    }
+  ],
+  "cases": [
+    {
+      "name": "annotation-edit",
+      "description": "Mount the sibling for both Git inputs with explicit and automatic baseline selection.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "noGit": "shared"
+        },
+        {
+          "overlay": "change"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "explicit-baseline",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--source-root",
+              "@@repo@@/../shared",
+              "--base",
+              "origin/main",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "automatic-baseline",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--source-root",
+              "@@repo@@/..",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            },
+            "implicitBase": "base"
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Report the annotation edit on the granted sibling resource."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Require both diff commands to finish without diagnostics."
+    },
+    {
+      "path": "overlays/change/repo/manifests/kustomization.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Change only the annotation inside the Git checkout."
+    },
+    {
+      "path": "repo/flux.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Apply the package whose checkout changes."
+    },
+    {
+      "path": "repo/manifests/kustomization.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Read the granted sibling and attach the original annotation."
+    },
+    {
+      "path": "shared/cm.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Provide a resource outside the Git checkout."
+    },
+    {
+      "path": "shared/kustomization.yaml",
+      "cases": [
+        "annotation-edit"
+      ],
+      "purpose": "Make the granted sibling a native package."
+    }
+  ]
+}

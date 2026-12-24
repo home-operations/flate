@@ -1,0 +1,164 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/ordering_release_diff_internal_test.go"
+    ],
+    "reductions": "Keep both ordering dependencies, the substituted HelmRelease name, and the reader's value edit."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "base",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "reader-edit",
+      "directory": "overlays/reader-edit"
+    }
+  ],
+  "cases": [
+    {
+      "name": "transformed-dependency",
+      "description": "Compare a changed HelmRelease that depends on an unchanged HelmRelease with a substituted name.",
+      "setup": [
+        {
+          "commit": "base"
+        },
+        {
+          "overlay": "reader-edit"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "hr",
+              "--base",
+              "@@commit:base@@",
+              "--path",
+              "@@repo@@/cluster",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/transformed-dependency.stdout",
+              "stderr": "expect/transformed-dependency.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/transformed-dependency.stderr",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Expect no diagnostics when the prerequisite resolves."
+    },
+    {
+      "path": "expect/transformed-dependency.stdout",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Show the reader ConfigMap edit with its unchanged prerequisite resolved."
+    },
+    {
+      "path": "overlays/reader-edit/repo/work/reader/release.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Change only the reader HelmRelease greeting."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Declare both Kustomizations and the shared ConfigMap."
+    },
+    {
+      "path": "repo/apps/prerequisite.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Substitute the HelmRelease name before publication."
+    },
+    {
+      "path": "repo/apps/reader.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Order the reader package after the prerequisite package."
+    },
+    {
+      "path": "repo/apps/settings.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Supply the prerequisite HelmRelease name."
+    },
+    {
+      "path": "repo/charts/local/Chart.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Declare the local chart shared by both releases."
+    },
+    {
+      "path": "repo/charts/local/templates/map.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Emit the value that changes for the reader."
+    },
+    {
+      "path": "repo/cluster/apps.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Apply the reader, prerequisite, and substitution ConfigMap."
+    },
+    {
+      "path": "repo/work/prerequisite/release.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Provide the release whose runtime name matches the dependency."
+    },
+    {
+      "path": "repo/work/reader/release.yaml",
+      "cases": [
+        "transformed-dependency"
+      ],
+      "purpose": "Declare the reader and its HelmRelease dependency."
+    }
+  ]
+}

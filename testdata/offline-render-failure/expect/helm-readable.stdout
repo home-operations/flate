@@ -1,0 +1,4 @@
+
+  ✗  HelmRelease  apps/consumer  helm template: execution error at (chart/templates/object.yaml:1:3): token required
+
+  ✗ 0 passed · 1 failed   <DUR>

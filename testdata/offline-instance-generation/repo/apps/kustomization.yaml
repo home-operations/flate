@@ -1,0 +1,13 @@
+resources: [instance.yaml, media]
+patches:
+- target: {kind: FluxInstance, name: flux}
+  patch: |-
+    - op: add
+      path: /spec/kustomize
+      value:
+        patches:
+        - target: {kind: Kustomization, name: flux-system}
+          patch: |
+            - op: add
+              path: /missing/path
+              value: invalid

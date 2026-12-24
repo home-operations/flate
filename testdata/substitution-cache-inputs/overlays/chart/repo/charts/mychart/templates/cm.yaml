@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: demo-cm}
+data: {greeting: {{ required "greeting needed" .Values.greeting | quote }}}

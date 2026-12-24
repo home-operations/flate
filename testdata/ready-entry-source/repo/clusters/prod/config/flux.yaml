@@ -1,0 +1,10 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: flux, namespace: flux-system}
+spec:
+  sync:
+    name: cluster-repository
+    kind: GitRepository
+    url: https://declared.invalid/cluster.git
+    ref: refs/heads/main
+    path: clusters/prod/config

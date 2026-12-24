@@ -1,0 +1,1521 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/orphan_membership_internal_test.go",
+      "internal/cli/orphan_membership_fixture_internal_test.go"
+    ],
+    "reductions": "Move the authored substitution membership input trees and edits to disk for the CLI full-build comparison."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "default-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "optional-input-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": [
+        "default-base"
+      ],
+      "overlay": "optional-input"
+    },
+    {
+      "repository": "repo",
+      "name": "missing-input-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": [
+        "optional-input-base"
+      ],
+      "overlay": "no-settings"
+    },
+    {
+      "repository": "repo",
+      "name": "stable-input-base",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": [
+        "default-base"
+      ],
+      "overlay": "config-stable"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "config-after",
+      "directory": "overlays/config-after"
+    },
+    {
+      "name": "config-stable",
+      "directory": "overlays/config-stable"
+    },
+    {
+      "name": "config-winner",
+      "directory": "overlays/config-winner"
+    },
+    {
+      "name": "indexed-winner",
+      "directory": "overlays/indexed-winner",
+      "operations": [
+        {
+          "rename": {
+            "from": "repo/settings/input.yaml",
+            "to": "repo/settings/z.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "name": "indexed-winner-after",
+      "directory": "overlays/indexed-winner-after"
+    },
+    {
+      "name": "indexed-document",
+      "directory": "overlays/indexed-document"
+    },
+    {
+      "name": "indexed-document-after",
+      "directory": "overlays/indexed-document-after"
+    },
+    {
+      "name": "namespace-siblings",
+      "directory": "overlays/namespace-siblings"
+    },
+    {
+      "name": "namespace-siblings-after",
+      "directory": "overlays/namespace-siblings-after"
+    },
+    {
+      "name": "secret",
+      "directory": "overlays/secret"
+    },
+    {
+      "name": "secret-after",
+      "directory": "overlays/secret-after"
+    },
+    {
+      "name": "secret-siblings",
+      "directory": "overlays/secret-siblings"
+    },
+    {
+      "name": "secret-siblings-after",
+      "directory": "overlays/secret-siblings-after"
+    },
+    {
+      "name": "owned-secret",
+      "directory": "overlays/owned-secret"
+    },
+    {
+      "name": "omitted-secret",
+      "directory": "overlays/omitted-secret"
+    },
+    {
+      "name": "omitted-secret-after",
+      "directory": "overlays/omitted-secret-after"
+    },
+    {
+      "name": "bare-encrypted-input",
+      "directory": "overlays/bare-encrypted-input"
+    },
+    {
+      "name": "bare-encrypted-input-after",
+      "directory": "overlays/bare-encrypted-input-after"
+    },
+    {
+      "name": "graph-child",
+      "directory": "overlays/graph-child"
+    },
+    {
+      "name": "graph-child-after",
+      "directory": "overlays/graph-child-after"
+    },
+    {
+      "name": "graph-shared",
+      "directory": "overlays/graph-shared"
+    },
+    {
+      "name": "graph-directory",
+      "directory": "overlays/graph-directory"
+    },
+    {
+      "name": "graph-direct-file",
+      "directory": "overlays/graph-direct-file"
+    },
+    {
+      "name": "graph-explicit-namespace",
+      "directory": "overlays/graph-explicit-namespace"
+    },
+    {
+      "name": "omitted-mixed-file",
+      "directory": "overlays/omitted-mixed-file"
+    },
+    {
+      "name": "omitted-mixed-file-after",
+      "directory": "overlays/omitted-mixed-file-after"
+    },
+    {
+      "name": "optional-input",
+      "directory": "overlays/optional-input"
+    },
+    {
+      "name": "no-settings",
+      "operations": [
+        {
+          "delete": "repo/settings"
+        }
+      ]
+    },
+    {
+      "name": "missing-input",
+      "operations": [
+        {
+          "delete": "repo/settings/input.yaml"
+        }
+      ]
+    },
+    {
+      "name": "file-move",
+      "operations": [
+        {
+          "rename": {
+            "from": "repo/settings/input.yaml",
+            "to": "repo/settings/moved.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-move",
+      "directory": "overlays/namespace-move"
+    },
+    {
+      "name": "second-producer",
+      "directory": "overlays/second-producer"
+    },
+    {
+      "name": "preexisting-producer",
+      "directory": "overlays/preexisting-producer"
+    },
+    {
+      "name": "no-default-payload",
+      "operations": [
+        {
+          "delete": "repo/flux"
+        },
+        {
+          "delete": "repo/settings"
+        },
+        {
+          "delete": "repo/payload"
+        }
+      ]
+    },
+    {
+      "name": "cross-scope",
+      "directory": "overlays/cross-scope"
+    },
+    {
+      "name": "cross-scope-after",
+      "directory": "overlays/cross-scope-after"
+    },
+    {
+      "name": "cross-scope-invalid",
+      "directory": "overlays/cross-scope-invalid"
+    }
+  ],
+  "inputs": "inputs",
+  "cases": [
+    {
+      "name": "indexed-winner",
+      "description": "Edit the winning ConfigMap when two files declare the same resource.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "indexed-winner"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "indexed-winner-after",
+          "edit": {
+            "overlay": "indexed-winner-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "indexed-loser",
+      "description": "Edit the losing ConfigMap when two files declare the same resource.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-winner"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "config-after",
+          "edit": {
+            "overlay": "config-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "indexed-document",
+      "description": "Edit the generator source alias alongside an unchanged substitution input.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        },
+        {
+          "overlay": "indexed-document"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "indexed-document-after",
+          "edit": {
+            "overlay": "indexed-document-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-siblings",
+      "description": "Edit the selected ConfigMap beside sibling objects.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "namespace-siblings"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "namespace-siblings-after",
+          "edit": {
+            "overlay": "namespace-siblings-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "standalone-secret",
+      "description": "Edit a Secret outside a Kustomize package.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "secret-after",
+          "edit": {
+            "overlay": "secret-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "secret-siblings",
+      "description": "Edit two Secret inputs in one YAML file.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret-siblings"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "secret-siblings-after",
+          "edit": {
+            "overlay": "secret-siblings-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "graph-owned-secret",
+      "description": "Edit the Secret that an application owns.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "owned-secret"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "secret-after",
+          "edit": {
+            "overlay": "secret-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bare-encrypted-input",
+      "description": "Edit ciphertext with a supplied value for the bare Secret.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "bare-encrypted-input"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "bare-encrypted-input-after",
+          "edit": {
+            "overlay": "bare-encrypted-input-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "omitted-encrypted-input",
+      "description": "Change an encrypted Secret that its package omits.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "omitted-secret"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "omitted-secret-after",
+          "edit": {
+            "overlay": "omitted-secret-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "graph-directory",
+      "description": "Edit the payload of a child imported by directory.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        },
+        {
+          "overlay": "graph-child"
+        },
+        {
+          "overlay": "graph-shared"
+        },
+        {
+          "overlay": "graph-directory"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "graph-child-after",
+          "edit": {
+            "overlay": "graph-child-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "graph-direct-file",
+      "description": "Edit the payload of a child imported directly.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        },
+        {
+          "overlay": "graph-child"
+        },
+        {
+          "overlay": "graph-shared"
+        },
+        {
+          "overlay": "graph-direct-file"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "graph-child-after",
+          "edit": {
+            "overlay": "graph-child-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "graph-explicit-namespace",
+      "description": "Edit the payload of a child with an explicit namespace.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        },
+        {
+          "overlay": "graph-child"
+        },
+        {
+          "overlay": "graph-shared"
+        },
+        {
+          "overlay": "graph-directory"
+        },
+        {
+          "overlay": "graph-explicit-namespace"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "graph-child-after",
+          "edit": {
+            "overlay": "graph-child-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "omitted-mixed-file",
+      "description": "Edit a child and a HelmRelease in a file its package omits.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        },
+        {
+          "overlay": "graph-child"
+        },
+        {
+          "overlay": "omitted-mixed-file"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "graph-child-after",
+          "edit": {
+            "overlay": "graph-child-after"
+          }
+        },
+        {
+          "id": "omitted-mixed-file-after",
+          "edit": {
+            "overlay": "omitted-mixed-file-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "addition",
+      "description": "Add the optional ConfigMap.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "optional-input"
+        },
+        {
+          "overlay": "no-settings"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "config-after",
+          "edit": {
+            "overlay": "config-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "deletion",
+      "description": "Remove the optional ConfigMap.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "optional-input"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "no-settings",
+          "edit": {
+            "overlay": "no-settings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "file-move",
+      "description": "Rename a file without changing its ConfigMap.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "config-stable"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "file-move",
+          "edit": {
+            "overlay": "file-move"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-move",
+      "description": "Move the optional input to another namespace.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "optional-input"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "namespace-move",
+          "edit": {
+            "overlay": "namespace-move"
+          }
+        }
+      ]
+    },
+    {
+      "name": "same-identity-different-producers",
+      "description": "Edit the input that both producers read for the same output identity.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "second-producer"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "config-after",
+          "edit": {
+            "overlay": "config-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "preexisting-producer",
+      "description": "Edit a loose Secret that a producer already claims.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "preexisting-producer"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "secret-after",
+          "edit": {
+            "overlay": "secret-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unavailable-orig",
+      "description": "Remove the required Secret from the original snapshot.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "missing-input"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "secret-after",
+          "edit": {
+            "overlay": "secret-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unavailable-current",
+      "description": "Remove the required Secret from the current snapshot.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "secret"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "missing-input",
+          "edit": {
+            "overlay": "missing-input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "required-input-across-scope",
+      "description": "Edit a cross-namespace input and then make it invalid.",
+      "setup": [
+        {
+          "commit": "default-base"
+        },
+        {
+          "noGit": "repo"
+        },
+        {
+          "overlay": "no-default-payload"
+        },
+        {
+          "overlay": "cross-scope"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "cross-scope-after",
+          "edit": {
+            "overlay": "cross-scope-after"
+          }
+        },
+        {
+          "id": "cross-scope-invalid",
+          "edit": {
+            "overlay": "cross-scope-invalid"
+          }
+        }
+      ]
+    },
+    {
+      "name": "addition-git",
+      "description": "Compare the addition against the committed baseline.",
+      "setup": [
+        {
+          "commit": "missing-input-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "config-after",
+          "edit": {
+            "overlay": "config-after"
+          }
+        }
+      ]
+    },
+    {
+      "name": "deletion-git",
+      "description": "Compare the deletion against the committed baseline.",
+      "setup": [
+        {
+          "commit": "optional-input-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "no-settings",
+          "edit": {
+            "overlay": "no-settings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "file-move-git",
+      "description": "Compare the file-move against the committed baseline.",
+      "setup": [
+        {
+          "commit": "stable-input-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "file-move",
+          "edit": {
+            "overlay": "file-move"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-move-git",
+      "description": "Compare the namespace-move against the committed baseline.",
+      "setup": [
+        {
+          "commit": "optional-input-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "namespace-move",
+          "edit": {
+            "overlay": "namespace-move"
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "inputs/settings.yaml",
+      "cases": [
+        "bare-encrypted-input"
+      ],
+      "purpose": "Supply the readable Secret value."
+    },
+    {
+      "path": "overlays/bare-encrypted-input-after/repo/settings/input.yaml",
+      "cases": [
+        "bare-encrypted-input"
+      ],
+      "purpose": "Edit ciphertext in the bare Secret."
+    },
+    {
+      "path": "overlays/bare-encrypted-input/repo/settings/input.yaml",
+      "cases": [
+        "bare-encrypted-input"
+      ],
+      "purpose": "Declare an encrypted Secret without a namespace."
+    },
+    {
+      "path": "overlays/config-after/repo/settings/input.yaml",
+      "cases": [
+        "indexed-loser",
+        "addition",
+        "same-identity-different-producers",
+        "addition-git"
+      ],
+      "purpose": "Edit the selected ConfigMap value."
+    },
+    {
+      "path": "overlays/config-stable/repo/settings/input.yaml",
+      "cases": [
+        "indexed-document",
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file",
+        "file-move",
+        "file-move-git"
+      ],
+      "purpose": "Supply an unchanged ConfigMap value."
+    },
+    {
+      "path": "overlays/config-winner/repo/settings/z.yaml",
+      "cases": [
+        "indexed-loser"
+      ],
+      "purpose": "Supply the winning ConfigMap declaration."
+    },
+    {
+      "path": "overlays/cross-scope-after/repo/settings.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Edit the input used across namespace scope."
+    },
+    {
+      "path": "overlays/cross-scope-invalid/repo/settings.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Introduce an invalid substitution key in the required input."
+    },
+    {
+      "path": "overlays/cross-scope/repo/charts/demo/Chart.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Declare the local chart."
+    },
+    {
+      "path": "overlays/cross-scope/repo/charts/demo/templates/output.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Render the chart value in a ConfigMap."
+    },
+    {
+      "path": "overlays/cross-scope/repo/flux/producer.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Read a ConfigMap in infra to produce a HelmRelease in apps."
+    },
+    {
+      "path": "overlays/cross-scope/repo/release/kustomization.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Include the HelmRelease in the producer package."
+    },
+    {
+      "path": "overlays/cross-scope/repo/release/release.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Pass the substituted value to the local chart."
+    },
+    {
+      "path": "overlays/cross-scope/repo/settings.yaml",
+      "cases": [
+        "required-input-across-scope"
+      ],
+      "purpose": "Supply the base cross-namespace value."
+    },
+    {
+      "path": "overlays/graph-child-after/repo/child/output.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file"
+      ],
+      "purpose": "Edit the child payload."
+    },
+    {
+      "path": "overlays/graph-child/repo/child/kustomization.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file"
+      ],
+      "purpose": "Include the child payload."
+    },
+    {
+      "path": "overlays/graph-child/repo/child/output.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file"
+      ],
+      "purpose": "Supply the base child payload."
+    },
+    {
+      "path": "overlays/graph-child/repo/flux/owner.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file"
+      ],
+      "purpose": "Declare the Kustomization that applies the graph."
+    },
+    {
+      "path": "overlays/graph-direct-file/repo/graph/kustomization.yaml",
+      "cases": [
+        "graph-direct-file"
+      ],
+      "purpose": "Import the child directly from its manifest."
+    },
+    {
+      "path": "overlays/graph-directory/repo/graph/kustomization.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-explicit-namespace"
+      ],
+      "purpose": "Import the shared package by directory."
+    },
+    {
+      "path": "overlays/graph-explicit-namespace/repo/shared/bundle.yaml",
+      "cases": [
+        "graph-explicit-namespace"
+      ],
+      "purpose": "Give the graph child an explicit namespace."
+    },
+    {
+      "path": "overlays/graph-shared/repo/shared/bundle.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace"
+      ],
+      "purpose": "Declare the child without an explicit namespace."
+    },
+    {
+      "path": "overlays/graph-shared/repo/shared/kustomization.yaml",
+      "cases": [
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace"
+      ],
+      "purpose": "Include the Kustomization in the shared package."
+    },
+    {
+      "path": "overlays/indexed-document-after/repo/payload/generator.yaml",
+      "cases": [
+        "indexed-document"
+      ],
+      "purpose": "Edit the source alias in the indexed generator."
+    },
+    {
+      "path": "overlays/indexed-document/repo/payload/generator.yaml",
+      "cases": [
+        "indexed-document"
+      ],
+      "purpose": "Declare a disabled generator with an indexed source alias."
+    },
+    {
+      "path": "overlays/indexed-document/repo/payload/kustomization.yaml",
+      "cases": [
+        "indexed-document"
+      ],
+      "purpose": "Include the generator in the consumer package."
+    },
+    {
+      "path": "overlays/indexed-winner-after/repo/settings/z.yaml",
+      "cases": [
+        "indexed-winner"
+      ],
+      "purpose": "Edit the winning ConfigMap declaration."
+    },
+    {
+      "path": "overlays/indexed-winner/repo/settings/a.yaml",
+      "cases": [
+        "indexed-winner"
+      ],
+      "purpose": "Supply the losing ConfigMap declaration."
+    },
+    {
+      "path": "overlays/namespace-move/repo/settings/input.yaml",
+      "cases": [
+        "namespace-move",
+        "namespace-move-git"
+      ],
+      "purpose": "Move the available input to another namespace."
+    },
+    {
+      "path": "overlays/namespace-siblings-after/repo/settings/input.yaml",
+      "cases": [
+        "namespace-siblings"
+      ],
+      "purpose": "Edit the indexed ConfigMap in the shared YAML file."
+    },
+    {
+      "path": "overlays/namespace-siblings/repo/settings/input.yaml",
+      "cases": [
+        "namespace-siblings"
+      ],
+      "purpose": "Place a bare resource and a Namespace beside the indexed ConfigMap."
+    },
+    {
+      "path": "overlays/omitted-mixed-file-after/repo/graph/bundle.yaml",
+      "cases": [
+        "omitted-mixed-file"
+      ],
+      "purpose": "Edit the excluded HelmRelease."
+    },
+    {
+      "path": "overlays/omitted-mixed-file/repo/graph/bundle.yaml",
+      "cases": [
+        "omitted-mixed-file"
+      ],
+      "purpose": "Place a child Kustomization and a HelmRelease outside package membership."
+    },
+    {
+      "path": "overlays/omitted-mixed-file/repo/graph/kustomization.yaml",
+      "cases": [
+        "omitted-mixed-file"
+      ],
+      "purpose": "Include a fixed resource while omitting the mixed YAML file."
+    },
+    {
+      "path": "overlays/omitted-mixed-file/repo/graph/member.yaml",
+      "cases": [
+        "omitted-mixed-file"
+      ],
+      "purpose": "Give the graph package an unchanged member while the bundle stays omitted."
+    },
+    {
+      "path": "overlays/omitted-secret-after/repo/settings/input.yaml",
+      "cases": [
+        "omitted-encrypted-input"
+      ],
+      "purpose": "Edit ciphertext in the omitted input."
+    },
+    {
+      "path": "overlays/omitted-secret/repo/flux/inputs.yaml",
+      "cases": [
+        "omitted-encrypted-input"
+      ],
+      "purpose": "Declare the producer that applies the Secret directory."
+    },
+    {
+      "path": "overlays/omitted-secret/repo/settings/input.yaml",
+      "cases": [
+        "omitted-encrypted-input"
+      ],
+      "purpose": "Keep encrypted input beside the package that omits it."
+    },
+    {
+      "path": "overlays/omitted-secret/repo/settings/kustomization.yaml",
+      "cases": [
+        "omitted-encrypted-input"
+      ],
+      "purpose": "Include a fixed resource while omitting the Secret."
+    },
+    {
+      "path": "overlays/omitted-secret/repo/settings/member.yaml",
+      "cases": [
+        "omitted-encrypted-input"
+      ],
+      "purpose": "Give the package an unchanged member while the Secret stays omitted."
+    },
+    {
+      "path": "overlays/optional-input/repo/flux/consumer.yaml",
+      "cases": [
+        "addition",
+        "deletion",
+        "namespace-move",
+        "addition-git",
+        "deletion-git",
+        "namespace-move-git"
+      ],
+      "purpose": "Let the consumer fall back when the ConfigMap is absent."
+    },
+    {
+      "path": "overlays/owned-secret/repo/flux/inputs.yaml",
+      "cases": [
+        "graph-owned-secret"
+      ],
+      "purpose": "Declare the producer that owns the Secret package."
+    },
+    {
+      "path": "overlays/owned-secret/repo/settings/kustomization.yaml",
+      "cases": [
+        "graph-owned-secret"
+      ],
+      "purpose": "Include the Secret in the producer package."
+    },
+    {
+      "path": "overlays/preexisting-producer/repo/flux/consumer.yaml",
+      "cases": [
+        "preexisting-producer"
+      ],
+      "purpose": "Read the same source as the expected Secret producer."
+    },
+    {
+      "path": "overlays/preexisting-producer/repo/flux/inputs.yaml",
+      "cases": [
+        "preexisting-producer"
+      ],
+      "purpose": "Apply the package that holds the ExternalSecret."
+    },
+    {
+      "path": "overlays/preexisting-producer/repo/producer/external.yaml",
+      "cases": [
+        "preexisting-producer"
+      ],
+      "purpose": "Claim the Secret through the ExternalSecret producer."
+    },
+    {
+      "path": "overlays/preexisting-producer/repo/producer/kustomization.yaml",
+      "cases": [
+        "preexisting-producer"
+      ],
+      "purpose": "Include the ExternalSecret."
+    },
+    {
+      "path": "overlays/second-producer/repo/flux/second.yaml",
+      "cases": [
+        "same-identity-different-producers"
+      ],
+      "purpose": "Produce the same output identity from a second Kustomization."
+    },
+    {
+      "path": "overlays/secret-after/repo/settings/input.yaml",
+      "cases": [
+        "standalone-secret",
+        "graph-owned-secret",
+        "preexisting-producer",
+        "unavailable-orig"
+      ],
+      "purpose": "Edit the Secret value."
+    },
+    {
+      "path": "overlays/secret-siblings-after/repo/settings/input.yaml",
+      "cases": [
+        "secret-siblings"
+      ],
+      "purpose": "Edit both Secret siblings."
+    },
+    {
+      "path": "overlays/secret-siblings/repo/flux/consumer.yaml",
+      "cases": [
+        "secret-siblings"
+      ],
+      "purpose": "Read both Secret siblings from one YAML file."
+    },
+    {
+      "path": "overlays/secret-siblings/repo/settings/input.yaml",
+      "cases": [
+        "secret-siblings"
+      ],
+      "purpose": "Store both initial Secret values in one YAML file."
+    },
+    {
+      "path": "overlays/secret/repo/flux/consumer.yaml",
+      "cases": [
+        "standalone-secret",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current"
+      ],
+      "purpose": "Use a standalone Secret for substitution."
+    },
+    {
+      "path": "overlays/secret/repo/settings/input.yaml",
+      "cases": [
+        "standalone-secret",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current"
+      ],
+      "purpose": "Supply the base Secret value."
+    },
+    {
+      "path": "repo/flux/consumer.yaml",
+      "cases": [
+        "indexed-winner",
+        "indexed-loser",
+        "indexed-document",
+        "namespace-siblings",
+        "standalone-secret",
+        "secret-siblings",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file",
+        "addition",
+        "deletion",
+        "file-move",
+        "namespace-move",
+        "same-identity-different-producers",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current",
+        "addition-git",
+        "deletion-git",
+        "file-move-git",
+        "namespace-move-git"
+      ],
+      "purpose": "Read the indexed ConfigMap as a required substitution."
+    },
+    {
+      "path": "repo/payload/kustomization.yaml",
+      "cases": [
+        "indexed-winner",
+        "indexed-loser",
+        "indexed-document",
+        "namespace-siblings",
+        "standalone-secret",
+        "secret-siblings",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file",
+        "addition",
+        "deletion",
+        "file-move",
+        "namespace-move",
+        "same-identity-different-producers",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current",
+        "addition-git",
+        "deletion-git",
+        "file-move-git",
+        "namespace-move-git"
+      ],
+      "purpose": "Include the consumer payload."
+    },
+    {
+      "path": "repo/payload/output.yaml",
+      "cases": [
+        "indexed-winner",
+        "indexed-loser",
+        "indexed-document",
+        "namespace-siblings",
+        "standalone-secret",
+        "secret-siblings",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file",
+        "addition",
+        "deletion",
+        "file-move",
+        "namespace-move",
+        "same-identity-different-producers",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current",
+        "addition-git",
+        "deletion-git",
+        "file-move-git",
+        "namespace-move-git"
+      ],
+      "purpose": "Expose substitutions and preserve authored metadata in the rendered payload."
+    },
+    {
+      "path": "repo/settings/input.yaml",
+      "cases": [
+        "indexed-winner",
+        "indexed-loser",
+        "indexed-document",
+        "namespace-siblings",
+        "standalone-secret",
+        "secret-siblings",
+        "graph-owned-secret",
+        "bare-encrypted-input",
+        "omitted-encrypted-input",
+        "graph-directory",
+        "graph-direct-file",
+        "graph-explicit-namespace",
+        "omitted-mixed-file",
+        "addition",
+        "deletion",
+        "file-move",
+        "namespace-move",
+        "same-identity-different-producers",
+        "preexisting-producer",
+        "unavailable-orig",
+        "unavailable-current",
+        "addition-git",
+        "deletion-git",
+        "file-move-git",
+        "namespace-move-git"
+      ],
+      "purpose": "Supply the original ConfigMap value."
+    }
+  ]
+}

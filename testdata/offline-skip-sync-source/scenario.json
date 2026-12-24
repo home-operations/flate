@@ -1,0 +1,151 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/offline_failure_external_test.go"
+    ],
+    "reductions": "Keep the Helm-installed FluxInstance, source ignore rule, and offline skip that must survive source replacement."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [],
+  "cases": [
+    {
+      "name": "source-refilter",
+      "description": "Preserve the offline skip when the Helm-rendered sync refilters the source.",
+      "setup": [],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/source-refilter.stdout",
+              "stderr": "expect/source-refilter.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/source-refilter.stderr",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Report the unreadable substitution input once."
+    },
+    {
+      "path": "expect/source-refilter.stdout",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Keep the workload skipped after the new source is applied."
+    },
+    {
+      "path": "repo/.sourceignore",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Refilter the source after the FluxInstance appears."
+    },
+    {
+      "path": "repo/apps/demo.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Substitute values from the unreadable Secret."
+    },
+    {
+      "path": "repo/apps/input.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Provide the unreadable substitution input."
+    },
+    {
+      "path": "repo/apps/instance.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Install the FluxInstance HelmRelease."
+    },
+    {
+      "path": "repo/chart/Chart.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Declare the local FluxInstance chart."
+    },
+    {
+      "path": "repo/chart/templates/instance.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Generate the sync declaration that changes the bootstrap source."
+    },
+    {
+      "path": "repo/cluster/apps.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Apply the workload and the FluxInstance installer."
+    },
+    {
+      "path": "repo/demo/configmap.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Require a name from the substitution input."
+    },
+    {
+      "path": "repo/demo/release.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Place a release that refers to that source in the skipped workload."
+    },
+    {
+      "path": "repo/demo/repository.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Place a source declaration in the skipped workload."
+    },
+    {
+      "path": "repo/instance/release.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Render the local FluxInstance chart after the workload is discovered."
+    },
+    {
+      "path": "repo/sync/configmap.yaml",
+      "cases": [
+        "source-refilter"
+      ],
+      "purpose": "Give the generated sync a local workload."
+    }
+  ]
+}

@@ -1,0 +1,250 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/entry_source_external_test.go"
+    ],
+    "reductions": "Move the two declared entry-source cases and preserve their dirty checkout edits."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://declared.invalid/theshire.git"
+        }
+      ]
+    },
+    {
+      "name": "baseline",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://mirror.invalid/theshire.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "matching-origin",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "baseline",
+      "name": "nested-declaration",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:01:00Z",
+      "parents": [],
+      "overlay": "nested-declaration"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "dirty-workload",
+      "directory": "overlays/dirty-workload"
+    },
+    {
+      "name": "nested-declaration",
+      "directory": "overlays/nested-declaration",
+      "operations": [
+        {
+          "delete": "baseline/entry/kustomization.yaml"
+        },
+        {
+          "rename": {
+            "from": "baseline/entry/source.yaml",
+            "to": "baseline/entry/config/source.yaml"
+          }
+        },
+        {
+          "rename": {
+            "from": "baseline/entry/cluster.yaml",
+            "to": "baseline/entry/config/cluster.yaml"
+          }
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "matching-origin",
+      "description": "Use the source that matches the checkout origin for a named build.",
+      "setup": [
+        {
+          "commit": "matching-origin"
+        },
+        {
+          "overlay": "dirty-workload"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "cluster-apps",
+              "--path",
+              "@@repo@@/entry",
+              "-n",
+              "flux-system",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "nested-declaration",
+      "description": "Use the source declared in a nested package when the checkout has a different origin.",
+      "setup": [
+        {
+          "commit": "nested-declaration"
+        },
+        {
+          "overlay": "dirty-workload"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "ks",
+              "cluster-apps",
+              "--path",
+              "@@baseline@@/entry",
+              "-n",
+              "flux-system",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Render the working tree value with Flux ownership labels."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Require both builds to finish without diagnostics."
+    },
+    {
+      "path": "overlays/dirty-workload/baseline/apps/hello.yaml",
+      "cases": [
+        "nested-declaration"
+      ],
+      "purpose": "Edit the mirrored checkout without committing the workload."
+    },
+    {
+      "path": "overlays/dirty-workload/repo/apps/hello.yaml",
+      "cases": [
+        "matching-origin"
+      ],
+      "purpose": "Edit the matched checkout without committing the workload."
+    },
+    {
+      "path": "overlays/nested-declaration/baseline/entry/config/kustomization.yaml",
+      "cases": [
+        "nested-declaration"
+      ],
+      "purpose": "Build the source and cluster declarations in a nested native package."
+    },
+    {
+      "path": "repo/apps/hello.yaml",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Give the committed workload a distinct value."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "List the ConfigMap in the workload package."
+    },
+    {
+      "path": "repo/entry/apps.yaml",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Apply the external workload package."
+    },
+    {
+      "path": "repo/entry/cluster.yaml",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Apply the entry package through its declared source."
+    },
+    {
+      "path": "repo/entry/kustomization.yaml",
+      "cases": [
+        "matching-origin"
+      ],
+      "purpose": "List the entry declarations in a single native package."
+    },
+    {
+      "path": "repo/entry/source.yaml",
+      "cases": [
+        "matching-origin",
+        "nested-declaration"
+      ],
+      "purpose": "Declare the checkout's Git source."
+    }
+  ]
+}

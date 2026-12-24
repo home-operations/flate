@@ -1,0 +1,304 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/artifact_provider_internal_test.go"
+    ],
+    "reductions": "Move authored inputs and commit states to disk for generated artifact and namespace label tests."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": ""
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "generated-base",
+      "overlay": "generated-source",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "namespace-base",
+      "overlay": "namespace-selection",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "namespace-unlabeled",
+      "overlay": "red-unlabeled",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "namespace-base"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "namespace-labeled",
+      "overlay": "red-labeled",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [
+        "namespace-unlabeled"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "generated-source",
+      "directory": "overlays/generated-source"
+    },
+    {
+      "name": "greeting",
+      "directory": "overlays/greeting"
+    },
+    {
+      "name": "namespace-selection",
+      "directory": "overlays/namespace-selection"
+    },
+    {
+      "name": "red-unlabeled",
+      "directory": "overlays/red-unlabeled"
+    },
+    {
+      "name": "red-labeled",
+      "directory": "overlays/red-labeled"
+    }
+  ],
+  "cases": [
+    {
+      "name": "generated-artifact-values",
+      "description": "Edit generated artifact input and compare ResourceSet and Kustomization output.",
+      "setup": [
+        {
+          "commit": "generated-base"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "greeting",
+          "edit": {
+            "overlay": "greeting"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-label-removed",
+      "description": "Remove a namespace label and compare full and changed-only selection.",
+      "setup": [
+        {
+          "commit": "namespace-labeled"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "red-unlabeled",
+          "edit": {
+            "overlay": "red-unlabeled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "namespace-label-added",
+      "description": "Add a namespace label and compare full and changed-only selection.",
+      "setup": [
+        {
+          "commit": "namespace-unlabeled"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "red-labeled",
+          "edit": {
+            "overlay": "red-labeled"
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "overlays/generated-source/repo/apps/red/values.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Set the initial artifact greeting and a value overridden by its label."
+    },
+    {
+      "path": "overlays/generated-source/repo/deploy/map.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Render the substituted greeting from the generated Kustomization."
+    },
+    {
+      "path": "overlays/generated-source/repo/entry/root.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Apply the package that generates and consumes artifacts."
+    },
+    {
+      "path": "overlays/generated-source/repo/flux/generator.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Generate a team artifact with inputs and labels."
+    },
+    {
+      "path": "overlays/generated-source/repo/flux/kustomization.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Include the generator, provider, and ResourceSet."
+    },
+    {
+      "path": "overlays/generated-source/repo/flux/provider.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Select labeled artifacts and supply default data."
+    },
+    {
+      "path": "overlays/generated-source/repo/flux/set.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Emit a ConfigMap and Kustomization from each selected artifact."
+    },
+    {
+      "path": "overlays/greeting/repo/apps/red/values.yaml",
+      "cases": [
+        "generated-artifact-values"
+      ],
+      "purpose": "Edit only the artifact's greeting."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/apps/set.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Render one ConfigMap for each artifact selected by namespace label."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/bootstrap/service.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Give the fixed artifact a payload."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/entry/apps.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Apply the apps directory."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/entry/consumer.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Apply the fixed artifact from the entry."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/entry/generator.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Generate a fixed artifact in blue."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/entry/namespaces.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Apply the namespaces directory."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/entry/producer.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Apply the producer directory."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/namespaces/blue.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Keep blue selected in both builds."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/payload/blue/value",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Supply files for the blue artifact."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/payload/red/value",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Supply files for the red artifact."
+    },
+    {
+      "path": "overlays/namespace-selection/repo/producer/generator.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Generate an app artifact in each namespace."
+    },
+    {
+      "path": "overlays/red-labeled/repo/namespaces/red.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Let the provider select the red namespace."
+    },
+    {
+      "path": "overlays/red-unlabeled/repo/namespaces/red.yaml",
+      "cases": [
+        "namespace-label-removed",
+        "namespace-label-added"
+      ],
+      "purpose": "Keep red outside the provider namespace selector."
+    }
+  ]
+}

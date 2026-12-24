@@ -1,0 +1,9 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata: {name: apps, namespace: flux-system}
+spec:
+  type: ExternalArtifact
+  selectors:
+    - matchLabels: {role: app}
+      matchExpressions: [{key: team, operator: Exists}]
+  defaultValues: {greeting: ignored, suffix: local}

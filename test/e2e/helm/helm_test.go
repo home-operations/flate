@@ -46,6 +46,7 @@ func TestE2E_HelmCorpus(t *testing.T) {
 		{"helm-values", "stale-values-warning"},
 		{"helm-values", "targetpath-inline-list-schema"},
 		{"helm-dependencies", "changed-onlyhr-depends-on-unchanged-dep"},
+		{"helm-ordering-prerequisite", "transformed-dependency"},
 		{"helm-dependencies", "changed-only-emitted-kustomization-path-templated"},
 		{"helm-dependencies", "changed-only-emitted-kustomization-path-templated-root"},
 		{"helm-dependencies", "changed-only-emitted-kustomization-path-literal"},
@@ -62,6 +63,7 @@ func TestE2E_HelmCorpus(t *testing.T) {
 		{"external-artifact-reach", "external-chart-directory"},
 		{"external-artifact-reach", "external-chart-root"},
 		{"external-artifact-reach", "external-chart-template-diff"},
+		{"generated-artifact-helm-scope", "generated-and-direct"},
 	} {
 		t.Run(tc.scenario+"/"+tc.name, func(t *testing.T) {
 			fixture := harness.Open(t, tc.scenario, tc.name)

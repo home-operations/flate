@@ -1,0 +1,260 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/entry_source_external_test.go"
+    ],
+    "reductions": "Move the direct, templated, and chart-backed OCI entry-source cases. Keep the absent workload paths and producer prerequisite."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "direct",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    },
+    {
+      "repository": "repo",
+      "name": "template",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:01:00Z",
+      "parents": [
+        "direct"
+      ],
+      "overlay": "template"
+    },
+    {
+      "repository": "repo",
+      "name": "chart",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:02:00Z",
+      "parents": [
+        "direct"
+      ],
+      "overlay": "chart"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "template",
+      "directory": "overlays/template"
+    },
+    {
+      "name": "chart",
+      "directory": "overlays/chart"
+    }
+  ],
+  "cases": [
+    {
+      "name": "direct",
+      "description": "Report missing workload directories when the FluxInstance declares its source directly.",
+      "setup": [
+        {
+          "commit": "direct"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/kubernetes/clusters/cluster-00",
+              "--log-level=error",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/direct.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "template",
+      "description": "Block source consumers while a ResourceSet that wraps the FluxInstance waits for its prerequisite.",
+      "setup": [
+        {
+          "commit": "template"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/kubernetes/clusters/cluster-00",
+              "--log-level=error",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/template.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "chart",
+      "description": "Keep the checkout source visible while the ResourceSet that declares a chart waits for its prerequisite.",
+      "setup": [
+        {
+          "commit": "chart"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/kubernetes/clusters/cluster-00",
+              "--log-level=error",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/chart.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/chart.stdout",
+      "cases": [
+        "chart"
+      ],
+      "purpose": "Report the checkout source, four missing paths, and the blocked chart producer."
+    },
+    {
+      "path": "expect/direct.stdout",
+      "cases": [
+        "direct"
+      ],
+      "purpose": "Report the generated source and each missing workload path."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "direct",
+        "template",
+        "chart"
+      ],
+      "purpose": "Keep failures and blocked statuses on stdout."
+    },
+    {
+      "path": "expect/template.stdout",
+      "cases": [
+        "template"
+      ],
+      "purpose": "Report the unavailable producer and each blocked consumer."
+    },
+    {
+      "path": "overlays/chart/repo/kubernetes/clusters/cluster-00/flux-instance/app/producer.yaml",
+      "cases": [
+        "chart"
+      ],
+      "purpose": "Put an OCI HelmRelease in the blocked ResourceSet."
+    },
+    {
+      "path": "overlays/template/repo/kubernetes/clusters/cluster-00/flux-instance/app/producer.yaml",
+      "cases": [
+        "template"
+      ],
+      "purpose": "Put the FluxInstance inside the blocked ResourceSet."
+    },
+    {
+      "path": "repo/kubernetes/clusters/cluster-00/cluster/ks.yaml",
+      "cases": [
+        "direct",
+        "template",
+        "chart"
+      ],
+      "purpose": "Read a workload path through the generated OCI source."
+    },
+    {
+      "path": "repo/kubernetes/clusters/cluster-00/flux-instance/app/producer.yaml",
+      "cases": [
+        "direct"
+      ],
+      "purpose": "Declare the FluxInstance directly."
+    },
+    {
+      "path": "repo/kubernetes/clusters/cluster-00/flux-instance/ks.yaml",
+      "cases": [
+        "direct",
+        "template",
+        "chart"
+      ],
+      "purpose": "Read a workload path through the generated OCI source."
+    },
+    {
+      "path": "repo/kubernetes/clusters/cluster-00/flux-operator/ks.yaml",
+      "cases": [
+        "direct",
+        "template",
+        "chart"
+      ],
+      "purpose": "Read a workload path through the generated OCI source."
+    },
+    {
+      "path": "repo/kubernetes/clusters/cluster-00/kustomize-mutating-webhook/ks.yaml",
+      "cases": [
+        "direct",
+        "template",
+        "chart"
+      ],
+      "purpose": "Read a workload path through the generated OCI source."
+    }
+  ]
+}

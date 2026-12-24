@@ -1,0 +1,5 @@
+
+  ✓  Kustomization  flux-system/cluster-apps
+  ✓  GitRepository  flux-system/cluster-repository
+
+  ✓ 2 passed   <DUR>

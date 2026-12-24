@@ -1,0 +1,319 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/patched_sync_entry_internal_test.go"
+    ],
+    "reductions": "Move the issue #1862 reproductions into a repository tree, two root-patch variants, and a shared workload edit."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://example.invalid/fleet.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "source-reference",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/heads/main"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "application-label",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:01:00Z",
+      "parents": [
+        "source-reference"
+      ],
+      "overlay": "application-label"
+    }
+  ],
+  "overlays": [
+    {
+      "name": "application-label",
+      "directory": "overlays/application-label"
+    },
+    {
+      "name": "workload-edit",
+      "directory": "overlays/workload-edit"
+    }
+  ],
+  "cases": [
+    {
+      "name": "source-reference",
+      "description": "The root patch supplies the installer and workload source references.",
+      "setup": [
+        {
+          "commit": "source-reference"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-workload",
+          "edit": {
+            "overlay": "workload-edit"
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--base",
+              "@@commit:source-reference@@",
+              "--path",
+              "@@repo@@",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:source-reference@@",
+              "--path",
+              "@@repo@@",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "application-label",
+      "description": "The root patch labels the app Kustomization. Both source references are inline.",
+      "setup": [
+        {
+          "commit": "application-label"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "edit-workload",
+          "edit": {
+            "overlay": "workload-edit"
+          }
+        },
+        {
+          "id": "test",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--base",
+              "@@commit:application-label@@",
+              "--path",
+              "@@repo@@",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/test.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "diff",
+          "invoke": {
+            "argv": [
+              "diff",
+              "all",
+              "--base",
+              "@@commit:application-label@@",
+              "--path",
+              "@@repo@@",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/diff.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/diff.stdout",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Report the one workload value change."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Require both commands to finish without diagnostics."
+    },
+    {
+      "path": "expect/test.stdout",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Require all five resources to pass in changed-only mode."
+    },
+    {
+      "path": "overlays/application-label/repo/app/ks.yaml",
+      "cases": [
+        "application-label"
+      ],
+      "purpose": "Declare the workload source inline."
+    },
+    {
+      "path": "overlays/application-label/repo/fluxcd/ks.yaml",
+      "cases": [
+        "application-label"
+      ],
+      "purpose": "Declare the installer source inline."
+    },
+    {
+      "path": "overlays/application-label/repo/kustomization.yaml",
+      "cases": [
+        "application-label"
+      ],
+      "purpose": "Limit the root patch to a label on the workload Kustomization."
+    },
+    {
+      "path": "overlays/workload-edit/repo/app/cm.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Change the workload value."
+    },
+    {
+      "path": "repo/app/cm.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Declare the baseline workload value."
+    },
+    {
+      "path": "repo/app/ks.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Apply the workload package."
+    },
+    {
+      "path": "repo/app/kustomization.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Set the workload namespace."
+    },
+    {
+      "path": "repo/chart/Chart.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Declare the local chart."
+    },
+    {
+      "path": "repo/chart/templates/fluxinstance.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Sync the repository root and patch the retry interval on the generated sync Kustomization."
+    },
+    {
+      "path": "repo/fluxcd/helmrelease.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Install the FluxInstance from the chart inside its own sync path."
+    },
+    {
+      "path": "repo/fluxcd/ks.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Apply the FluxInstance chart installer."
+    },
+    {
+      "path": "repo/fluxcd/kustomization.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Set the installer release namespace."
+    },
+    {
+      "path": "repo/kustomization.yaml",
+      "cases": [
+        "source-reference",
+        "application-label"
+      ],
+      "purpose": "Supply both source references in the root patch."
+    }
+  ]
+}

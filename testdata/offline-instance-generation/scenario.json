@@ -1,0 +1,150 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/offline_failure_external_test.go"
+    ],
+    "reductions": "Keep the patched FluxInstance, its child package, and the self-referential Git origin."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://github.com/example/fleet.git"
+        }
+      ]
+    }
+  ],
+  "commits": [],
+  "overlays": [],
+  "cases": [
+    {
+      "name": "private-probe",
+      "description": "Render the narrower media package without surfacing the private sync probe failure.",
+      "setup": [],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/apps/media",
+              "--concurrency=2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/private-probe.stdout",
+              "stderr": "expect/private-probe.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "requested-producer",
+      "description": "Report the sync generation failure when the input path selects the producer.",
+      "setup": [],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/apps",
+              "--concurrency=2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/requested-producer.stdout",
+              "stderr": "expect/requested-producer.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/private-probe.stderr",
+      "cases": [
+        "private-probe"
+      ],
+      "purpose": "Report the absence of Flux declarations under the narrowed path."
+    },
+    {
+      "path": "expect/private-probe.stdout",
+      "cases": [
+        "private-probe"
+      ],
+      "purpose": "Print the manifest from the narrowed package."
+    },
+    {
+      "path": "expect/requested-producer.stderr",
+      "cases": [
+        "requested-producer"
+      ],
+      "purpose": "Report the invalid generated sync patch."
+    },
+    {
+      "path": "expect/requested-producer.stdout",
+      "cases": [
+        "requested-producer"
+      ],
+      "purpose": "Leave stdout empty when the requested producer fails."
+    },
+    {
+      "path": "repo/apps/instance.yaml",
+      "cases": [
+        "private-probe",
+        "requested-producer"
+      ],
+      "purpose": "Generate the sync declaration for the apps package."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "private-probe",
+        "requested-producer"
+      ],
+      "purpose": "Add a sync patch that fails when the instance is generated."
+    },
+    {
+      "path": "repo/apps/media/configmap.yaml",
+      "cases": [
+        "private-probe",
+        "requested-producer"
+      ],
+      "purpose": "Give the local package a manifest that can render independently."
+    },
+    {
+      "path": "repo/apps/media/kustomization.yaml",
+      "cases": [
+        "private-probe",
+        "requested-producer"
+      ],
+      "purpose": "Apply the media object from the narrower input path."
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: theshire, namespace: flux-system}
+spec: {url: git://declared.invalid/theshire.git, ref: {branch: main}}

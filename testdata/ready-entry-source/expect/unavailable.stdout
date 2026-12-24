@@ -1,0 +1,6 @@
+
+  ✓  Kustomization  flux-system/cluster-apps
+  ✓  GitRepository  flux-system/cluster-repository
+  ⊘  ResourceSet    flux-system/sync-producer  blocked by helmreleases.helm.toolkit.fluxcd.io (not found)
+
+  ✗ 2 passed · 1 blocked   <DUR>

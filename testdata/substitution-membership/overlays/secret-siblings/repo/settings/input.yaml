@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Secret
+metadata: {name: settings, namespace: apps}
+stringData: {VALUE: before}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: sibling, namespace: apps}
+stringData: {OTHER: before}

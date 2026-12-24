@@ -60,8 +60,11 @@ func (w *qualificationWalk) nativeContinuations(
 	}
 	return slices.DeleteFunc(candidates, func(evidence applicationEvidence) bool {
 		kind := manifest.KindOf(evidence.object)
-		if !kind.Parent || kind.Structural {
+		if !kind.Parent {
 			return true
+		}
+		if kind.Structural {
+			return w.q.closed || !w.q.nativeOperands[evidence.object.Named()]
 		}
 		return !w.applicationProjection(evidence.object)
 	})

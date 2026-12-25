@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.4](https://github.com/home-operations/flate/compare/v0.8.3...v0.8.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **discovery:** resolve patched self-synced Flux entries ([#1863](https://github.com/home-operations/flate/issues/1863)) ([1663a2f](https://github.com/home-operations/flate/commit/1663a2fb2224d3a5fa1b42ebebe76a5eaecbb784))
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action jdx/packslip (v1.12.1 → v1.12.2) ([#1869](https://github.com/home-operations/flate/issues/1869)) ([f18288b](https://github.com/home-operations/flate/commit/f18288b0c416abf133d17ed4945a22638d617f87))
+* **mise:** update tool github:oxc-project/oxc (0.83.0 → 0.84.0) ([#1867](https://github.com/home-operations/flate/issues/1867)) ([fa4a69d](https://github.com/home-operations/flate/commit/fa4a69d279971394eab5b308312e5ddf1f533519))
+
 ## [0.8.3](https://github.com/home-operations/flate/compare/v0.8.2...v0.8.3) (2026-12-24)
 
 

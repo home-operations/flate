@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -17,7 +19,7 @@ func TestCompleteDeclarations_ReleasesFailedDocuments(t *testing.T) {
 	input := &evidenceFailureFS{FS: fstest.MapFS{"input.yaml": {}}, read: func(p []byte) (int, error) {
 		reads++
 		if reads == 1 {
-			return copy(p, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: partial}\n"), cause
+			return copy(p, manifesttest.YAML(manifesttest.ConfigMap("", "partial", nil))), cause
 		}
 		return 0, io.EOF
 	}}

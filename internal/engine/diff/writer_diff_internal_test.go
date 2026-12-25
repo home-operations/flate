@@ -10,6 +10,7 @@ import (
 	"github.com/homeport/dyff/pkg/dyff"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -176,12 +177,8 @@ func TestEncoderNative_ReturnsWriterError(t *testing.T) {
 
 func TestPrepareLines_NormalizeOnce(t *testing.T) {
 	t.Parallel()
-	left := []Doc{
-		{Manifest: map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "x"}, "data": "old"}},
-	}
-	right := []Doc{
-		{Manifest: map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "x"}, "data": "new"}},
-	}
+	left := []Doc{ncm("x", "k", "old")}
+	right := []Doc{ncm("x", "k", "new")}
 	before := []map[string]any{manifest.DeepCopyMap(left[0].Manifest), manifest.DeepCopyMap(right[0].Manifest)}
 	calls := 0
 	result := prepareFixtureDocs(left, right, &Options{Normalize: func(m map[string]any) {
@@ -201,10 +198,9 @@ func TestPrepareLines_NormalizeOnce(t *testing.T) {
 
 func TestEncoderNative_ColorFollowsEnvironment(t *testing.T) {
 	cm := func(data string) Doc {
-		return Doc{Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": map[string]any{"name": "x", "namespace": "default"}, "data": map[string]any{"k": data},
-		}}
+		return Doc{
+			Manifest: manifesttest.Document(manifesttest.ConfigMap("default", "x", map[string]string{"k": data})),
+		}
 	}
 	report, err := prepareFixtureDocs([]Doc{cm("old")}, []Doc{cm("new")}, &Options{}).native()
 	assert.NoError(t, err)

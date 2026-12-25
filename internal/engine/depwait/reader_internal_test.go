@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -29,7 +31,7 @@ func TestClassify_StructuralReaderPreflight(t *testing.T) {
 		Missing: NewMissingPolicy([]string{manifest.KindCustomResourceDefinition}),
 	}
 	got := w.Classify(t.Context(), manifest.DependencyRef{
-		Group: "apiextensions.k8s.io", Kind: manifest.KindCustomResourceDefinition, Name: "widgets.example.test",
+		Group: apix.GroupName, Kind: manifest.KindCustomResourceDefinition, Name: "widgets.example.test",
 	}, manifest.DrainForce)
 	assert.FatalIf(t, !errors.Is(got.Err, manifest.ErrInput), "classification = %+v", got)
 	assert.Equal(t, got.Err.Error(), "captured admission failure")

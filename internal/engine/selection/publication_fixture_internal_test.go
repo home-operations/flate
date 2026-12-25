@@ -135,6 +135,12 @@ func (*publicationFacts) DeclarationContents() func(map[string]any) store.Declar
 	return new(solverFacts).DeclarationContents()
 }
 
+func (*publicationFacts) EntryFrontier(
+	context.Context, *store.SourceArtifact, string, *EntryFilter,
+) (bool, error) {
+	return true, nil
+}
+
 func (*publicationFacts) ReadReference(context.Context, *SourceReadRequest) SourceReadPaths {
 	return SourceReadPaths{}
 }

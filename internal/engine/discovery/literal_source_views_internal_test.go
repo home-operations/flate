@@ -9,6 +9,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -20,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -271,36 +276,46 @@ func newLiteralSourceViewsFixture(t *testing.T, changed bool) *literalSourceView
 			LocalRoot: root,
 			Provider:  store.ProviderAlias,
 			FS: fstest.MapFS{
-				"outer/kustomization.yaml": {Data: []byte("resources: [applier.yaml]\n")},
-				"outer/applier.yaml": {
-					Data: []byte(
-						testutil.KustomizationYAML(
-							applier,
-							"apps",
-							"  path: ./unpatched\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-						),
+				"outer/kustomization.yaml": {Data: []byte(manifesttest.Resources("applier.yaml"))},
+				"outer/applier.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"apps",
+						applier,
+						"./unpatched",
+						manifesttest.GitSource("flux-system", "flux-system"),
 					),
-				},
+				),
 			},
 		}
 		f.views[i].FS.(fstest.MapFS)["outer/kustomization.yaml"].Data = []byte(
-			"resources: [applier.yaml]\npatches:\n  - target: {kind: Kustomization, name: " + applier + "}\n    patch: |-\n      - op: replace\n        path: /spec/path\n        value: ./entry\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"applier.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: applier},
+							Patch:  manifesttest.JSONPatch("replace", "/spec/path", "./entry"),
+						},
+					},
+				},
+			),
 		)
 		st.SetArtifact(f.sources[i], f.views[i])
-		document := map[string]any{
-			"apiVersion": manifest.FluxOperatorDomain + "/v1",
-			"kind":       "FluxInstance",
-			"metadata":   map[string]any{"name": name, "namespace": "apps"},
-			"spec": map[string]any{
-				"sync": map[string]any{
-					"kind": manifest.KindGitRepository,
-					"name": name,
-					"url":  "https://fixture.invalid/" + name,
-					"ref":  "main",
-					"path": "./outer",
+		document := manifesttest.Document(
+			&fluxopv1.FluxInstance{
+				Name:      name,
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Kind: manifest.KindGitRepository,
+						Name: name,
+						Path: "./outer",
+						Ref:  "main",
+						URL:  "https://fixture.invalid/" + name,
+					},
 				},
 			},
-		}
+		)
 		parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
 		assert.NoError(t, err)
 		f.raw[i] = parsed.Object

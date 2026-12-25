@@ -7,6 +7,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
@@ -300,8 +308,12 @@ func TestWithDeclarations_PreparedNamespaceMove(t *testing.T) {
 	var children [2]*manifest.Kustomization
 	for side, namespace := range []string{"before", "after"} {
 		input := &store.SourceArtifact{
-			LocalPath: t.TempDir(), Provider: store.ProviderCommit, Content: namespace,
-			FS: fstest.MapFS{"kustomization.yaml": {Data: []byte("namespace: " + namespace + "\n")}},
+			LocalPath: t.TempDir(),
+			Provider:  store.ProviderCommit,
+			Content:   namespace,
+			FS: fstest.MapFS{
+				"kustomization.yaml": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: namespace}))},
+			},
 		}
 		stores[side].SetArtifact(source, input)
 		child := &manifest.Kustomization{Name: "child", Namespace: namespace, Path: "./workload"}
@@ -372,11 +384,16 @@ func TestWithReaders_UnchangedAncestorOutput(t *testing.T) {
 				if tc.output && side == 1 {
 					spec["path"] = "./other"
 				}
-				doc := map[string]any{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": parent.Kind,
-					"metadata": map[string]any{"name": parent.Name, "namespace": parent.Namespace},
-					"spec":     spec,
-				}
+				declaration := manifesttest.Document(
+					&metav1.PartialObjectMetadata{
+						APIVersion: kustomizev1.GroupVersion.String(),
+						Kind:       parent.Kind,
+						Name:       parent.Name,
+						Namespace:  parent.Namespace,
+					},
+				)
+				declaration["spec"] = spec
+				doc := declaration
 				data, err := json.Marshal(doc)
 				assert.NoError(t, err)
 				input["parent.yaml"] = &fstest.MapFile{Data: data}
@@ -465,7 +482,7 @@ func newDeclarationInputFixture(t *testing.T, scenario string) declarationInputF
 	f := declarationInputFixture{stores: [2]*store.Store{store.New(), store.New()}}
 	inputID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "settings"}
 	for side, st := range f.stores {
-		input := fstest.MapFS{"app/kustomization.yaml": {Data: []byte("resources: []\n")}}
+		input := fstest.MapFS{"app/kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 		st.SetArtifact(
 			manifest.BootstrapSourceID,
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: input},
@@ -527,9 +544,11 @@ func testWithDeclarationsOneSidedInputCase(t *testing.T, testCaseInput *struct {
 	for side, st := range stores {
 		files := fstest.MapFS{}
 		if side == testCaseInput.side {
-			files["input.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: source.toolkit.fluxcd.io/v1\n" +
-				"kind: OCIRepository\nmetadata: {name: chart, namespace: apps}\n" +
-				"spec: {url: oci://fixture.invalid/chart}\n")}
+			files["input.yaml"] = manifesttest.ManifestFile(&sourcev1.OCIRepository{
+				Name:      "chart",
+				Namespace: "apps",
+				Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+			})
 			production := manifest.Production{
 				Authored: input.Named(),
 				Source:   manifest.BootstrapSourceID,
@@ -609,7 +628,7 @@ func testWithDeclarationsPreparedProductionCase(
 			&store.SourceArtifact{
 				Provider:  store.ProviderInput,
 				LocalPath: t.TempDir(),
-				FS:        fstest.MapFS{"app/kustomization.yaml": {Data: []byte("resources: []\n")}},
+				FS:        fstest.MapFS{"app/kustomization.yaml": {Data: []byte(manifesttest.Resources())}},
 			},
 		)
 		children[side] = &manifest.Kustomization{Name: "child", Namespace: "apps", Path: "./app"}
@@ -624,11 +643,8 @@ func testWithDeclarationsPreparedProductionCase(
 		if testCaseInput.output {
 			value = side
 		}
-		doc := map[string]any{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": manifest.KindKustomization,
-			"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-			"spec":     map[string]any{"path": "./app", "unknown": value},
-		}
+		doc := manifesttest.Document(manifesttest.Kustomization(id.Namespace, id.Name, "./app"))
+		doc["spec"].(map[string]any)["unknown"] = value
 		prepared[side] = map[manifest.NamedResource]store.Child{id: {Obj: children[side], Doc: doc}}
 	}
 	if testCaseInput.missing {

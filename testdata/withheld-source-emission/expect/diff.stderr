@@ -1,9 +1,0 @@
-
-  ⚠ warnings (<PERSISTENCE:4|5>)
-<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
->    [UnresolvedSubstitution] orig snapshot: substituteFrom Secret/flux-system/cluster-secrets has unreadable variables: SECRET_DOMAIN; supply a readable document
-    [UnrelatedFailure] orig snapshot: OCIRepository flux-system/flux-operator: oras: invalid reference: missing registry or repository
-      HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-operator
-    [UnresolvedSubstitution] current snapshot: substituteFrom Secret/flux-system/cluster-secrets has unreadable variables: SECRET_DOMAIN; supply a readable document
-    [UnrelatedFailure] current snapshot: OCIRepository flux-system/flux-operator: oras: invalid reference: missing registry or repository
-      HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-operator

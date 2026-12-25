@@ -5,6 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -44,16 +50,9 @@ func TestOutputEqual_FieldPolicy(t *testing.T) {
 				object = &HelmRelease{Name: "app", Namespace: "apps"}
 			}
 			makeDoc := func(value string) map[string]any {
-				spec := map[string]any{}
-				current := spec
-				fields := strings.Split(tc.field, ".")
-				for _, field := range fields[:len(fields)-1] {
-					child := map[string]any{}
-					current[field] = child
-					current = child
-				}
-				current[fields[len(fields)-1]] = value
-				return map[string]any{"spec": spec}
+				doc := map[string]any{}
+				assert.NoError(t, unstructured.SetNestedField(doc, value, strings.Split("spec."+tc.field, ".")...))
+				return doc
 			}
 			docs := [2]map[string]any{makeDoc("before"), makeDoc("after")}
 			original := [2]map[string]any{DeepCopyMap(docs[0]), DeepCopyMap(docs[1])}
@@ -90,14 +89,11 @@ func TestOutputEqual_OwnershipLabels(t *testing.T) {
 			object := &OCIRepository{Name: "chart", Namespace: "apps"}
 			docs := [2]map[string]any{}
 			for side := range docs {
-				docs[side] = map[string]any{
-					"metadata": map[string]any{
-						"name":      "chart",
-						"namespace": "apps",
-						"labels":    map[string]any{FluxKustomizeDomain + "/name": strconv.Itoa(side), "app": "same"},
-					},
-					"spec": map[string]any{"url": "oci://fixture.invalid/chart"},
-				}
+				docs[side] = manifesttest.Document(&sourcev1.OCIRepository{
+					Name: object.Name, Namespace: object.Namespace,
+					Labels: map[string]string{FluxKustomizeDomain + "/name": strconv.Itoa(side), "app": "same"},
+					Spec:   sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+				})
 			}
 			if changed {
 				docs[1]["spec"].(map[string]any)["futureInput"] = "changed"
@@ -113,8 +109,9 @@ func TestOutputEqual_OwnershipLabels(t *testing.T) {
 	t.Run("empty labels", func(t *testing.T) {
 		t.Parallel()
 		object := &OCIRepository{Name: "chart", Namespace: "apps"}
-		left := map[string]any{"metadata": map[string]any{"name": "chart", "labels": map[string]any{}}}
-		right := map[string]any{"metadata": map[string]any{"name": "chart"}}
+		left := manifesttest.Document(&sourcev1.OCIRepository{Name: "chart"})
+		right := DeepCopyMap(left)
+		assert.NoError(t, unstructured.SetNestedStringMap(left, map[string]string{}, "metadata", "labels"))
 		docs := [2]map[string]any{left, right}
 		equal, err := OutputEqual(object, object, docs)
 		assert.NoError(t, err)
@@ -132,10 +129,11 @@ func TestOutputEqual_ReleaseEmissionMetadata(t *testing.T) {
 			owner := &HelmRelease{Name: "app", Namespace: "apps"}
 			docs := [2]map[string]any{}
 			for side := range docs {
-				docs[side] = map[string]any{
-					"metadata": map[string]any{field: strconv.Itoa(side)},
-					"spec":     map[string]any{"values": map[string]any{"value": "same"}},
-				}
+				docs[side] = manifesttest.Document(&helmv2.HelmRelease{
+					Name: owner.Name, Namespace: owner.Namespace,
+					Spec: helmv2.HelmReleaseSpec{Values: manifesttest.JSON(map[string]string{"value": "same"})},
+				})
+				assert.NoError(t, unstructured.SetNestedField(docs[side], strconv.Itoa(side), "metadata", field))
 			}
 			equal, err := OutputEqual(owner, owner, docs)
 			assert.NoError(t, err)

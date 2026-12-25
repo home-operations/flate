@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -48,7 +50,7 @@ func TestReferences_ArtifactCopiedInputs(t *testing.T) {
 				alias = "repo"
 			}
 			raw := &RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Namespace: "apps",
+				APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Namespace: "apps",
 				Spec: map[string]any{
 					"sources":     []any{map[string]any{"alias": alias, "kind": KindGitRepository, "name": "input"}},
 					"pathPattern": tc.pattern,

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -30,7 +32,7 @@ func TestRender_Admission(t *testing.T) {
 				Namespace:         "apps",
 				ResourcesTemplate: "<< invalid template",
 				Inputs: []fluxopv1.ResourceSetInput{
-					{"name": jsonTmpl(t, `"inline"`)},
+					{"name": manifesttest.JSON("inline")},
 				},
 				InputsFrom: []fluxopv1.InputProviderReference{{Name: "dynamic"}},
 			}
@@ -63,16 +65,21 @@ func TestRender_Admission(t *testing.T) {
 	t.Run("canonical content stays immutable", func(t *testing.T) {
 		t.Parallel()
 		rs := &manifest.ResourceSet{
-			Name:              "matrix",
-			Namespace:         "apps",
-			InputsFrom:        []fluxopv1.InputProviderReference{{Name: "images"}},
-			ResourcesTemplate: "<< $_ := set inputs.nested \"value\" \"mutated\" >>apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.tag >>'}\n",
+			Name:       "matrix",
+			Namespace:  "apps",
+			InputsFrom: []fluxopv1.InputProviderReference{{Name: "images"}},
+			ResourcesTemplate: `<< $_ := set inputs.nested "value" "mutated" >>` + manifesttest.YAML(
+				manifesttest.ConfigMap("", "<< inputs.tag >>", nil),
+			),
 		}
 		provider := &manifest.ResourceSetInputProvider{
 			Name:      "images",
 			Namespace: "apps",
 			DefaultValues: fluxopv1.ResourceSetInput{
-				"tag": jsonTmpl(t, `"selected"`), "nested": jsonTmpl(t, `{"value":"captured"}`),
+				"tag": manifesttest.JSON(
+					"selected",
+				),
+				"nested": manifesttest.JSON(map[string]string{"value": "captured"}),
 			},
 		}
 		resolve := func(fluxopv1.InputProviderReference, manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {

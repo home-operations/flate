@@ -33,6 +33,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -365,7 +366,7 @@ func TestRenderTrees_RecordedWorkFinalAndRetired(t *testing.T) {
 	owner := &manifest.ResourceSet{
 		Name:              "owner",
 		Namespace:         "apps",
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: first}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"value": "first"})),
 	}
 	o.store.AddObject(owner)
 	first := o.rsc.ReconcileNode(t.Context(), owner.Named(), manifest.DrainNone, schedule.Result{})
@@ -578,14 +579,14 @@ func testIndependentModelObservationRejectsCase(
 		if testCaseInput.name == "unselected-output" {
 			side.Result.Manifests = []manifest.DocumentBatch{
 				testutil.DocumentBatch(obj, []map[string]any{
-					{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "extra"}},
+					manifesttest.Document(manifesttest.ConfigMap("", "extra", nil)),
 				}),
 			}
 		}
 	case "ownerless-extra-document":
 		side.Result.Manifests = []manifest.DocumentBatch{
 			testutil.DocumentBatch(nil, []map[string]any{
-				{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "extra"}},
+				manifesttest.Document(manifesttest.ConfigMap("", "extra", nil)),
 			}),
 		}
 	}

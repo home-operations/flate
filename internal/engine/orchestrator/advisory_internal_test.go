@@ -8,6 +8,10 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
 	src "github.com/home-operations/flate/internal/engine/source"
@@ -17,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -87,28 +92,35 @@ func TestRenderTrees_ClusterAdvisoriesWarmAcquisition(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	writeSubstitutionCluster(t, root, "settings", "${VALUE}")
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, source.yaml, settings.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"flux.yaml",
-		substitutionKS(
-			"consumer",
-			"app",
-			"  sourceRef: {kind: GitRepository, name: remote, namespace: apps}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: settings}]\n",
-		),
+		"kustomization.yaml",
+		manifesttest.Resources("flux.yaml", "source.yaml", "settings.yaml"),
 	)
+	reader := substitutionReader("consumer", "app", "ConfigMap", "settings")
+	reader.Spec.SourceRef = manifesttest.GitSource("apps", "remote")
+	testutil.WriteFile(t, root, "flux.yaml", manifesttest.YAML(reader))
 	testutil.WriteFile(
 		t,
 		root,
 		"source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: remote, namespace: apps}\nspec: {url: 'https://fixture.invalid/source', interval: 1h}\n",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "remote",
+				Namespace: "apps",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:      "https://fixture.invalid/source",
+					Interval: metav1.Duration{Duration: time.Hour},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"settings.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: repository}\n",
+		manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "repository"}),
 	)
 	runs := make([]Rendered, 0, 4)
 	stores := make([]*store.Store, 0, 4)

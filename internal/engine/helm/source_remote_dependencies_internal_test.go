@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/helmchart"
@@ -21,32 +23,35 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPreparation_AcceptChartDependencyInOrder(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"parent/Chart.yaml": {Data: []byte(`apiVersion: v2
-name: parent
-version: 1.0.0
-dependencies:
-- name: child
-  alias: zeta
-  version: 1.0.0
-  repository: https://example.invalid
-- name: child
-  alias: alpha
-  version: 1.0.0
-  repository: https://example.invalid
-`)},
+		"parent/Chart.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "child", Alias: "zeta", Version: "1.0.0", Repository: "https://example.invalid"},
+							{Name: "child", Alias: "alpha", Version: "1.0.0", Repository: "https://example.invalid"},
+						},
+					},
+				),
+			),
+		},
 	}
 	client := NewClient(nil, nil)
 	described, err := client.describeInput(t.Context(), input, chartSelector{Path: "parent"}, &store.SourceArtifact{})
 	assert.NoError(t, err)
 	preparation := Preparation{loaded: described}
 	artifact := &store.SourceArtifact{FS: fstest.MapFS{
-		"child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+		"child/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
 	}}
 	hr := newHR()
 	for i, name := range []string{"alpha", "zeta"} {
@@ -77,7 +82,7 @@ dependencies:
 func TestPreparation_AcceptChartDependencyCaptureError(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
-		"child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+		"child/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
 	}
 	input := chartOpenFS{FS: files, open: func(name string) (fs.File, error) {
 		if name == "child/Chart.yaml" {
@@ -110,8 +115,8 @@ func TestPreparation_AcceptChartDependencyCaptureError(t *testing.T) {
 func TestPrepareChart_RemoteDependency(t *testing.T) {
 	t.Parallel()
 	archive := chartArchive(t, fstest.MapFS{
-		"Chart.yaml":        {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
-		"templates/cm.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-marker\n")},
+		"Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
+		"templates/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "child-marker", nil)),
 	})
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,11 +127,10 @@ func TestPrepareChart_RemoteDependency(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/index.yaml":
-			_, _ = io.WriteString(
-				w,
-				"apiVersion: v1\nentries:\n  child:\n  - apiVersion: v2\n    name: child\n    version: 1.0.0\n    urls: [child.tgz]\n",
-			)
+		case testutil.HelmIndexPath():
+			entry := testutil.IndexedChart("child", "1.0.0", "child.tgz", "")
+			entry.APIVersion = chartv2.APIVersionV2
+			_, _ = io.WriteString(w, testutil.HelmIndex(entry))
 		case "/child.tgz":
 			_, _ = w.Write(archive)
 		default:
@@ -139,9 +143,13 @@ func TestPrepareChart_RemoteDependency(t *testing.T) {
 		t,
 		root,
 		"mychart/Chart.yaml",
-		fmt.Sprintf(
-			"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: %s\n",
-			server.URL,
+		manifesttest.YAML(
+			chartv2.Metadata{
+				APIVersion:   chartv2.APIVersionV2,
+				Name:         "parent",
+				Version:      "1.0.0",
+				Dependencies: []*chartv2.Dependency{{Name: "child", Version: "1.0.0", Repository: server.URL}},
+			},
 		),
 	)
 	owner := cachetest.New(t, "", cache.New)

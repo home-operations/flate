@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -65,7 +67,10 @@ func testFetcherNetworkRoutesCase(t *testing.T, route *string,
 	first, ok := errors.AsType[*sourcecache.TerminalError](err)
 	assert.FatalIf(t, !ok || !first.Attempted, "seed: %v", err)
 	cause := first.Err
-	art := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap\n"})
+	art := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		testFetcherNetworkRoutesCaseCallback(
 			w,

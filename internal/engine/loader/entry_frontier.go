@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -13,7 +14,7 @@ import (
 
 // EntryFrontier must conservatively retain packages whose applications cannot be ruled out.
 func (l *Loader) EntryFrontier(
-	ctx context.Context, input *store.SourceArtifact, path string, projected func(manifest.BaseManifest) bool,
+	ctx context.Context, input *store.SourceArtifact, path string, filter *selection.EntryFilter,
 ) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
@@ -21,18 +22,23 @@ func (l *Loader) EntryFrontier(
 	if input == nil || input.FS == nil || !input.Reads.Valid() {
 		return true, nil
 	}
-	if !l.frozen {
+	generated := input.Provider.Generated()
+	if !l.frozen && !generated {
 		l.refreshSources(input)
 	}
 	reader := l.documents
 	mounted := reader.artifacts[input.LocalPath]
-	if !input.SameMaterial(mounted, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
+	if generated || !input.SameMaterial(mounted, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
 		// A qualification probe MUST NOT invalidate frozen ownership evidence.
 		reader.cache = map[string]document{}
 		reader.views, reader.artifacts = nil, nil
 		reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
 	}
 	reader.intent = manifest.ApplicationDocuments
+	if filter != nil && len(filter.Inputs) != 0 {
+		// Application-only decoding omits content references.
+		reader.intent = manifest.IncidentalDocuments
+	}
 	dir := filepath.Join(input.LocalPath, manifest.NormalizeClaimBase(path))
 	if !safepath.Contains(input.LocalPath, dir) {
 		return true, nil
@@ -41,16 +47,17 @@ func (l *Loader) EntryFrontier(
 	if reader.cache[dir].pathState == pathMissing {
 		return false, nil
 	}
-	if body == nil {
+	// A generated artifact can copy a directory containing nested packages without a root recipe.
+	if body == nil && (!generated || reader.cache[dir].pathState != pathDirectory || reader.cache[dir].file != "") {
 		return true, nil
 	}
 	possible := false
-	walk := traversal{documents: reader, policy: traversalScope, qualify: true}
+	walk := traversal{documents: reader, policy: traversalScope, qualify: true, standalone: generated}
 	walk.walk(
 		ctx,
 		graphVisit{root: input.LocalPath, dir: manifest.NormalizeClaimBase(path), role: kustomizeinput.Resource},
 		func(v graphVisit) bool {
-			possible = reader.frontierVisit(ctx, &v, projected)
+			possible = reader.frontierVisit(ctx, &v, filter)
 			return !possible
 		},
 	)
@@ -94,7 +101,7 @@ func (l *Loader) EntryProducerHint(ctx context.Context, input *store.SourceArtif
 }
 
 func (r *documentReader) frontierVisit(
-	ctx context.Context, visit *graphVisit, projected func(manifest.BaseManifest) bool,
+	ctx context.Context, visit *graphVisit, filter *selection.EntryFilter,
 ) bool {
 	if visit.role == kustomizeinput.File {
 		return false
@@ -112,12 +119,18 @@ func (r *documentReader) frontierVisit(
 	if err != nil {
 		return true
 	}
-	if r.cache[visit.file].possible {
+	possible := r.cache[visit.file].possible
+	if possible && (len(objects) == 0 || filter == nil || len(filter.Inputs) == 0) {
 		return true
 	}
 	for i := range objects {
 		child := &objects[i]
-		if parsedApplication(child) || projected != nil && projected(parsedFactObject(child)) {
+		if parsedApplication(child) ||
+			filter != nil && filter.Projected != nil && filter.Projected(parsedFactObject(child)) {
+			return true
+		}
+		if possible && (child.fact == nil || child.fact.facts == nil ||
+			filter.PossibleReader(child.fact.Identity, child.fact.facts.reverse)) {
 			return true
 		}
 	}

@@ -6,6 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
@@ -22,13 +26,11 @@ func preparedCMDoc(parent *Parent, id manifest.NamedResource, dataVal, chart str
 	if chart != "" {
 		meta["labels"] = map[string]any{"helm.sh/chart": chart}
 	}
+	configMap := manifesttest.Document(&corev1.ConfigMap{Data: map[string]string{"k": dataVal}})
+	configMap["metadata"] = meta
 	return Doc{
-		Parent: *parent,
-		Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": meta,
-			"data":     map[string]any{"k": dataVal},
-		},
+		Parent:   *parent,
+		Manifest: configMap,
 	}
 }
 

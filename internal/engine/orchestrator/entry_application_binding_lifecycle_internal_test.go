@@ -9,6 +9,14 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/source/gittree"
@@ -23,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -46,7 +55,7 @@ func TestRender_EntryApplicationBindingLifecycle(t *testing.T) {
 	assert.NoError(t, f.orchestrator.runDAG(t.Context()))
 	f.assertBinding(t, "z", 0, "z")
 	f.assertQuiescent(t)
-	seed := bindingLifecycleObject(t, testutil.KustomizationYAML("seed-owner", "apps", "  path: ./empty\n"))
+	seed := bindingLifecycleObject(t, manifesttest.YAML(manifesttest.Kustomization("apps", "seed-owner", "./empty")))
 	f.orchestrator.store.AddObject(seed.Object, seed.Document)
 	assert.NoError(t, f.orchestrator.runDAG(t.Context()))
 	assert.ErrorIf(
@@ -75,74 +84,66 @@ func TestRender_NamedEntryApplicationWithdrawal(t *testing.T) {
 				t,
 				root,
 				"cluster/kustomization.yaml",
-				"resources: [source.yaml, bootstrap.yaml, workload.yaml]\n",
+				manifesttest.Resources("source.yaml", "bootstrap.yaml", "workload.yaml"),
 			)
 			testutil.WriteFile(
 				t,
 				root,
 				"cluster/bootstrap/factory/kustomization.yaml",
-				"namespace: apps\nresources: [factory.yaml]\n",
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"factory.yaml"}}),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"cluster/bootstrap.yaml",
-				testutil.KustomizationYAML(
-					"bootstrap",
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./cluster/bootstrap/factory\n  sourceRef: {kind: GitRepository, name: self}\n",
+					"bootstrap",
+					"./cluster/bootstrap/factory",
+					manifesttest.GitSource("", "self"),
 				),
 			)
-			testutil.WriteFile(t, root, "cluster/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: self, namespace: apps}
-spec: {url: https://fixture.invalid/repo, ref: {branch: main}}
-`)
 			testutil.WriteFile(
+				t,
+				root,
+				"cluster/source.yaml",
+				manifesttest.YAML(
+					&sourcev1.GitRepository{
+						Name:      "self",
+						Namespace: "apps",
+						Spec: sourcev1.GitRepositorySpec{
+							URL:       "https://fixture.invalid/repo",
+							Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+						},
+					},
+				),
+			)
+			testutil.WriteManifests(
 				t,
 				root,
 				"cluster/workload.yaml",
-				testutil.KustomizationYAML(
-					"workload",
-					"apps",
-					"  path: ./payload\n  sourceRef: {kind: GitRepository, name: self}\n",
-				),
+				manifesttest.KustomizationFrom("apps", "workload", "./payload", manifesttest.GitSource("", "self")),
 			)
-			testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: [config.yaml]\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"payload/config.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\n",
-			)
-			metadata := "name: factory"
-			if namespace == "explicit" {
-				metadata += ", namespace: apps"
+			testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources("config.yaml"))
+			testutil.WriteManifests(t, root, "payload/config.yaml", manifesttest.ConfigMap("", "payload", nil))
+			workloadPatch := fluxpatch.Patch{
+				Target: &fluxpatch.Selector{Kind: manifest.KindKustomization, Name: "workload"},
+				Patch:  manifesttest.JSONPatch("add", "/spec/targetNamespace", "patched"),
 			}
-			testutil.WriteFile(t, root, "cluster/bootstrap/factory/factory.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {`+metadata+`}
-spec:
-  resourcesTemplate: |
-    apiVersion: fluxcd.controlplane.io/v1
-    kind: FluxInstance
-    metadata: {name: flux, namespace: apps}
-    spec:
-      distribution: {version: 2.6.x}
-      sync: {name: sync, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./cluster}
-      kustomize:
-        patches:
-          - target: {kind: Kustomization, name: sync}
-            patch: |-
-              - op: add
-                path: /spec/patches
-                value:
-                  - target: {kind: Kustomization, name: workload}
-                    patch: |-
-                      - op: add
-                        path: /spec/targetNamespace
-                        value: patched
-`)
+			generatedInstance := syncApplication("flux", "sync", "https://fixture.invalid/repo", "./cluster")
+			generatedInstance.Spec.Distribution.Version = "2.6.x"
+			generatedInstance.Spec.Kustomize = &fluxopv1.Kustomize{Patches: []fluxpatch.Patch{{
+				Target: &fluxpatch.Selector{Kind: manifest.KindKustomization, Name: "sync"},
+				Patch:  manifesttest.JSONPatch("add", "/spec/patches", []fluxpatch.Patch{workloadPatch}),
+			}}}
+			generatedFactory := &fluxopv1.ResourceSet{
+				Name: "factory",
+				Spec: fluxopv1.ResourceSetSpec{ResourcesTemplate: manifesttest.YAML(generatedInstance)},
+			}
+			if namespace == "explicit" {
+				generatedFactory.Namespace = generatedInstance.Namespace
+			}
+			testutil.WriteManifests(t, root, "cluster/bootstrap/factory/factory.yaml", generatedFactory)
 			workload := testutil.KustomizationID("apps", "workload")
 			syncRoot := testutil.KustomizationID("apps", "sync")
 			o, err := newTestOrchestrator(t, Tree{
@@ -158,7 +159,7 @@ spec:
 			assert.NoError(t, o.run(t.Context()))
 
 			factory := (&manifest.ResourceSet{Name: "factory", Namespace: "apps"}).Named()
-			instance := (&manifest.RawObject{Kind: "FluxInstance", APIVersion: "fluxcd.controlplane.io/v1", Namespace: "apps", Name: "flux"}).Named()
+			instance := (&manifest.RawObject{Kind: fluxopv1.FluxInstanceKind, APIVersion: fluxopv1.GroupVersion.String(), Namespace: "apps", Name: "flux"}).Named()
 			assert.Equal(t, o.store.EmissionOwner(instance), factory)
 			assert.Equal(t, o.store.EmissionOwner(workload), syncRoot)
 			patched, ok := o.store.GetDeclaration(workload).(*manifest.Kustomization)
@@ -169,7 +170,7 @@ spec:
 			current, ok := o.store.GetDeclaration(factory).(*manifest.ResourceSet)
 			assert.FatalIf(t, !ok, "normalized ResourceSet was not admitted")
 			empty := *current
-			empty.ResourcesTemplate = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: replacement, namespace: apps}\n"
+			empty.ResourcesTemplate = manifesttest.YAML(manifesttest.ConfigMap("apps", "replacement", nil))
 			o.store.AddObject(&empty, testutil.ObjectDocument(&empty))
 			assert.NoError(t, o.runDAG(t.Context()))
 
@@ -251,32 +252,27 @@ type bindingLifecycleFixture struct {
 func newBindingLifecycleFixture(t *testing.T) *bindingLifecycleFixture {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [payload.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("payload.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/payload.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\ndata: {value: unchanged}\n",
+		manifesttest.ConfigMap("", "payload", map[string]string{"value": "unchanged"}),
 	)
-	testutil.WriteFile(t, root, "outside/kustomization.yaml", "resources: [applier.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"outside/applier.yaml",
-		testutil.KustomizationYAML(
-			"a",
-			"apps",
-			"  path: ./entry\n  targetNamespace: from-a\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-		),
+	testutil.WriteFile(t, root, "outside/kustomization.yaml", manifesttest.Resources("applier.yaml"))
+	owner := manifesttest.KustomizationFrom(
+		"apps",
+		"a",
+		"./entry",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(t, root, "empty/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "seed/kustomization.yaml", "resources: [applier.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"seed/applier.yaml",
-		testutil.KustomizationYAML("z", "apps", "  path: ./entry\n  targetNamespace: from-z\n"),
-	)
+	owner.Spec.TargetNamespace = "from-a"
+	testutil.WriteManifests(t, root, "outside/applier.yaml", owner)
+	testutil.WriteFile(t, root, "empty/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "seed/kustomization.yaml", manifesttest.Resources("applier.yaml"))
+	ownerOwner := manifesttest.Kustomization("apps", "z", "./entry")
+	ownerOwner.Spec.TargetNamespace = "from-z"
+	testutil.WriteManifests(t, root, "seed/applier.yaml", ownerOwner)
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: filepath.Join(root, "entry"), RepoRoot: root},
@@ -315,10 +311,13 @@ func (f *bindingLifecycleFixture) replaceParent(t *testing.T, include bool) {
 	}
 	parent := bindingLifecycleObject(
 		t,
-		testutil.KustomizationYAML(
-			"zz-late-owner",
-			"apps",
-			"  path: "+path+"\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+		manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"zz-late-owner",
+				path,
+				manifesttest.GitSource("flux-system", "flux-system"),
+			),
 		),
 	)
 	f.orchestrator.store.AddObject(parent.Object, parent.Document)
@@ -440,7 +439,7 @@ func stageBindingLifecycleRoot(t *testing.T, o *Orchestrator, root string) {
 	o.store.AddObject(bootstrap)
 	o.store.SetArtifact(manifest.BootstrapSourceID, o.cfg.Input)
 	o.store.UpdateStatus(manifest.BootstrapSourceID, store.StatusInfo{Status: store.StatusReady})
-	seed := bindingLifecycleObject(t, testutil.KustomizationYAML("seed-owner", "apps", "  path: ./seed\n"))
+	seed := bindingLifecycleObject(t, manifesttest.YAML(manifesttest.Kustomization("apps", "seed-owner", "./seed")))
 	o.store.AddObject(seed.Object, seed.Document)
 	controller := kustomizationctrl.New(o.store, o.tasks, o.ksc.Trees)
 	controller.Configure(kustomizationctrl.Options{Cache: o.cache}, cache.RetryConfig{})
@@ -456,4 +455,16 @@ func stageBindingLifecycleRoot(t *testing.T, o *Orchestrator, root string) {
 	)
 	assert.Equal(t, info.Status, store.StatusReady)
 	assert.Equal(t, o.store.EmissionOwner(testutil.KustomizationID("apps", "z")), seed.Object.Named())
+}
+
+func syncApplication(instance, name, url, path string) *fluxopv1.FluxInstance {
+	return &fluxopv1.FluxInstance{Name: instance, Namespace: "apps", Spec: fluxopv1.FluxInstanceSpec{
+		Sync: &fluxopv1.Sync{
+			Name: name,
+			Kind: sourcev1.GitRepositoryKind,
+			URL:  url,
+			Ref:  "refs/heads/main",
+			Path: path,
+		},
+	}}
 }

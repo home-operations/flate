@@ -21,20 +21,19 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/home-operations/flate/internal/testutil/fetchtest"
-
-	"github.com/home-operations/flate/internal/testutil/assert"
-
+	repov1 "helm.sh/helm/v4/pkg/repo/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/source"
+	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/fetcherr"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
-
-	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 )
 
 func newTestNetwork(tb testing.TB) *source.Network {
@@ -79,17 +78,16 @@ func TestFetchHTTPChart(t *testing.T) {
 		"other":        buildChartTarGz(t, "other", "1.0.0"),
 	}
 	var indexHits, chartHits atomic.Int32
-	var index strings.Builder
-	index.WriteString("apiVersion: v1\nentries:\n")
-	for _, name := range []string{"app-template", "other"} {
-		fmt.Fprintf(&index,
-			"  %s:\n    - name: %s\n      version: 1.0.0\n      digest: %s\n      urls: [%s-1.0.0.tgz]\n",
-			name, name, chartDigest(charts[name]), name)
+	names := [...]string{"app-template", "other"}
+	versions := make([]*repov1.ChartVersion, 0, len(names))
+	for _, name := range names {
+		versions = append(versions, testutil.IndexedChart(name, "1.0.0", "", chartDigest(charts[name])))
 	}
+	index := testutil.HelmIndex(versions...)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/index.yaml" {
+		if r.URL.Path == testutil.HelmIndexPath() {
 			indexHits.Add(1)
-			_, _ = io.WriteString(w, index.String())
+			_, _ = io.WriteString(w, index)
 			return
 		}
 		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "-1.0.0.tgz")
@@ -123,7 +121,7 @@ func TestFetchIndex_InvalidResponseDoesNotPublish(t *testing.T) {
 	for _, tc := range []struct{ name, data string }{
 		{"empty", ""},
 		{"malformed", "["},
-		{"no api version", "entries: {}\n"},
+		{"no api version", indexWithoutVersion()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -159,7 +157,7 @@ func TestFetchHTTPChart_DigestMismatch(t *testing.T) {
 //nolint:paralleltest // The test replaces the process HTTP transport and restores it afterward.
 func TestFetchHTTPChart_ChartNotFound(t *testing.T) {
 	testutil.StubHTTPS(t, func(request *http.Request) (*http.Response, error) {
-		return helmReply(request, http.StatusOK, []byte("apiVersion: v1\nentries: {}\n")), nil
+		return helmReply(request, http.StatusOK, []byte(testutil.HelmIndex())), nil
 	})
 	repository := httpRepo("https://charts.example.com")
 	f, inputs := newHTTPFetcher(t, repository)
@@ -325,7 +323,7 @@ func startHelmRepo(t *testing.T, chartBytes []byte, indexDigest string) helmRepo
 	t.Helper()
 	hits := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc("/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(testutil.HelmIndexPath(), func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
 		_, _ = w.Write([]byte(helmRepoIndex(indexDigest)))
 	})
@@ -340,18 +338,7 @@ func startHelmRepo(t *testing.T, chartBytes []byte, indexDigest string) helmRepo
 }
 
 func helmRepoIndex(digest string) string {
-	digestLine := ""
-	if digest != "" {
-		digestLine = fmt.Sprintf("      digest: %s\n", digest)
-	}
-	return fmt.Sprintf(`apiVersion: v1
-entries:
-  app-template:
-    - name: app-template
-      version: 1.0.0
-%s      urls:
-        - app-template-1.0.0.tgz
-`, digestLine)
+	return testutil.HelmIndex(testutil.IndexedChart("app-template", "1.0.0", "", digest))
 }
 
 // startHelmRepoSubpath serves the index.yaml and chart .tgz under a non-root
@@ -363,7 +350,7 @@ func startHelmRepoSubpath(t *testing.T, prefix string, chartBytes []byte, indexD
 	t.Helper()
 	hits := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc(prefix+"/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(prefix+testutil.HelmIndexPath(), func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
 		_, _ = w.Write([]byte(helmRepoIndex(indexDigest)))
 	})
@@ -437,7 +424,7 @@ func chartDigest(b []byte) string {
 func buildChartTarGz(t *testing.T, name, version string) []byte {
 	t.Helper()
 	return testutil.TarGz(t, map[string]string{
-		name + "/Chart.yaml":             "apiVersion: v2\nname: " + name + "\nversion: " + version + "\n",
+		name + "/Chart.yaml":             manifesttest.ChartMetadata(name, version),
 		name + "/templates/_helpers.tpl": "",
 	}, 0o644, gzip.DefaultCompression)
 }
@@ -459,7 +446,7 @@ func TestFetchHTTPChart_BasicAuth(t *testing.T) {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/index.yaml", requireAuth(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(testutil.HelmIndexPath(), requireAuth(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(helmRepoIndex(chartDigest(chartBytes))))
 	}))
 	mux.HandleFunc("/app-template-1.0.0.tgz", requireAuth(func(w http.ResponseWriter, _ *http.Request) {
@@ -530,15 +517,13 @@ func TestFetchHTTPChart_BasicAuthOtherHost(t *testing.T) {
 			}))
 			t.Cleanup(chartSrv.Close)
 			repoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `apiVersion: v1
-entries:
-  app-template:
-    - name: app-template
-      version: 1.0.0
-      digest: %s
-      urls:
-        - %s/app-template-1.0.0.tgz
-`, chartDigest(chartBytes), chartSrv.URL)
+				entry := testutil.IndexedChart(
+					"app-template",
+					"1.0.0",
+					chartSrv.URL+"/app-template-1.0.0.tgz",
+					chartDigest(chartBytes),
+				)
+				_, _ = io.WriteString(w, testutil.HelmIndex(entry))
 			}))
 			t.Cleanup(repoSrv.Close)
 
@@ -572,7 +557,7 @@ func TestFetchHTTPChart_CancellationDoesNotPublish(t *testing.T) {
 	t.Parallel()
 
 	for _, backing := range []string{"memory", "disk"} {
-		for _, endpoint := range []string{"/index.yaml", "/app-template-1.0.0.tgz"} {
+		for _, endpoint := range []string{testutil.HelmIndexPath(), "/app-template-1.0.0.tgz"} {
 			for _, route := range []string{"named", "dependency"} {
 				t.Run(backing+endpoint+"/"+route, func(t *testing.T) {
 					t.Parallel()
@@ -595,7 +580,10 @@ func TestFetchIndex_FreshnessAndDigest(t *testing.T) {
 	version.Store(1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
-		_, _ = io.WriteString(w, strings.ReplaceAll(helmRepoIndex(""), "1.0.0", fmt.Sprintf("%d.0.0", version.Load())))
+		_, _ = io.WriteString(
+			w,
+			testutil.HelmIndex(testutil.IndexedChart("app-template", fmt.Sprintf("%d.0.0", version.Load()), "", "")),
+		)
 	}))
 	defer srv.Close()
 	r := httpRepo(srv.URL)
@@ -626,7 +614,7 @@ func TestFetchIndex_FreshnessAndDigest(t *testing.T) {
 	assert.FatalIf(t, err != nil || shared != updated || hits.Load() != 4,
 		"equal response digest across URLs=%p/%p, hits=%d, error=%v", updated, shared, hits.Load(), err)
 
-	key := "sha256:" + chartDigest([]byte(strings.ReplaceAll(helmRepoIndex(""), "1.0.0", "2.0.0")))
+	key := "sha256:" + chartDigest([]byte(testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", ""))))
 	{
 		memo, ok := f.indexCache.Load(key)
 		assert.FatalIf(t, !ok || memo != updated, "%s", "index memo is not keyed by response digest")
@@ -680,7 +668,7 @@ func TestFetchHTTPChart_TruncatedOutcomeReplay(t *testing.T) {
 	t.Parallel()
 
 	for _, status := range []int{0, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
-		for _, target := range []string{"/index.yaml", "/app-template-1.0.0.tgz"} {
+		for _, target := range []string{testutil.HelmIndexPath(), "/app-template-1.0.0.tgz"} {
 			for _, attempts := range []int{1, 3} {
 				name := fmt.Sprintf("%s/%d/status-%d", strings.TrimPrefix(target, "/"), attempts, status)
 				t.Run(name, func(t *testing.T) {
@@ -699,7 +687,7 @@ func TestFetchHTTPChart_TruncatedOutcomeReplay(t *testing.T) {
 
 			// The first index and chart outcomes expire after 750 milliseconds.
 			testFetchHTTPChartTruncatedOutcomeReplayCase(t, truncatedOutcomeCase{
-				target: "/index.yaml", status: status, attempts: 1, wait: time.Second,
+				target: testutil.HelmIndexPath(), status: status, attempts: 1, wait: time.Second,
 			})
 		})
 	}
@@ -714,7 +702,9 @@ func TestFetchIndex_ConcurrentRefreshDuringBackoff(t *testing.T) {
 		f, fInputs := newHTTPFetcher(t, r)
 		prepared := preparedHTTP(t, f, fInputs, r)
 		prepared.client.Transport = chartTransport(func(req *http.Request) (*http.Response, error) {
-			body := io.Reader(strings.NewReader(strings.ReplaceAll(helmRepoIndex(""), "1.0.0", "2.0.0")))
+			body := io.Reader(
+				strings.NewReader(testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", ""))),
+			)
 			if hits.Add(1) == 1 {
 				body = io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
 				close(failed)
@@ -763,7 +753,9 @@ func TestFetchIndex_ConcurrentRefreshDuringBackoff(t *testing.T) {
 		assert.FatalIf(t, err != nil || memo != updated || hits.Load() != 2,
 			"digest-bound memo=%p/%p, hits=%d, error=%v", updated, memo, hits.Load(), err)
 
-		key := "sha256:" + chartDigest([]byte(strings.ReplaceAll(helmRepoIndex(""), "1.0.0", "2.0.0")))
+		key := "sha256:" + chartDigest(
+			[]byte(testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", ""))),
+		)
 		{
 			cached, ok := f.indexCache.Load(key)
 			assert.FatalIf(t, !ok || cached != updated, "%s", "concurrent refresh did not publish its response digest")

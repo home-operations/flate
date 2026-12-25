@@ -5,6 +5,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -19,16 +25,14 @@ func TestAdmission_ReadonlyDeclarationsAfterConstruction(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: apps}\nspec: {path: ./app}\n",
-				),
-			},
-			"readonly.yaml": {
-				Data: []byte(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: {name: readonly, namespace: apps}\nspec: {url: https://fixture.invalid/charts}\n",
-				),
-			},
+			"consumer.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "consumer", "./app")),
+			"readonly.yaml": manifesttest.ManifestFile(
+				&sourcev1.HelmRepository{
+					Name:      "readonly",
+					Namespace: "apps",
+					Spec:      sourcev1.HelmRepositorySpec{URL: "https://fixture.invalid/charts"},
+				},
+			),
 		}},
 	)
 	l := New(st)
@@ -203,17 +207,19 @@ func testAdmissionUnmaterializedOwnerCase(t *testing.T, testCaseInput *struct {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"child.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: child, namespace: apps}\nspec: {path: ./workload}\n",
-				),
-			},
-			"owner.yaml": {
-				Data: []byte(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: owner, namespace: apps}\nspec:\n  resourcesTemplate: |\n    apiVersion: kustomize.toolkit.fluxcd.io/v1\n    kind: Kustomization\n    metadata: {name: child, namespace: apps}\n    spec: {path: ./workload}\n",
-				),
-			},
-			"workload/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"child.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "child", "./workload")),
+			"owner.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "owner",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						ResourcesTemplate: manifesttest.Manifests(
+							manifesttest.Kustomization("apps", "child", "./workload"),
+						),
+					},
+				},
+			),
+			"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}},
 	)
 	l := New(st)

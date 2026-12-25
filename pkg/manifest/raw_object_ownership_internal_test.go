@@ -3,17 +3,18 @@ package manifest
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestRawObject_DoesNotAliasParsedDoc(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "foo"},
-		"spec":       map[string]any{"key": "original"},
-	}
+	original2 := manifesttest.Document(&corev1.ConfigMap{Name: "foo"})
+	original2["spec"] = map[string]any{"key": "original"}
+	doc := original2
 	obj, err := parseRawObject(doc)
 	assert.FatalIf(t, err != nil, "parseRawObject: %v", err)
 	obj.Spec["key"] = "mutated"

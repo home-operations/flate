@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -48,7 +52,7 @@ func testPromoteAdmissionErrorsCase(t *testing.T, testCaseInput *string,
 		assert.Equal(t, got, true)
 	}
 	input := &store.SourceArtifact{LocalPath: t.TempDir(), FS: fstest.MapFS{
-		"objects.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: [\n")},
+		"objects.yaml": {Data: []byte(manifesttest.Truncated(&corev1.ConfigMap{}))},
 	}}
 	occurrence := selection.OccurrenceFacts{
 		Declaration: selection.OccurrenceID{Source: input.LocalPath, File: "objects.yaml"},

@@ -1,227 +1,387 @@
 package testutil
 
 import (
-	"strings"
+	"encoding/base64"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	git "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/resid"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+	"github.com/home-operations/flate/pkg/manifest"
 )
+
+const (
+	fixtureSystem      = "flux-system"
+	greetingKey        = "greeting"
+	sharedValue        = "shared"
+	valuesFilename     = "values.yaml"
+	fixtureAppName     = "app"
+	dependencyInterval = 10 * time.Minute
+)
+
+// ValuesReferences configures Kustomize to rewrite a release's generated data references.
+func ValuesReferences(kinds ...string) string {
+	return NameReferences(corev1.SchemeGroupVersion.Version, &types.FieldSpec{
+		Kind: helmv2.HelmReleaseKind, Group: helmv2.GroupVersion.Group, Path: "spec/valuesFrom/name",
+	}, kinds...)
+}
+
+// NameReferences uses the public field types because Kustomize keeps NameBackReferences internal.
+func NameReferences(version string, field *types.FieldSpec, kinds ...string) string {
+	type reference struct {
+		resid.Gvk
+
+		Referrers types.FsSlice `json:"fieldSpecs"`
+	}
+	refs := make([]reference, len(kinds))
+	for i, kind := range kinds {
+		refs[i] = reference{
+			Gvk:       resid.NewGvk("", version, kind),
+			Referrers: types.FsSlice{*field},
+		}
+	}
+	return manifesttest.YAML(map[string][]reference{"nameReference": refs})
+}
 
 // WriteGeneratedValuesCluster creates two ordered releases using a generated values ConfigMap.
 func WriteGeneratedValuesCluster(tb testing.TB, root string) {
 	tb.Helper()
-	WriteFile(tb, root, "kustomization.yaml", "resources: [flux, standalone]\n")
-	WriteFile(tb, root, "flux/kustomization.yaml", "resources: [apps.yaml]\n")
-	WriteFile(tb, root, "standalone/kustomization.yaml", "resources: [b.yaml]\n")
-	WriteFile(tb, root, "flux/apps.yaml", dependencyKS("apps", "apps", "")+`  postBuild:
-    substituteFrom:
-    - kind: ConfigMap
-      name: bootstrap-values
-`)
-	WriteFile(tb, root, "apps/kustomization.yaml", `namespace: flux-system
-resources:
-- a.yaml
-configurations:
-- references.yaml
-configMapGenerator:
-- name: generated-values
-  files:
-  - values.yaml
-`)
-	WriteFile(tb, root, "apps/references.yaml", `nameReference:
-- kind: ConfigMap
-  version: v1
-  fieldSpecs:
-  - kind: HelmRelease
-    group: helm.toolkit.fluxcd.io
-    path: spec/valuesFrom/name
-`)
-	WriteFile(tb, root, "apps/values.yaml", "greeting: hello\nreplicas: 2\n")
-	// The parent's substituteFrom must promote the data without admitting its
-	// raw HR sibling before the generated nameReference rewrite.
-	WriteFile(tb, root, "apps/a.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: a, namespace: flux-system}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/app
-      sourceRef: {kind: GitRepository, name: shared, namespace: flux-system}
-  valuesFrom:
-  - kind: ConfigMap
-    name: generated-values
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: bootstrap-values, namespace: flux-system}
-data: {BOOTSTRAP: ready}
-`)
-	// A standalone dependent must resolve A before A's parent has emitted it.
-	WriteFile(tb, root, "standalone/b.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: b, namespace: flux-system}
-spec:
-  interval: 10m
-  dependsOn:
-  - name: a
-  chart:
-    spec:
-      chart: charts/app
-      sourceRef: {kind: GitRepository, name: shared, namespace: flux-system}
-  values: {greeting: hello, replicas: 2}
-`)
+	WriteFile(tb, root, "kustomization.yaml", manifesttest.Resources("flux", "standalone"))
+	WriteFile(tb, root, "flux/kustomization.yaml", manifesttest.Resources("apps.yaml"))
+	WriteFile(tb, root, "standalone/kustomization.yaml", manifesttest.Resources("b.yaml"))
+	owner := manifesttest.KustomizationFrom(
+		fixtureSystem,
+		"apps",
+		"./apps",
+		manifesttest.GitSource(fixtureSystem, sharedValue),
+	)
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "bootstrap-values"}},
+	}
+	WriteFile(tb, root, "flux/apps.yaml", manifesttest.YAML(owner))
+	WriteFile(
+		tb,
+		root,
+		"apps/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace:      fixtureSystem,
+				Resources:      []string{"a.yaml"},
+				Configurations: []string{"references.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated-values", FileSources: []string{valuesFilename}},
+				},
+			},
+		),
+	)
+	WriteFile(tb, root, "apps/references.yaml", ValuesReferences(manifest.KindConfigMap))
+	const replicas = 2
+	values := map[string]any{greetingKey: "hello", "replicas": replicas}
+	WriteFile(tb, root, "apps/values.yaml", manifesttest.YAML(values))
+	first := &helmv2.HelmRelease{Name: "a", Namespace: fixtureSystem, Spec: helmv2.HelmReleaseSpec{
+		Interval: metav1.Duration{Duration: dependencyInterval},
+		Chart: &helmv2.HelmChartTemplate{
+			Spec: helmv2.HelmChartTemplateSpec{
+				Chart: "charts/app",
+				SourceRef: &helmv2.CrossNamespaceObjectReference{
+					Kind:      sourcev1.GitRepositoryKind,
+					Name:      sharedValue,
+					Namespace: fixtureSystem,
+				},
+			},
+		},
+		ValuesFrom: []helmv2.ValuesReference{{Kind: manifest.KindConfigMap, Name: "generated-values"}},
+	}}
+	// The parent's substituteFrom must promote the data before the generated nameReference rewrite.
+	WriteFile(
+		tb,
+		root,
+		"apps/a.yaml",
+		manifesttest.Manifests(
+			first,
+			manifesttest.ConfigMap(fixtureSystem, "bootstrap-values", map[string]string{"BOOTSTRAP": "ready"}),
+		),
+	)
+	second := first.DeepCopy()
+	second.Name = "b"
+	second.Spec.DependsOn = []helmv2.DependencyReference{{Name: first.Name}}
+	second.Spec.ValuesFrom = nil
+	second.Spec.Values = manifesttest.JSON(values)
+	WriteFile(tb, root, "standalone/b.yaml", manifesttest.YAML(second))
 	writeDependencyChart(tb, root)
 }
 
 // WriteFilteredOrderingCluster applies required sources beside excluded controllers and sources.
 func WriteFilteredOrderingCluster(tb testing.TB, root, greeting string, brokenSource bool) {
 	tb.Helper()
-	WriteFile(tb, root, "kustomization.yaml", "resources: [flux]\n")
+	WriteFile(tb, root, "kustomization.yaml", manifesttest.Resources("flux"))
 	WriteFile(
 		tb,
 		root,
 		"flux/kustomization.yaml",
-		"resources: [selected.yaml, monitor-a.yaml, monitor-b.yaml, source.yaml]\n",
+		manifesttest.Resources("selected.yaml", "monitor-a.yaml", "monitor-b.yaml", "source.yaml"),
 	)
-	selected := dependencyKS("selected", "apps/selected", "")
-	WriteFile(tb, root, "flux/selected.yaml", selected+"  postBuild:\n    substitute:\n      GREETING: "+greeting+"\n")
-	const monitorA, monitorB = "monitor-a", "monitor-b"
-	for _, name := range []string{monitorA, monitorB} {
-		dependency := ""
-		if name == monitorA {
-			dependency = monitorB
+	source := manifesttest.GitSource(fixtureSystem, sharedValue)
+	selected := manifesttest.KustomizationFrom(fixtureSystem, "selected", "./apps/selected", source)
+	selected.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"GREETING": greeting}}
+	WriteFile(tb, root, "flux/selected.yaml", manifesttest.YAML(selected))
+	chart := &sourcev1.HelmChart{Name: "shared-chart", Namespace: fixtureSystem, Spec: sourcev1.HelmChartSpec{
+		Chart: "charts/app", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: source.Kind, Name: source.Name},
+	}}
+	remote := &sourcev1.OCIRepository{
+		Name:      "selected-source",
+		Namespace: fixtureSystem,
+		Spec: sourcev1.OCIRepositorySpec{
+			URL:       "oci://example.invalid/app",
+			Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+			SecretRef: &fluxmeta.LocalObjectReference{Name: "absent"},
+		},
+	}
+	WriteFile(tb, root, "flux/source.yaml", manifesttest.Manifests(chart, remote))
+	release := &helmv2.HelmRelease{Namespace: fixtureSystem, Spec: helmv2.HelmReleaseSpec{
+		Interval: metav1.Duration{Duration: dependencyInterval},
+		ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.HelmChartKind, Name: chart.Name},
+	}}
+	for _, name := range []string{"monitor-a", "monitor-b"} {
+		owner := manifesttest.KustomizationFrom(fixtureSystem, name, "./apps/"+name, source)
+		release.Name = name
+		file := "hr.yaml"
+		docs := manifesttest.YAML(release)
+		if name == "monitor-a" {
+			owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "monitor-b"}}
+			file = "bundle.yaml"
+			docs = manifesttest.Manifests(
+				manifesttest.ConfigMap(
+					fixtureSystem,
+					"excluded-values",
+					map[string]string{valuesFilename: manifesttest.YAML(map[string]string{sharedValue: "excluded"})},
+				),
+				&sourcev1.GitRepository{
+					Name:      "excluded-source",
+					Namespace: fixtureSystem,
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://example.invalid/excluded.git",
+						SecretRef: remote.Spec.SecretRef,
+					},
+				},
+				release,
+			)
 		}
-		WriteFile(tb, root, "flux/"+name+".yaml", dependencyKS(name, "apps/"+name, dependency))
-		WriteFile(
-			tb,
-			root,
-			"apps/"+name+"/kustomization.yaml",
-			"resources:\n- missing.yaml\n- "+map[string]string{monitorA: "bundle.yaml", monitorB: "hr.yaml"}[name]+"\n",
-		)
+		WriteFile(tb, root, "flux/"+name+".yaml", manifesttest.YAML(owner))
+		WriteFile(tb, root, "apps/"+name+"/kustomization.yaml", manifesttest.Resources("missing.yaml", file))
+		WriteFile(tb, root, "apps/"+name+"/"+file, docs)
 	}
-	chart := "  chartRef: {kind: HelmChart, name: shared-chart}\n"
+	release.Name = selected.Name
 	if brokenSource {
-		chart = "  chartRef: {kind: OCIRepository, name: selected-source}\n"
+		release.Spec.ChartRef = &helmv2.CrossNamespaceSourceReference{
+			Kind: sourcev1.OCIRepositoryKind,
+			Name: remote.Name,
+		}
 	}
-	WriteFile(tb, root, "apps/selected/kustomization.yaml", "resources:\n- hr.yaml\n- values.yaml\n")
-	WriteFile(tb, root, "apps/selected/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: selected, namespace: flux-system}
-spec:
-  interval: 10m
-`+chart+`  valuesFrom:
-  - kind: ConfigMap
-    name: selected-values
-  values:
-    greeting: `+greeting+"\n")
-	WriteFile(tb, root, "apps/selected/values.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: selected-values, namespace: flux-system}
-data:
-  values.yaml: |
-    shared: selected
-`)
-	WriteFile(tb, root, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmChart
-metadata: {name: shared-chart, namespace: flux-system}
-spec:
-  chart: charts/app
-  sourceRef: {kind: GitRepository, name: shared}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: selected-source, namespace: flux-system}
-spec:
-  url: oci://example.invalid/app
-  ref: {tag: 0.1.0}
-  secretRef: {name: absent}
-`)
-	WriteFile(tb, root, "apps/monitor-a/bundle.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: excluded-values, namespace: flux-system}
-data: {values.yaml: "shared: excluded"}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: excluded-source, namespace: flux-system}
-spec:
-  url: https://example.invalid/excluded.git
-  secretRef: {name: absent}
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: monitor-a, namespace: flux-system}
-spec:
-  interval: 10m
-  chartRef: {kind: HelmChart, name: shared-chart}
-`)
-	WriteFile(tb, root, "apps/monitor-b/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: monitor-b, namespace: flux-system}
-spec:
-  interval: 10m
-  chartRef: {kind: HelmChart, name: shared-chart}
-`)
+	release.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: manifest.KindConfigMap, Name: "selected-values"}}
+	release.Spec.Values = manifesttest.JSON(map[string]string{greetingKey: greeting})
+	WriteFile(tb, root, "apps/selected/kustomization.yaml", manifesttest.Resources("hr.yaml", valuesFilename))
+	WriteFile(tb, root, "apps/selected/hr.yaml", manifesttest.YAML(release))
+	WriteFile(
+		tb,
+		root,
+		"apps/selected/values.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				fixtureSystem,
+				"selected-values",
+				map[string]string{valuesFilename: manifesttest.YAML(map[string]string{sharedValue: "selected"})},
+			),
+		),
+	)
 	writeDependencyChart(tb, root)
-}
-
-func dependencyKS(name, path, dependsOn string) string {
-	dep := ""
-	if dependsOn != "" {
-		dep = "  dependsOn:\n  - name: " + dependsOn + "\n"
-	}
-	return KustomizationYAML(name, "flux-system", "  path: ./"+path+"\n"+dep+
-		"  sourceRef: {kind: GitRepository, name: shared, namespace: flux-system}\n")
 }
 
 func writeDependencyChart(tb testing.TB, root string) {
 	tb.Helper()
-	WriteFile(tb, root, "charts/app/Chart.yaml", "apiVersion: v2\nname: app\nversion: 0.1.0\n")
-	WriteFile(tb, root, "charts/app/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-rendered
-  namespace: flux-system
-data:
-  greeting: {{ .Values.greeting | quote }}
-  replicas: {{ .Values.replicas | default 1 | quote }}
-  shared: {{ .Values.shared | default "" | quote }}
-`)
-}
-
-// WriteSubstitutionProducerCluster creates a generator whose rendered data differs from discovery.
-func WriteSubstitutionProducerCluster(tb testing.TB, root, kind string) {
-	tb.Helper()
-	WriteFile(tb, root, "kustomization.yaml", "resources: [flux]\n")
-	WriteFile(tb, root, "flux/kustomization.yaml", "resources: [producer.yaml, consumer.yaml]\n")
-	version := "4.6.2"
-	if kind == "Secret" {
-		version = "NC42LjI="
-	}
-	for _, ks := range []struct{ name, path, postBuild string }{
-		{"producer", "data", "  patches:\n  - target: {kind: " + kind + ", name: settings}\n    patch: |-\n      - op: replace\n        path: /data/VERSION\n        value: " + version + "\n"},
-		{"consumer", fixtureAppName, "  postBuild: {substituteFrom: [{kind: " + kind + ", name: settings}]}\n"},
-	} {
-		body := strings.Replace(dependencyKS(ks.name, ks.path, ""), "name: shared", "name: flux-system", 1)
-		WriteFile(tb, root, "flux/"+ks.name+".yaml", body+ks.postBuild)
-	}
-	generator := "configMapGenerator"
-	if kind == "Secret" {
-		generator = "secretGenerator"
-	}
+	WriteFile(tb, root, "charts/app/Chart.yaml", manifesttest.ChartMetadata(fixtureAppName, "0.1.0"))
 	WriteFile(
 		tb,
 		root,
-		"data/kustomization.yaml",
-		"namespace: flux-system\ngeneratorOptions: {disableNameSuffixHash: true}\n"+generator+":\n- name: settings\n  envs: [version.env]\n",
+		"charts/app/templates/cm.yaml",
+		manifesttest.YAML(manifesttest.ConfigMap(fixtureSystem, "{{ .Release.Name }}-rendered", map[string]string{
+			greetingKey: "{{ .Values.greeting }}",
+			"replicas":  "{{ .Values.replicas | default 1 }}",
+			sharedValue: `{{ .Values.shared | default "" }}`,
+		})),
 	)
+}
+
+// WriteSubstitutionProducerCluster creates a generator whose rendered data differs from discovery.
+func WriteSubstitutionProducerCluster(tb testing.TB, root, kind string, resources ...string) {
+	tb.Helper()
+	WriteFile(tb, root, "kustomization.yaml", manifesttest.Resources("flux"))
+	WriteFile(tb, root, "flux/kustomization.yaml", manifesttest.Resources("producer.yaml", "consumer.yaml"))
+	generator := types.GeneratorArgs{Name: "settings", EnvSources: []string{"version.env"}}
+	packageSpec := types.Kustomization{
+		Namespace:        fixtureSystem,
+		Resources:        resources,
+		GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+	}
+	version := "4.6.2"
+	if kind == manifest.KindSecret {
+		version = base64.StdEncoding.EncodeToString([]byte(version))
+		packageSpec.SecretGenerator = []types.SecretArgs{{GeneratorArgs: generator}}
+	} else {
+		packageSpec.ConfigMapGenerator = []types.ConfigMapArgs{{GeneratorArgs: generator}}
+	}
+	source := manifesttest.GitSource(fixtureSystem, fixtureSystem)
+	producer := manifesttest.KustomizationFrom(fixtureSystem, "producer", "./data", source)
+	producer.Spec.Patches = []fluxpatch.Patch{
+		{
+			Target: &fluxpatch.Selector{Kind: kind, Name: generator.Name},
+			Patch: manifesttest.YAML(
+				[]fluxpatch.JSON6902{{Op: "replace", Path: "/data/VERSION", Value: manifesttest.JSON(version)}},
+			),
+		},
+	}
+	consumer := manifesttest.KustomizationFrom(fixtureSystem, "consumer", "./app", source)
+	consumer.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: kind, Name: generator.Name}},
+	}
+	WriteFile(tb, root, "flux/producer.yaml", manifesttest.YAML(producer))
+	WriteFile(tb, root, "flux/consumer.yaml", manifesttest.YAML(consumer))
+	WriteFile(tb, root, "data/kustomization.yaml", manifesttest.YAML(packageSpec))
 	WriteFile(tb, root, "data/version.env", "VERSION=discovered\n")
-	WriteFile(tb, root, "app/kustomization.yaml", "namespace: flux-system\nresources: [cm.yaml]\n")
+	WriteFile(
+		tb,
+		root,
+		"app/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: fixtureSystem, Resources: []string{"cm.yaml"}}),
+	)
 	WriteFile(
 		tb,
 		root,
 		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {version: '${VERSION:=empty}'}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"version": "${VERSION:=empty}"})),
 	)
 }
 
-const fixtureAppName = "app"
+// ReleaseOrderingFiles gives two producers a dependency introduced by a native HelmRelease patch.
+func ReleaseOrderingFiles(namespace, origin string) map[string]string {
+	source := manifesttest.GitRepository(fixtureSystem, "cluster", origin)
+	source.Spec.Interval.Duration = time.Minute
+	source.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: "main"}
+	id := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: source.Name, Namespace: source.Namespace}
+	db := HelmRelease("db", "web", "./chart", id)
+	reader := HelmRelease("web", "web", "./chart", id)
+	patch := types.Patch{
+		Target: &types.Selector{Kind: helmv2.HelmReleaseKind, Name: reader.Name},
+		Patch:  manifesttest.JSONPatch("add", "/spec/dependsOn", []helmv2.DependencyReference{{Name: db.Name}}),
+	}
+	files := map[string]string{
+		"flux/source.yaml":            manifesttest.YAML(source),
+		"database/release.yaml":       manifesttest.YAML(db),
+		"database/kustomization.yaml": manifesttest.Resources("release.yaml"),
+		"web/release.yaml":            manifesttest.YAML(reader),
+		"web/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"release.yaml"}, Patches: []types.Patch{patch}},
+		),
+		"chart/Chart.yaml":        manifesttest.ChartMetadata("readiness", "1.0.0"),
+		"chart/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Release.Name }}", nil)),
+	}
+	for _, name := range []string{"web", "database"} {
+		owner := manifesttest.KustomizationFrom(
+			namespace,
+			name,
+			"./"+name,
+			manifesttest.GitSource(id.Namespace, id.Name),
+		)
+		owner.Spec.Interval.Duration = time.Minute
+		owner.Spec.Prune = true
+		files["flux/"+name+".yaml"] = manifesttest.YAML(owner)
+	}
+	return files
+}
+
+// ReleaseOrderingHistory keeps the same reader across a dependency rename or a repaired base patch.
+func ReleaseOrderingHistory(tb testing.TB, brokenBase bool) string {
+	tb.Helper()
+	const url = "https://example.test/readiness.git"
+	files := ReleaseOrderingFiles(fixtureSystem, url)
+	const builder = "database/kustomization.yaml"
+	patch := types.Patch{Target: &types.Selector{Kind: helmv2.HelmReleaseKind, Name: "db"}}
+	if brokenBase {
+		patch.Patch = manifesttest.JSONPatch("remove", "/metadata/noSuchParent/name", nil)
+	} else {
+		patch.Patch = manifesttest.JSONPatch("replace", "/metadata/name", "database")
+	}
+	patched := manifesttest.YAML(
+		types.Kustomization{Resources: []string{"release.yaml"}, Patches: []types.Patch{patch}},
+	)
+	if brokenBase {
+		patched, files[builder] = files[builder], patched
+	}
+	root, repo := TaggedTree(tb, url, "base", files)
+	WriteFile(tb, root, builder, patched)
+	GitCommitAll(
+		tb,
+		repo,
+		"change target",
+		&git.CommitOptions{Author: &object.Signature{Name: gitAuthor, Email: "test@example.invalid"}},
+	)
+	return root
+}
+
+// DuplicateKustomizationKeys injects keys that typed unmarshalling would collapse.
+func DuplicateKustomizationKeys(tb testing.TB) string {
+	tb.Helper()
+	first := types.Kustomization{Namespace: "one"}
+	render := func(k types.Kustomization) *kyaml.RNode { return kyaml.MustParse(manifesttest.YAML(k)) }
+	entry := render(types.Kustomization{Namespace: first.Namespace, Resources: []string{"../shared"}})
+	entry.YNode().Content = append(
+		entry.YNode().Content,
+		render(types.Kustomization{Namespace: "two"}).YNode().Content...)
+	shared := render(
+		types.Kustomization{Resources: []string{"cm.yaml"}, Patches: []types.Patch{{Path: "../inputs/patch"}}},
+	)
+	patch := shared.Field("patches").Value.YNode().Content[0]
+	patch.Content = append(
+		[]*kyaml.Node{kyaml.NewScalarRNode("path").YNode(), kyaml.NewScalarRNode("../inputs/ignored").YNode()},
+		patch.Content...)
+
+	alias := render(first)
+	key := kyaml.NewScalarRNode("y").YNode()
+	key.Anchor = "namespace"
+	alias.YNode().Content = append(
+		alias.YNode().Content,
+		kyaml.NewScalarRNode("x").YNode(),
+		key,
+		&kyaml.Node{Kind: kyaml.AliasNode, Alias: key, Value: key.Anchor},
+		kyaml.NewScalarRNode("z").YNode(),
+	)
+
+	merge := kyaml.MustParse(
+		manifesttest.MergeDefaults(nil, first, types.Kustomization{NamePrefix: "pre-"}),
+	)
+	items := merge.YNode().Content
+	key, aliases := items[len(items)-2], items[len(items)-1].Content
+	items[len(items)-1] = aliases[0]
+	merge.YNode().Content = append(merge.YNode().Content, key, aliases[1])
+	return WriteTree(tb, map[string]string{
+		"entry/kustomization.yaml":  entry.MustString(),
+		"shared/kustomization.yaml": shared.MustString(),
+		"shared/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "cm", nil)),
+		"inputs/ignored":            manifesttest.YAML([]fluxpatch.JSON6902{}),
+		"inputs/patch":              manifesttest.JSONPatch("add", "/data", map[string]string{"key": "changed"}),
+		"alias/kustomization.yaml":  alias.MustString(),
+		"merge/kustomization.yaml":  merge.MustString(),
+	})
+}

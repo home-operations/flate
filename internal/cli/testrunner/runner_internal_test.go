@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/cli/output"
 	"github.com/home-operations/flate/internal/engine/orchestrator"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -272,7 +274,7 @@ func TestRun_SurfacesNonRosterFailure(t *testing.T) {
 	o, s := newRunner(t)
 	ks := testutil.KustomizationID("flux-system", "apps")
 	rs := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "broken-rs",

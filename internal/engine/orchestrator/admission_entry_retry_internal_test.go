@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -22,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -186,15 +189,19 @@ func excludedOrderingFixture(t *testing.T, broken bool) (baseDir, headDir string
 			t,
 			dir,
 			"apps/monitor-b/kustomization.yaml",
-			"resources: [missing.yaml, hr.yaml, invalid.yaml]\n",
+			manifesttest.Resources("missing.yaml", "hr.yaml", "invalid.yaml"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"apps/monitor-b/invalid.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name"+
-				": invalid, namespace: flux-system}\nspec:\n  dependsOn: [{apiVersion: exa"+
-				"mple.test/, kind: Widget, name: missing}]\n",
+			&fluxopv1.ResourceSet{
+				Name:      "invalid",
+				Namespace: "flux-system",
+				Spec: fluxopv1.ResourceSetSpec{
+					DependsOn: []fluxopv1.Dependency{{APIVersion: "example.test/", Kind: "Widget", Name: "missing"}},
+				},
+			},
 		)
 	}
 	return baseDir, headDir

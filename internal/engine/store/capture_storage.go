@@ -97,6 +97,18 @@ func (r *ReadSet) registrationSlot(input *Input, kind facet) *atomic.Pointer[reg
 	return &r.details(input).cells[index]
 }
 
+// ReserveIndex groups the input and mutable evidence storage for a full admission scan.
+func (r *ReadSet) ReserveIndex(index *manifest.DiscoveryIndex) {
+	r.reserve(len(index.Records))
+	if index != r.store.index.Load() {
+		size := 0
+		for id := range index.Records {
+			size += len(index.Records[id].Productions)
+		}
+		r.spareProductions = make([]manifest.Production, size)
+	}
+}
+
 func (r *ReadSet) reserve(count int) {
 	for spare := r.spare; spare != nil && count > 0; spare = spare.next {
 		count--
@@ -114,7 +126,7 @@ func (r *ReadSet) reserve(count int) {
 	for i := range inputs {
 		inputs[i].next, r.spare = r.spare, &inputs[i]
 	}
-	if r.byID == nil && allocations > maxLinearInputBlocks {
+	if r.byID == nil && capacity >= indexedInputBlock {
 		r.indexInputs(count)
 	}
 }
@@ -144,7 +156,7 @@ func (r *ReadSet) allocateInput(id manifest.NamedResource) *Input {
 			for i := range block {
 				block[i].next, r.spare = r.spare, &block[i]
 			}
-			if r.byID == nil && r.capacity >= 64 {
+			if r.byID == nil && r.capacity >= indexedInputBlock {
 				r.indexInputs(r.capacity)
 			}
 		}

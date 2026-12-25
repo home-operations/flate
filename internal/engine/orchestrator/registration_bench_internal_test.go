@@ -7,6 +7,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/helm"
 	"github.com/home-operations/flate/internal/engine/source"
@@ -17,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,71 +38,74 @@ func BenchmarkDirtyRerun_DynamicEmissionChain(b *testing.B) {
 		b,
 		root,
 		"kustomization.yaml",
-		"resources: [source.yaml, consumer.yaml, release.yaml, sets.yaml]\n",
+		manifesttest.Resources("source.yaml", "consumer.yaml", "release.yaml", "sets.yaml"),
 	)
-	testutil.WriteFile(b, root, "source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec: {url: "`+dynamicEmissionSourceURL+`"}
-`)
-	testutil.WriteFile(b, root, "consumer.yaml", ksYAML("consumer", "app", "")+`  postBuild:
-    substituteFrom: [{kind: ConfigMap, name: late-settings, optional: true}]
-`)
-	testutil.WriteFile(b, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
 	testutil.WriteFile(
 		b,
 		root,
-		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ks-output, namespace: flux-system}\ndata: {value: '${VALUE:=early}'}\n",
+		"source.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+		),
 	)
-	testutil.WriteFile(b, root, "release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: consumer, namespace: flux-system}
-spec:
-  chart:
-    spec:
-      chart: charts/app
-      sourceRef: {kind: GitRepository, name: flux-system}
-  values: {VALUE: early}
-  valuesFrom: [{kind: ConfigMap, name: late-settings, valuesKey: HELM_VALUES, optional: true}]
-`)
-	testutil.WriteFile(b, root, "charts/app/Chart.yaml", "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	consumerInput := dagOwner("consumer", "app", "")
+	consumerInput.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "late-settings", Optional: true}},
+	}
+	testutil.WriteFile(b, root, "consumer.yaml", manifesttest.YAML(consumerInput))
+	testutil.WriteFile(b, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
+		b,
+		root,
+		"app/cm.yaml",
+		manifesttest.ConfigMap("flux-system", "ks-output", map[string]string{"value": "${VALUE:=early}"}),
+	)
+	release := testutil.HelmRelease(
+		"consumer",
+		"flux-system",
+		"charts/app",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+	)
+	release.Spec.Values = manifesttest.JSON(map[string]string{"VALUE": "early"})
+	release.Spec.ValuesFrom = []helmv2.ValuesReference{
+		{Kind: "ConfigMap", Name: "late-settings", ValuesKey: "HELM_VALUES", Optional: true},
+	}
+	release.Spec.Interval.Duration = 0
+	testutil.WriteManifests(b, root, "release.yaml", release)
+	testutil.WriteFile(b, root, "charts/app/Chart.yaml", manifesttest.ChartMetadata("app", "0.1.0"))
 	testutil.WriteFile(
 		b,
 		root,
 		"charts/app/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hr-output, namespace: flux-system}\ndata: {value: {{ .Values.VALUE | quote }}}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("flux-system", "hr-output", map[string]string{"value": "{{ .Values.VALUE }}"}),
+		),
 	)
-	testutil.WriteFile(b, root, "sets.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: emitter, namespace: flux-system}
-spec:
-  inputsFrom:
-    - kind: ResourceSetInputProvider
-      selector: {matchLabels: {color: blue}}
-  resourcesTemplate: |
-    << if inputs >>
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: '<< inputs.name >>', namespace: flux-system}
-    data:
-      VALUE: '<< inputs.VALUE >>'
-      HELM_VALUES: 'VALUE: << inputs.VALUE >>'
-    << end >>
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: late-provider, namespace: flux-system}
-spec:
-  dependsOn:
-    - {apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, name: consumer}
-    - {apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, name: consumer}
-  resourcesTemplate: |
-    apiVersion: fluxcd.controlplane.io/v1
-    kind: ResourceSetInputProvider
-    metadata: {name: late, namespace: flux-system, labels: {color: blue}}
-    spec: {type: Static, defaultValues: {name: late-settings, VALUE: late}}
-`)
+	labels := map[string]string{"color": "blue"}
+	out := manifesttest.ConfigMap(
+		"flux-system",
+		"<< inputs.name >>",
+		map[string]string{"VALUE": "<< inputs.VALUE >>", "HELM_VALUES": "VALUE: << inputs.VALUE >>"},
+	)
+	emitter := selectedResources("flux-system", "emitter", labels, out)
+	late := &fluxopv1.ResourceSetInputProvider{
+		Name:      "late",
+		Namespace: "flux-system",
+		Labels:    labels,
+		Spec: fluxopv1.ResourceSetInputProviderSpec{
+			Type:          fluxopv1.InputProviderStatic,
+			DefaultValues: manifesttest.SetInput(map[string]any{"name": "late-settings", "VALUE": "late"}),
+		},
+	}
+	provider := &fluxopv1.ResourceSet{
+		Name:      "late-provider",
+		Namespace: "flux-system",
+		Spec: fluxopv1.ResourceSetSpec{DependsOn: []fluxopv1.Dependency{
+			{APIVersion: kustomizev1.GroupVersion.String(), Kind: manifest.KindKustomization, Name: "consumer"},
+			{APIVersion: helmv2.GroupVersion.String(), Kind: manifest.KindHelmRelease, Name: "consumer"},
+		}, ResourcesTemplate: manifesttest.YAML(late)},
+	}
+	testutil.WriteManifests(b, root, "sets.yaml", emitter, provider)
 	benchmarkDirtyRerunDynamicEmissionChainSegment(b, &root)
 }
 

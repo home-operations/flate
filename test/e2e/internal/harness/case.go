@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,28 +28,35 @@ type Result struct {
 
 // Case shares one materialization across its ordered invocation steps.
 type Case struct {
-	scenario   string
-	fixture    *testfixture.Fixture
-	transport  *fixtureTransport
-	probeRoot  string
-	cutoff     time.Time
-	references map[referenceKey]Result
+	scenario     string
+	fixture      *testfixture.Fixture
+	transport    *fixtureTransport
+	probeRoot    string
+	cutoff       time.Time
+	references   map[referenceKey]Result
+	rejections   map[string]Result
+	staticInputs map[string]string
 }
 
-// Open isolates process state before any fixture invokes the CLI.
-func Open(t *testing.T, scenario, caseName string) *Case {
+// OpenGenerated isolates a single generated case under its test deadline.
+func OpenGenerated(t *testing.T, plan *testfixture.Generated, cutoff time.Time) *Case {
 	t.Helper()
-	return open(t, scenario, testfixture.Prepare(t, scenario).Materialize(t, caseName))
-}
-
-// Prepare shares immutable scenario input among cases in the enclosing test.
-func Prepare(t *testing.T, scenario string) func(*testing.T, string) *Case {
-	t.Helper()
-	prepared := testfixture.Prepare(t, scenario)
-	return func(t *testing.T, name string) *Case {
-		t.Helper()
-		return open(t, scenario, prepared.Materialize(t, name))
+	logReplay(t, plan)
+	if !time.Now().Before(cutoff) {
+		t.Fatal("generated case reached its test cutoff before preparation")
 	}
+	prepared := testfixture.PrepareGenerated(t, plan)
+	c := open(t, t.Name(), prepared.Materialize(t))
+	c.cutoff = cutoff
+	if plan.Schema.Inputs != "" {
+		c.staticInputs = make(map[string]string)
+		for file, body := range plan.Files {
+			if relative, ok := strings.CutPrefix(file, plan.Schema.Inputs+"/"); ok {
+				c.staticInputs[filepath.Join(c.fixture.Inputs, relative)] = body
+			}
+		}
+	}
+	return c
 }
 
 func open(t *testing.T, scenario string, f *testfixture.Fixture) *Case {
@@ -61,12 +69,6 @@ func open(t *testing.T, scenario string, f *testfixture.Fixture) *Case {
 		c.references = make(map[referenceKey]Result)
 	}
 	return c
-}
-
-// Run starts each replay with the declared fixture and cache state.
-func (c *Case) Run(t *testing.T, flags ...string) []Result {
-	t.Helper()
-	return c.run(t, flags, firstReplay)
 }
 
 type replayMode uint8
@@ -114,6 +116,13 @@ func (c *Case) runStep(t *testing.T, step *testfixture.Step, flags []string, mod
 		args, comparison = c.prepareInvocation(t, step, inputs, mode == deterministicReplay)
 	}
 	result := guardedCLI(t, args, cli.RunConfig{GitTransports: c.transport.git}, c.cutoff)
+	if args[0] == "get" {
+		for file, want := range c.staticInputs {
+			data, err := os.ReadFile(file)
+			assert.NoError(t, err)
+			assert.Equal(t, string(data), want)
+		}
+	}
 	if comparison != nil {
 		if err := comparison.compare(t, result); err != nil {
 			t.Error(err)
@@ -180,30 +189,6 @@ func restoreLogging() func() {
 	return func() { slog.SetDefault(previous); log.SetOutput(writer) }
 }
 
-func (c *Case) expectations(t *testing.T) []Result {
-	t.Helper()
-	f := c.fixture
-	want := make([]Result, 0, len(f.Plan.Steps))
-	for _, step := range f.Plan.Steps {
-		if step.Invoke == nil {
-			continue
-		}
-		inv := step.Invoke
-		result := Result{Step: step.ID, Code: *inv.Expect.Code}
-		if !f.Generated() {
-			name := inv.Cache.Name
-			if name == "" {
-				name = "default"
-			}
-			cachePath := f.CachePath(name)
-			result.Stdout = readExpectation(t, f, inv.Expect.Stdout, cachePath)
-			result.Stderr = readExpectation(t, f, inv.Expect.Stderr, cachePath)
-		}
-		want = append(want, result)
-	}
-	return want
-}
-
 func testDuration(args []string, stream string) string {
 	if len(args) == 0 || args[0] != "test" {
 		return stream
@@ -215,6 +200,11 @@ func isolate(t *testing.T, f *testfixture.Fixture) {
 	t.Helper()
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "FLATE_") {
+			t.Setenv(key, "")
+			assert.NoError(t, os.Unsetenv(key))
+			continue
+		}
 		if isolatedKey(key) {
 			t.Setenv(key, "")
 		}
@@ -227,7 +217,7 @@ func isolate(t *testing.T, f *testfixture.Fixture) {
 }
 
 func isolatedKey(key string) bool {
-	for _, prefix := range []string{"FLATE_", "AWS_", "AZURE_", "GOOGLE_", "GITHUB_", "GH_", "HELM_", "DOCKER_", "GIT_"} {
+	for _, prefix := range []string{"AWS_", "AZURE_", "GOOGLE_", "GITHUB_", "GH_", "HELM_", "DOCKER_", "GIT_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

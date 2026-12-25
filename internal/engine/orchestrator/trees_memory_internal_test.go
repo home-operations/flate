@@ -13,9 +13,15 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -25,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -33,25 +40,25 @@ func writeMemoryCluster(t *testing.T, producers int) (string, []manifest.NamedRe
 	t.Helper()
 	root := t.TempDir()
 	payload := strings.Repeat("x", 1024)
-	var resources, templates strings.Builder
+	resources := make([]string, 0, 10)
+	var templates strings.Builder
 	for n := range 10 {
 		name := fmt.Sprintf("object-%02d", n)
-		fmt.Fprintf(&resources, "- %s.yaml\n", name)
-		testutil.WriteFile(
+		resources = append(resources, name+".yaml")
+		testutil.WriteManifests(
 			t,
 			root,
 			"shared/"+name+".yaml",
-			fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\ndata: {payload: %s}\n", name, payload),
+			manifesttest.ConfigMap("", name, map[string]string{"payload": payload}),
 		)
-		fmt.Fprintf(
-			&templates,
-			"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-%s\ndata: {payload: %s}\n",
-			name,
-			payload,
+		templates.WriteString(
+			"---\n" + manifesttest.YAML(
+				manifesttest.ConfigMap("", "{{ .Release.Name }}-"+name, map[string]string{"payload": payload}),
+			),
 		)
 	}
-	testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources:\n"+resources.String())
-	testutil.WriteFile(t, root, "charts/shared/Chart.yaml", "apiVersion: v2\nname: shared\nversion: 0.1.0\n")
+	testutil.WriteFile(t, root, "shared/kustomization.yaml", manifesttest.Resources(resources...))
+	testutil.WriteFile(t, root, "charts/shared/Chart.yaml", manifesttest.ChartMetadata("shared", "0.1.0"))
 	testutil.WriteFile(t, root, "charts/shared/templates/objects.yaml", templates.String())
 	var declarations []manifest.NamedResource
 	for n := range producers {
@@ -62,19 +69,26 @@ func writeMemoryCluster(t *testing.T, producers int) (string, []manifest.NamedRe
 				t,
 				root,
 				"apps/"+name+"/kustomization.yaml",
-				"resources: [../../shared]\nnamePrefix: "+name+"-\n",
+				manifesttest.YAML(types.Kustomization{Resources: []string{"../../shared"}, NamePrefix: name + "-"}),
 			)
-			declaration = fmt.Sprintf(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: %s, namespace: flux-system}\nspec:\n  interval: 10m\n  path: ./apps/%s\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+			owner := manifesttest.KustomizationFrom(
+				"flux-system",
 				name,
-				name,
+				"./apps/"+name,
+				manifesttest.GitSource("", "cluster"),
 			)
+			owner.Spec.Interval.Duration = 10 * time.Minute
+			declaration = manifesttest.YAML(owner)
 			declarations = append(declarations, testutil.KustomizationID("flux-system", name))
 		} else {
-			declaration = fmt.Sprintf(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: %s, namespace: flux-system}\nspec:\n  interval: 10m\n  chart:\n    spec:\n      chart: charts/shared\n      sourceRef: {kind: GitRepository, name: cluster}\n",
+			release := testutil.HelmRelease(
 				name,
+				"flux-system",
+				"charts/shared",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster"},
 			)
+			release.Spec.Interval.Duration = 10 * time.Minute
+			declaration = manifesttest.YAML(release)
 			declarations = append(declarations, testutil.HelmReleaseID("flux-system", name))
 		}
 		testutil.WriteFile(t, root, "flux/"+name+".yaml", declaration)
@@ -165,7 +179,8 @@ func TestRender_MemorySharedOwner(t *testing.T) {
 		var stats runtime.MemStats
 		runtime.ReadMemStats(&stats)
 		t.Logf(
-			"SDK reuse: two fresh render instances, one owner, 2 producers/20 objects, reacquisitions=%d; after result release/Stop/Close/GC heap_alloc=%d heap_inuse=%d; process-wide samples, not attributed RSS",
+			"Engine reuse with one owner and two render instances (2 producers/20 objects)"+
+				" reacquisitions=%d after release/Stop/Close/GC process heap_alloc=%d heap_inuse=%d",
 			calls,
 			stats.HeapAlloc,
 			stats.HeapInuse,
@@ -177,13 +192,12 @@ func TestRender_MemorySharedOwner(t *testing.T) {
 			t.Parallel()
 			if os.Getenv("FLATE_E8_SLOW") != "1" {
 				t.Skip(
-					"MEM-3-WARM SDK not-run: env FLATE_E8_SLOW=1 FLATE_E8_HOME=<pinned-home" +
-						"-ops> go test ./internal/engine/orchestrator -run '^TestRender_MemorySharedOwner/h" +
-						"ome_plex$' -count=1 -v",
+					"env FLATE_E8_SLOW=1 FLATE_E8_HOME=<pinned-home-ops> go test ./internal/engine/orchestrator" +
+						" -run '^TestRender_MemorySharedOwner/home_plex$' -count=1 -v",
 				)
 			}
 			root := os.Getenv("FLATE_E8_HOME")
-			assert.FatalIf(t, root == "", "%v", "MEM-3-WARM SDK requested without FLATE_E8_HOME pinned corpus input")
+			assert.FatalIf(t, root == "", "%v", "MEM-3-WARM engine requested without FLATE_E8_HOME pinned corpus input")
 			func() {
 				owner, err := sourcecache.New(t.Context(), "")
 				assert.NoError(t, err)
@@ -238,8 +252,8 @@ func TestRender_MemorySharedOwner(t *testing.T) {
 						renderErr,
 						[]manifest.NamedResource{
 							{
-								Group:     "helm.toolkit.fluxcd.io",
-								Kind:      "HelmRelease",
+								Group:     helmv2.GroupVersion.Group,
+								Kind:      helmv2.HelmReleaseKind,
 								Namespace: "media",
 								Name:      "plex",
 							},
@@ -258,8 +272,7 @@ func TestRender_MemorySharedOwner(t *testing.T) {
 					assert.NoError(t, err)
 					digests[run] = sha256.Sum256(data)
 					t.Logf(
-						"MEM-3-WARM SDK run=%d digest=%x; full SDK render then public selection"+
-							"; SDK startup/output encoding differ from CLI",
+						"MEM-3-WARM engine run=%d selected manifest digest=%x after full render",
 						run,
 						digests[run],
 					)
@@ -270,7 +283,7 @@ func TestRender_MemorySharedOwner(t *testing.T) {
 			var stats runtime.MemStats
 			runtime.ReadMemStats(&stats)
 			t.Logf(
-				"MEM-3-WARM SDK released results/Stop/Close/GC heap_alloc=%d heap_inuse=%d; no process RSS verdict",
+				"MEM-3-WARM engine after release/Stop/Close/GC process heap_alloc=%d heap_inuse=%d",
 				stats.HeapAlloc,
 				stats.HeapInuse,
 			)
@@ -304,32 +317,30 @@ func TestRender_MemoryContained(t *testing.T) {
 	defer debug.SetMemoryLimit(previousLimit)
 	root := t.TempDir()
 	for _, name := range []string{"large-a", "large-b", "large-c", "large-d"} {
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/"+name+".yaml",
-			fmt.Sprintf(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name"+
-					": %s, namespace: apps}\nspec:\n  interval: 1h\n  releaseName: %s\n  chart"+
-					":\n    spec:\n      chart: charts/large\n      sourceRef: {kind: GitRepos"+
-					"itory, name: cluster}\n",
-				name,
-				name,
-			),
+		release := testutil.HelmRelease(
+			name,
+			"apps",
+			"charts/large",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster"},
 		)
+		release.Spec.Interval.Duration = time.Hour
+		release.Spec.ReleaseName = name
+		testutil.WriteManifests(t, root, "flux/"+name+".yaml", release)
 	}
-	testutil.WriteFile(t, root, "charts/large/Chart.yaml", "apiVersion: v2\nname: large\nversion: 1.0.0\n")
+	testutil.WriteFile(t, root, "charts/large/Chart.yaml", manifesttest.ChartMetadata("large", "1.0.0"))
 	cacheDir := t.TempDir()
 	writePayload := func(size int) {
 		testutil.WriteFile(
 			t,
 			root,
 			"charts/large/templates/cm.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: {{ .Release.Name }}}\nd"+
-					"ata:\n  payload: |-\n    {{ .Release.Name }}{{ repeat %d \"x\" }}\n",
-				size/4-len(
-					"large-a",
+			manifesttest.YAML(
+				manifesttest.ConfigMap(
+					"",
+					"{{ .Release.Name }}",
+					map[string]string{
+						"payload": "{{ .Release.Name }}{{ repeat " + strconv.Itoa(size/4-len("large-a")) + " \"x\" }}",
+					},
 				),
 			),
 		)

@@ -6,6 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	yaml3 "go.yaml.in/yaml/v3"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/cli-runtime/pkg/resource"
@@ -14,54 +20,58 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestTemplate_EmittedLists(t *testing.T) {
 	t.Parallel()
+	nestedItems := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "AllowList", Name: "acl"},
+		),
+	}
+	nestedItems.Object["spec"] = map[string]any{"items": []any{"scalar"}}
+	scalarItems := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "AllowList", Name: "acl"},
+		),
+	}
+	scalarItems.Object["items"] = []any{"scalar"}
+	customList := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Bundle", Name: "bundle"},
+		),
+	}
+	customList.Object["items"] = []any{manifesttest.Document(manifesttest.ConfigMap("", "child", nil))}
+	scalarEntry := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	scalarEntry.Object["items"] = []any{"scalar"}
+	objectItems := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	objectItems.Object["items"] = map[string]any{"metadata": map[string]any{"name": "bad"}}
+	stringItems := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	stringItems.Object["items"] = "scalar"
+	nullEntry := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	nullEntry.Object["items"] = []any{nil}
 	for _, tc := range []struct {
 		name, input string
 		wantError   bool
 	}{
-		{"generic", `apiVersion: v1
-kind: List
-items:
-- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}
-- {apiVersion: v1, kind: Secret, metadata: {name: b}}
-`, false},
-		{"typed both absent", "apiVersion: v1\nkind: ConfigMapList\nitems: [{metadata: {name: bare}}]\n", false},
-		{"typed secret", "apiVersion: v1\nkind: SecretList\nitems: [{metadata: {name: secret}}]\n", false},
-		{"missing kind", "apiVersion: v1\nkind: ConfigMapList\nitems: [{apiVersion: v1, metadata: {name: partial}}]\n", true},
-		{"missing version", "apiVersion: v1\nkind: ConfigMapList\nitems: [{kind: ConfigMap, metadata: {name: partial}}]\n", true},
-		{"nested", `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: List
-  items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: nested}}]
-- {apiVersion: v1, kind: ConfigMap, metadata: {name: sibling}}
-`, true},
-		{"empty", "apiVersion: v1\nkind: ConfigMapList\nitems: []\n", false},
-		{"null items", "apiVersion: v1\nkind: ConfigMapList\nitems: null\n", false},
-		{"null member", "apiVersion: v1\nkind: ConfigMapList\nitems: [null]\n", false},
-		{"scalar member", "apiVersion: v1\nkind: ConfigMapList\nitems: [scalar]\n", true},
-		{"object items", "apiVersion: v1\nkind: ConfigMapList\nitems: {metadata: {name: bad}}\n", true},
-		{"scalar items", "apiVersion: v1\nkind: ConfigMapList\nitems: scalar\n", true},
-		{"custom kind", "apiVersion: example.test/v1\nkind: Bundle\nmetadata: {name: bundle}\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: child}}]\n", false},
-		{"scalar AllowList", "apiVersion: example.test/v1\nkind: AllowList\nmetadata: {name: acl}\nitems: [scalar]\n", true},
-		{"ordinary AllowList", "apiVersion: example.test/v1\nkind: AllowList\nmetadata: {name: acl}\nspec: {items: [scalar]}\n", false},
-		{"constructed scalars", `apiVersion: v1
-kind: List
-items:
-- apiVersion: example.test/v1
-  kind: Example
-  metadata: {name: nested-keys}
-  spec:
-    mapping: {true: value}
-    string: 'yes'
-    date: '2001-01-01'
-    number: 9007199254740993
-`, false},
+		{"generic", manifesttest.YAML(manifesttest.List(manifesttest.ConfigMap("", "a", nil), &corev1.Secret{Name: "b"})), false},
+		{"typed both absent", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{Name: "bare"}}}), false},
+		{"typed secret", manifesttest.YAML(&corev1.SecretList{Items: []corev1.Secret{{Name: "secret"}}}), false},
+		{"missing kind", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{APIVersion: "v1", Name: "partial"}}}), true},
+		{"missing version", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{Kind: "ConfigMap", Name: "partial"}}}), true},
+		{"nested", manifesttest.YAML(manifesttest.List(manifesttest.List(manifesttest.ConfigMap("", "nested", nil)), manifesttest.ConfigMap("", "sibling", nil))), true},
+		{"empty", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{}}), false},
+		{"null items", manifesttest.YAML(&corev1.ConfigMapList{Items: nil}), false},
+		{"null member", manifesttest.YAML(nullEntry), false},
+		{"scalar member", manifesttest.YAML(scalarEntry), true},
+		{"object items", manifesttest.YAML(objectItems), true},
+		{"scalar items", manifesttest.YAML(stringItems), true},
+		{"custom kind", manifesttest.YAML(customList), false},
+		{"scalar AllowList", manifesttest.YAML(scalarItems), true},
+		{"ordinary AllowList", manifesttest.YAML(nestedItems), false},
+		{"constructed scalars", scalarList(t), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,24 +83,16 @@ items:
 
 func TestNormalizeLists_OwnershipAndOrder(t *testing.T) {
 	t.Parallel()
-	input := []byte(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: before}
----
-apiVersion: v1
-kind: ConfigMapList
-items: []
----
-apiVersion: v1
-kind: ConfigMapList
-items:
-- metadata: {name: expanded}
-  data: {key: value}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: after}
-`)
+	input := []byte(
+		manifesttest.Manifests(
+			manifesttest.ConfigMap("", "before", nil),
+			&corev1.ConfigMapList{Items: []corev1.ConfigMap{}},
+			&corev1.ConfigMapList{
+				Items: []corev1.ConfigMap{{Name: "expanded", Data: map[string]string{"key": "value"}}},
+			},
+			manifesttest.ConfigMap("", "after", nil),
+		),
+	)
 	docs, err := manifest.DecodeDocs(bytes.NewReader(input), manifest.RequiredDocuments)
 	assert.NoError(t, err)
 	snapshot, err := manifest.EncodeRender(docs)
@@ -139,15 +141,18 @@ func TestNormalizeLists_NoItems(t *testing.T) {
 func TestTemplate_PostRenderedLists(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/list.yaml", `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: List
-  items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: nested}}]
-- {apiVersion: v1, kind: ConfigMap, metadata: {name: sibling}}
-`)
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/list.yaml",
+		manifesttest.YAML(
+			manifesttest.List(
+				manifesttest.List(manifesttest.ConfigMap("", "nested", nil)),
+				manifesttest.ConfigMap("", "sibling", nil),
+			),
+		),
+	)
 	hr := newHR()
 	hr.PostRenderers = []helmv2.PostRenderer{{Kustomize: &helmv2.Kustomize{}}}
 	out, _, err := NewClient(
@@ -170,16 +175,20 @@ items:
 
 func TestNormalizeLists_RetainsFailedOutcome(t *testing.T) {
 	t.Parallel()
-	docs, err := manifest.DecodeDocs(strings.NewReader(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: ordinary}
----
-apiVersion: v1
-kind: ConfigMapList
-items:
-- {apiVersion: v1, kind: ConfigMap, metadata: {name: valid}}
-- {apiVersion: v1, metadata: {name: invalid}}
-`), manifest.RequiredDocuments)
+	docs, err := manifest.DecodeDocs(
+		strings.NewReader(
+			manifesttest.Manifests(
+				manifesttest.ConfigMap("", "ordinary", nil),
+				&corev1.ConfigMapList{
+					Items: []corev1.ConfigMap{
+						{APIVersion: "v1", Kind: "ConfigMap", Name: "valid"},
+						{APIVersion: "v1", Name: "invalid"},
+					},
+				},
+			),
+		),
+		manifest.RequiredDocuments,
+	)
 	assert.NoError(t, err)
 	before, err := manifest.EncodeRender(docs)
 	assert.NoError(t, err)
@@ -196,12 +205,20 @@ items:
 func TestTemplate_RetainsFailedStream(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, root, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		root,
 		"mychart/templates/output.yaml",
-		"null\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: invalid}\ndata: {key: first, key: duplicate}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling}\n",
+		"null\n---\n"+strings.Replace(
+			manifesttest.Manifests(
+				manifesttest.ConfigMap("", "invalid", map[string]string{"key": "duplicate"}),
+				manifesttest.ConfigMap("", "sibling", nil),
+			),
+			"key: duplicate",
+			"key: first\n  key: duplicate",
+			1,
+		),
 	)
 	client := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	input := RenderOptions{Sources: localChartResolver(t, "chart-repo", "flux-system", root)}
@@ -252,7 +269,7 @@ func testTemplateEmittedListsCase(t *testing.T, testCaseInput *struct {
 		assert.NoError(t, err)
 	}
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/templates/list.yaml", testCaseInput.input)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	docs, _, err := testutil.RenderMaps(
@@ -274,4 +291,25 @@ func testTemplateEmittedListsCase(t *testing.T, testCaseInput *struct {
 	}
 	assert.NoError(t, err)
 	assert.Diff(t, docs, want)
+}
+
+func scalarList(t *testing.T) string {
+	t.Helper()
+	item := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Example", Name: "nested-keys"},
+	)
+	// A boolean mapping key cannot pass through the JSON representation of a RawExtension.
+	item["spec"] = map[string]any{
+		"mapping": map[bool]string{
+			true: "value",
+		},
+		"string": "yes",
+		"date":   "2001-01-01",
+		"number": int64(9007199254740993),
+	}
+	list := manifesttest.Document(&corev1.List{})
+	list["items"] = []any{item}
+	data, err := yaml3.Marshal(list)
+	assert.NoError(t, err)
+	return string(data)
 }

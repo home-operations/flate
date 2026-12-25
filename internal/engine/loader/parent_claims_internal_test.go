@@ -3,11 +3,14 @@ package loader
 import (
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -175,18 +178,23 @@ func TestClaimOwners_SkipsSelf(t *testing.T) {
 func TestClaims_IncludesSpecComponents(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/team-a/kustomization.yaml", "components: [../shared/local]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/team-a/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Components: []string{"../shared/local"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/shared/observability/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n",
+		manifesttest.YAML(types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind}),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/shared/local/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n",
+		manifesttest.YAML(types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind}),
 	)
 	s := store.New()
 	admitForTest(s, root)

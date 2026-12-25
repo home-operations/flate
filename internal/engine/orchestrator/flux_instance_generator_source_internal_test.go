@@ -8,11 +8,19 @@ import (
 	"path/filepath"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,7 +35,7 @@ func TestRender_FluxInstanceGeneratorSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root, upstream := t.TempDir(), t.TempDir()
+			root, upstream := testutil.TempDir(t), t.TempDir()
 			checkoutTree := fluxInstanceGeneratorFixture{
 				ref: tc.ref, name: "{namespace}-{app}", copyGlob: "base/**", material: "checkout",
 			}
@@ -52,7 +60,7 @@ func TestRender_FluxInstanceGeneratorSource(t *testing.T) {
 			assert.FatalIf(t, len(docs) != 1, "consumer documents: %v", docs)
 			assert.Diff(t, docs[0]["data"], map[string]any{"value": tc.material})
 
-			nextRoot := t.TempDir()
+			nextRoot := testutil.TempDir(t)
 			checkoutTree.material = tc.material + "-updated"
 			writeFluxInstanceGeneratorTree(t, nextRoot, &checkoutTree)
 			nextInput := testDirectoryInput(t, nextRoot)
@@ -75,7 +83,7 @@ func TestRenderTrees_ChangedOnlyAndDiff_FluxInstanceGeneratorSource(t *testing.T
 	materials := [2]string{"before", "after"}
 	trees := make([]Tree, len(materials))
 	for side, material := range materials {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		writeFluxInstanceGeneratorTree(t, root, &fluxInstanceGeneratorFixture{
 			ref: "main", name: "{namespace}-{app}", copyGlob: "base/**", material: material,
 		})
@@ -109,7 +117,7 @@ func TestRenderTrees_FluxInstanceOCISourceVersion(t *testing.T) {
 	want := [2]string{manifest.SourceDomain + "/v1beta2", manifest.SourceDomain + "/v1"}
 	var trees [2]Tree
 	for side, version := range versions {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		writeFluxInstanceGeneratorTree(t, root, &fluxInstanceGeneratorFixture{
 			ref: "main", name: "{namespace}-{app}", copyGlob: "base/**", material: "same", version: version,
 		})
@@ -177,57 +185,99 @@ type fluxInstanceGeneratorFixture struct {
 
 func writeFluxInstanceGeneratorTree(t *testing.T, root string, fixture *fluxInstanceGeneratorFixture) {
 	t.Helper()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [apps, checkout.yaml]\n")
-	testutil.WriteFile(t, root, "entry/checkout.yaml", testutil.KustomizationYAML("checkout", "flux-system",
-		"  path: ./base/cert-manager\n  sourceRef: {kind: OCIRepository, name: sync}\n"))
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("apps", "checkout.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/checkout.yaml",
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"checkout",
+			"./base/cert-manager",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "sync"},
+		),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"entry/apps/kustomization.yaml",
-		"resources: [release.yaml, generator.yaml, consumer.yaml]\n",
+		manifesttest.Resources("release.yaml", "generator.yaml", "consumer.yaml"),
 	)
-	testutil.WriteFile(t, root, "entry/apps/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: instance, namespace: flux-system}
-spec:
-  interval: 1m
-  chart:
-    spec:
-      chart: chart
-      sourceRef: {kind: GitRepository, name: flux-system}
-`)
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: instance\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "chart/templates/instance.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: flux-system}
-spec:
-  distribution: {version: %q}
-  sync: {name: sync, kind: OCIRepository, url: oci://127.0.0.1:0/sync, ref: %q, path: ./entry/apps}
-`, cmp.Or(fixture.version, "2.6.x"), fixture.ref))
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/apps/release.yaml",
+		testutil.HelmRelease(
+			"instance",
+			"flux-system",
+			"chart",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+		),
+	)
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("instance", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		root,
-		"entry/apps/generator.yaml",
-		fmt.Sprintf(`apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: apps, namespace: flux-system}
-spec:
-  sources: [{alias: repo, kind: OCIRepository, name: sync}]
-  pathPattern: '@repo/apps/{namespace}/{app}'
-  artifacts:
-    - name: %q
-      copy: [{from: '@repo/%s', to: '@artifact/'}]
-`, fixture.name, fixture.copyGlob),
+		"chart/templates/instance.yaml",
+		manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "instance",
+				Namespace: "flux-system",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Distribution: fluxopv1.Distribution{Version: cmp.Or(fixture.version, "2.6.x")},
+					Sync: &fluxopv1.Sync{
+						Name: "sync",
+						Kind: sourcev1.OCIRepositoryKind,
+						URL:  "oci://127.0.0.1:0/sync",
+						Ref:  fixture.ref,
+						Path: "./entry/apps",
+					},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "entry/apps/consumer.yaml", testutil.KustomizationYAML("consumer", "flux-system",
-		"  path: ./cert-manager\n  sourceRef: {kind: ExternalArtifact, name: cert-manager-clusterissuer}\n"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/apps/generator.yaml",
+		&watcherv1.ArtifactGenerator{
+			Name:      "apps",
+			Namespace: "flux-system",
+			Spec: watcherv1.ArtifactGeneratorSpec{
+				Sources: []watcherv1.SourceReference{
+					{Alias: "repo", Kind: sourcev1.OCIRepositoryKind, Name: "sync"},
+				},
+				PathPattern: "@repo/apps/{namespace}/{app}",
+				OutputArtifacts: []watcherv1.OutputArtifact{
+					{
+						Name: fixture.name,
+						Copy: []watcherv1.CopyOperation{{From: "@repo/" + fixture.copyGlob, To: "@artifact/"}},
+					},
+				},
+			},
+		},
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/apps/consumer.yaml",
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"consumer",
+			"./cert-manager",
+			kustomizev1.CrossNamespaceSourceReference{
+				Kind: sourcev1.ExternalArtifactKind,
+				Name: "cert-manager-clusterissuer",
+			},
+		),
+	)
 	testutil.WriteFile(t, root, "apps/cert-manager/clusterissuer/marker.txt", "app path")
-	testutil.WriteFile(t, root, "base/cert-manager/kustomization.yaml", "resources: [payload.yaml]\n")
+	testutil.WriteFile(t, root, "base/cert-manager/kustomization.yaml", manifesttest.Resources("payload.yaml"))
 	testutil.WriteFile(t, root, "base/cert-manager/payload.yaml", fluxInstanceGeneratorPayload(fixture.material))
 }
 
 func fluxInstanceGeneratorPayload(material string) string {
-	return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: copied}\ndata: {value: " + material + "}\n"
+	return manifesttest.YAML(manifesttest.ConfigMap("", "copied", map[string]string{"value": material}))
 }
 
 func assertFluxInstanceGeneratorSource(

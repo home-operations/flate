@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -133,11 +135,7 @@ func repeatedComparisonGroups(t *testing.T, generated bool) repeatedComparisonFi
 		parent := &manifest.Kustomization{Name: "render", Namespace: "apps"}
 		snapshots := [2]*Snapshot{&groups[i].Orig, &groups[i].Current}
 		for side, value := range []string{"old", "new"} {
-			doc := map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"metadata": map[string]any{"namespace": "apps", "name": "config"},
-				"data":     map[string]any{"key": value},
-			}
+			doc := manifesttest.Document(manifesttest.ConfigMap("apps", "config", map[string]string{"key": value}))
 			if generated {
 				doc = withGeneratorHash(t, new(Doc{Manifest: doc})).Manifest
 			}

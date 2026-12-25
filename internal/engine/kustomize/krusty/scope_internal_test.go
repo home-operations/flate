@@ -8,12 +8,19 @@ import (
 	"time"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/kustomize/api/resmap"
+	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,13 +34,13 @@ func TestParseDoc_ScopeMemo(t *testing.T) {
 	for _, workers := range []int{2, 4} {
 		for _, tc := range []struct{ version, kind, namespace string }{
 			{"v1", "ConfigMap", "apps"},
-			{"apps/v1", "Deployment", "apps"},
-			{"admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicy", ""},
-			{"admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicyBinding", ""},
+			{appsv1.SchemeGroupVersion.String(), "Deployment", "apps"},
+			{admissionv1.SchemeGroupVersion.String(), "ValidatingAdmissionPolicy", ""},
+			{admissionv1.SchemeGroupVersion.String(), "ValidatingAdmissionPolicyBinding", ""},
 			{"v1", "NodeProxyOptions", ""},
 			{"foreign.example/v1", "ClusterRole", "apps"},
-			{"rbac.authorization.k8s.io/v1", "ClusterRole", ""},
-			{"rbac.authorization.k8s.io/v999", "ClusterRole", "apps"},
+			{rbacv1.SchemeGroupVersion.String(), "ClusterRole", ""},
+			{rbacv1.GroupName + "/v999", "ClusterRole", "apps"},
 			{"scope.example/v1", "ClusterCustom", "apps"},
 		} {
 			t.Run(
@@ -57,22 +64,41 @@ func TestScopeBuildIsolation(t *testing.T) {
 			t,
 			fs.WriteFile(
 				dir+"/kustomization.yaml",
-				[]byte("namespace: build\nresources: ["+resource+"]\nopenapi:\n  path: schema.json\n"),
+				[]byte(
+					manifesttest.YAML(
+						types.Kustomization{
+							Namespace: "build",
+							Resources: []string{resource},
+							OpenAPI:   map[string]string{"path": "schema.json"},
+						},
+					),
+				),
 			),
 		)
 		assert.NoError(
 			t,
 			fs.WriteFile(
 				dir+"/resource.yaml",
-				[]byte("apiVersion: scope.test.example/v1\nkind: ScopeCluster\nmetadata:\n  name: custom\n"),
+				[]byte(
+					manifesttest.Manifests(
+						&metav1.PartialObjectMetadata{
+							APIVersion: "scope.test.example/v1",
+							Kind:       "ScopeCluster",
+							Name:       "custom",
+						},
+					),
+				),
 			),
 		)
-		assert.NoError(t, fs.WriteFile(dir+"/schema.json", []byte(`{"definitions":{},"paths":{
-			"/apis/scope.test.example/v1/scopeclusters":{"get":{
-				"x-kubernetes-action":"get",
-				"x-kubernetes-group-version-kind":{"group":"scope.test.example","version":"v1","kind":"ScopeCluster"}
-			}}
-		}}`)))
+		assert.NoError(
+			t,
+			fs.WriteFile(
+				dir+"/schema.json",
+				manifesttest.ClusterScopeSchema(
+					metav1.GroupVersionKind{Group: "scope.test.example", Version: "v1", Kind: "ScopeCluster"},
+				),
+			),
+		)
 	}
 	for _, state := range []string{"success", "error", "concurrent"} {
 		t.Run(state, func(t *testing.T) {
@@ -91,12 +117,13 @@ func TestScopeResolver_MissDoesNotResetSchema(t *testing.T) {
 	})
 
 	BuildMutex.Lock()
-	err := openapi.SetSchema(nil, []byte(`{"definitions":{},"paths":{
-		"/apis/noreset.example/v1/clusterwidgets":{"get":{
-			"x-kubernetes-action":"get",
-			"x-kubernetes-group-version-kind":{"group":"noreset.example","version":"v1","kind":"ClusterWidget"}
-		}}
-	}}`), true)
+	err := openapi.SetSchema(
+		nil,
+		manifesttest.ClusterScopeSchema(
+			metav1.GroupVersionKind{Group: "noreset.example", Version: "v1", Kind: "ClusterWidget"},
+		),
+		true,
+	)
 	BuildMutex.Unlock()
 
 	assert.NoError(t, err)
@@ -114,11 +141,11 @@ func parseDocScopeMemoNoLoad(t *testing.T) {
 	BuildMutex.Unlock()
 	assert.FatalIf(t, loaded == 0, "%v", "builtin schema setup has no definitions")
 	for _, tc := range []struct{ version, kind string }{
-		{"apps/v1", "Deployment"},
+		{appsv1.SchemeGroupVersion.String(), "Deployment"},
 		{"v1", "ConfigMap"},
-		{"rbac.authorization.k8s.io/v1", "ClusterRole"},
+		{rbacv1.SchemeGroupVersion.String(), "ClusterRole"},
 		{"v1", "Namespace"},
-		{"apiextensions.k8s.io/v1", "CustomResourceDefinition"},
+		{apix.SchemeGroupVersion.String(), "CustomResourceDefinition"},
 	} {
 		key := yaml.TypeMeta{APIVersion: tc.version, Kind: tc.kind}
 		namespaceScopes.Delete(key)
@@ -199,31 +226,21 @@ func parseDocScopeMemoDependencyPreparationCase(t *testing.T, namespace, fallbac
 	t.Helper()
 
 	meta := yaml.TypeMeta{APIVersion: "scope-preparation.example/v1", Kind: "FreshDependency"}
-	cluster := yaml.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"}
+	cluster := yaml.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole"}
 	namespaceScopes.Delete(meta)
 	namespaceScopes.Delete(cluster)
-	doc := map[string]any{
-		"apiVersion": manifest.FluxOperatorDomain + "/v1",
-		"kind":       manifest.KindResourceSet,
-		"metadata": map[string]any{
-			"name":      "set",
-			"namespace": (*namespace),
+	doc := manifesttest.Document(
+		&fluxopv1.ResourceSet{
+			Name:      "set",
+			Namespace: (*namespace),
+			Spec: fluxopv1.ResourceSetSpec{
+				DependsOn: []fluxopv1.Dependency{
+					{APIVersion: meta.APIVersion, Kind: meta.Kind, Name: "fresh", Namespace: "explicit"},
+					{APIVersion: cluster.APIVersion, Kind: cluster.Kind, Name: "cluster", Namespace: "explicit"},
+				},
+			},
 		},
-		"spec": map[string]any{"dependsOn": []any{
-			map[string]any{
-				"apiVersion": meta.APIVersion,
-				"kind":       meta.Kind,
-				"name":       "fresh",
-				"namespace":  "explicit",
-			},
-			map[string]any{
-				"apiVersion": cluster.APIVersion,
-				"kind":       cluster.Kind,
-				"name":       "cluster",
-				"namespace":  "explicit",
-			},
-		}},
-	}
+	)
 	parsed, err := manifest.ParseDoc(
 		doc,
 		manifest.ParseDocOptions{DefaultNamespace: (*fallback)},
@@ -279,12 +296,13 @@ func parseDocScopeMemoCaseState(t *testing.T, workers **int, tc **struct {
 	}
 	BuildMutex.Lock()
 	if (*state) == "cold" {
-		err := openapi.SetSchema(nil, []byte(`{"definitions":{},"paths":{
-					"/apis/scope.example/v1/clustercustoms":{"get":{
-						"x-kubernetes-action":"get",
-						"x-kubernetes-group-version-kind":{"group":"scope.example","version":"v1","kind":"ClusterCustom"}
-					}}
-				}}`), true)
+		err := openapi.SetSchema(
+			nil,
+			manifesttest.ClusterScopeSchema(
+				metav1.GroupVersionKind{Group: "scope.example", Version: "v1", Kind: "ClusterCustom"},
+			),
+			true,
+		)
 		assert.NoError(t, err)
 	}
 	close(start)
@@ -367,11 +385,9 @@ func parseDocScopeMemoCaseStateBody(start chan struct{}, tc ***struct {
 	(*t).Helper()
 
 	<-start
-	doc := map[string]any{
-		"apiVersion": (*(*tc)).version,
-		"kind":       (*(*tc)).kind,
-		"metadata":   map[string]any{"name": "scope"},
-	}
+	doc := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: (*(*tc)).version, Kind: (*(*tc)).kind, Name: "scope"},
+	)
 	parsed2, err := manifest.ParseDoc(
 		doc,
 		manifest.ParseDocOptions{DefaultNamespace: "apps"},
@@ -393,11 +409,14 @@ func parseDocScopeMemoCaseStateBody(start chan struct{}, tc ***struct {
 		assert.Equal((*t), ref.Namespace, (*(*tc)).namespace)
 	}
 	for _, namespace := range []string{"", "authored"} {
-		doc := map[string]any{
-			"apiVersion": (*(*tc)).version,
-			"kind":       (*(*tc)).kind,
-			"metadata":   map[string]any{"name": "authored", "namespace": "authored"},
-		}
+		doc := manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: (*(*tc)).version,
+				Kind:       (*(*tc)).kind,
+				Name:       "authored",
+				Namespace:  "authored",
+			},
+		)
 		parsed3, err := manifest.ParseDoc(
 			doc,
 			manifest.ParseDocOptions{DefaultNamespace: namespace},

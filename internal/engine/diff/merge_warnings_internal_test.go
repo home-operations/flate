@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -40,7 +42,7 @@ func TestMergeWarnings_PreservesInputsAndPayload(t *testing.T) {
 		ID: parent.NamedResource,
 		Resource: manifest.NamedResource{
 			Group:     manifest.FluxOperatorDomain,
-			Kind:      "FluxInstance",
+			Kind:      fluxopv1.FluxInstanceKind,
 			Namespace: "flux-system",
 			Name:      "cluster",
 		},

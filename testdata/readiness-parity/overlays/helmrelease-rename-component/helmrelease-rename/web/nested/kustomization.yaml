@@ -1,3 +1,0 @@
-namespace: web
-resources: [web.yaml, ordering.yaml]
-components: [component]

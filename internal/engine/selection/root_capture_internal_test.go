@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -60,11 +62,9 @@ func TestCaptureRoot_ProspectiveSupport(t *testing.T) {
 			replacement := old.Clone()
 			replacement.Path = "new"
 			if tc.replace {
-				application, err := json.Marshal(map[string]any{
-					"apiVersion": manifest.FluxKustomizeDomain + "/v1", "kind": manifest.KindKustomization,
-					"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"spec":     map[string]any{"path": "new"},
-				})
+				application, err := json.Marshal(
+					manifesttest.Document(manifesttest.Kustomization(id.Namespace, id.Name, "new")),
+				)
 				assert.NoError(t, err)
 				c.accepted[owner.Named()][id] = manifest.DiscoveryRecord{
 					Application: string(
@@ -144,11 +144,9 @@ func TestCaptureRoot_ProspectiveComponentClaim(t *testing.T) {
 	c.objects, c.proposal.reads = &reads, &reads
 	c.generation = []store.Child{{Obj: owner, Productions: productions}}
 	c.states[owner.Named()] = admissionState{incoming: 1}
-	application, err := json.Marshal(map[string]any{
-		"apiVersion": manifest.FluxKustomizeDomain + "/v1", "kind": manifest.KindKustomization,
-		"metadata": map[string]any{"name": owner.Name, "namespace": owner.Namespace},
-		"spec":     map[string]any{"path": owner.Path},
-	})
+	application, err := json.Marshal(
+		manifesttest.Document(manifesttest.Kustomization(owner.Namespace, owner.Name, owner.Path)),
+	)
 	assert.NoError(t, err)
 	c.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
 		factory.Named(): {owner.Named(): {

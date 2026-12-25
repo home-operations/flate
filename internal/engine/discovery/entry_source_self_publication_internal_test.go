@@ -3,8 +3,12 @@ package discovery
 import (
 	"errors"
 	"io/fs"
-	"maps"
 	"testing"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -25,11 +29,10 @@ func TestAdmission_PublishSelfSource(t *testing.T) {
 	result, err := Run(t.Context(), Config{Path: root, Store: st, SelfURLs: []string{"https://fixture.invalid/self"}})
 	assert.NoError(t, err)
 	t.Cleanup(result.Close)
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindGitRepository,
-		"metadata": map[string]any{"name": "self", "namespace": "apps"},
-		"spec":     map[string]any{"url": "ssh://git@fixture.invalid/self.git"},
-	}, manifest.ParseDocOptions{})
+	parsed, err := manifest.ParseDoc(
+		manifesttest.Document(manifesttest.GitRepository("apps", "self", "ssh://git@fixture.invalid/self.git")),
+		manifest.ParseDocOptions{},
+	)
 	assert.NoError(t, err)
 	id := parsed.Object.Named()
 	st.AddObject(parsed.Object)
@@ -59,28 +62,26 @@ func TestAdmission_ProjectedBootstrapReusesCheckout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
-		spec         map[string]any
+		spec         sourcev1.GitRepositorySpec
 		sourceIgnore string
 		excludesFile bool
 		wantProvider store.SourceProvider
 	}{
 		{name: "default", wantProvider: store.ProviderInput},
 		{
-			name: "ignore", spec: map[string]any{"ignore": "/other/file"},
+			name: "ignore", spec: sourcev1.GitRepositorySpec{Ignore: new("/other/file")},
 			excludesFile: true, wantProvider: store.ProviderAlias,
 		},
 		{
-			name: "include",
-			spec: map[string]any{"include": []any{map[string]any{
-				"repository": map[string]any{"name": "included"}, "fromPath": "apps", "toPath": "included",
-			}}},
+			name:         "include",
+			spec:         sourcev1.GitRepositorySpec{Include: []sourcev1.GitRepositoryInclude{{GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "included"}, FromPath: "apps", ToPath: "included"}}},
 			wantProvider: store.ProviderAlias,
 		},
 		{
-			name: "sparse", spec: map[string]any{"sparseCheckout": []any{"apps"}},
+			name: "sparse", spec: sourcev1.GitRepositorySpec{SparseCheckout: []string{"apps"}},
 			excludesFile: true, wantProvider: store.ProviderAlias,
 		},
-		{name: "submodules", spec: map[string]any{"recurseSubmodules": true}, wantProvider: store.ProviderFetch},
+		{name: "submodules", spec: sourcev1.GitRepositorySpec{RecurseSubmodules: true}, wantProvider: store.ProviderFetch},
 		{
 			name: "admitted policy", sourceIgnore: "/other/file",
 			excludesFile: true, wantProvider: store.ProviderAlias,
@@ -95,14 +96,15 @@ func TestAdmission_ProjectedBootstrapReusesCheckout(t *testing.T) {
 				testutil.WriteFile(t, root, ".sourceignore", tc.sourceIgnore+"\n")
 			}
 			const url = "https://fixture.invalid/self"
-			spec := map[string]any{"url": url, "ref": map[string]any{"name": "refs/heads/main"}}
-			maps.Copy(spec, tc.spec)
-			if spec["recurseSubmodules"] == true {
+			spec := tc.spec
+			spec.URL = url
+			spec.Reference = &sourcev1.GitRepositoryRef{Name: "refs/heads/main"}
+			if spec.RecurseSubmodules {
 				repo := testutil.GitInit(t, root)
 				head := testutil.GitCommitAll(t, repo, "checkout", &git.CommitOptions{
 					Author: &object.Signature{Name: "test", Email: "test@example.com"},
 				})
-				spec["ref"] = map[string]any{"commit": head.String()}
+				spec.Reference = &sourcev1.GitRepositoryRef{Commit: head.String()}
 			}
 
 			result, err := Run(t.Context(), Config{Path: root, Store: store.New(), SelfURLs: []string{url}})
@@ -115,11 +117,10 @@ func TestAdmission_ProjectedBootstrapReusesCheckout(t *testing.T) {
 			assert.Equal(t, checkoutPolicy == gittree.DefaultSourcePolicyKey, tc.sourceIgnore == "")
 
 			id := manifest.BootstrapSourceID
-			source, err := manifest.ParseDoc(map[string]any{
-				"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindGitRepository,
-				"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-				"spec":     spec,
-			}, manifest.ParseDocOptions{})
+			source, err := manifest.ParseDoc(
+				manifesttest.Document(&sourcev1.GitRepository{Name: id.Name, Namespace: id.Namespace, Spec: spec}),
+				manifest.ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			request := sourceRequest{object: source.Object, projected: true}
 			if tc.wantProvider == store.ProviderInput {

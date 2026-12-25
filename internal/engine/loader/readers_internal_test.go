@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,9 +31,9 @@ func TestReaderFinalizer_ImplicitEntryReadsLeaveRootsUnchanged(t *testing.T) {
 		t,
 		root,
 		"apps/default/kustomization.yaml",
-		"resources: [../../shared/input.yaml, ../../shared/missing.yaml]\n",
+		manifesttest.Resources("../../shared/input.yaml", "../../shared/missing.yaml"),
 	)
-	testutil.WriteFile(t, root, "shared/input.yaml", "kind: ConfigMap\n")
+	testutil.WriteFile(t, root, "shared/input.yaml", manifesttest.YAML(manifesttest.ConfigMap("", "workload", nil)))
 	authored := &store.SourceArtifact{LocalPath: root, LocalRoot: root, FS: os.DirFS(root)}
 	projected := *authored
 	projected.FS = &inputprojection.Overlay{Authored: authored, Resources: []string{"default"}}
@@ -176,7 +179,7 @@ func TestFilter_CopiedInputsPairedSides(t *testing.T) {
 			t.Parallel()
 			source := &manifest.GitRepository{Name: "input", Namespace: "effective"}
 			raw := &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Name: "generator",
+				APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Name: "generator",
 				Spec: map[string]any{
 					"sources": []any{
 						map[string]any{"alias": "repo", "kind": manifest.KindGitRepository, "name": "input"},
@@ -292,7 +295,7 @@ func TestFilter_UnavailableArtifactSource(t *testing.T) {
 			bootstrap, _ := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
 			st.SetArtifact(git.Named(), bootstrap)
 			generator := &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind,
 				Name: "generator", Namespace: "apps",
 				Spec: map[string]any{
 					"sources": []any{
@@ -312,9 +315,8 @@ func TestFilter_UnavailableArtifactSource(t *testing.T) {
 			if declared {
 				st.AddObject(source)
 			}
-			testutil.WriteFile(t, root, "renamed-artifact/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(t, root, "renamed-artifact/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n")
+			testutil.WriteFile(t, root, "renamed-artifact/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(t, root, "renamed-artifact/cm.yaml", manifesttest.ConfigMap("", "unrelated", nil))
 			l := loaderFixture(st, map[manifest.NamedResource]string{
 				consumer.Named(): "flux/consumer.yaml", generator.Named(): "flux/generator.yaml",
 			})
@@ -442,17 +444,9 @@ func TestFinalizeRecords_TemplateReferenceNamespace(t *testing.T) {
 			l.SourceRoot = root
 			l.Index.Readers = map[string][]manifest.FileReader{}
 			consumer := &manifest.ResourceSet{Name: "consumer", Namespace: "consumer"}
-			projection, err := new(manifest.ProducerProjections).ProjectTemplate(t.Context(), []byte(`
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: reader
-spec:
-  postBuild:
-    substituteFrom:
-      - kind: ConfigMap
-        name: settings
-`), tc.projected)
+			projection, err := new(
+				manifest.ProducerProjections,
+			).ProjectTemplate(t.Context(), []byte(manifesttest.YAML(&kustomizev1.Kustomization{Name: "reader", Namespace: "", Spec: kustomizev1.KustomizationSpec{PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "settings"}}}}})), tc.projected)
 			assert.NoError(t, err)
 			assert.FatalIf(t, len(projection.Inputs) != 1, "template yielded %d inputs", len(projection.Inputs))
 			assert.Equal(t, projection.Inputs[0].Reference.NamespaceDefault, true)

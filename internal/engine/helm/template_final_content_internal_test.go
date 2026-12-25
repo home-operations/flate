@@ -8,6 +8,11 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"oras.land/oras-go/v2/errdef"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -15,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,45 +34,39 @@ func TestTemplate_QualificationRequiresPreparedScope(t *testing.T) {
 			"ref": "refs/heads/main", "path": path,
 		}}}
 	}
-	const direct = `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: sync, namespace: flux-system}
-spec: {{ toYaml .Values.specInput | nindent 2 }}
-`
-	const literal = `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: sync, namespace: flux-system}
-spec:
-  sync: {name: sync, url: "https://fixture.invalid/repo", ref: refs/heads/main, path: ./apps, kind: GitRepository}
-`
-	const list = `apiVersion: v1
-kind: List
-metadata: {name: instances}
-spec: {{ toYaml .Values.specInput | nindent 2 }}
-items:
-  - apiVersion: fluxcd.controlplane.io/v1
-    kind: FluxInstance
-    metadata: {name: sync, namespace: flux-system}
-    spec:
-      sync: {name: sync, url: "https://fixture.invalid/repo", ref: refs/heads/main, path: ./apps, kind: GitRepository}
-`
+	instance := &fluxopv1.FluxInstance{Name: "sync", Namespace: "flux-system"}
+	direct := manifesttest.HelmSpec(instance, "specInput")
+	instance.Spec.Sync = &fluxopv1.Sync{
+		Name: "sync",
+		URL:  "https://fixture.invalid/repo",
+		Ref:  "refs/heads/main",
+		Path: "./apps",
+		Kind: sourcev1.GitRepositoryKind,
+	}
+	literal := manifesttest.YAML(instance)
+	instances := &unstructured.Unstructured{Object: manifesttest.Document(manifesttest.List(instance))}
+	instances.SetName("instances")
+	list := manifesttest.HelmSpec(instances, "specInput")
+	defaults := func(kind string) string {
+		return manifesttest.YAML(map[string]any{"specInput": map[string]any{"sync": map[string]string{"kind": kind}}})
+	}
 	for _, tc := range []struct {
 		name, path, defaults, template, included string
 		possible                                 bool
 	}{
-		{"covered", "./apps", "specInput: {sync: {kind: GitRepository}}", direct, "", true},
-		{"different covered path", "./apps/plex", "specInput: {sync: {kind: GitRepository}}", direct, "", true},
-		{"disjoint", "./other", "specInput: {sync: {kind: GitRepository}}", direct, "", false},
-		{"different kind", "./apps", "specInput: {sync: {kind: OCIRepository}}", direct, "", false},
+		{"covered", "./apps", defaults(sourcev1.GitRepositoryKind), direct, "", true},
+		{"different covered path", "./apps/plex", defaults(sourcev1.GitRepositoryKind), direct, "", true},
+		{"disjoint", "./other", defaults(sourcev1.GitRepositoryKind), direct, "", false},
+		{"different kind", "./apps", defaults(sourcev1.OCIRepositoryKind), direct, "", false},
 		{"missing kind", "./apps", "{}", direct, "", false},
 		{"literal", "./other", "{}", literal, "", true},
 		{"list", "./other", "{}", list, "", true},
-		{"included CRD directory file", "./other", "specInput: {sync: {kind: GitRepository}}", direct, literal, true},
+		{"included CRD directory file", "./other", defaults(sourcev1.GitRepositoryKind), direct, literal, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			files := map[string]string{
-				"mychart/Chart.yaml":              "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+				"mychart/Chart.yaml":              manifesttest.ChartMetadata("mychart", "0.1.0"),
 				"mychart/values.yaml":             tc.defaults,
 				"mychart/templates/instance.yaml": tc.template,
 			}
@@ -113,7 +113,7 @@ func TestPrepareTemplate_FinalContentSnapshots(t *testing.T) {
 		t.Run(regime, func(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
-				"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+				"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 			})
 			client := NewClient(cachetest.New(t, "", cache.New), nil)
 			hr := newHR()
@@ -149,7 +149,9 @@ func TestPrepareTemplate_FinalContentSnapshots(t *testing.T) {
 			current.Omitted[0].Name = "mutated"
 			assert.Diff(t, next.input.Omitted, []manifest.NamedResource{omitted})
 			payload, err := testutil.EncodeRender(
-				[]map[string]any{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "raw"}}},
+				[]map[string]any{
+					manifesttest.Document(manifesttest.ConfigMap("", "raw", nil)),
+				},
 			)
 			assert.NoError(t, err)
 			header := renderHeader{
@@ -214,8 +216,8 @@ func TestTemplate_FinalContentRebinding(t *testing.T) {
 			t.Parallel()
 			persistent := cache.RenderPersistenceDisabledReason() == ""
 			root := testutil.WriteTree(t, map[string]string{
-				"mychart/Chart.yaml":        "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
-				"mychart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n",
+				"mychart/Chart.yaml":        manifesttest.ChartMetadata("mychart", "0.1.0"),
+				"mychart/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "original", nil)),
 			})
 			cacheDir := t.TempDir()
 			client := NewClient(cachetest.New(t, cacheDir, cache.New), nil)
@@ -333,8 +335,8 @@ func TestFramePublication_UnavailableContent(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml":        "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
-		"mychart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n",
+		"mychart/Chart.yaml":        manifesttest.ChartMetadata("mychart", "0.1.0"),
+		"mychart/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "original", nil)),
 	})
 	client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 	hr := newHR()

@@ -6,6 +6,12 @@ import (
 	"testing"
 	"time"
 
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/google/go-cmp/cmp"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -68,7 +74,7 @@ func TestEntryApplication_FluxInstance(t *testing.T) {
 			t.Parallel()
 			object := &RawObject{
 				APIVersion: FluxOperatorDomain + "/v1",
-				Kind:       "FluxInstance",
+				Kind:       fluxopv1.FluxInstanceKind,
 				Namespace:  "control",
 				Name:       "flux",
 				Spec:       map[string]any{"sync": tc.sync},
@@ -105,7 +111,7 @@ func TestEntryApplication_FluxInstance(t *testing.T) {
 		t.Parallel()
 		object := &RawObject{
 			APIVersion: FluxOperatorDomain + "/v1",
-			Kind:       "FluxInstance",
+			Kind:       fluxopv1.FluxInstanceKind,
 			Namespace:  "control",
 			Name:       "flux",
 			Spec: map[string]any{
@@ -115,11 +121,17 @@ func TestEntryApplication_FluxInstance(t *testing.T) {
 					"ref":  "main",
 					"path": "./clusters",
 				},
-				"kustomize": map[string]any{"patches": []any{map[string]any{
-					"target": map[string]any{"kind": KindKustomization},
-					"patch": "- op: replace\n  path: /spec/path\n  value: ./patched\n" +
-						"- op: replace\n  path: /spec/sourceRef/name\n  value: patched\n",
-				}}},
+				"kustomize": map[string]any{"patches": []any{
+					map[string]any{
+						"target": map[string]any{"kind": KindKustomization},
+						"patch": manifesttest.YAML(
+							[]fluxpatch.JSON6902{
+								{Op: "replace", Path: "/spec/path", Value: manifesttest.JSON("./patched")},
+								{Op: "replace", Path: "/spec/sourceRef/name", Value: manifesttest.JSON("patched")},
+							},
+						),
+					},
+				}},
 			},
 		}
 		before := DeepCopyMap(object.Spec)
@@ -143,7 +155,7 @@ func TestEntryApplication_FluxInstance(t *testing.T) {
 			delete(sync, missing)
 			object := &RawObject{
 				APIVersion: FluxOperatorDomain + "/v1",
-				Kind:       "FluxInstance",
+				Kind:       fluxopv1.FluxInstanceKind,
 				Namespace:  "control",
 				Spec:       map[string]any{"sync": sync},
 			}

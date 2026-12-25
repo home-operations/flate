@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -26,7 +30,7 @@ type selectionWitnessCase struct {
 	name   string
 	roots  []manifest.NamedResource
 	owners []manifest.NamedResource
-	values string
+	values *helmv2.ValuesReference
 }
 
 type selectionWitnessRender struct {
@@ -54,7 +58,7 @@ func (tc *selectionWitnessCase) run(
 			for repeat := range 2 {
 				cfg := Config{RecordWork: true, Concurrency: 2}
 				if regime == "hot" {
-					cfg.CacheDir = t.TempDir()
+					cfg.CacheDir = testutil.TempDir(t)
 					warmup, err := RenderTrees(t.Context(), []Tree{witnessTree(root, manifest.TreeHead)}, cfg)
 					assert.NoError(t, err)
 					assert.NoError(t, warmup.Close())
@@ -116,21 +120,27 @@ func selectionWitnessCases() []selectionWitnessCase {
 			name:   "targetPath",
 			roots:  []manifest.NamedResource{hr},
 			owners: []manifest.NamedResource{hr},
-			values: "{kind: ConfigMap, name: vars, valuesKey: VALUE, targetPath: value}",
+			values: &helmv2.ValuesReference{Kind: "ConfigMap", Name: "vars", ValuesKey: "VALUE", TargetPath: "value"},
 		},
 
 		{
 			name:   "optional-object",
 			roots:  []manifest.NamedResource{hr},
 			owners: []manifest.NamedResource{hr},
-			values: "{kind: ConfigMap, name: absent, optional: true}",
+			values: &helmv2.ValuesReference{Kind: "ConfigMap", Name: "absent", Optional: true},
 		},
 
 		{
 			name:   "optional-key",
 			roots:  []manifest.NamedResource{hr},
 			owners: []manifest.NamedResource{hr},
-			values: "{kind: ConfigMap, name: vars, valuesKey: absent, targetPath: value, optional: true}",
+			values: &helmv2.ValuesReference{
+				Kind:       "ConfigMap",
+				Name:       "vars",
+				ValuesKey:  "absent",
+				TargetPath: "value",
+				Optional:   true,
+			},
 		},
 
 		{
@@ -148,18 +158,18 @@ func selectionWitnessCases() []selectionWitnessCase {
 func (tc *selectionWitnessCase) fixture(t *testing.T, root string, full []Rendered) (string, []Rendered) {
 	t.Helper()
 	hr := testutil.HelmReleaseID("apps", "release")
-	if tc.values != "" {
-		files := maps.Clone(workWitnessFiles())
-		files["flux/release.yaml"] += "  valuesFrom: [" + tc.values + "]\n"
+	if tc.values != nil {
+		files := workWitnessFiles()
+		release := witnessRelease()
+		release.Spec.ValuesFrom = []helmv2.ValuesReference{*tc.values}
 		if tc.name == "targetPath" {
-			files["flux/release.yaml"] = strings.ReplaceAll(
-				files["flux/release.yaml"],
-				"values: {value: old}",
-				"values: {}",
-			)
+			release.Spec.Values = manifesttest.JSON(map[string]string{})
 		}
-		files["flux/vars.yaml"] = strings.ReplaceAll(files["flux/vars.yaml"], "VALUE: old", "VALUE: selected")
-		root = writeWitness(t, files)
+		files["flux/release.yaml"] = manifesttest.YAML(release)
+		files["flux/vars.yaml"] = manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "vars", map[string]string{"VALUE": "selected"}),
+		)
+		root = testutil.WriteTree(t, files)
 		var err error
 		full, err = renderTreesForTest(t.Context(), t,
 			[]Tree{witnessTree(root, manifest.TreeHead)},
@@ -512,7 +522,7 @@ func TestRenderTrees_SelectionWorkWitnesses(t *testing.T) {
 	t.Parallel()
 	preparations := coldSelectionPreparations()
 	maps.Copy(preparations, hotSelectionPreparations())
-	root := writeWitness(t, workWitnessFiles())
+	root := testutil.WriteTree(t, workWitnessFiles())
 	full, err := renderTreesForTest(t.Context(), t,
 		[]Tree{witnessTree(root, manifest.TreeHead)},
 		Config{RecordWork: true, Concurrency: 2},

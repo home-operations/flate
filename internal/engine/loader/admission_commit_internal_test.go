@@ -10,6 +10,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,11 +18,11 @@ func TestCommit_ConstructionGuard(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"first", "second"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			name+".yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: present}\n",
+			manifesttest.ConfigMap("apps", name, map[string]string{"value": "present"}),
 		)
 	}
 	st := store.New()
@@ -111,12 +112,7 @@ func TestCommit_ConstructionGuard(t *testing.T) {
 func TestCommit_RetiredSourceSupport(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"input.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\n",
-	)
+	testutil.WriteManifests(t, root, "input.yaml", manifesttest.ConfigMap("apps", "input", nil))
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -157,11 +153,11 @@ func TestCommit_RequiredClosureRetries(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"first", "second"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			name+".yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: present}\n",
+			manifesttest.ConfigMap("apps", name, map[string]string{"value": "present"}),
 		)
 	}
 	st := store.New()
@@ -227,14 +223,19 @@ func TestFinalizeIndex_AuthoredSourceScan(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			for _, name := range []string{"explicit", "implicit"} {
-				sourceRef := ""
+				owner := manifesttest.Kustomization("apps", name, "./shared")
 				if name == "explicit" {
-					sourceRef = "  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
+					owner.Spec.SourceRef = manifesttest.GitSource("flux-system", "flux-system")
 				}
 				testutil.WriteFile(t, root, "shared/"+name+".yaml",
-					testutil.KustomizationYAML(name, "apps", "  path: ./shared\n"+sourceRef))
+					manifesttest.YAML(owner))
 			}
-			testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources: [explicit.yaml, implicit.yaml]\n")
+			testutil.WriteFile(
+				t,
+				root,
+				"shared/kustomization.yaml",
+				manifesttest.Resources("explicit.yaml", "implicit.yaml"),
+			)
 			st := store.New()
 			admitForTest(st, root)
 			source := *st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
@@ -271,30 +272,26 @@ func testCommitOrdinaryNativeRoots(t *testing.T, implicit bool) {
 	t.Helper()
 	root := t.TempDir()
 	path := "./shared"
-	sourceRef := "  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
+	sourceRef := manifesttest.GitSource("flux-system", "flux-system")
 	if implicit {
-		sourceRef = ""
+		sourceRef = kustomizev1.CrossNamespaceSourceReference{}
 		path = "./workload"
-		testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [../shared/cm.yaml]\n")
+		testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("../shared/cm.yaml"))
 	}
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"shared/"+name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				"apps",
-				"  path: "+path+"\n"+sourceRef,
-			),
+			manifesttest.KustomizationFrom("apps", name, path, sourceRef),
 		)
 	}
-	testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources: [a.yaml, b.yaml, cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "shared/kustomization.yaml", manifesttest.Resources("a.yaml", "b.yaml", "cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"shared/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: {value: changed}\n",
+		manifesttest.ConfigMap("apps", "input", map[string]string{"value": "changed"}),
 	)
 	st := store.New()
 	admitForTest(st, root)

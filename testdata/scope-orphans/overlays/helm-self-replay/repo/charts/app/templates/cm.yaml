@@ -1,5 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: greeting, namespace: flux-system}
-data:
-  greeting: {{ .Values.greeting | quote }}

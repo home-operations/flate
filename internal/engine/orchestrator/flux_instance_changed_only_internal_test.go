@@ -1,11 +1,14 @@
 package orchestrator
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 
@@ -15,39 +18,38 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 const ociPlexReleaseFile = "kubernetes/apps/default/plex/app/release.yaml"
 
 type ociChangedOnlyCase struct {
-	name, file, field, before, after string
-	unpatched                        [2]bool
-	alsoExplicit                     bool
+	name, field, before, after string
+	unpatched                  [2]bool
+	alsoExplicit               bool
 }
 
 //nolint:paralleltest // Routes share a comparison fixture and the primed cache.
 func TestRender_FluxInstanceChangedOnlySupport(t *testing.T) {
 	t.Parallel()
 	registryURL := fluxInstanceChartRegistry(t)
-	const strategy = "strategy: RemediateOnFailure"
-	const generator = "kubernetes/apps/flux-system/flux-instance/app/release.yaml"
 	roots := []manifest.NamedResource{
 		{Group: manifest.FluxKustomizeDomain, Kind: manifest.KindKustomization},
 		{Group: manifest.HelmReleaseDomain, Kind: manifest.KindHelmRelease},
 	}
 	for _, tc := range []ociChangedOnlyCase{
-		{name: "app input", file: ociPlexReleaseFile, field: "input", before: "plain", after: "changed"},
+		{name: "app input", field: "input", before: "plain", after: "changed"},
 		{
-			name: "root patch", file: generator, field: "strategy", before: strategy,
-			after: "strategy: changed", alsoExplicit: true,
+			name: "root patch", field: "strategy", before: originalStrategy,
+			after: string(helmv2.ActionStrategyRetryOnFailure), alsoExplicit: true,
 		},
 		{
-			name: "withdraw patch", field: "strategy", before: strategy, after: "plain",
+			name: "withdraw patch", field: "strategy", before: originalStrategy, after: "plain",
 			unpatched: [2]bool{false, true}, alsoExplicit: true,
 		},
 		{
-			name: "restore patch", field: "strategy", before: "plain", after: strategy,
+			name: "restore patch", field: "strategy", before: "plain", after: originalStrategy,
 			unpatched: [2]bool{true, false},
 		},
 	} {
@@ -81,7 +83,7 @@ func TestRender_FluxInstanceChangedOnlySupport(t *testing.T) {
 			}
 			for i, want := range []string{tc.before, tc.after} {
 				data, _ := full[i][0]["data"].(map[string]any)
-				assert.Equal(t, data[tc.field], any(strings.TrimPrefix(want, "strategy: ")))
+				assert.Equal(t, data[tc.field], any(want))
 				trees[i].ID.Side, trees[i].BaseInput = manifest.TreeSide(i), trees[1-i].Input
 			}
 			type selectionRoute struct {
@@ -135,9 +137,7 @@ func (tc *ociChangedOnlyCase) assertGitReplay(
 	base := testutil.GitCommitAll(t, repo, "base", &git.CommitOptions{
 		Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"},
 	})
-	body, err := os.ReadFile(filepath.Join(root, tc.file))
-	assert.NoError(t, err)
-	testutil.WriteFile(t, root, tc.file, strings.Replace(string(body), tc.before, tc.after, 1))
+	writePlexInput(t, root, tc.after)
 
 	cacheDir := t.TempDir()
 	input, err := baseline.AutoResolve(t.Context(), baseline.Config{
@@ -207,28 +207,30 @@ func (tc *ociChangedOnlyCase) prepareTree(t *testing.T, registryURL string, side
 	if tc.unpatched[side] {
 		mode = "unpatched"
 	}
-	tree := ociPlexTree(t, registryURL, mode)
+	value := []string{tc.before, tc.after}[side]
+	strategy := originalStrategy
+	if tc.field == "strategy" {
+		strategy = value
+	}
+	tree := ociPlexTree(t, registryURL, mode, strategy)
 	root := tree.RepoRoot
 	addOCIChangedOnlySibling(t, root)
-	if tc.file == ociPlexReleaseFile {
-		body, err := os.ReadFile(filepath.Join(root, ociPlexReleaseFile))
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, ociPlexReleaseFile, string(body)+`  postRenderers:
-    - kustomize:
-        patches:
-          - target: {kind: ConfigMap, name: plex}
-            patch: |
-              - {op: add, path: /data/input, value: plain}
-`)
-	}
-	if side != 0 && tc.file != "" {
-		body, err := os.ReadFile(filepath.Join(root, tc.file))
-		assert.NoError(t, err)
-		assert.FatalIf(t, !strings.Contains(string(body), tc.before), "fixture edit matched no input")
-		testutil.WriteFile(t, root, tc.file, strings.Replace(string(body), tc.before, tc.after, 1))
+	if tc.field == "input" {
+		writePlexInput(t, root, value)
 	}
 	tree.Input = testDirectoryInput(t, root)
 	return tree
+}
+
+func writePlexInput(t *testing.T, root, value string) {
+	t.Helper()
+	release := testutil.HelmRelease("plex", "default", "charts/plex", manifest.BootstrapSourceID)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	release.Spec.PostRenderers = []helmv2.PostRenderer{{Kustomize: &helmv2.Kustomize{Patches: []fluxpatch.Patch{{
+		Target: &fluxpatch.Selector{Kind: manifest.KindConfigMap, Name: release.Name},
+		Patch:  manifesttest.JSONPatch("add", "/data/input", value),
+	}}}}}
+	testutil.WriteManifests(t, root, ociPlexReleaseFile, release)
 }
 
 func (tc *ociChangedOnlyCase) assertSelection(t *testing.T, runs []Rendered, full *[2][]map[string]any) {
@@ -295,35 +297,34 @@ func assertOCIPlexAttempts(t *testing.T, result *Result, covered bool, parentAtt
 
 func fluxInstanceChartRegistry(t *testing.T) string {
 	t.Helper()
-	return testutil.NewChartRegistry(t, []map[string]string{{
-		"instance/Chart.yaml":  "apiVersion: v2\nname: instance\nversion: 0.1.0\n",
-		"instance/values.yaml": "instance: {sync: {kind: GitRepository}}\n",
-		"instance/templates/instance.yaml": `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: flux-system}
-spec: {{ toYaml .Values.instance | nindent 2 }}
-`,
-	}}, false).URL
+	return testutil.NewChartRegistry(t, []map[string]string{
+		{
+			"instance/Chart.yaml": manifesttest.ChartMetadata("instance", "0.1.0"),
+			"instance/values.yaml": manifesttest.YAML(
+				map[string]fluxopv1.FluxInstanceSpec{
+					"instance": {Sync: &fluxopv1.Sync{Kind: sourcev1.GitRepositoryKind}},
+				},
+			),
+			"instance/templates/instance.yaml": manifesttest.HelmSpec(
+				&fluxopv1.FluxInstance{Name: "flux", Namespace: "flux-system"},
+				"instance",
+			),
+		},
+	}, false).URL
 }
 
 func addOCIChangedOnlySibling(t *testing.T, root string) {
 	t.Helper()
 	const sibling = "kubernetes/apps/default/sibling/app/"
-	testutil.WriteFile(t, root, sibling+"kustomization.yaml", "resources: [release.yaml]\n")
-	testutil.WriteFile(t, root, sibling+"release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: sibling, namespace: default}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/sibling
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`)
-	testutil.WriteFile(t, root, "charts/sibling/Chart.yaml", "apiVersion: v2\nname: sibling\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "charts/sibling/templates/config.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: sibling, namespace: default}
-data: {strategy: sibling}
-`)
+	testutil.WriteFile(t, root, sibling+"kustomization.yaml", manifesttest.Resources("release.yaml"))
+	release := testutil.HelmRelease("sibling", "default", "charts/sibling", manifest.BootstrapSourceID)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	testutil.WriteManifests(t, root, sibling+"release.yaml", release)
+	testutil.WriteFile(t, root, "charts/sibling/Chart.yaml", manifesttest.ChartMetadata("sibling", "1.0.0"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"charts/sibling/templates/config.yaml",
+		manifesttest.ConfigMap("default", "sibling", map[string]string{"strategy": "sibling"}),
+	)
 }

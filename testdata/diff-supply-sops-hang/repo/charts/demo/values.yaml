@@ -1,2 +1,0 @@
-snapshotsEnabled: true
-credentials: {secretContents: {cloud: fallback}}

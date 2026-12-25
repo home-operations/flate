@@ -8,12 +8,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -21,10 +25,15 @@ func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"apps/kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
-		"apps/owner.yaml": {Data: []byte(testutil.KustomizationYAML(
-			"app", "flux-system", "  path: ./missing\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-		))},
+		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
+		"apps/owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"app",
+				"./missing",
+				manifesttest.GitSource("", "flux-system"),
+			),
+		),
 	}
 	view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash,
 		gittree.ViewOptions{Mode: gittree.Direct, Current: files})
@@ -45,11 +54,16 @@ func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 		LocalPath: root,
 		LocalRoot: root,
 		FS: fstest.MapFS{
-			"source.yaml": {Data: []byte(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec: {url: 'https://fixture.invalid/repo', ref: {branch: main}}
-`)},
+			"source.yaml": manifesttest.ManifestFile(
+				&sourcev1.GitRepository{
+					Name:      "flux-system",
+					Namespace: "flux-system",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://fixture.invalid/repo",
+						Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+					},
+				},
+			),
 		},
 	}
 	for _, tc := range []struct {
@@ -86,19 +100,30 @@ func TestPlan_ParsedInputHandoff(t *testing.T) {
 	files := fstest.MapFS{}
 	reads := map[string]*atomic.Int64{}
 	for _, side := range []string{"left", "right"} {
-		files[side+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [bootstrap.yaml, owner.yaml]\n")}
+		files[side+"/kustomization.yaml"] = &fstest.MapFile{
+			Data: []byte(manifesttest.Resources("bootstrap.yaml", "owner.yaml")),
+		}
 		files[side+"/bootstrap.yaml"] = &fstest.MapFile{Data: []byte(
-			"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: bootstrap, namespace: apps}\nspec:\n  path: ./" + side + "\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+			manifesttest.YAML(
+				manifesttest.KustomizationFrom("apps", "bootstrap", "./"+side, manifesttest.GitSource("", "cluster")),
+			),
 		)}
 		files[side+"/owner.yaml"] = &fstest.MapFile{
 			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner, namespace: apps}\nspec:\n  path: ./" + side + "/leaf\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+				manifesttest.YAML(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"owner",
+						"./"+side+"/leaf",
+						manifesttest.GitSource("", "cluster"),
+					),
+				),
 			),
 		}
-		files[side+"/leaf/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
+		files[side+"/leaf/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
 		files[side+"/leaf/cm.yaml"] = &fstest.MapFile{
 			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {side: " + side + "}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("apps", "payload", map[string]string{"side": side})),
 			),
 		}
 		reads[side+"/owner.yaml"] = &atomic.Int64{}
@@ -198,15 +223,20 @@ func TestRun_PreparedInputAdmission(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [owner.yaml, secret.yaml]\n")},
-		"owner.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: planned, namespace: apps}\nspec: {path: ./leaf}\n",
-			),
-		},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "secret.yaml"))},
+		"owner.yaml":         manifesttest.ManifestFile(manifesttest.Kustomization("apps", "planned", "./leaf")),
 		"secret.yaml": {
 			Data: []byte(
-				"apiVersion: v1\nkind: Secret\nmetadata: {name: secret, namespace: apps}\nstringData: {KEY: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
+				manifesttest.YAML(
+					manifesttest.WithSOPS(
+						&corev1.Secret{
+							Name:       "secret",
+							Namespace:  "apps",
+							StringData: map[string]string{"KEY": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+						},
+						map[string]any{"mac": "encrypted"},
+					),
+				),
 			),
 		},
 	}
@@ -236,12 +266,10 @@ func TestRun_PreparedInputAdmission(t *testing.T) {
 					nil,
 					plumbing.ZeroHash,
 					gittree.ViewOptions{Mode: gittree.Direct, Current: fstest.MapFS{
-						"kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
-						"owner.yaml": {
-							Data: []byte(
-								"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: authoritative, namespace: apps}\nspec: {path: ./other}\n",
-							),
-						},
+						"kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
+						"owner.yaml": manifesttest.ManifestFile(
+							manifesttest.Kustomization("apps", "authoritative", "./other"),
+						),
 					}},
 				)
 				assert.NoError(t, err)

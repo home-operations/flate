@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
@@ -205,7 +207,20 @@ func TestDirtyRerun_EqualOutputReuse(t *testing.T) {
 
 func independentWriterFixture(name, color string) *manifest.ResourceSet {
 	rs := selectorFixture(name, color)
-	rs.ResourcesTemplate = "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata:\n  name: emitted-" + name + "\n  namespace: ns\n  labels: {color: red}\nspec: {type: Static}\n---\napiVersion: example.com/v1\nkind: RenderMarker\nmetadata: {name: rendered-" + name + ", namespace: ns}\n"
+	rs.ResourcesTemplate = manifesttest.Manifests(
+		&fluxopv1.ResourceSetInputProvider{
+			Name:      "emitted-" + name,
+			Namespace: "ns",
+			Labels:    map[string]string{"color": "red"},
+			Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+		},
+		&metav1.PartialObjectMetadata{
+			APIVersion: "example.com/v1",
+			Kind:       "RenderMarker",
+			Name:       "rendered-" + name,
+			Namespace:  "ns",
+		},
+	)
 	return rs
 }
 
@@ -219,7 +234,9 @@ func selectorFixture(name, color string) *manifest.ResourceSet {
 				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"color": color}},
 			},
 		},
-		ResourcesTemplate: "<< if inputs >>\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.provider.name >>', namespace: ns}\ndata: {value: selected}\n<< end >>\n",
+		ResourcesTemplate: "<< if inputs >>\n" + manifesttest.YAML(
+			manifesttest.ConfigMap("ns", "<< inputs.provider.name >>", map[string]string{"value": "selected"}),
+		) + "<< end >>\n",
 	}
 }
 
@@ -472,7 +489,7 @@ func runIndependentWriterRounds(b *testing.B, scope *independentWriterRounds) {
 			)
 			fresh := *p
 			fresh.Status.ExportedInputs = []fluxopv1.ResourceSetInput{
-				{"revision": {Raw: []byte(strconv.Itoa((*scope.generation)))}},
+				{"revision": manifesttest.JSON(*scope.generation)},
 			}
 			(*scope.s).AddObject(&fresh)
 		}

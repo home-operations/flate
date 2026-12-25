@@ -8,6 +8,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -45,12 +46,12 @@ func testRenderTreesClusterAdvisoriesCase(t *testing.T, testCaseInput *string,
 			}
 			root := t.TempDir()
 			writeSubstitutionCluster(t, root, "settings", fmt.Sprintf("${VALUE}-%d", side))
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, settings.yaml]\n")
-			testutil.WriteFile(
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "settings.yaml"))
+			testutil.WriteManifests(
 				t,
 				root,
 				"settings.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: repository}\n",
+				manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "repository"}),
 			)
 			failed := (*testCaseInput) == "head_failed" && side == manifest.TreeHead ||
 				(*testCaseInput) ==

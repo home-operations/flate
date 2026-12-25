@@ -3,7 +3,6 @@ package discovery_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +10,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -19,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,26 +33,31 @@ func TestRun_SmallTree(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"parent",
+		"./apps",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "flux", "parent.yaml"),
-		testutil.KustomizationYAML(
-			"parent",
-			"flux-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n  interval: 10m\n",
-		),
+		manifesttest.YAML(owner),
 	)
+	childOwner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"child",
+		"./apps/leaf",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	childOwner.Spec.Interval.Duration = 10 * time.Minute
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "apps", "child.yaml"),
-		testutil.KustomizationYAML(
-			"child",
-			"flux-system",
-			"  path: ./apps/leaf\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n  interval: 10m\n",
-		),
+		manifesttest.YAML(childOwner),
 	)
-	testutil.WriteFileAt(t, filepath.Join(dir, "apps", "leaf", "kustomization.yaml"), `resources: []
-`)
+	testutil.WriteFileAt(t, filepath.Join(dir, "apps", "leaf", "kustomization.yaml"), manifesttest.Resources())
 
 	st := store.New()
 	res, err := discovery.Run(context.Background(), testConfig(t, discovery.Config{
@@ -84,7 +96,7 @@ func TestRun_NamespaceIndependentOfDiscoveryDepth(t *testing.T) {
 	}{
 		{"none", "", ""},
 		{"no_ref", "https://example.invalid/self.git", ""},
-		{"non_matching_ref", "https://example.invalid/x.git", "  ref: {branch: main}\n"},
+		{"non_matching_ref", "https://example.invalid/x.git", "main"},
 	} {
 		t.Run(repo.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,35 +112,19 @@ func TestRun_NamespaceIndependentOfDiscoveryDepth(t *testing.T) {
 func TestRun_IndexesParentBeforeHelmReleaseArrival(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"flux/apps.yaml",
-		testutil.KustomizationYAML(
-			"apps",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system")),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources: [release.yaml, producer.yaml]\n")
-	release := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: demo
-  namespace: apps
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("release.yaml", "producer.yaml"))
+	demo := testutil.HelmRelease("demo", "apps", "charts/demo", manifest.BootstrapSourceID)
+	demo.Spec.Interval.Duration = 0
+	release := manifesttest.YAML(demo)
 	testutil.WriteFile(t, dir, "apps/release.yaml", release)
 	testutil.WriteFile(t, dir, "orphan.yaml", strings.Replace(release, "name: demo", "name: orphan", 1))
-	testutil.WriteFile(t, dir, "apps/producer.yaml", `apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: values, namespace: apps}
-spec: {target: {name: values}}
-`)
+	testutil.WriteManifests(t, dir, "apps/producer.yaml", manifesttest.ExternalSecret("apps", "values", "values"))
 
 	st := store.New()
 	foreign := &manifest.RawObject{
@@ -203,16 +199,19 @@ func TestRun_AliasesNonDefaultNamespaceBootstrap(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
+	owner := manifesttest.KustomizationFrom(
+		"gitops-system",
+		"flux-repositories",
+		"./apps",
+		manifesttest.GitSource("gitops-system", "gitops-system"),
+	)
+	owner.Spec.Interval.Duration = time.Hour
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "flux", "cluster.yaml"),
-		testutil.KustomizationYAML(
-			"flux-repositories",
-			"gitops-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: gitops-system\n    namespace: gitops-system\n  interval: 1h\n",
-		),
+		manifesttest.YAML(owner),
 	)
-	testutil.WriteFileAt(t, filepath.Join(dir, "apps", "kustomization.yaml"), "resources: []\n")
+	testutil.WriteFileAt(t, filepath.Join(dir, "apps", "kustomization.yaml"), manifesttest.Resources())
 
 	st := store.New()
 	{
@@ -223,7 +222,7 @@ func TestRun_AliasesNonDefaultNamespaceBootstrap(t *testing.T) {
 	}
 
 	aliased := manifest.NamedResource{
-		Group: "source.toolkit.fluxcd.io",
+		Group: sourcev1.GroupVersion.Group,
 		Kind:  manifest.KindGitRepository, Namespace: "gitops-system", Name: "gitops-system",
 	}
 	assert.ErrorIf(
@@ -300,10 +299,13 @@ func assertAdmittedScanCoordinates(t *testing.T, root, kind, scan string) {
 		_, err := os.Stat(root)
 		assert.FatalIf(t, !errors.Is(err, fs.ErrNotExist), "virtual label exists on disk: %v", err)
 	}
-	body := testutil.KustomizationYAML(
-		"root",
-		"flux-system",
-		"  path: .\n  sourceRef: {kind: "+kind+", name: missing}\n",
+	body := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"root",
+			".",
+			kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "missing"},
+		),
 	)
 	input := &store.SourceArtifact{
 		Provider:  store.ProviderInput,
@@ -403,46 +405,38 @@ func TestRun_BootstrapOCIArtifactRoot(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				dir,
 				"entry/ks.yaml",
-				testutil.KustomizationYAML(
-					"parent",
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./apps/x\n  sourceRef: {kind: "+kind+", name: source}\n",
+					"parent",
+					"./apps/x",
+					kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "source"},
 				),
 			)
-			testutil.WriteFile(t, dir, "apps/x/kustomization.yaml", "resources: [cm.yaml, child.yaml]\n")
-			testutil.WriteFile(
+			testutil.WriteFile(t, dir, "apps/x/kustomization.yaml", manifesttest.Resources("cm.yaml", "child.yaml"))
+			testutil.WriteManifests(
 				t,
 				dir,
 				"apps/x/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {K: value}\n",
+				manifesttest.ConfigMap("apps", "payload", map[string]string{"K": "value"}),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				dir,
 				"apps/x/child.yaml",
-				testutil.KustomizationYAML(
-					"child",
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./consumer\n  sourceRef: {kind: "+kind+", name: source}\n",
+					"child",
+					"./consumer",
+					kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "source"},
 				),
 			)
-			testutil.WriteFile(t, dir, "consumer/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(
-				t,
-				dir,
-				"consumer/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\n",
-			)
-			testutil.WriteFile(
-				t,
-				dir,
-				"sibling/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n",
-			)
+			testutil.WriteFile(t, dir, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(t, dir, "consumer/cm.yaml", manifesttest.ConfigMap("", "result", nil))
+			testutil.WriteManifests(t, dir, "sibling/cm.yaml", manifesttest.ConfigMap("", "unrelated", nil))
 			st := store.New()
 			res, err := discovery.Run(
 				t.Context(),
@@ -502,49 +496,63 @@ func TestRun_LoadsResourceSetAndDeepRSIP(t *testing.T) {
 
 	// Root: a parent KS that points at apps/, plus an RS at the same
 	// level. The RS selects RSIPs by label in its own namespace.
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"parent",
+		"./apps",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "flux", "parent.yaml"),
-		testutil.KustomizationYAML(
-			"parent",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n  interval: 10m\n",
+		manifesttest.YAML(owner),
+	)
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "flux", "rs.yaml"),
+		"---\n"+manifesttest.Manifests(
+			&fluxopv1.ResourceSet{
+				Name:      "late-rs",
+				Namespace: "flux-system",
+				Spec: fluxopv1.ResourceSetSpec{
+					InputsFrom: []fluxopv1.InputProviderReference{
+						{
+							APIVersion: "fluxcd.controlplane.io/v1",
+							Kind:       fluxopv1.ResourceSetInputProviderKind,
+							Selector:   &metav1.LabelSelector{MatchLabels: map[string]string{"role": "db"}},
+						},
+					},
+					ResourcesTemplate: manifesttest.Manifests(
+						manifesttest.KustomizationFrom(
+							"flux-system",
+							"child-<< index (index inputs \"provider\") \"name\" >>",
+							"./child",
+							manifesttest.GitSource("", "flux-system"),
+						),
+					),
+				},
+			},
 		),
 	)
-	testutil.WriteFileAt(t, filepath.Join(dir, "flux", "rs.yaml"), `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: late-rs, namespace: flux-system}
-spec:
-  inputsFrom:
-    - apiVersion: fluxcd.controlplane.io/v1
-      kind: ResourceSetInputProvider
-      selector:
-        matchLabels: {role: db}
-  resourcesTemplate: |
-    ---
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: child-<< index (index inputs "provider") "name" >>, namespace: flux-system}
-    spec:
-      path: ./child
-      sourceRef: {kind: GitRepository, name: flux-system}
-`)
 	// RSIP lives BEHIND the parent KS's path — discovery must expand
 	// that path so the RSIP is loaded into the store for the run-time
 	// RS controller to resolve.
-	testutil.WriteFileAt(t, filepath.Join(dir, "apps", "rsip.yaml"), `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata:
-  name: rsip
-  namespace: flux-system
-  labels: {role: db}
-spec:
-  type: Static
-  defaultValues:
-    user: alice
-`)
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "apps", "rsip.yaml"),
+		"---\n"+manifesttest.Manifests(
+			&fluxopv1.ResourceSetInputProvider{
+				Name:      "rsip",
+				Namespace: "flux-system",
+				Labels:    map[string]string{"role": "db"},
+				Spec: fluxopv1.ResourceSetInputProviderSpec{
+					Type:          fluxopv1.InputProviderStatic,
+					DefaultValues: fluxopv1.ResourceSetInput{"user": manifesttest.JSON("alice")},
+				},
+			},
+		),
+	)
 
 	st := store.New()
 	res, err := discovery.Run(context.Background(), testConfig(t, discovery.Config{
@@ -554,7 +562,7 @@ spec:
 
 	// The RS itself is loaded into the store as a node for the run phase.
 	rsID := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "late-rs",
@@ -566,7 +574,7 @@ spec:
 	// The deep RSIP behind the parent KS's path is loaded — discovery
 	// walked the spec.path even though it no longer expands the RS.
 	rsipID := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSetInputProvider,
 		Namespace: "flux-system",
 		Name:      "rsip",
@@ -641,38 +649,31 @@ func testRunNamespaceIndependentOfDiscoveryDepthCaseCase(
 	root := t.TempDir()
 	testutil.GitInit(t, root)
 	for _, file := range []struct {
-		path, name, namespace, target, extra string
+		path, name, namespace, target, namespaceOverride string
 	}{
 		{"flux/a.yaml", "a", "flux-system", "./apps", ""},
 		{"flux/c.yaml", "c", "flux-system", "./clusters", ""},
 		{"apps/team/x.yaml", "x", "", "./xout", ""},
 		{"clusters/c2.yaml", "c2", "flux-system", "./deep", ""},
-		{(*testCaseInput.placement) + "/b.yaml", "b", "flux-system", "./apps/team", "  targetNamespace: team\n"},
+		{(*testCaseInput.placement) + "/b.yaml", "b", "flux-system", "./apps/team", "team"},
 	} {
-		testutil.WriteFile(
-			t,
-			root,
-			file.path,
-			testutil.KustomizationYAML(
-				file.name,
-				file.namespace,
-				"  path: "+file.target+"\n"+file.extra+"  sourceRef: {kind: GitRepository, name: flux-system}\n",
-			),
+		owner := manifesttest.KustomizationFrom(
+			file.namespace,
+			file.name,
+			file.target,
+			manifesttest.GitSource("", "flux-system"),
 		)
+		owner.Spec.TargetNamespace = file.namespaceOverride
+		testutil.WriteFile(t, root, file.path, manifesttest.YAML(owner))
 	}
-	if (*testCaseInput.testCaseInput).name != "none" {
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/repo.yaml",
-			fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: %s
-%s`, (*testCaseInput.testCaseInput).url, (*testCaseInput.testCaseInput).ref),
-		)
+	if repo := *testCaseInput.testCaseInput; repo.name != "none" {
+		source := manifesttest.GitRepository("flux-system", "flux-system", repo.url)
+		if repo.ref != "" {
+			source.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: repo.ref}
+		}
+		testutil.WriteFile(t, root, "flux/repo.yaml", manifesttest.YAML(source))
 	}
+
 	st := store.New()
 	result, err := discovery.Run(t.Context(), testConfig(t, discovery.Config{
 		Path: filepath.Join(root, "flux"), Store: st,

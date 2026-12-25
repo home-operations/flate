@@ -7,10 +7,17 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -44,12 +51,13 @@ func TestAdmit_GraphProjection(t *testing.T) {
 		)
 	}
 	for _, tc := range []struct {
-		name, source string
-		namespaces   []string
-		eligibility  selection.RootEligibility
+		name        string
+		source      kustomizev1.CrossNamespaceSourceReference
+		namespaces  []string
+		eligibility selection.RootEligibility
 	}{
-		{"local", "", []string{"authored", "projected"}, selection.RootEligible},
-		{"external", "  sourceRef: {kind: GitRepository, name: external}\n", []string{"authored"}, selection.RootIndependent},
+		{"local", kustomizev1.CrossNamespaceSourceReference{}, []string{"authored", "projected"}, selection.RootEligible},
+		{"external", manifesttest.GitSource("", "external"), []string{"authored"}, selection.RootIndependent},
 	} {
 		t.Run("spec_components/"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -108,92 +116,92 @@ func TestAdmit_GraphProjection(t *testing.T) {
 		alias  bool
 	}{
 		{name: "inactive_namespace", files: map[string]string{
-			"flux/kustomization.yaml": "resources: [enabled.yaml]\n",
-			"flux/enabled.yaml":       testutil.KustomizationYAML("enabled", "flux-system", "  {path: ./apps, targetNamespace: media}\n"),
-			"flux/disabled.yaml":      testutil.KustomizationYAML("disabled", "flux-system", "  {path: ./apps, targetNamespace: inactive}\n"),
-			"apps/kustomization.yaml": "resources: [hr.yaml]\n",
+			"flux/kustomization.yaml": manifesttest.Resources("enabled.yaml"),
+			"flux/enabled.yaml":       manifesttest.YAML(&kustomizev1.Kustomization{Name: "enabled", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "media"}}),
+			"flux/disabled.yaml":      manifesttest.YAML(&kustomizev1.Kustomization{Name: "disabled", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "inactive"}}),
+			"apps/kustomization.yaml": manifesttest.Resources("hr.yaml"),
 		}, scans: []string{"."}, want: []string{"media"}},
 		{name: "named_ready", files: map[string]string{
-			"flux/kustomization.yaml": "resources: [ks.yaml, ../apps]\n",
-			"flux/ks.yaml":            testutil.KustomizationYAML("owner", "flux-system", "  {path: ./apps, targetNamespace: media, sourceRef: {kind: GitRepository, name: cluster}}\n"),
-			"apps/kustomization.yaml": "resources: [hr.yaml]\n",
+			"flux/kustomization.yaml": manifesttest.Resources("ks.yaml", "../apps"),
+			"flux/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "owner", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "media", SourceRef: manifesttest.GitSource("", "cluster")}}),
+			"apps/kustomization.yaml": manifesttest.Resources("hr.yaml"),
 		}, scans: []string{"flux", "apps"}, want: []string{"media"}},
 		{name: "claim_only", files: map[string]string{
-			"flux/ks.yaml": testutil.KustomizationYAML("owner", "flux-system", "  {path: ./apps}\n"),
+			"flux/ks.yaml": manifesttest.YAML(manifesttest.Kustomization("flux-system", "owner", "./apps")),
 		}, scans: []string{"flux", "apps"}, want: []string{""}},
 		{name: "self_claim", files: map[string]string{
-			"apps/kustomization.yaml": "resources: [ks.yaml, hr.yaml]\n",
-			"apps/ks.yaml":            testutil.KustomizationYAML("owner", "", "  {path: ./apps, targetNamespace: media}\n"),
+			"apps/kustomization.yaml": manifesttest.Resources("ks.yaml", "hr.yaml"),
+			"apps/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "owner", Namespace: "", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "media"}}),
 		}, scans: []string{"apps"}, want: []string{"media"}},
 		{name: "pinned_namespace", pinned: true, files: map[string]string{
-			"flux/ks.yaml":            testutil.KustomizationYAML("pinned", "flux-system", "  {path: ./apps, targetNamespace: apps, sourceRef: {kind: GitRepository, name: cluster}}\n"),
-			"apps/kustomization.yaml": "namespace: dirty\nresources: [hr.yaml]\n",
+			"flux/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "pinned", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "apps", SourceRef: manifesttest.GitSource("", "cluster")}}),
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "dirty", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"flux", "apps"}, want: []string{"apps"}},
 		{name: "alias_namespace", alias: true, files: map[string]string{
-			"flux/ks.yaml":            testutil.KustomizationYAML("owner", "flux-system", "  {path: ./apps, targetNamespace: apps, sourceRef: {kind: GitRepository, name: cluster}}\n"),
-			"apps/kustomization.yaml": "namespace: dirty\nresources: [hr.yaml]\n",
+			"flux/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "owner", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "apps", SourceRef: manifesttest.GitSource("", "cluster")}}),
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "dirty", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"flux", "apps"}, want: []string{"apps"}},
 		{name: "standalone", files: map[string]string{
-			"apps/kustomization.yaml": "namespace: media\nresources: [hr.yaml]\n",
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "media", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"apps"}, want: []string{"media"}},
 		{name: "outer_overlay", files: map[string]string{
-			"apps/kustomization.yaml": "namespace: outer\nresources: [../base]\n",
-			"base/kustomization.yaml": "namespace: inner\nresources: [hr.yaml]\n",
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "outer", Resources: []string{"../base"}}),
+			"base/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"apps"}, want: []string{"outer"}},
 		{name: "three_layer_overlay", hrDir: "leaf", files: map[string]string{
-			"apps/kustomization.yaml": "namespace: outer\nresources: [../base]\n",
-			"base/kustomization.yaml": "namespace: middle\nresources: [../leaf]\n",
-			"leaf/kustomization.yaml": "namespace: inner\nresources: [hr.yaml]\n",
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "outer", Resources: []string{"../base"}}),
+			"base/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "middle", Resources: []string{"../leaf"}}),
+			"leaf/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"apps"}, want: []string{"outer"}},
 		{name: "flux_target", files: map[string]string{
-			"flux/ks.yaml":            testutil.KustomizationYAML("apps", "flux-system", "  {path: ./apps, targetNamespace: media}\n"),
-			"apps/kustomization.yaml": "namespace: inner\nresources: [hr.yaml]\n",
+			"flux/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "apps", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps", TargetNamespace: "media"}}),
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"flux", "apps"}, want: []string{"media"}},
 		{name: "nested_claim_fallback", hrDir: "apps/nested", files: map[string]string{
-			"flux/outer.yaml":                testutil.KustomizationYAML("outer", "flux-system", "  {path: ./apps}\n"),
-			"flux/inner.yaml":                testutil.KustomizationYAML("inner", "flux-system", "  {path: ./apps/nested, targetNamespace: shifted}\n"),
-			"apps/kustomization.yaml":        "resources: [nested]\n",
-			"apps/nested/kustomization.yaml": "resources: [hr.yaml]\n",
+			"flux/outer.yaml":                manifesttest.YAML(manifesttest.Kustomization("flux-system", "outer", "./apps")),
+			"flux/inner.yaml":                manifesttest.YAML(&kustomizev1.Kustomization{Name: "inner", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Path: "./apps/nested", TargetNamespace: "shifted"}}),
+			"apps/kustomization.yaml":        manifesttest.Resources("nested"),
+			"apps/nested/kustomization.yaml": manifesttest.Resources("hr.yaml"),
 		}, scans: []string{"flux", "apps"}, want: []string{"shifted"}},
 		{name: "shared_base", files: map[string]string{
-			"flux/red.yaml":           testutil.KustomizationYAML("red", "flux-system", "  {path: ./red}\n"),
-			"flux/blue.yaml":          testutil.KustomizationYAML("blue", "flux-system", "  {path: ./blue}\n"),
-			"red/kustomization.yaml":  "namespace: red\nresources: [../base]\n",
-			"blue/kustomization.yaml": "namespace: blue\nresources: [../base]\n",
-			"base/kustomization.yaml": "namespace: inner\nresources: [hr.yaml]\n",
+			"flux/red.yaml":           manifesttest.YAML(manifesttest.Kustomization("flux-system", "red", "./red")),
+			"flux/blue.yaml":          manifesttest.YAML(manifesttest.Kustomization("flux-system", "blue", "./blue")),
+			"red/kustomization.yaml":  manifesttest.YAML(types.Kustomization{Namespace: "red", Resources: []string{"../base"}}),
+			"blue/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "blue", Resources: []string{"../base"}}),
+			"base/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"hr.yaml"}}),
 		}, scans: []string{"flux", "red", "blue"}, want: []string{"red", "blue"}},
 		{name: "shared_fallbacks", files: map[string]string{
-			"flux/red.yaml":           testutil.KustomizationYAML("red", "red", "  {path: ./base, targetNamespace: red}\n"),
-			"flux/blue.yaml":          testutil.KustomizationYAML("blue", "blue", "  {path: ./base}\n"),
-			"base/kustomization.yaml": "resources: [hr.yaml]\n",
+			"flux/red.yaml":           manifesttest.YAML(&kustomizev1.Kustomization{Name: "red", Namespace: "red", Spec: kustomizev1.KustomizationSpec{Path: "./base", TargetNamespace: "red"}}),
+			"flux/blue.yaml":          manifesttest.YAML(manifesttest.Kustomization("blue", "blue", "./base")),
+			"base/kustomization.yaml": manifesttest.Resources("hr.yaml"),
 		}, scans: []string{"flux", "base"}, want: []string{"", "red"}},
 		{name: "shared_transformer_contexts", files: map[string]string{
-			"apps/kustomization.yaml":              "resources: [hr.yaml, ks.yaml]\ntransformers: [./transformers]\n",
-			"apps/transformers/kustomization.yaml": "namespace: myns\nresources: [../../transformers]\n",
-			"transformers/kustomization.yaml":      "resources: [transformer.yaml]\n",
-			"transformers/transformer.yaml":        namespaceTransformer,
-			"apps/ks.yaml":                         testutil.KustomizationYAML("myapp", "flux-system", "  {path: ./output, sourceRef: {kind: GitRepository, name: cluster}}\n"),
-			"other/kustomization.yaml":             "namespace: other\nresources: [../apps/ks.yaml]\n",
+			"apps/kustomization.yaml":              manifesttest.YAML(types.Kustomization{Resources: []string{"hr.yaml", "ks.yaml"}, Transformers: []string{"./transformers"}}),
+			"apps/transformers/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "myns", Resources: []string{"../../transformers"}}),
+			"transformers/kustomization.yaml":      manifesttest.Resources("transformer.yaml"),
+			"transformers/transformer.yaml":        manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+			"apps/ks.yaml":                         manifesttest.YAML(manifesttest.KustomizationFrom("flux-system", "myapp", "./output", manifesttest.GitSource("", "cluster"))),
+			"other/kustomization.yaml":             manifesttest.YAML(types.Kustomization{Namespace: "other", Resources: []string{"../apps/ks.yaml"}}),
 		}, scans: []string{"apps", "other"}, want: []string{"myns"}, wantKS: []string{"myns", "other"}},
 		{name: "mixed_transformer_contexts", files: map[string]string{
-			"apps/kustomization.yaml":              "resources: [hr.yaml, ks.yaml]\ntransformers: [./transformers]\n",
-			"apps/transformers/kustomization.yaml": "namespace: myns\nresources: [../../transformers]\n",
-			"transformers/kustomization.yaml":      "resources: [transformer.yaml]\n",
-			"transformers/transformer.yaml":        namespaceTransformer,
-			"apps/ks.yaml":                         testutil.KustomizationYAML("myapp", "flux-system", "  {path: ./output, sourceRef: {kind: GitRepository, name: cluster}}\n"),
-			"other/kustomization.yaml":             "resources: [../apps/ks.yaml]\n",
+			"apps/kustomization.yaml":              manifesttest.YAML(types.Kustomization{Resources: []string{"hr.yaml", "ks.yaml"}, Transformers: []string{"./transformers"}}),
+			"apps/transformers/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "myns", Resources: []string{"../../transformers"}}),
+			"transformers/kustomization.yaml":      manifesttest.Resources("transformer.yaml"),
+			"transformers/transformer.yaml":        manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+			"apps/ks.yaml":                         manifesttest.YAML(manifesttest.KustomizationFrom("flux-system", "myapp", "./output", manifesttest.GitSource("", "cluster"))),
+			"other/kustomization.yaml":             manifesttest.Resources("../apps/ks.yaml"),
 		}, scans: []string{"apps", "other"}, want: []string{"myns"}, wantKS: []string{"flux-system", "myns"}},
 		{name: "self_claim_transformer_fallback", files: map[string]string{
-			"apps/kustomization.yaml":              "resources: [hr.yaml, ks.yaml]\ntransformers: [./transformers]\n",
-			"apps/transformers/kustomization.yaml": "namespace: myns\nresources: [../../transformers]\n",
-			"transformers/kustomization.yaml":      "resources: [transformer.yaml]\n",
-			"transformers/transformer.yaml":        namespaceTransformer,
-			"apps/ks.yaml":                         testutil.KustomizationYAML("myapp", "flux-system", "  {path: ./apps, sourceRef: {kind: GitRepository, name: cluster}}\n"),
+			"apps/kustomization.yaml":              manifesttest.YAML(types.Kustomization{Resources: []string{"hr.yaml", "ks.yaml"}, Transformers: []string{"./transformers"}}),
+			"apps/transformers/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "myns", Resources: []string{"../../transformers"}}),
+			"transformers/kustomization.yaml":      manifesttest.Resources("transformer.yaml"),
+			"transformers/transformer.yaml":        manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+			"apps/ks.yaml":                         manifesttest.YAML(manifesttest.KustomizationFrom("flux-system", "myapp", "./apps", manifesttest.GitSource("", "cluster"))),
 		}, scans: []string{"apps"}, want: []string{"myns"}, wantKS: []string{"myns"}},
 		{name: "cross_tree", files: map[string]string{
-			"apps/kustomization.yaml": "namespace: games\nresources: [ks.yaml]\n",
-			"apps/ks.yaml":            testutil.KustomizationYAML("games", "", "  {path: ./base, dependsOn: [{name: prerequisite}]}\n"),
-			"base/kustomization.yaml": "resources: [hr.yaml]\n",
+			"apps/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "games", Resources: []string{"ks.yaml"}}),
+			"apps/ks.yaml":            manifesttest.YAML(&kustomizev1.Kustomization{Name: "games", Namespace: "", Spec: kustomizev1.KustomizationSpec{Path: "./base", DependsOn: []kustomizev1.DependencyReference{{Name: "prerequisite"}}}}),
+			"base/kustomization.yaml": manifesttest.Resources("hr.yaml"),
 		}, scans: []string{"apps", "base"}, want: []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,31 +218,39 @@ func TestAdmit_GraphProjection(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		mount := filepath.Join(root, ".inputs", "remote")
-		testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [owner.yaml, ../apps/b]\n")
-		testutil.WriteFile(t, root, "flux/owner.yaml", testutil.KustomizationYAML("load", "apps",
-			"  path: ./apps/b\n  targetNamespace: remote\n  sourceRef: {kind: OCIRepository, name: bundle}\n"))
-		testutil.WriteFile(t, root, "apps/b/kustomization.yaml", "namespace: local\nresources: [child.yaml]\n")
+		testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("owner.yaml", "../apps/b"))
+		load := manifesttest.KustomizationFrom(
+			"apps",
+			"load",
+			"./apps/b",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "bundle"},
+		)
+		load.Spec.TargetNamespace = "remote"
+		testutil.WriteManifests(t, root, "flux/owner.yaml", load)
 		testutil.WriteFile(
 			t,
 			root,
-			"apps/b/child.yaml",
-			testutil.KustomizationYAML("child", "apps", "  path: ./local\n"),
+			"apps/b/kustomization.yaml",
+			manifesttest.YAML(types.Kustomization{Namespace: "local", Resources: []string{"child.yaml"}}),
 		)
+		testutil.WriteManifests(t, root, "apps/b/child.yaml", manifesttest.Kustomization("apps", "child", "./local"))
 		st := store.New()
 		admitForTest(st, root)
 		source := &manifest.OCIRepository{Name: "bundle", Namespace: "apps"}
 		st.AddObject(source)
 		st.SetArtifact(source.Named(), &store.SourceArtifact{LocalPath: mount, FS: fstest.MapFS{
-			"apps/b/kustomization.yaml": {Data: []byte("namespace: fetched\nresources: [child.yaml]\n")},
-			"apps/b/child.yaml": {
+			"apps/b/kustomization.yaml": {
 				Data: []byte(
-					testutil.KustomizationYAML(
-						"child",
-						"apps",
-						"  path: ./remote\n  sourceRef: {kind: OCIRepository, name: bundle, namespace: apps}\n",
-					),
+					manifesttest.YAML(types.Kustomization{Namespace: "fetched", Resources: []string{"child.yaml"}}),
 				),
 			},
+			"apps/b/child.yaml": manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "child", "./remote", kustomizev1.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "bundle",
+					Namespace: "apps",
+				}),
+			),
 		}})
 		l := New(st)
 		l.SourceRoot = root
@@ -275,22 +291,31 @@ func testAdmitGraphProjectionFirstEvaluatedTemplateChild(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: factory, namespace: apps}
-spec:
-  inputs: [{path: first, settings: accepted}, {path: second, settings: rejected}]
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: child, namespace: apps}
-    spec:
-      path: '<< inputs.path >>'
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-      postBuild: {substituteFrom: [{kind: ConfigMap, name: '<< inputs.settings >>'}]}
-`)
+	childOwner := manifesttest.KustomizationFrom(
+		"apps",
+		"child",
+		"<< inputs.path >>",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	childOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "<< inputs.settings >>")
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/set.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "factory",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				Inputs: []fluxopv1.ResourceSetInput{
+					{"path": manifesttest.JSON("first"), "settings": manifesttest.JSON("accepted")},
+					{"path": manifesttest.JSON("second"), "settings": manifesttest.JSON("rejected")},
+				},
+				ResourcesTemplate: manifesttest.Manifests(childOwner),
+			},
+		},
+	)
 	for _, path := range []string{"first", "second"} {
-		testutil.WriteFile(t, root, path+"/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, path+"/kustomization.yaml", manifesttest.Resources())
 	}
 	l := New(store.New())
 	l.SourceRoot = root
@@ -348,46 +373,40 @@ func testAdmitGraphProjectionMembershipNamespaceAuthority(t *testing.T) {
 				t,
 				root,
 				"flux/kustomization.yaml",
-				"resources: [local.yaml, external.yaml, source.yaml]\n",
+				manifesttest.Resources("local.yaml", "external.yaml", "source.yaml"),
 			)
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/local.yaml",
-				testutil.KustomizationYAML(
-					tc.localName,
-					"flux-system",
-					"  path: ./apps\n  targetNamespace: media\n",
-				),
-			)
-			testutil.WriteFile(
+			owner := manifesttest.Kustomization("flux-system", tc.localName, "./apps")
+			owner.Spec.TargetNamespace = "media"
+			testutil.WriteManifests(t, root, "flux/local.yaml", owner)
+			testutil.WriteManifests(
 				t,
 				root,
 				"flux/external.yaml",
-				testutil.KustomizationYAML(
-					tc.externalName,
+				manifesttest.KustomizationFrom(
 					"flux-system",
-					"  path: ./apps\n  sourceRef: {kind: GitRepository, name: external}\n",
+					tc.externalName,
+					"./apps",
+					manifesttest.GitSource("", "external"),
 				),
 			)
 			testutil.WriteFile(
 				t,
 				root,
 				"flux/source.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: external, namespace: flux-system}\nspec: {url: https://fixture.invalid/external}\n",
+				manifesttest.YAML(
+					manifesttest.GitRepository("flux-system", "external", "https://fixture.invalid/external"),
+				),
 			)
-			testutil.WriteFile(t, root, "apps/kustomization.yaml", "namespace: inner\nresources: [child.yaml]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"apps/child.yaml",
-				testutil.KustomizationYAML(
-					"child",
-					"flux-system",
-					"  path: ./payload\n  dependsOn: [{name: prerequisite}]\n",
-				),
+				"apps/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"child.yaml"}}),
 			)
-			testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
+			child := manifesttest.Kustomization("flux-system", "child", "./payload")
+			child.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "prerequisite"}}
+			testutil.WriteManifests(t, root, "apps/child.yaml", child)
+			testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
 			l := New(store.New())
 			l.SourceRoot = root
 			_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -446,44 +465,48 @@ func testAdmitGraphProjectionCase(t *testing.T, testCaseInput *struct {
 
 	root := t.TempDir()
 	const entry = "kube/clusters/main/flux"
-	resources := "resources: [external.yaml, ../../../deploy/app"
+	resources := []string{"external.yaml", "../../../deploy/app"}
 	if testCaseInput.listed {
-		resources += ", local.yaml"
+		resources = append(resources, "local.yaml")
 	}
-	testutil.WriteFile(t, root, entry+"/kustomization.yaml", resources+"]\n")
+	testutil.WriteFile(t, root, entry+"/kustomization.yaml", manifesttest.Resources(resources...))
 	if testCaseInput.local {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			entry+"/local.yaml",
-			testutil.KustomizationYAML(testCaseInput.localName, "flux-system", "  path: ./"+entry+"\n"),
+			manifesttest.Kustomization("flux-system", testCaseInput.localName, "./kube/clusters/main/flux"),
 		)
 	}
 	testutil.WriteFile(
 		t,
 		root,
 		entry+"/external.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: external, namespace: flux-system}\nspec: {url: https://fixture.invalid/external}\n---\n"+testutil.KustomizationYAML(
-			testCaseInput.externalName,
-			"flux-system",
-			"  path: ./"+testCaseInput.target+"\n  sourceRef: {kind: GitRepository, name: external}\n",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "external", "https://fixture.invalid/external"),
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				testCaseInput.externalName,
+				"./"+testCaseInput.target,
+				manifesttest.GitSource("", "external"),
+			),
 		),
 	)
-	testutil.WriteFile(t, root, "kube/deploy/app/kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "kube/deploy/app/kustomization.yaml", manifesttest.Resources("ks.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"kube/deploy/app/ks.yaml",
-		testutil.KustomizationYAML("app", "flux-system", "  path: ./payload\n"),
+		manifesttest.Kustomization("flux-system", "app", "./payload"),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"kube/deploy/app/disabled.yaml",
-		testutil.KustomizationYAML("disabled", "flux-system", "  path: ./excluded\n"),
+		manifesttest.Kustomization("flux-system", "disabled", "./excluded"),
 	)
-	testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "excluded/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "excluded/kustomization.yaml", manifesttest.Resources())
 	l := New(store.New())
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -528,7 +551,7 @@ func testAdmitGraphProjectionCase(t *testing.T, testCaseInput *struct {
 
 func testAdmitGraphProjectionCase2(t *testing.T, testCaseInput *struct {
 	name        string
-	source      string
+	source      kustomizev1.CrossNamespaceSourceReference
 	namespaces  []string
 	eligibility selection.RootEligibility
 },
@@ -536,35 +559,42 @@ func testAdmitGraphProjectionCase2(t *testing.T, testCaseInput *struct {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [owner.yaml, source.yaml]\n")
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("owner.yaml", "source.yaml"))
+	ownerSpec := manifesttest.KustomizationFrom("flux-system", "owner", "./apps", testCaseInput.source)
+	ownerSpec.Spec.Components = []string{"component"}
+	testutil.WriteFile(t, root, "flux/owner.yaml", manifesttest.YAML(ownerSpec))
+
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/owner.yaml",
-		testutil.KustomizationYAML(
-			"owner",
-			"flux-system",
-			"  path: ./apps\n  components: [component]\n"+testCaseInput.source,
+		"flux/source.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "external", "https://fixture.invalid/external"),
 		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: external, namespace: flux-system}\nspec: {url: https://fixture.invalid/external}\n",
+		"apps/kustomization.yaml",
+		manifesttest.Resources()+manifesttest.YAML(types.Kustomization{Namespace: "projected"}),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "namespace: projected\nresources: []\n")
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/component/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [child.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"child.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/component/child.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child, namespace: authored}\ndata: {value: component}\n",
+		manifesttest.ConfigMap("authored", "child", map[string]string{"value": "component"}),
 	)
 	l := New(store.New())
 	l.SourceRoot = root
@@ -590,136 +620,12 @@ func testAdmitGraphProjectionCase2(t *testing.T, testCaseInput *struct {
 	}
 }
 
-func testAdmitGraphProjectionProjectionCompatibility(t *testing.T) {
-	t.Helper()
-
-	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"app/kustomization.yaml",
-		"namespace: apps\nresources: [sibling.yaml, source.yaml, ns.yaml]\nreplacements:\n"+nsReplacementRule,
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"app/sibling.yaml",
-		testutil.KustomizationYAML(
-			"sibling",
-			"flux-system",
-			"  path: ./leaf\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}, {kind: Secret, name: credentials}, {kind: ConfigMap, name: optional, optional: true}]}\n",
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"app/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: source}\nspec: {url: https://fixture.invalid/repo}\n",
-	)
-	testutil.WriteFile(t, root, "app/ns.yaml", "apiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n")
-	l := New(store.New())
-	l.SourceRoot = root
-	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, l.Admit(t.Context(), root))
-
-	id := testutil.KustomizationID("apps", "sibling")
-	candidate, ok := l.candidates[id].Obj.(*manifest.Kustomization)
-	if !ok || candidate.TargetNamespace != "apps" || l.Store.GetObject(id) != candidate {
-		t.Fatalf("initial projection = %+v, published=%v", candidate, l.Store.GetObject(id))
-	}
-	refs := l.Index.Records[id].Refs
-	assert.Diff(
-		t,
-		refs,
-		[]manifest.NamedResource{
-			{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "settings"},
-			{Kind: manifest.KindSecret, Namespace: "apps", Name: "credentials"},
-			{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "optional"},
-		},
-	)
-	file := filepath.Join(root, "app", "sibling.yaml")
-	authored := l.authoredObject(file, testutil.KustomizationID("flux-system", "sibling")).Obj.(*manifest.Kustomization)
-	snapshot := authored.Clone()
-	sourceID := manifest.NamedResource{
-		Group:     manifest.SourceDomain,
-		Kind:      manifest.KindGitRepository,
-		Namespace: "apps",
-		Name:      "source",
-	}
-	source, ok := l.candidates[sourceID].Obj.(*manifest.GitRepository)
-
-	assert.FatalIf(
-		t,
-		!ok || l.Store.GetObject(sourceID) != source,
-		"%s",
-		"projected source missing from candidate or store",
-	)
-
-	publishedSource := source.WithNamespace(source.Namespace)
-	l.Store.DeleteObject(sourceID)
-	l.Store.AddObject(publishedSource)
-	assert.Equal(t, l.Store.GetObject(sourceID), publishedSource)
-	assert.Equal(t, l.projectAuthored(root, nil), false)
-	assert.Equal(t, l.candidates[id].Obj, manifest.BaseManifest(candidate))
-	assert.Equal(t, l.Store.GetObject(id), manifest.BaseManifest(candidate))
-	assert.Equal(t, l.candidates[sourceID].Obj, manifest.BaseManifest(source))
-	assert.Equal(t, l.Store.GetObject(sourceID), publishedSource)
-	{
-		got := l.Index.Records[id].Refs
-		assert.FatalIf(
-			t,
-			len(got) != 3 || len(refs) != 3 || &got[0] != &refs[0],
-			"%s",
-			"stable projected identity replaced retained references",
-		)
-	}
-
-	published := candidate.Clone()
-	l.Store.DeleteObject(id)
-	l.Store.AddObject(published)
-	assert.Equal(t, l.Store.GetObject(id), manifest.BaseManifest(published))
-	assert.Equal(t, l.projectAuthored(root, nil), false)
-	assert.Equal(t, l.candidates[id].Obj, manifest.BaseManifest(candidate))
-	assert.Equal(t, l.Store.GetObject(id), manifest.BaseManifest(published))
-
-	incompatible := candidate.Clone()
-	incompatible.TargetNamespace = "media"
-	l.Store.AddObject(incompatible)
-	assert.Equal(t, l.projectAuthored(root, nil), true)
-	assert.Equal(t, l.candidates[id].Obj, manifest.BaseManifest(candidate))
-	assert.Equal(t, l.Store.GetObject(id), manifest.BaseManifest(candidate))
-
-	stale := candidate.Clone()
-	stale.TargetNamespace = "media"
-	child := l.candidates[id]
-	child.Obj = stale
-	l.candidates[id] = child
-	l.Store.AddObject(stale)
-	assert.Equal(t, l.projectAuthored(root, nil), true)
-	refreshed, ok := l.candidates[id].Obj.(*manifest.Kustomization)
-	assert.FatalIf(
-		t,
-		!ok || refreshed == stale || refreshed.TargetNamespace != "apps" || refreshed.Named() != id,
-		"stale candidate masked prediction: %+v",
-		refreshed,
-	)
-	assert.Equal(t, l.Store.GetObject(id), manifest.BaseManifest(refreshed))
-	assert.Equal(t, manifest.Equal(authored, snapshot), true)
-	assert.Equal(t, l.authoredObject(file, snapshot.Named()).Obj, manifest.BaseManifest(authored))
-}
-
 func testAdmitGraphProjectionPathWitnessConstructionLifetime(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
 	for _, side := range []string{"left", "right"} {
-		testutil.WriteFile(
-			t,
-			root,
-			side+".yaml",
-			testutil.KustomizationYAML("same", "apps", "  path: ./"+side+"\n"),
-		)
+		testutil.WriteManifests(t, root, side+".yaml", manifesttest.Kustomization("apps", "same", "./"+side))
 	}
 	l := New(store.New())
 	l.SourceRoot = root

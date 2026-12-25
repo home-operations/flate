@@ -9,6 +9,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
@@ -17,20 +21,31 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoader_ClaimsDocumentLifetime(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "components: [old]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Components: []string{"old"}}),
+	)
 	st := store.New()
 	admitForTest(st, root)
 	ks := &manifest.Kustomization{Name: "apps", Path: "./apps"}
 	st.AddObject(ks)
 	l := New(st)
 	l.claims(root)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "components: [new]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Components: []string{"new"}}),
+	)
 	for _, tc := range []struct {
 		name, component string
 		claims          []manifest.KSClaim
@@ -53,17 +68,19 @@ func TestLoader_ClaimsDocumentLifetime(t *testing.T) {
 func TestDocumentReader_InputSnapshot(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", `defaults: &defaults
-  namespace: apps
-  bases: [../base]
-  configMapGenerator:
-    - name: settings
-      env: ../settings.env
-<<: *defaults
-Resources: [ignored.yaml]
-resources: &resources [selected.yaml]
-components: [component]
-`)
+	defaults := types.Kustomization{
+		Namespace:          "apps",
+		Bases:              []string{"../base"}, //nolint:staticcheck // Deprecated bases merge into resources.
+		ConfigMapGenerator: []types.ConfigMapArgs{{Name: "settings", EnvSource: "../settings.env"}},
+	}
+	recipe := kyaml.MustParse(
+		manifesttest.YAML(types.Kustomization{Resources: []string{"selected.yaml"}, Components: []string{"component"}}),
+	)
+	recipe.Field("resources").Value.YNode().Anchor = "resources"
+	shadow := kyaml.MustParse(manifesttest.Resources("ignored.yaml"))
+	shadow.Field("resources").Key.YNode().Value = "Resources"
+	recipe.YNode().Content = append(shadow.YNode().Content, recipe.YNode().Content...)
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.MergeDefaults(recipe, defaults))
 	r := readerForTest(root)
 	body := r.read(root).body
 	assert.FatalIf(t, body == nil, "%v", "document was not decoded")
@@ -77,7 +94,12 @@ components: [component]
 	}
 	slices.Sort(paths)
 	assert.Diff(t, paths, []string{"../base", "../settings.env", "component", "selected.yaml"})
-	for _, input := range []string{"namespace: {invalid: type}", "resources: [{invalid: type}]"} {
+	invalid := kyaml.NewMapRNode(&map[string]string{"invalid": "type"})
+	namespace := kyaml.MustParse(manifesttest.YAML(types.Kustomization{Namespace: "apps"}))
+	namespace.Field("namespace").Value.SetYNode(invalid.YNode())
+	resource := kyaml.MustParse(manifesttest.Resources("app.yaml"))
+	resource.Field("resources").Value.YNode().Content[0] = invalid.YNode()
+	for _, input := range []string{namespace.MustString(), resource.MustString()} {
 		dir := t.TempDir()
 		testutil.WriteFile(t, dir, "kustomization.yaml", input)
 		invalid := readerForTest(dir)
@@ -87,7 +109,12 @@ components: [component]
 		}
 	}
 	componentDir := t.TempDir()
-	testutil.WriteFile(t, componentDir, "kustomization.yaml", "kind: Component\n")
+	testutil.WriteFile(
+		t,
+		componentDir,
+		"kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind}),
+	)
 	componentReader := readerForTest(componentDir)
 	component := componentReader.read(componentDir).body
 	assert.FatalIf(t, !isKustomizeComponent(component), "%v", "component lost its default API version")
@@ -100,11 +127,11 @@ func TestDocumentReader_UnreadableBuilder(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	input := unreadableInputFS{denied: "plain/unreadable/kustomization.yaml", FS: fstest.MapFS{
-		"plain/unreadable/kustomization.yaml": {Data: []byte("resources: [ks.yaml]\n")},
-		"plain/unreadable/kustomization.yml":  {Data: []byte("resources: [ks.yaml]\n")},
-		"plain/unreadable/ks.yaml": {
-			Data: []byte(testutil.KustomizationYAML("raw", "apps", "  path: ./leaf\n")),
-		},
+		"plain/unreadable/kustomization.yaml": {Data: []byte(manifesttest.Resources("ks.yaml"))},
+		"plain/unreadable/kustomization.yml":  {Data: []byte(manifesttest.Resources("ks.yaml"))},
+		"plain/unreadable/ks.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "raw", "./leaf"),
+		),
 	}}
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
@@ -139,9 +166,9 @@ func TestDocumentReader_BuilderReadOrder(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &builderReadFS{FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [wrong.yaml]\n")},
-		"kustomization.yml":  {Data: []byte("resources: [selected.yaml]\n")},
-		"Kustomization":      {Data: []byte("resources: [alternate.yaml]\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("wrong.yaml"))},
+		"kustomization.yml":  {Data: []byte(manifesttest.Resources("selected.yaml"))},
+		"Kustomization":      {Data: []byte(manifesttest.Resources("alternate.yaml"))},
 	}}
 	reader := documentReader{views: map[string]fs.FS{root: input}, cache: map[string]document{}}
 
@@ -155,20 +182,25 @@ func TestDocumentReader_BuilderReadOrder(t *testing.T) {
 
 func TestDocumentReader_ClassifiesBuilderFields(t *testing.T) {
 	t.Parallel()
+	duplicate := kyaml.MustParse(
+		manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "first"}}}),
+	)
+	generator := duplicate.Field("configMapGenerator").Value.YNode().Content[0]
+	generator.Content = append(generator.Content, generator.Content[0], kyaml.NewScalarRNode("second").YNode())
 	for _, tc := range []struct {
 		name string
 		yaml string
 		want recipeClass
 	}{
-		{name: "resources", yaml: "resources: [object.yaml]\n", want: recipeResourceOnly},
+		{name: "resources", yaml: manifesttest.Resources("object.yaml"), want: recipeResourceOnly},
 		{
 			name: "data generators",
-			yaml: "configMapGenerator: [{name: settings, literals: [key=value]}]\n",
+			yaml: manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "settings", LiteralSources: []string{"key=value"}}}}),
 			want: recipeDataGeneratorsOnly,
 		},
-		{name: "explicit empty namespace", yaml: "resources: [object.yaml]\nnamespace: ''\n"},
-		{name: "duplicate field", yaml: "resources: [first.yaml]\nresources: [second.yaml]\n"},
-		{name: "duplicate nested field", yaml: "configMapGenerator: [{name: first, name: second}]\n"},
+		{name: "explicit empty namespace", yaml: manifesttest.Resources("object.yaml") + manifesttest.YAML(map[string]string{"namespace": ""})},
+		{name: "duplicate field", yaml: manifesttest.Resources("first.yaml") + manifesttest.Resources("second.yaml")},
+		{name: "duplicate nested field", yaml: duplicate.MustString()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -204,7 +236,7 @@ func TestDocumentReader_LocalBuilder(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "kustomization.yaml/README.md", "directory")
-	testutil.WriteFile(t, root, "kustomization.yml", "namespace: from-file\n")
+	testutil.WriteFile(t, root, "kustomization.yml", manifesttest.YAML(types.Kustomization{Namespace: "from-file"}))
 
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
@@ -227,7 +259,7 @@ func TestDocumentReader_LocalBuilder(t *testing.T) {
 func TestDocumentReader_IndexedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "namespace: host\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.YAML(types.Kustomization{Namespace: "host"}))
 	id := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
 		Kind:      manifest.KindGitRepository,
@@ -254,8 +286,10 @@ func TestDocumentReader_IndexedSource(t *testing.T) {
 			_, err := fs.ReadFile(probe.fs, probe.name)
 			assert.Equal(t, errors.Is(err, errSourceUnavailable), true)
 			artifact := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"kustomization.yaml": {Data: []byte("namespace: authoritative\n")},
-				".krmignore":         {Data: []byte("ignored.yaml\n")},
+				"kustomization.yaml": {
+					Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "authoritative"})),
+				},
+				".krmignore": {Data: []byte("ignored.yaml\n")},
 			}}
 			st.SetArtifact(id, artifact)
 			reader.mountSources(st, nil, index)
@@ -285,21 +319,19 @@ func TestLoader_ReplacedProjectedEvidence(t *testing.T) {
 		l := New(store.New())
 		l.SourceRoot = root
 		for _, included := range []bool{true, false, true} {
-			resources := "namespace: apps\nresources: []\n"
+			resources := manifesttest.Resources() + manifesttest.YAML(types.Kustomization{Namespace: "apps"})
 			if included {
-				resources = "namespace: apps\nresources: [owner.yaml]\n"
+				resources = manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"owner.yaml"}})
 			}
 			l.Store.SetArtifact(
 				manifest.BootstrapSourceID,
 				&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 					"app/kustomization.yaml": {Data: []byte(resources)},
-					"app/owner.yaml": {
-						Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./target\n")),
-					},
-					"target/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-					"target/cm.yaml": {
-						Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: target}\n"),
-					},
+					"app/owner.yaml": manifesttest.ManifestFile(
+						manifesttest.Kustomization("apps", "owner", "./target"),
+					),
+					"target/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+					"target/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "target", nil)),
 				}},
 			)
 			_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -326,14 +358,17 @@ func TestLoader_ReplacedProjectedEvidence(t *testing.T) {
 		l.Store.SetArtifact(
 			manifest.BootstrapSourceID,
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"kustomization.yaml": {Data: []byte("namespace: apps\nresources: [objects.yaml]\n")},
+				"kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"objects.yaml"}}),
+					),
+				},
 				"objects.yaml": {
 					Data: []byte(
-						testutil.KustomizationYAML(
-							"child",
-							"",
-							"  path: ./"+version+"\n",
-						) + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: source}\nspec: {url: https://fixture.invalid/" + version + "}\n",
+						manifesttest.Manifests(
+							manifesttest.Kustomization("", "child", "./"+version),
+							manifesttest.GitRepository("", "source", "https://fixture.invalid/"+version),
+						),
 					),
 				},
 			}},

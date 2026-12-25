@@ -5,12 +5,20 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,54 +30,68 @@ type namespaceFixture struct {
 func namespaceChildrenFixture(tb testing.TB, peers int) namespaceFixture {
 	tb.Helper()
 	root, artifact := tb.TempDir(), tb.TempDir()
-	testutil.WriteFile(tb, root, "flux/set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: factory, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: selected, namespace: apps}
-    spec:
-      interval: 1m
-      path: ./payload
-      sourceRef: {kind: OCIRepository, name: app, namespace: monitoring}
-    ---
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: excluded, namespace: monitoring}
-    spec: {interval: 1m, path: ./peer, targetNamespace: monitoring}
-    ---
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: app, namespace: monitoring}
-    spec: {interval: 1m, url: oci://fixture.invalid/app, ref: {tag: latest}}
-    ---
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: excluded, namespace: monitoring}
-    spec: {interval: 1m, url: oci://fixture.invalid/excluded, ref: {tag: latest}}
-`)
-	for i := range peers {
-		testutil.WriteFile(
-			tb,
-			root,
-			fmt.Sprintf("flux/peer-%d.yaml", i),
-			testutil.KustomizationYAML(
-				fmt.Sprintf("peer-%d", i),
-				"monitoring",
-				"  path: ./peer\n  targetNamespace: monitoring\n",
-			),
-		)
-	}
-	testutil.WriteFile(tb, root, "peer/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(tb, root, "peer/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: excluded}\n")
-	testutil.WriteFile(tb, artifact, "payload/kustomization.yaml", "resources: [cm.yaml]\n")
+	selected := manifesttest.KustomizationFrom(
+		"apps",
+		"selected",
+		"./payload",
+		kustomizev1.CrossNamespaceSourceReference{
+			Kind:      sourcev1.OCIRepositoryKind,
+			Name:      "app",
+			Namespace: "monitoring",
+		},
+	)
+	selected.Spec.Interval.Duration = time.Minute
+	excluded := manifesttest.Kustomization("monitoring", "excluded", "./peer")
+	excluded.Spec.Interval.Duration = time.Minute
+	excluded.Spec.TargetNamespace = "monitoring"
 	testutil.WriteFile(
+		tb,
+		root,
+		"flux/set.yaml",
+		manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "factory",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					ResourcesTemplate: manifesttest.Manifests(
+						selected,
+						excluded,
+						&sourcev1.OCIRepository{
+							Name:      "app",
+							Namespace: "monitoring",
+							Spec: sourcev1.OCIRepositorySpec{
+								Interval:  &metav1.Duration{Duration: time.Minute},
+								URL:       "oci://fixture.invalid/app",
+								Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
+							},
+						},
+						&sourcev1.OCIRepository{
+							Name:      "excluded",
+							Namespace: "monitoring",
+							Spec: sourcev1.OCIRepositorySpec{
+								Interval:  &metav1.Duration{Duration: time.Minute},
+								URL:       "oci://fixture.invalid/excluded",
+								Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
+							},
+						},
+					),
+				},
+			},
+		),
+	)
+	for i := range peers {
+		owner := manifesttest.Kustomization("monitoring", fmt.Sprintf("peer-%d", i), "./peer")
+		owner.Spec.TargetNamespace = "monitoring"
+		testutil.WriteManifests(tb, root, fmt.Sprintf("flux/peer-%d.yaml", i), owner)
+	}
+	testutil.WriteFile(tb, root, "peer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(tb, root, "peer/cm.yaml", manifesttest.ConfigMap("", "excluded", nil))
+	testutil.WriteFile(tb, artifact, "payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		tb,
 		artifact,
 		"payload/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected, namespace: apps}\ndata: {value: expected}\n",
+		manifesttest.ConfigMap("apps", "selected", map[string]string{"value": "expected"}),
 	)
 	return namespaceFixture{tree: Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}, artifact: artifact}
 }
@@ -163,54 +185,57 @@ func TestRender_EmittedNamespaceChildren(t *testing.T) {
 func TestRender_UnindexedSourceMaterializer(t *testing.T) {
 	t.Parallel()
 	root, artifact := t.TempDir(), t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: app}\n",
+			"consumer",
+			"./payload",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "app"},
 		),
 	)
-	testutil.WriteFile(t, root, "flux/producer.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: producer, namespace: apps}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: charts}
-`)
+	release := testutil.HelmRelease(
+		"producer",
+		"apps",
+		"charts/demo",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
+	)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	testutil.WriteManifests(t, root, "flux/producer.yaml", release)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/charts.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: charts, namespace: apps}\nspec: {url: https://fixture.invalid/repo}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "charts", "https://fixture.invalid/repo"),
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/unrelated.yaml",
-		testutil.KustomizationYAML("unrelated", "foreign", "  path: ./unrelated\n  targetNamespace: foreign\n"),
-	)
-	testutil.WriteFile(t, root, "unrelated/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "unrelated/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n")
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
+	unrelated := manifesttest.Kustomization("foreign", "unrelated", "./unrelated")
+	unrelated.Spec.TargetNamespace = "foreign"
+	testutil.WriteManifests(t, root, "flux/unrelated.yaml", unrelated)
+	testutil.WriteFile(t, root, "unrelated/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "unrelated/cm.yaml", manifesttest.ConfigMap("", "unrelated", nil))
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/demo/templates/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: app, namespace: apps}\nspec: {url: oci://fixture.invalid/app, interval: 1h, ref: {tag: latest}}\n",
+		manifesttest.YAML(
+			&sourcev1.OCIRepository{
+				Name:      "app",
+				Namespace: "apps",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL:       "oci://fixture.invalid/app",
+					Interval:  &metav1.Duration{Duration: time.Hour},
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(t, artifact, "payload/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		artifact,
-		"payload/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: artifact-output}\n",
-	)
+	testutil.WriteFile(t, artifact, "payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, artifact, "payload/cm.yaml", manifesttest.ConfigMap("", "artifact-output", nil))
 	consumer := testutil.KustomizationID("apps", "consumer")
 	producer := testutil.HelmReleaseID("apps", "producer")
 	source := manifest.NamedResource{
@@ -269,33 +294,35 @@ spec:
 func TestRender_OpaqueSelectionDemand(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: factory, namespace: apps}
-spec:
-  inputs: [{name: child}]
-  resourcesTemplate: |
-    apiVersion: helm.toolkit.fluxcd.io/v2
-    kind: HelmRelease
-    metadata: {name: '<< inputs.name >>', namespace: apps}
-    spec:
-      interval: 1m
-      chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}
-`)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
-	testutil.WriteFile(
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/set.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "factory",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("child")}},
+				ResourcesTemplate: manifesttest.Manifests(
+					testutil.HelmRelease("<< inputs.name >>", "apps", "charts/demo", manifest.BootstrapSourceID),
+				),
+			},
+		},
+	)
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "0.1.0"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: generated}\ndata: {value: expected}\n",
+		manifesttest.ConfigMap("", "generated", map[string]string{"value": "expected"}),
 	)
 	child := testutil.HelmReleaseID("apps", "child")
 	var oracle []map[string]any
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/indexed.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: indexed, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}\n",
+		testutil.HelmRelease("indexed", "apps", "charts/demo", manifest.BootstrapSourceID),
 	)
 	for _, name := range []string{"full", "all_releases", "named_release"} {
 		cfg := Config{Concurrency: 2}

@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -13,9 +12,8 @@ import (
 
 	"github.com/home-operations/flate/internal/cli/output"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/fluxgen"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 )
 
 const restoreDiffStep = "noop"
@@ -31,7 +29,7 @@ type GeneratedTier struct {
 func GeneratedCatalog() [2]GeneratedTier {
 	single, pair := fluxgen.PerPRSingleSeeds(), fluxgen.PerPRPairSeeds()
 	singleSeeds, pairSeeds := single[:], pair[:]
-	if os.Getenv("FLATE_TEST_GENERATED_ALL") == "1" {
+	if os.Getenv(fullCatalogEnv) == "1" {
 		singleSeeds = append(singleSeeds, fluxgen.NightlySingleSeeds()...)
 		pairSeeds = append(pairSeeds, fluxgen.NightlyPairSeeds()...)
 	}
@@ -41,29 +39,19 @@ func GeneratedCatalog() [2]GeneratedTier {
 	}
 }
 
-// CheckGenerated compares CLI results without stored stream expectations.
-func CheckGenerated(t *testing.T, spec *fluxgen.Spec, cutoff time.Time) {
+// CheckGenerated compares CLI results without stored stream expectations and returns the first replay.
+func CheckGenerated(t *testing.T, spec *fluxgen.Spec, cutoff time.Time) []Result {
 	t.Helper()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Log(generatedDiagnostic(t, t.Name(), spec))
-		}
-	})
-	if !time.Now().Before(cutoff) {
-		t.Fatalf("generated case reached its test cutoff before preparation (seed %d)", spec.Seed)
-	}
-	name := fmt.Sprintf("seed-%d", spec.Seed)
-	prepared := testfixture.PrepareGenerated(t, spec.Write(t))
-	c := open(t, name, prepared.Materialize(t, fluxgen.CaseName))
-	c.cutoff = cutoff
+	c := OpenGenerated(t, spec.Write(t), cutoff)
 	results := c.Check(t)
 	if len(results) < 2 || results[0].Step != "build" || results[1].Step != "test" {
 		t.Fatal("generated case must start with build and test results")
 	}
 	assert.NoError(t, compareBuildAndTest(results[0], results[1]))
-	t.Logf("fixture build/test agreement %s", name)
+	t.Logf("fixture build/test agreement seed-%d", spec.Seed)
 	assert.NoError(t, compareConflictWarnings(results[0].Stderr, spec.Conflicts()))
 
+	checkPublications(t, spec, results)
 	t.Run("work", func(t *testing.T) {
 		steps := []string{diffVerb, restoreDiffStep}
 		debug := c.run(t, []string{"--log-level", "debug"}, measuredReplay, steps...)
@@ -76,18 +64,7 @@ func CheckGenerated(t *testing.T, spec *fluxgen.Spec, cutoff time.Time) {
 			assert.NoError(t, checkGeneratedWork(result.Step, result.ReconcileWork(t), spec))
 		}
 	})
-}
-
-func generatedDiagnostic(t *testing.T, name string, spec *fluxgen.Spec) string {
-	t.Helper()
-	body, err := json.Marshal(spec)
-	assert.NoError(t, err)
-	parts := strings.Split(name, "/")
-	for i, part := range parts {
-		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
-	}
-	selector := strings.ReplaceAll(strings.Join(parts, "/"), "'", `'\''`)
-	return fmt.Sprintf("seed=%d tier=%d, rerun with -run '%s'\nSpec: %s", spec.Seed, spec.Tier, selector, body)
+	return results
 }
 
 func compareBuildAndTest(build, test Result) error {

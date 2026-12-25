@@ -1,8 +1,0 @@
-
-  ✗  entry  path "."  flux kustomize generator: error converting YAML to JSON: yaml: line 1: did not find expected node content
-
-  ⚠ warnings (<PERSISTENCE:1|2>)
-<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
->    [EmptyScan] no Flux Kustomization or HelmRelease objects found under the input path
-
-  ✗ 1 failed

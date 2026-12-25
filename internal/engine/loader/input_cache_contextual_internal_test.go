@@ -1,13 +1,17 @@
 package loader
 
 import (
+	"io/fs"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/storage/filesystem"
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -16,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,16 +36,24 @@ func TestInputCache_ContextualSelectorReplay(t *testing.T) {
 			persistent := cache.RenderPersistenceDisabledReason() == ""
 			assert.Equal(t, owner.CanPersistRenders(), persistent)
 			before, after := contextualSelectorFiles(), contextualSelectorFiles()
-			before["providers/provider.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: provider, namespace: apps, labels: {role: y}, annotations: {revision: before}}
-spec: {type: Static}
-`)}
-			after["providers/provider.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: provider, namespace: apps, labels: {role: y}, annotations: {revision: after}}
-spec: {type: Static}
-`)}
+			before["providers/provider.yaml"] = manifesttest.ManifestFile(
+				&fluxopv1.ResourceSetInputProvider{
+					Name:        "provider",
+					Namespace:   "apps",
+					Labels:      map[string]string{"role": "y"},
+					Annotations: map[string]string{"revision": "before"},
+					Spec:        fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+				},
+			)
+			after["providers/provider.yaml"] = manifesttest.ManifestFile(
+				&fluxopv1.ResourceSetInputProvider{
+					Name:        "provider",
+					Namespace:   "apps",
+					Labels:      map[string]string{"role": "y"},
+					Annotations: map[string]string{"revision": "after"},
+					Spec:        fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+				},
+			)
 			if direction == "reverse" {
 				before, after = after, before
 			}
@@ -136,7 +149,7 @@ func TestInputCache_ExternalFileDeclarationReplay(t *testing.T) {
 					assert.Equal(t, owner.CanPersistRenders(), persistent)
 					hr := testutil.HelmReleaseID("default", "demo")
 					parent := testutil.KustomizationID("flux-system", "parent")
-					files := externalFileHelmReleaseFiles(t)
+					files := externalFileHelmReleaseFiles("child")
 					load := func(files fstest.MapFS, inputCache *cache.Cache, accepted bool) *Loader {
 						view, _, viewErr := gittree.New(t.Context(), nil, plumbing.ZeroHash,
 							gittree.ViewOptions{Mode: gittree.Direct, Current: files})
@@ -249,13 +262,11 @@ func TestInputCache_ExternalFileDeclarationReplay(t *testing.T) {
 					assert.Equal(t, owner.CanPersistRenders(), persistent)
 					restored := load(files, owner, true)
 					assert.Diff(t, snapshot(restored, "child"), original)
-					before, after := externalFileHelmReleaseFiles(t), externalFileHelmReleaseFiles(t)
+					before, after := externalFileHelmReleaseFiles("child"), externalFileHelmReleaseFiles("child")
 					const declaration = "layer/common/child.yaml"
-					absent := &fstest.MapFile{Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker, namespace: flux-system}\n",
-					)}
-					replacement := strings.Replace(string(after[declaration].Data), "name: child", "name: other", 1)
-					assert.Equal(t, len(replacement), len(before[declaration].Data))
+					absent := manifesttest.ManifestFile(manifesttest.ConfigMap("flux-system", "marker", nil))
+					replacement := externalFileHelmReleaseFiles("other")[declaration]
+					assert.Equal(t, len(replacement.Data), len(before[declaration].Data))
 					type side struct {
 						files fstest.MapFS
 						name  string
@@ -267,7 +278,7 @@ func TestInputCache_ExternalFileDeclarationReplay(t *testing.T) {
 					declarations := map[string][2]declarationSide{
 						"addition":    {{"", absent}, {"child", after[declaration]}},
 						"removal":     {{"child", before[declaration]}, {"", absent}},
-						"replacement": {{"child", before[declaration]}, {"other", &fstest.MapFile{Data: []byte(replacement)}}},
+						"replacement": {{"child", before[declaration]}, {"other", replacement}},
 					}[transition]
 					before[declaration], after[declaration] = declarations[0].file, declarations[1].file
 					pair := [2]side{{before, declarations[0].name}, {after, declarations[1].name}}
@@ -300,4 +311,136 @@ func TestInputCache_ExternalFileDeclarationReplay(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInputCache_ReviewReboundSourceURL(t *testing.T) {
+	t.Parallel()
+	if reason := cache.RenderPersistenceDisabledReason(); reason != "" {
+		t.Skipf("render persistence disabled: %s", reason)
+	}
+	root := t.TempDir()
+	repo := testutil.GitInit(t, root)
+	const file = "resource.yaml"
+	const staleFile = "stale.yaml"
+	testutil.WriteManifests(t, root, file, manifesttest.ConfigMap("", "item", map[string]string{"value": "${COLOR}"}))
+	testutil.WriteManifests(
+		t,
+		root,
+		staleFile,
+		manifesttest.ConfigMap("", "stale", map[string]string{"value": "${SIZE}"}),
+	)
+	commit := testutil.GitCommitAll(t, repo, "fixture", &git.CommitOptions{
+		Author: &object.Signature{Name: "test", Email: "test@example.invalid"},
+	})
+	backing := repo.Storer.(*filesystem.Storage).Filesystem()
+	oldView, content, err := gittree.New(t.Context(), backing, commit, gittree.ViewOptions{Mode: gittree.Source})
+	assert.NoError(t, err)
+	newView, newContent, err := gittree.New(t.Context(), backing, commit, gittree.ViewOptions{Mode: gittree.Source})
+	assert.NoError(t, err)
+	assert.FatalIf(t, oldView == newView || content == "", "expected independent identified views")
+	assert.Equal(t, newContent, content)
+
+	owner, err := cache.New(t.Context(), t.TempDir())
+	assert.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+	t.Logf("render persistence enabled=%t", owner.CanPersistRenders())
+	assert.FatalIf(t, !owner.CanPersistRenders(), "persistence required")
+
+	oldInput := &store.SourceArtifact{
+		LocalPath: root, LocalRoot: root, Content: content, FS: oldView, URL: "https://old.example/repo",
+	}
+	newInput := oldInput.WithSourceView(newView)
+	newInput.URL = "https://new.example/repo"
+	oldLookup := cache.InputFrameLookup(oldInput.OriginPath(root), oldInput.URL)
+	newLookup := cache.InputFrameLookup(newInput.OriginPath(root), newInput.URL)
+	assert.FatalIf(t, oldLookup.Content == newLookup.Content, "expected distinct source lookups")
+
+	newLoader := func(t *testing.T, input *store.SourceArtifact, prepared *ParsedInputs) *Loader {
+		t.Helper()
+		st := store.New()
+		st.SetArtifact(manifest.BootstrapSourceID, input)
+		l := New(st)
+		t.Cleanup(l.Close)
+		l.SourceRoot, l.Options.Cache, l.Options.ParsedInputs = root, owner, prepared
+		configureSelection(t, l, selection.Request{Changed: true})
+		l.documents.compact = true
+		l.mountSources()
+		return l
+	}
+	old := newLoader(t, oldInput, nil)
+	_, err = old.Load(t.Context(), root, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	assert.NoError(t, old.PersistInputs(t.Context()))
+	prepared := old.ParsedInputs()
+	assert.Equal(t, prepared.Matches(newInput), true)
+	source := prepared.sources[root]
+	assert.FatalIf(t, source.cache == nil, "expected saved state in the snapshot")
+	source.cache = nil
+	withoutState := &ParsedInputs{compact: prepared.compact, sources: map[string]parsedSource{root: source}}
+
+	seed := newLoader(t, newInput, nil)
+	_, err = seed.Load(t.Context(), root, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	_, err = seed.projectionFile(t.Context(), newInput, file, true)
+	assert.NoError(t, err)
+	assert.NoError(t, seed.PersistInputs(t.Context()))
+
+	for _, tc := range []struct {
+		name     string
+		prepared *ParsedInputs
+		retained bool
+	}{
+		{name: "retained state", retained: true},
+		{name: "snapshot state", prepared: prepared},
+		{name: "snapshot without state", prepared: withoutState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := newInput
+			if tc.retained {
+				input = oldInput
+			}
+			l := newLoader(t, input, tc.prepared)
+			if tc.retained {
+				assert.NoError(t, l.restoreCachedInputs(t.Context()))
+				assert.Equal(t, l.inputCaches[root].lookup.Content, oldLookup.Content)
+				l.Store.SetArtifact(manifest.BootstrapSourceID, newInput)
+				l.mountSources()
+			}
+			assert.NoError(t, l.restoreCachedInputs(t.Context()))
+			state := l.inputCaches[root]
+			assert.FatalIf(t, state == nil, "expected current saved state")
+			assert.Equal(t, state.input.URL, newInput.URL)
+			assert.Equal(t, state.lookup.Content, newLookup.Content)
+			evidence := state.files[inputCoordinate{name: file}]
+			assert.FatalIf(t, evidence.projection == nil, "expected projection from the new source frame")
+		})
+	}
+
+	t.Run("stale publication", func(t *testing.T) {
+		t.Parallel()
+		generation := func(key cache.BlobKey) string {
+			generation, _, _, readErr := owner.Blob(t.Context(), key, &cache.Policy{MaxAge: cache.Forever}, nil)
+			assert.NoError(t, readErr)
+			data, readErr := fs.ReadFile(generation, cache.FileName(generation))
+			assert.NoError(t, readErr)
+			return manifest.Fingerprint(data)
+		}
+		oldGeneration, newGeneration := generation(oldLookup), generation(newLookup)
+		assert.FatalIf(t, oldGeneration == newGeneration, "expected distinct generations")
+
+		l := newLoader(t, oldInput, nil)
+		_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+		assert.NoError(t, err)
+		_, err = l.projectionFile(t.Context(), oldInput, staleFile, true)
+		assert.NoError(t, err)
+		l.Store.SetArtifact(manifest.BootstrapSourceID, newInput)
+		l.mountSources()
+		frame, err := l.cacheSourceInputs(l.inputCaches[root])
+		assert.NoError(t, err)
+		assert.FatalIf(t, frame == nil, "expected unpublished facts after the mount changed")
+		assert.NoError(t, l.PersistInputs(t.Context()))
+		assert.Equal(t, generation(oldLookup), oldGeneration)
+		assert.Equal(t, generation(newLookup), newGeneration)
+	})
 }

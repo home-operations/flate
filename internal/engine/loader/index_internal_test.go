@@ -10,12 +10,18 @@ import (
 	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	gocmp "github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -175,14 +181,30 @@ func TestFinalizeIndex_Productions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "raw/kustomization.yaml", "namespace: raw\nresources: [input.yaml]\n")
-			testutil.WriteFile(t, root, "overlay/kustomization.yaml", "namespace: apps\nresources: [../raw]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"raw/input.yaml",
-				"apiVersion: v1\nkind: "+tc.kind+"\nmetadata: {name: input, namespace: '"+tc.namespace+"'}\ndata: {value: fixture}\n",
+				"raw/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "raw", Resources: []string{"input.yaml"}}),
 			)
+			testutil.WriteFile(
+				t,
+				root,
+				"overlay/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"../raw"}}),
+			)
+			config := manifesttest.ConfigMap(tc.namespace, "input", map[string]string{"value": "fixture"})
+			// The non-data control deliberately keeps its kind in the core API group.
+			config.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(tc.kind))
+			var input runtime.Object = config
+			if tc.kind == manifest.KindSecret {
+				input = &corev1.Secret{
+					Name:      "input",
+					Namespace: tc.namespace,
+					Data:      map[string][]byte{"value": []byte("fixture")},
+				}
+			}
+			testutil.WriteManifests(t, root, "raw/input.yaml", input)
 			id := manifest.NamedResource{Kind: tc.kind, Name: "input", Namespace: tc.namespace}
 			overlay := &manifest.Kustomization{Name: "overlay", Namespace: "flux-system", Path: "./overlay"}
 			newLoader := func() *Loader {

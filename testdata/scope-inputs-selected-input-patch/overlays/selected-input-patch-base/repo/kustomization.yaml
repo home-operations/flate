@@ -1,3 +1,0 @@
-resources: [cm.yaml]
-nameSuffix: -dev
-patches: [{path: patch.yaml}]

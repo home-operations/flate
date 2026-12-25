@@ -8,6 +8,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 
 	_ "github.com/home-operations/flate/internal/engine/kustomize/krusty" // Standalone controller tests MUST install the process scope owner before parsing.
@@ -30,23 +40,16 @@ func TestEmit_RetainsSanitizedInvalidDocuments(t *testing.T) {
 		c.Configure(Options{SkipKinds: []string{"ConfigMap"}})
 		parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", TargetNamespace: "apps"}
 		s.AddObject(parent)
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Secret",
-			"metadata":   map[string]any{"name": "credentials"},
-			"stringData": map[string]any{"X": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
-		}
-		skipped := map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "skipped", "namespace": "apps"},
-		}
-		invalid := map[string]any{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": "invalid"},
-			"spec":       "invalid",
-		}
+		doc := manifesttest.Document(
+			&corev1.Secret{
+				Name:       "credentials",
+				StringData: map[string]string{"X": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
+			},
+		)
+		skipped := manifesttest.Document(manifesttest.ConfigMap("apps", "skipped", nil))
+		kustomization := manifesttest.Document(&kustomizev1.Kustomization{Name: "invalid"})
+		kustomization["spec"] = "invalid"
+		invalid := kustomization
 		borrowed := []map[string]any{doc, skipped, invalid}
 		before := []map[string]any{
 			manifest.DeepCopyMap(doc),
@@ -129,18 +132,8 @@ func TestEmit_OwnershipPrecedesArrivals(t *testing.T) {
 			c.Configure(Options{Session: filter, Index: index, Loader: filterLoader})
 			s.SetIncluded(parent.Named(), true, store.DemandOrdinary)
 			docs := []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata":   map[string]any{"name": "settings"},
-					"data":       map[string]any{"VALUE": "value"},
-				},
-				{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-					"kind":       "Kustomization",
-					"metadata":   map[string]any{"name": "child"},
-					"spec":       map[string]any{"path": "./app"},
-				},
+				manifesttest.Document(manifesttest.ConfigMap("", "settings", map[string]string{"VALUE": "value"})),
+				manifesttest.Document(manifesttest.Kustomization("", "child", "./app")),
 			}
 			result2 := (&Execution{Controller: c}).ParseChildren(
 				parent,
@@ -203,14 +196,15 @@ func TestEmit_PayloadProvenance(t *testing.T) {
 	c := New(s, nil)
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	s.AddObject(parent)
-	migratedResult1 := emissionDependency(t, "child", "  dependsOn: [{name: '${PREFIX:-dev-}config'}]\n")
+	migratedResult1 := emissionDependency(
+		t,
+		"child",
+		&kustomizev1.KustomizationSpec{DependsOn: []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config"}}},
+	)
 	child, childDoc := migratedResult1.object, migratedResult1.document
-	doc := map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1",
-		"kind":       manifest.KindExternalArtifact,
-		"metadata":   map[string]any{"name": "output", "namespace": "apps"},
-		"spec":       map[string]any{},
-	}
+	doc := manifesttest.Document(
+		&sourcev1.ExternalArtifact{Name: "output", Namespace: "apps", Spec: sourcev1.ExternalArtifactSpec{}},
+	)
 	migratedResult2 := parseChildrenForTest(parent.Named(), []map[string]any{childDoc, doc}, manifest.ParseDocOptions{})
 	children, docs := migratedResult2.Children, migratedResult2.Documents
 
@@ -310,12 +304,7 @@ func TestEmit_SelfCopyIsNotPublished(t *testing.T) {
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "effective"}
 	s.AddObject(parent)
 	docs := []map[string]any{
-		{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": "parent", "namespace": "apps"},
-			"spec":       map[string]any{"path": "stale"},
-		},
+		manifesttest.Document(manifesttest.Kustomization("apps", "parent", "stale")),
 	}
 	migratedResult4 := parseChildrenForTest(parent.Named(), docs, manifest.ParseDocOptions{})
 	children, retained := migratedResult4.Children, migratedResult4.Documents
@@ -351,17 +340,19 @@ func TestEmit_RuntimeProducerReplacement(t *testing.T) {
 			}
 		}, false)
 		for _, key := range []string{"X", "Y"} {
-			doc := map[string]any{
-				"apiVersion": "external-secrets.io/v1",
-				"kind":       "ExternalSecret",
-				"metadata":   map[string]any{"name": "declaration", "namespace": "apps"},
-				"spec": map[string]any{
-					"target": map[string]any{
-						"name":     target.Name,
-						"template": map[string]any{"data": map[string]any{key: "remote"}},
-					},
-				},
-			}
+			producer := manifesttest.ExternalSecret("apps", "declaration", target.Name)
+			assert.NoError(
+				t,
+				unstructured.SetNestedStringMap(
+					producer.Object,
+					map[string]string{key: "remote"},
+					"spec",
+					"target",
+					"template",
+					"data",
+				),
+			)
+			doc := manifesttest.Document(producer)
 			migratedResult5 := parseChildrenForTest(parent.Named(), []map[string]any{doc}, manifest.ParseDocOptions{})
 			children, docs := migratedResult5.Children, migratedResult5.Documents
 			(&Execution{Controller: c}).emit(
@@ -436,12 +427,11 @@ func testEmitRuntimeProducerTargetsCase1(t *testing.T, tc *struct {
 		"template":      map[string]any{"metadata": map[string]any{"name": "old"}},
 		"encryptedData": map[string]any{"X": "ciphertext"},
 	}
-	doc := map[string]any{
-		"apiVersion": apiVersion,
-		"kind":       tc.kind,
-		"metadata":   map[string]any{"name": "declaration", "namespace": "apps"},
-		"spec":       spec,
-	}
+	declaration2 := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: apiVersion, Kind: tc.kind, Name: "declaration", Namespace: "apps"},
+	)
+	declaration2["spec"] = spec
+	doc := declaration2
 	publish := func(owner manifest.NamedResource, doc map[string]any) {
 		t.Helper()
 		migratedResult6 := parseChildrenForTest(owner, []map[string]any{doc}, manifest.ParseDocOptions{})

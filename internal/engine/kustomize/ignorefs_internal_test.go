@@ -10,15 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/home-operations/flate/internal/testutil/assert"
-
-	"github.com/home-operations/flate/internal/testutil"
-
 	"github.com/go-git/go-git/v6/plumbing"
+	"sigs.k8s.io/kustomize/api/types"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,8 +32,8 @@ func TestIgnoreFS_HidesExcludedPaths(t *testing.T) {
 		".sourceignore":         allowlistIgnore,
 		"clusters/dev/cm.yaml":  cmYAML("dev"),
 		"bundles/common/a.yaml": cmYAML("a"),
-		"charts/x/Chart.yaml":   "name: x\n",
-		"charts/y/Chart.yaml":   "name: y\n",
+		"charts/x/Chart.yaml":   manifesttest.ChartMetadata("x", "1.0.0"),
+		"charts/y/Chart.yaml":   manifesttest.ChartMetadata("y", "1.0.0"),
 		"README.md":             "hi\n",
 	})
 	ig := testIgnoreTreeFS(t, root)
@@ -252,13 +252,15 @@ func TestRender_SourceignoreConfigMapGenerator(t *testing.T) {
 			t.Parallel()
 			files := map[string]string{
 				"app/icons/logo.png": image,
-				"app/kustomization.yaml": `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-configMapGenerator:
-- name: icons
-  files:
-  - logo.png=icons/logo.png
-`,
+				"app/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.KustomizationVersion,
+						Kind:       types.KustomizationKind,
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "icons", FileSources: []string{"logo.png=icons/logo.png"}},
+						},
+					},
+				),
 			}
 			if tc.ignore != nil {
 				files[".sourceignore"] = *tc.ignore

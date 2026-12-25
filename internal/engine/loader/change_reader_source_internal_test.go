@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,18 +43,18 @@ func optionalSupplierPair(
 			manifest.BootstrapSourceID,
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: fstest.MapFS{
 				"flux/consumer.yaml":      {Data: []byte("unchanged consumer")},
-				"apps/kustomization.yaml": {Data: []byte("resources: [output.yaml]\n")},
+				"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("output.yaml"))},
 				"apps/output.yaml":        {Data: []byte("unchanged output")},
 			}},
 		)
-		files := fstest.MapFS{"inputs/kustomization.yaml": {Data: []byte("resources: []\n")}}
+		files := fstest.MapFS{"inputs/kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 		if side == 0 {
-			files["inputs/kustomization.yaml"].Data = []byte("resources: [optional.yaml]\n")
+			files["inputs/kustomization.yaml"].Data = []byte(manifesttest.Resources("optional.yaml"))
 			files["inputs/optional.yaml"] = &fstest.MapFile{
-				Data: fmt.Appendf(
-					nil,
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: %q}\ndata: {VALUE: available}\n",
-					namespace,
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.ConfigMap(namespace, "optional", map[string]string{"VALUE": "available"}),
+					),
 				),
 			}
 		}
@@ -144,11 +147,9 @@ func TestFilter_ChangedInputUsesDeclarationSource(t *testing.T) {
 				st.AddObject(consumer)
 				files := fstest.MapFS{"consumer.yaml": {Data: []byte("unchanged consumer")}}
 				if side == 1 {
-					files["input.yaml"] = &fstest.MapFile{
-						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {value: changed}\n",
-						),
-					}
+					files["input.yaml"] = manifesttest.ManifestFile(
+						manifesttest.ConfigMap("", "settings", map[string]string{"value": "changed"}),
+					)
 				}
 				st.SetArtifact(
 					manifest.BootstrapSourceID,
@@ -359,11 +360,14 @@ func readSourcePair(t *testing.T, mode string, reader *manifest.Kustomization) (
 			st.SetArtifact(
 				source.Named(),
 				&store.SourceArtifact{
-					Provider: store.ProviderCommit, LocalPath: filepath.Join(root, ".selected"),
+					Provider:  store.ProviderCommit,
+					LocalPath: filepath.Join(root, ".selected"),
 					LocalRoot: root,
 					Key:       fmt.Sprintf("%s-%d", name, side),
 					Content:   fmt.Sprintf("%s-%d", name, side),
-					FS:        fstest.MapFS{"input.yaml": {Data: fmt.Appendf(nil, "value: %d\n", value)}},
+					FS: fstest.MapFS{
+						"input.yaml": {Data: []byte(manifesttest.YAML(map[string]any{"value": value}))},
+					},
 				},
 			)
 			reads = append(reads, manifest.FileReader{Reader: reader.Named(), Source: source.Named()})
@@ -398,30 +402,33 @@ func deferredSourcePair(t *testing.T, state string) ([2]*store.Store, [2]*manife
 	for side := range stores {
 		root := t.TempDir()
 		roots[side] = root
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/parent.yaml",
-			testutil.KustomizationYAML("parent", "flux-system", "  path: ./apps\n  targetNamespace: apps\n"),
+		owner := manifesttest.Kustomization("flux-system", "parent", "./apps")
+		owner.Spec.TargetNamespace = "apps"
+		testutil.WriteManifests(t, root, "flux/parent.yaml", owner)
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("hr.yaml", "sibling.yaml"))
+		demo := testutil.HelmRelease(
+			"demo",
+			"apps",
+			"charts/demo",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "values"},
 		)
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [hr.yaml, sibling.yaml]\n")
-		testutil.WriteFile(t, root, "apps/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: demo, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: values}
-      valuesFiles: [config/prod.yaml]
-`)
-		testutil.WriteFile(
+		demo.Spec.Interval.Duration = 0
+		demo.Spec.Chart.Spec.ValuesFiles = []string{"config/prod.yaml"}
+		testutil.WriteManifests(t, root, "apps/hr.yaml", demo)
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/sibling.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\n"+"kind: HelmRelease\n"+
-				"metadata: {name: sibling, namespace: apps}\n"+
-				"spec: {chartRef: {kind: OCIRepository, name: unrelated}}\n",
+			&helmv2.HelmRelease{
+				Name:      "sibling",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "unrelated",
+					},
+				},
+			},
 		)
 		st := store.New()
 		stores[side] = st
@@ -437,11 +444,14 @@ spec:
 		st.SetArtifact(
 			source.Named(),
 			&store.SourceArtifact{
-				Provider: store.ProviderCommit, LocalPath: filepath.Join(root, ".selected"),
+				Provider:  store.ProviderCommit,
+				LocalPath: filepath.Join(root, ".selected"),
 				LocalRoot: root,
 				Key:       strconv.Itoa(side),
 				Content:   strconv.Itoa(side),
-				FS:        fstest.MapFS{"config/prod.yaml": {Data: fmt.Appendf(nil, "value: %d\n", value)}},
+				FS: fstest.MapFS{
+					"config/prod.yaml": {Data: []byte(manifesttest.YAML(map[string]any{"value": value}))},
+				},
 			},
 		)
 		l := New(st)

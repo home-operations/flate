@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -18,10 +20,10 @@ func TestPair_DistinguishesByIdentity(t *testing.T) {
 		name, apiVersion, namespace string
 		paired                      bool
 	}{
-		{"same identity", "apps/v1", "ns", true},
+		{"same identity", appsv1.SchemeGroupVersion.String(), "ns", true},
 		{"resource group", "example.test/v1", "ns", false},
 		{"resource version", "apps/v2", "ns", true},
-		{"resource namespace", "apps/v1", "other", false},
+		{"resource namespace", appsv1.SchemeGroupVersion.String(), "other", false},
 		{"permissive resource group", "apps/v1/extra", "ns", true},
 		{"core resource group", "v1", "ns", false},
 	} {
@@ -29,7 +31,7 @@ func TestPair_DistinguishesByIdentity(t *testing.T) {
 			t.Parallel()
 			old := cmDoc(&oldParent, manifest.NamedResource{Name: "x", Namespace: "ns"}, "old", "")
 			current := cmDoc(&newParent, manifest.NamedResource{Name: "x", Namespace: tc.namespace}, "new", "")
-			old.Manifest["kind"], old.Manifest["apiVersion"] = "Deployment", "apps/v1"
+			old.Manifest["kind"], old.Manifest["apiVersion"] = "Deployment", appsv1.SchemeGroupVersion.String()
 			current.Manifest["kind"], current.Manifest["apiVersion"] = "Deployment", tc.apiVersion
 			left, right := []Doc{old}, []Doc{current}
 			result := prepareFixtureDocs(left, right, &Options{})
@@ -53,7 +55,11 @@ func TestPair_DistinguishesByIdentity(t *testing.T) {
 			assert.Equal(t, changes[0].APIVersion, tc.apiVersion)
 			assert.Equal(t, strings.Count(out, "producer: HelmRelease ns/a -> HelmRelease ns/b"), 1)
 			assert.Equal(t, strings.Contains(out, "one document"), false)
-			assert.Equal(t, strings.Contains(out, "@@ apiVersion @@"), tc.apiVersion != "apps/v1")
+			assert.Equal(
+				t,
+				strings.Contains(out, "@@ apiVersion @@"),
+				tc.apiVersion != appsv1.SchemeGroupVersion.String(),
+			)
 		})
 	}
 }

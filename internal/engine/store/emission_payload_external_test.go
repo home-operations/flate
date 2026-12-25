@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -15,12 +17,7 @@ import (
 )
 
 func emissionChild(name, value string) store.Child {
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": name, "namespace": "apps"},
-		"data":       map[string]any{"value": value},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", name, map[string]string{"value": value}))
 	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, authoritative := parsed.Object, parsed.Document
 	if err != nil {

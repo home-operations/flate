@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -56,21 +60,27 @@ func testRenderChangedLiteralEntryDrainsSettledCandidates(t *testing.T) {
 func writeSettledEntryCandidates(t *testing.T, root string, side int) {
 	t.Helper()
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(t, root, "entry/"+name+".yaml", fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: %s, namespace: apps}
-spec:
-  interval: 1h
-  chart: {spec: {chart: charts/settled, sourceRef: {kind: GitRepository, name: self}}}
-`, name))
+		release := testutil.HelmRelease(
+			name,
+			"apps",
+			"charts/settled",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "self"},
+		)
+		release.Spec.Interval.Duration = time.Hour
+		testutil.WriteManifests(t, root, "entry/"+name+".yaml", release)
 	}
-	testutil.WriteFile(t, root, "charts/settled/Chart.yaml", "apiVersion: v2\nname: settled\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "charts/settled/templates/cm.yaml", fmt.Sprintf(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: {{ .Release.Name }}, namespace: apps}
-data: {value: unchanged}
-# side-%d
-`, side))
+	testutil.WriteFile(t, root, "charts/settled/Chart.yaml", manifesttest.ChartMetadata("settled", "1.0.0"))
+	testutil.WriteFile(
+		t,
+		root,
+		"charts/settled/templates/cm.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "{{ .Release.Name }}", map[string]string{"value": "unchanged"}),
+		)+fmt.Sprintf(
+			"# side-%d\n",
+			side,
+		),
+	)
 }
 
 func renderSettledEntryCandidates(t *testing.T, tree *Tree, first string) Rendered {

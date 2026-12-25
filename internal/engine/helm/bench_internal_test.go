@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
@@ -18,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -145,12 +148,18 @@ func BenchmarkTemplate_AppTemplateChartMemory(b *testing.B) {
 
 func BenchmarkTemplate_Cold(b *testing.B) {
 	dir := b.TempDir()
-	testutil.WriteFile(b, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(b, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(
 		b,
 		dir,
 		"mychart/templates/cm.yaml",
-		"{{ range $i := until 64 }}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: 'example-{{ $i }}'}\ndata:\n  marker: {{ $.Values.marker | quote }}\n  payload: {{ $.Values.payload | quote }}\n{{ end }}\n",
+		"{{ range $i := until 64 }}\n---\n"+manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"example-{{ $i }}",
+				map[string]string{"marker": "{{ $.Values.marker }}", "payload": "{{ $.Values.payload }}"},
+			),
+		)+"{{ end }}\n",
 	)
 	sources := benchChartResolver(b, dir, os.DirFS(dir))
 	hr := newHR()
@@ -330,6 +339,13 @@ func benchmarkLoadChartCached(b *testing.B, acquired bool) {
 	}
 }
 
+func benchmarkLayerValues(i int) string {
+	return manifesttest.YAML(chartcommon.Values{
+		fmt.Sprintf("layer-%d", i): map[string]string{"key": fmt.Sprintf("value-%d", i)},
+		"shared":                   map[string]int{fmt.Sprintf("nested-%d", i): i},
+	})
+}
+
 // BenchmarkMergeChartValuesFiles measures mergeChartValuesFiles for a
 // chart with 10 named values files, simulating the Flux HR pattern
 // where spec.chart.spec.valuesFiles enumerates a stack of values
@@ -341,7 +357,7 @@ func BenchmarkMergeChartValuesFiles(b *testing.B) {
 	names := make([]string, 0, n)
 	for i := range n {
 		name := fmt.Sprintf("values-%d.yaml", i)
-		body := fmt.Sprintf("layer-%d:\n  key: value-%d\nshared:\n  nested-%d: %d\n", i, i, i, i)
+		body := benchmarkLayerValues(i)
 		files = append(files, &chartcommon.File{Name: name, Data: []byte(body)})
 		names = append(names, name)
 	}
@@ -362,24 +378,38 @@ func BenchmarkMergeChartValuesFiles(b *testing.B) {
 func stageBenchChartDir(b *testing.B) string {
 	b.Helper()
 	dir := b.TempDir()
-	testutil.WriteFile(b, dir, "mychart/Chart.yaml", `apiVersion: v2
-name: mychart
-description: minimal local chart used for flate E2E tests
-version: 0.1.0
-appVersion: "1.0"
-`)
-	testutil.WriteFile(b, dir, "mychart/values.yaml", `greeting: hi
-replicas: 1
-`)
-	testutil.WriteFile(b, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-  namespace: {{ .Release.Namespace }}
-data:
-  greeting: {{ .Values.greeting | quote }}
-  replicas: "{{ .Values.replicas }}"
-`)
+	testutil.WriteFile(
+		b,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{
+				APIVersion:  chart.APIVersionV2,
+				Name:        "mychart",
+				Description: "minimal local chart used for flate E2E tests",
+				Version:     "0.1.0",
+				AppVersion:  "1.0",
+			},
+		),
+	)
+	testutil.WriteFile(
+		b,
+		dir,
+		"mychart/values.yaml",
+		manifesttest.YAML(chartcommon.Values{"greeting": "hi", "replicas": 1}),
+	)
+	testutil.WriteFile(
+		b,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"{{ .Release.Namespace }}",
+				"{{ .Release.Name }}-cm",
+				map[string]string{"greeting": "{{ .Values.greeting }}", "replicas": "{{ .Values.replicas }}"},
+			),
+		),
+	)
 	return dir
 }
 
@@ -429,7 +459,12 @@ func benchmarkTemplateSourceValuesName(b *testing.B, tc *struct {
 		)
 	}
 	dir := stageBenchChartDir(b)
-	testutil.WriteFile(b, dir, "config/prod.yaml", "greeting: pinned\nreplicas: 3\n")
+	testutil.WriteFile(
+		b,
+		dir,
+		"config/prod.yaml",
+		manifesttest.YAML(chartcommon.Values{"greeting": "pinned", "replicas": 3}),
+	)
 	root := ""
 	if tc.disk {
 		root = b.TempDir()
@@ -532,7 +567,24 @@ func benchmarkTemplateSourceValuesName(b *testing.B, tc *struct {
 
 func benchmarkTemplateCRDsValidationCase(b *testing.B, count *int, policy *string) {
 	b.Helper()
-	const crd = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\nspec:\n  group: example.com\n  names:\n    kind: Widget\n    plural: widgets\n  scope: Namespaced\n  versions:\n    - name: v1\n      served: true\n      storage: true\n      schema:\n        openAPIV3Schema:\n          type: object\n"
+	crd := manifesttest.YAML(
+		&apix.CustomResourceDefinition{
+			Name: "widgets.example.com",
+			Spec: apix.CustomResourceDefinitionSpec{
+				Group: "example.com",
+				Names: apix.CustomResourceDefinitionNames{Kind: "Widget", Plural: "widgets"},
+				Scope: "Namespaced",
+				Versions: []apix.CustomResourceDefinitionVersion{
+					{
+						Name:    "v1",
+						Served:  true,
+						Storage: true,
+						Schema:  &apix.CustomResourceValidation{OpenAPIV3Schema: &apix.JSONSchemaProps{Type: "object"}},
+					},
+				},
+			},
+		},
+	)
 
 	dir := stageBenchChartDir(b)
 	for i := range *count {

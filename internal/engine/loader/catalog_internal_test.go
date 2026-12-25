@@ -14,12 +14,17 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,22 +37,29 @@ func TestCatalog_FreezeAndClose(t *testing.T) {
 			var denied atomic.Bool
 			var calls atomic.Int64
 			files := catalogReadFS{FS: fstest.MapFS{
-				"declarations/child.yaml": {
+				"declarations/child.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"child",
+						"./payload",
+						manifesttest.GitSource("sources", "local"),
+					),
+				),
+				"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+				"generator/kustomization.yaml": {
 					Data: []byte(
-						testutil.KustomizationYAML(
-							"child",
-							"apps",
-							"  path: ./payload\n  sourceRef: {kind: GitRepository, name: local, namespace: sources}\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								ConfigMapGenerator: []types.ConfigMapArgs{
+									{Name: "opaque", FileSources: []string{"literal.yaml"}},
+								},
+							},
 						),
 					),
 				},
-				"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
-				"generator/kustomization.yaml": {
-					Data: []byte("configMapGenerator:\n- name: opaque\n  files: [literal.yaml]\n"),
-				},
-				"generator/literal.yaml": {
-					Data: []byte(testutil.KustomizationYAML("literal", "apps", "  path: ./hidden\n")),
-				},
+				"generator/literal.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "literal", "./hidden"),
+				),
 			}, denied: &denied, calls: &calls}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: files}
 			st := store.New()
@@ -437,7 +449,7 @@ func TestRootEvidence_StaticClassification(t *testing.T) {
 		},
 		{
 			name: "cluster scope", indexed: true, eligible: true, independent: true,
-			object: &manifest.RawObject{APIVersion: "v1", Kind: "Namespace", Name: "apps"},
+			object: &manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace", Name: "apps"},
 		},
 		{name: "native entry", object: native, native: true, eligible: true, independent: true},
 		{
@@ -612,13 +624,13 @@ func TestSession_RootOwnerInventoryShared(t *testing.T) {
 		t.Run(fmt.Sprintf("changed_%t_empty_%t", mode.changed, mode.empty), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			files := fstest.MapFS{"payload/kustomization.yaml": {Data: []byte("resources: []\n")}}
+			files := fstest.MapFS{"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 			roots := make([]manifest.NamedResource, 0, 3)
 			for i := range 3 {
 				name := fmt.Sprintf("child-%d", i)
-				files["declarations/"+name+".yaml"] = &fstest.MapFile{
-					Data: []byte(testutil.KustomizationYAML(name, "apps", "  path: ./payload\n")),
-				}
+				files["declarations/"+name+".yaml"] = manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", name, "./payload"),
+				)
 				roots = append(roots, testutil.KustomizationID("apps", name))
 			}
 			st := store.New()

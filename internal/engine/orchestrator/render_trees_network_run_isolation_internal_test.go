@@ -17,6 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -27,6 +37,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -51,15 +62,20 @@ func TestRenderTrees_ErrorProjectionRetainsCleanup(t *testing.T) {
 
 	root := t.TempDir()
 	writeSubstitutionCluster(t, root, "values", "value")
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, healthy.yaml, values.yaml]\n")
-	testutil.WriteFile(t, root, "healthy.yaml", substitutionKS("healthy", "healthy", ""))
-	testutil.WriteFile(t, root, "healthy/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "healthy/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: partial}\n")
 	testutil.WriteFile(
 		t,
 		root,
+		"kustomization.yaml",
+		manifesttest.Resources("flux.yaml", "healthy.yaml", "values.yaml"),
+	)
+	testutil.WriteFile(t, root, "healthy.yaml", manifesttest.YAML(substitutionOwner("healthy", "healthy")))
+	testutil.WriteFile(t, root, "healthy/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "healthy/cm.yaml", manifesttest.ConfigMap("", "partial", nil))
+	testutil.WriteManifests(
+		t,
+		root,
 		"values.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata: {VALUE: stable}\n",
+		manifesttest.ConfigMap("apps", "values", map[string]string{"VALUE": "stable"}),
 	)
 	assert.NoError(t, os.Remove(filepath.Join(root, "app", "cm.yaml")))
 	invocation, err := RenderTrees(t.Context(),
@@ -156,24 +172,28 @@ func TestRSRawSink_DeterministicCollisionWinner(t *testing.T) {
 
 	parent := testutil.KustomizationID("flux-system", "apps")
 	ownerA := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "rs-a",
 	}
 	ownerB := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "rs-b",
 	}
 	mkDoc := func(owner string) map[string]any {
-		return map[string]any{
-			"apiVersion": "example.com/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "shared", "namespace": "default"},
-			"spec":       map[string]any{"owner": owner},
-		}
+		declaration := manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "example.com/v1",
+				Kind:       "Widget",
+				Name:       "shared",
+				Namespace:  "default",
+			},
+		)
+		declaration["spec"] = map[string]any{"owner": owner}
+		return declaration
 	}
 	docA, docB := mkDoc("a-loses"), mkDoc("b-wins")
 	other := mkDoc("other-group")
@@ -181,36 +201,25 @@ func TestRSRawSink_DeterministicCollisionWinner(t *testing.T) {
 	version := mkDoc("version-loses")
 	version["apiVersion"] = "example.com/v2"
 
-	omitted := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "foo"},
-		"data":       map[string]any{"value": "a-omitted"},
-	}
+	omitted := manifesttest.Document(manifesttest.ConfigMap("", "foo", map[string]string{"value": "a-omitted"}))
 	explicit := manifest.DeepCopyMap(omitted)
 	explicit["metadata"].(map[string]any)["namespace"] = "flux-system"
 	explicit["data"].(map[string]any)["value"] = "a-explicit"
 	winningCM := manifest.DeepCopyMap(explicit)
 	winningCM["data"].(map[string]any)["value"] = "b-wins"
-	namespaceA := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Namespace",
-		"metadata":   map[string]any{"name": "shared"},
-		"spec":       map[string]any{"owner": "a-loses"},
-	}
+	namespace2 := manifesttest.Document(&corev1.Namespace{Name: "shared"})
+	namespace2["spec"] = map[string]any{"owner": "a-loses"}
+	namespaceA := namespace2
 	namespaceB := manifest.DeepCopyMap(namespaceA)
 	namespaceB["spec"].(map[string]any)["owner"] = "b-wins"
 	incomplete := []map[string]any{
-		{"apiVersion": "example.com/v1", "kind": "Widget"},
-		{"apiVersion": "example.com/v1", "metadata": map[string]any{"name": "kindless"}},
-		{"kind": "Widget", "metadata": map[string]any{"name": "versionless"}},
+		manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Widget"}),
+		manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Name: "kindless"}),
+		manifesttest.Document(&metav1.PartialObjectMetadata{Kind: "Widget", Name: "versionless"}),
 	}
-	malformed := map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "invalid", "namespace": "flux-system"},
-		"spec":       map[string]any{"path": []any{"invalid"}},
-	}
+	kustomization2 := manifesttest.Document(&kustomizev1.Kustomization{Name: "invalid", Namespace: "flux-system"})
+	kustomization2["spec"] = map[string]any{"path": []any{"invalid"}}
+	malformed := kustomization2
 
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
@@ -246,49 +255,91 @@ func TestOrchestrator_SourceValuesReadersRenderEmitter(t *testing.T) {
 		t.Run(form, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [ks.yaml]\n")
-			testutil.WriteFile(t, root, "flux/ks.yaml", testutil.KustomizationYAML("demo", "flux-system",
-				"  path: ./apps/demo\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
-			resources := "resources: [hr.yaml, sibling.yaml]\n"
-			spec := `  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-      valuesFiles: [./config/prod.yaml]
-`
+			testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("ks.yaml"))
+			testutil.WriteManifests(
+				t,
+				root,
+				"flux/ks.yaml",
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"demo",
+					"./apps/demo",
+					manifesttest.GitSource("", "flux-system"),
+				),
+			)
+			resources := manifesttest.Resources("hr.yaml", "sibling.yaml")
+			chartConsumer := testutil.HelmRelease(
+				"demo",
+				"apps",
+				"charts/demo",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "flux-system", Namespace: "flux-system"},
+			)
+			chartConsumer.Spec.Chart.Spec.ValuesFiles = []string{"./config/prod.yaml"}
+			chartConsumer.Spec.Interval.Duration = 10 * time.Minute
 			if form == "chartRef" {
-				resources = "resources: [hr.yaml, sibling.yaml, chart.yaml]\n"
-				spec = "  chartRef: {kind: HelmChart, name: chart, namespace: flux-system}\n"
-				testutil.WriteFile(t, root, "apps/demo/chart.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmChart
-metadata: {name: chart, namespace: flux-system}
-spec:
-  chart: charts/demo
-  sourceRef: {kind: GitRepository, name: flux-system}
-  valuesFiles: [./config/prod.yaml]
-`)
+				resources = manifesttest.Resources("hr.yaml", "sibling.yaml", "chart.yaml")
+				chartConsumer.Spec.Chart = nil
+				chartConsumer.Spec.ChartRef = &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.HelmChartKind,
+					Name:      "chart",
+					Namespace: "flux-system",
+				}
+				testutil.WriteManifests(
+					t,
+					root,
+					"apps/demo/chart.yaml",
+					&sourcev1.HelmChart{
+						Name:      "chart",
+						Namespace: "flux-system",
+						Spec: sourcev1.HelmChartSpec{
+							Chart: "charts/demo",
+							SourceRef: sourcev1.LocalHelmChartSourceReference{
+								Kind: sourcev1.GitRepositoryKind,
+								Name: "flux-system",
+							},
+							ValuesFiles: []string{"./config/prod.yaml"},
+						},
+					},
+				)
 			}
 			testutil.WriteFile(t, root, "apps/demo/kustomization.yaml", resources)
+			testutil.WriteManifests(t, root, "apps/demo/hr.yaml", chartConsumer)
+			testutil.WriteManifests(
+				t,
+				root,
+				"apps/demo/sibling.yaml",
+				&helmv2.HelmRelease{
+					Name:      "sibling",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "unavailable",
+						},
+					},
+				},
+			)
+			testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
 			testutil.WriteFile(
 				t,
 				root,
-				"apps/demo/hr.yaml",
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo, namespace: apps}\nspec:\n  interval: 10m\n"+spec,
+				"charts/demo/values.yaml",
+				manifesttest.YAML(map[string]string{"greeting": "default"}),
 			)
-			testutil.WriteFile(t, root, "apps/demo/sibling.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: sibling, namespace: apps}
-spec:
-  chartRef: {kind: OCIRepository, name: unavailable}
-`)
-			testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-			testutil.WriteFile(t, root, "charts/demo/values.yaml", "greeting: default\n")
-			testutil.WriteFile(t, root, "charts/demo/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: rendered, namespace: apps}
-data: {greeting: {{ .Values.greeting | quote }}}
-`)
-			testutil.WriteFile(t, root, "config/prod.yaml", "greeting: production\n")
+			testutil.WriteFile(
+				t,
+				root,
+				"charts/demo/templates/cm.yaml",
+				manifesttest.YAML(
+					manifesttest.ConfigMap("apps", "rendered", map[string]string{"greeting": "{{ .Values.greeting }}"}),
+				),
+			)
+			testutil.WriteFile(
+				t,
+				root,
+				"config/prod.yaml",
+				manifesttest.YAML(map[string]string{"greeting": "production"}),
+			)
 			o, err := newTestOrchestrator(t, Tree{
 				Path: filepath.Join(root, "flux"), RepoRoot: root,
 				ExternalChanges: detectChanges(t, []string{"config/prod.yaml"}, []string{"config/prod.yaml"}),
@@ -334,7 +385,7 @@ func testRenderTreesNetworkRunIsolationCase(t *testing.T, testCaseInput *int,
 
 	c := cachetest.New(t, "", sourcecache.New)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\n")
+	testutil.WriteManifests(t, root, "cm.yaml", manifesttest.ConfigMap("", "input", nil))
 	tree := Tree{RepoRoot: root}
 	cfg := treeConfig{Cache: c, Concurrency: (*testCaseInput), Tree: Tree{}}
 	renderedTrees4, err := renderTreesForTest(t.Context(), t,
@@ -505,19 +556,19 @@ func testRenderTreesNetworkRunIsolationRemoteGenerators(t *testing.T) {
 	}))
 	defer server.Close()
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"flux.yaml",
-		testutil.KustomizationYAML("owner", "apps", "  path: ./apps\n  interval: 5m\n"),
-	)
+	owner := manifesttest.Kustomization("apps", "owner", "./apps")
+	owner.Spec.Interval.Duration = 5 * time.Minute
+	testutil.WriteManifests(t, root, "flux.yaml", owner)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		fmt.Sprintf(
-			"namespace: apps\nconfigMapGenerator: [{name: remote, envs: [%s]}]\ngeneratorOptions: {disableNameSuffixHash: true}\n",
-			server.URL,
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace:          "apps",
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "remote", EnvSources: []string{server.URL}}},
+				GeneratorOptions:   &types.GeneratorOptions{DisableNameSuffixHash: true},
+			},
 		),
 	)
 	cfg := treeConfig{Cache: cachetest.New(t, "", sourcecache.New), Concurrency: 2, Tree: Tree{}}

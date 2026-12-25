@@ -9,6 +9,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -27,11 +33,16 @@ func TestAdmission_ReplacementKeepsSelfSourceMaterial(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "apps/file", "dirty local material")
-	document := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindGitRepository,
-		"metadata": map[string]any{"name": "self", "namespace": "apps"},
-		"spec":     map[string]any{"url": "https://fixture.invalid/self.git", "ref": map[string]any{"branch": "main"}},
-	}
+	document := manifesttest.Document(
+		&sourcev1.GitRepository{
+			Name:      "self",
+			Namespace: "apps",
+			Spec: sourcev1.GitRepositorySpec{
+				Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+				URL:       "https://fixture.invalid/self.git",
+			},
+		},
+	)
 	parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	st := store.New()
@@ -89,16 +100,10 @@ func TestAdmission_ReplacementWithdrawsSyntheticArtifact(t *testing.T) {
 					assert.NoError(t, constructAdmissionTest(t.Context(), result.Admission, id))
 					alias := st.GetArtifact(id, store.ArtifactContent)
 					assert.Equal(t, alias != nil, true)
-					actual, err := manifest.ParseDoc(map[string]any{
-						"apiVersion": manifest.SourceDomain + "/v1",
-						"kind":       kind,
-						"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-						"spec": map[string]any{
-							"url":        "https://fixture.invalid/actual",
-							"endpoint":   "fixture.invalid",
-							"bucketName": "actual",
-						},
-					}, manifest.ParseDocOptions{})
+					actual, err := manifest.ParseDoc(
+						declaredSource(id, "https://fixture.invalid/actual", nil).Object,
+						manifest.ParseDocOptions{},
+					)
 					assert.NoError(t, err)
 					st.AddObject(actual.Object)
 					var material *store.SourceArtifact
@@ -202,11 +207,13 @@ func TestEntrySourceObject_DeclarationContent(t *testing.T) {
 	for _, route := range []string{"scoped", "synthetic replacement", "referenced"} {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
-			document := map[string]any{
-				"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
-				"metadata": map[string]any{"name": "source", "namespace": "apps"},
-				"spec":     map[string]any{"url": "oci://fixture.invalid/chart"},
-			}
+			document := manifesttest.Document(
+				&sourcev1.OCIRepository{
+					Name:      "source",
+					Namespace: "apps",
+					Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+				},
+			)
 			child, _, _ := loader.Prepare(manifest.DocOccurrence{Document: document}, manifest.ParseDocOptions{})
 			st := store.New()
 			requester := &manifest.Kustomization{Name: "requester", Namespace: "apps"}
@@ -243,11 +250,18 @@ func TestEntrySourceObject_DeclarationContent(t *testing.T) {
 func TestEntrySourceObject_WithheldDeclarationAwaitsEmission(t *testing.T) {
 	t.Parallel()
 	prepare := func(url string) store.Child {
-		child, _, _ := loader.Prepare(manifest.DocOccurrence{Document: map[string]any{
-			"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
-			"metadata": map[string]any{"name": "source", "namespace": "apps"},
-			"spec":     map[string]any{"url": url},
-		}}, manifest.ParseDocOptions{})
+		child, _, _ := loader.Prepare(
+			manifest.DocOccurrence{
+				Document: manifesttest.Document(
+					&sourcev1.OCIRepository{
+						Name:      "source",
+						Namespace: "apps",
+						Spec:      sourcev1.OCIRepositorySpec{URL: url},
+					},
+				),
+			},
+			manifest.ParseDocOptions{},
+		)
 		return child
 	}
 	file, rendered := prepare("oci://fixture.invalid/${CHART}"), prepare("oci://fixture.invalid/chart")
@@ -283,12 +297,24 @@ func TestEntrySourceObject_WithheldDeclarationAwaitsEmission(t *testing.T) {
 
 func TestRun_ChartInputRequiresCoveringEmission(t *testing.T) {
 	t.Parallel()
-	root, err := filepath.Abs("../../../testdata/partial-snapshots/repo")
-	assert.NoError(t, err)
+	const checkout = "https://example.test/partial.git"
+	repo := manifesttest.GitRepository("apps", "sync", checkout)
+	repo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: "main"}
+	app := manifesttest.KustomizationFrom("apps", "apps", "./apps", manifesttest.GitSource("", repo.Name))
+	app.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, "required")
+	charts := &sourcev1.HelmRepository{
+		Name:      "charts",
+		Namespace: app.Namespace,
+		Spec:      sourcev1.HelmRepositorySpec{URL: "https://charts.example.invalid"},
+	}
+	root := testutil.WriteTree(t, map[string]string{
+		"cluster/entry.yaml":       manifesttest.Manifests(repo, app),
+		"apps/sources/source.yaml": manifesttest.YAML(charts),
+	})
 	st := store.New()
 	cfg := testConfig(t, Config{
 		Path: filepath.Join(root, "cluster"), RepoRoot: root,
-		Store: st, SelfURLs: []string{"https://example.test/partial.git"},
+		Store: st, SelfURLs: []string{checkout},
 		Selection: selection.Request{Changed: true}, Changes: new(change.Set),
 	})
 	result, err := Run(t.Context(), cfg)
@@ -300,7 +326,7 @@ func TestRun_ChartInputRequiresCoveringEmission(t *testing.T) {
 	assert.Equal(t, st.GetDeclaration(sync) != nil, true)
 	assert.Equal(t, st.GetArtifact(sync, store.ArtifactContent) != nil, true)
 
-	repository := &manifest.HelmRepository{Name: "charts", Namespace: "apps", URL: "https://charts.example.invalid"}
+	repository := &manifest.HelmRepository{Name: charts.Name, Namespace: charts.Namespace, URL: charts.Spec.URL}
 	id := repository.Named()
 	record, found := result.Index.Lookup(id)
 	assert.FatalIf(t, !found, "repository missing from discovery index")
@@ -335,4 +361,29 @@ func TestRun_ChartInputRequiresCoveringEmission(t *testing.T) {
 			assert.Equal(t, prepared.Fetch == nil, true)
 		}
 	}
+}
+
+func declaredSource(id manifest.NamedResource, url string, ref *sourcev1.GitRepositoryRef) *unstructured.Unstructured {
+	var declaration runtime.Object
+	switch id.Kind {
+	case sourcev1.GitRepositoryKind:
+		git := manifesttest.GitRepository(id.Namespace, id.Name, url)
+		git.Spec.Reference = ref
+		declaration = git
+	case sourcev1.OCIRepositoryKind:
+		declaration = &sourcev1.OCIRepository{
+			Name:      id.Name,
+			Namespace: id.Namespace,
+			Spec:      sourcev1.OCIRepositorySpec{URL: url},
+		}
+	case sourcev1.BucketKind:
+		declaration = &sourcev1.Bucket{
+			Name:      id.Name,
+			Namespace: id.Namespace,
+			Spec:      sourcev1.BucketSpec{BucketName: id.Name, Endpoint: url},
+		}
+	default:
+		panic(id.Kind)
+	}
+	return &unstructured.Unstructured{Object: manifesttest.Document(declaration)}
 }

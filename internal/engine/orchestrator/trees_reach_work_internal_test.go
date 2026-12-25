@@ -10,6 +10,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,33 +19,34 @@ func TestRenderTrees_ColdReleaseReach(t *testing.T) {
 	owner := testutil.KustomizationID("apps", "owner")
 	release := testutil.HelmReleaseID("apps", "release")
 	files := map[string]string{
-		"flux/kustomization.yaml": "resources: [owner.yaml, unrelated.yaml]\n",
+		"flux/kustomization.yaml": manifesttest.Resources("owner.yaml", "unrelated.yaml"),
 
-		"flux/owner.yaml": testutil.KustomizationYAML(
-			"owner",
-			"apps",
-			"  path: ./apps/owner\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+		"flux/owner.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("apps", "owner", "./apps/owner", manifesttest.GitSource("", "cluster")),
 		),
 
-		"flux/unrelated.yaml": testutil.KustomizationYAML(
-			"unrelated",
-			"apps",
-			"  path: ./apps/unrelated\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+		"flux/unrelated.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"unrelated",
+				"./apps/unrelated",
+				manifesttest.GitSource("", "cluster"),
+			),
 		),
 
-		"apps/owner/kustomization.yaml": "resources: [release.yaml]\n",
+		"apps/owner/kustomization.yaml": manifesttest.Resources("release.yaml"),
 
 		"apps/owner/release.yaml": workWitnessFiles()["flux/release.yaml"],
 
-		"apps/unrelated/kustomization.yaml": "resources: [cm.yaml]\n",
+		"apps/unrelated/kustomization.yaml": manifesttest.Resources("cm.yaml"),
 
-		"apps/unrelated/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated, namespace: apps}\n",
+		"apps/unrelated/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("apps", "unrelated", nil)),
 
 		"charts/demo/Chart.yaml": workWitnessFiles()["charts/demo/Chart.yaml"],
 
 		"charts/demo/templates/cm.yaml": workWitnessFiles()["charts/demo/templates/cm.yaml"],
 	}
-	before := writeWitness(t, files)
+	before := testutil.WriteTree(t, files)
 	edited := maps.Clone(files)
 	edited["apps/owner/release.yaml"] = strings.Replace(
 		edited["apps/owner/release.yaml"],
@@ -52,7 +54,7 @@ func TestRenderTrees_ColdReleaseReach(t *testing.T) {
 		"value: new",
 		1,
 	)
-	after := writeWitness(t, edited)
+	after := testutil.WriteTree(t, edited)
 	roots := []string{before, after}
 	var scoped [2]*Result
 	for side, root := range roots {

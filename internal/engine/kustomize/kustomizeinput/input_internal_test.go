@@ -4,45 +4,71 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+	"github.com/home-operations/flate/pkg/manifest"
 
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 	syaml "sigs.k8s.io/yaml"
 )
 
+//nolint:staticcheck // Kustomize still accepts bases and the separate JSON and strategic patch lists.
 func TestKustomization_Inputs(t *testing.T) {
 	t.Parallel()
+	selected := types.Kustomization{Resources: []string{"../base"}}
+	ignored := types.Kustomization{Resources: []string{"ignored"}}
+	shadow := yaml.MustParse(manifesttest.YAML(ignored))
+	shadow.Field("resources").Key.YNode().Value = "Resources"
+	body := manifesttest.YAML(selected)
+	alias := func(scalar bool) string {
+		doc := yaml.MustParse(body)
+		node := doc.Field("resources").Value.YNode()
+		if scalar {
+			node = node.Content[0]
+		}
+		target := *node
+		target.Anchor = "input"
+		*node = yaml.Node{Kind: yaml.AliasNode, Alias: &target, Value: target.Anchor}
+		doc.YNode().Content = append(
+			[]*yaml.Node{yaml.NewScalarRNode(target.Anchor).YNode(), &target},
+			doc.YNode().Content...)
+		return doc.MustString()
+	}
 	for _, tc := range []struct {
 		name, body, want string
 		role             Role
 	}{
-		{"resource", "resources: [../base]", "../base", Resource},
-		{"base", "bases: [../base]", "../base", Resource},
-		{"component", "components: [../common]", "../common", Component},
-		{"patch", "patches: [{path: ../patch}]", "../patch", File},
-		{"json patch", "patchesJson6902: [{path: ../patch}]", "../patch", File},
-		{"strategic patch", "patchesStrategicMerge: [../patch]", "../patch", File},
-		{"replacement", "replacements: [{path: ../rules}]", "../rules", File},
-		{"configuration", "configurations: [../config]", "../config", File},
-		{"crd", "crds: [../crd]", "../crd", File},
-		{"schema", "openapi: {path: ../schema}", "../schema", File},
-		{"generator file", "configMapGenerator: [{name: data, files: [key=../input]}]", "../input", File},
-		{"secret file", "secretGenerator: [{name: data, files: [../input]}]", "../input", File},
-		{"environment", "configMapGenerator: [{name: data, envs: [../env]}]", "../env", File},
-		{"singular environment", "secretGenerator: [{name: data, env: ../env}]", "../env", File},
-		{"generator", "generators: [../plugin]", "../plugin", Configuration},
-		{"transformer", "transformers: [../plugin]", "../plugin", Configuration},
-		{"validator", "validators: [../plugin]", "../plugin", Configuration},
-		{"case precedence", "Resources: [ignored]\nresources: [../base]", "../base", Resource},
-		{"sequence alias", "inputs: &inputs [../base]\nresources: *inputs", "../base", Resource},
-		{"scalar alias", "input: &input ../base\nresources: [*input]", "../base", Resource},
-		{"merged mapping", "defaults: &defaults {resources: [../base]}\n<<: *defaults", "../base", Resource},
-		{"merge precedence", "first: &first {resources: [../base]}\nsecond: &second {resources: [ignored]}\n<<: [*first, *second]", "../base", Resource},
-		{"explicit merge override", "defaults: &defaults {resources: [ignored]}\n<<: *defaults\nresources: [../base]", "../base", Resource},
-		{"inline patch", "patches: [{patch: 'some content'}]", "", File},
-		{"invalid file source", "configMapGenerator: [{name: data, files: ['a=b=c', '=path', 'key=']}]", "", File},
-		{"non-file generator", "configMapGenerator: [{name: data, literals: [key=value]}]", "", File},
+		{"resource", manifesttest.Resources("../base"), "../base", Resource},
+		{"base", manifesttest.YAML(types.Kustomization{Bases: []string{"../base"}}), "../base", Resource},
+		{"component", manifesttest.YAML(types.Kustomization{Components: []string{"../common"}}), "../common", Component},
+		{"patch", manifesttest.YAML(types.Kustomization{Patches: []types.Patch{{Path: "../patch"}}}), "../patch", File},
+		{"json patch", manifesttest.YAML(types.Kustomization{PatchesJson6902: []types.Patch{{Path: "../patch"}}}), "../patch", File},
+		{"strategic patch", manifesttest.YAML(types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{"../patch"}}), "../patch", File},
+		{"replacement", manifesttest.YAML(types.Kustomization{Replacements: []types.ReplacementField{{Path: "../rules"}}}), "../rules", File},
+		{"configuration", manifesttest.YAML(types.Kustomization{Configurations: []string{"../config"}}), "../config", File},
+		{"crd", manifesttest.YAML(types.Kustomization{Crds: []string{"../crd"}}), "../crd", File},
+		{"schema", manifesttest.YAML(types.Kustomization{OpenAPI: map[string]string{"path": "../schema"}}), "../schema", File},
+		{"generator file", manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "data", FileSources: []string{"key=../input"}}}}), "../input", File},
+		{"secret file", manifesttest.YAML(types.Kustomization{SecretGenerator: []types.SecretArgs{{Name: "data", FileSources: []string{"../input"}}}}), "../input", File},
+		{"environment", manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "data", EnvSources: []string{"../env"}}}}), "../env", File},
+		{"singular environment", manifesttest.YAML(types.Kustomization{SecretGenerator: []types.SecretArgs{{Name: "data", EnvSource: "../env"}}}), "../env", File},
+		{"generator", manifesttest.YAML(types.Kustomization{Generators: []string{"../plugin"}}), "../plugin", Configuration},
+		{"transformer", manifesttest.YAML(types.Kustomization{Transformers: []string{"../plugin"}}), "../plugin", Configuration},
+		{"validator", manifesttest.YAML(types.Kustomization{Validators: []string{"../plugin"}}), "../plugin", Configuration},
+		{"case precedence", shadow.MustString() + body, "../base", Resource},
+		{"sequence alias", alias(false), "../base", Resource},
+		{"scalar alias", alias(true), "../base", Resource},
+		{"merged mapping", manifesttest.MergeDefaults(nil, selected), "../base", Resource},
+		{"merge precedence", manifesttest.MergeDefaults(nil, selected, ignored), "../base", Resource},
+		{"explicit merge override", manifesttest.MergeDefaults(yaml.MustParse(body), ignored), "../base", Resource},
+		{"inline patch", manifesttest.YAML(types.Kustomization{Patches: []types.Patch{{Patch: "some content"}}}), "", File},
+		{"invalid file source", manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "data", FileSources: []string{"a=b=c", "=path", "key="}}}}), "", File},
+		{"non-file generator", manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "data", LiteralSources: []string{"key=value"}}}}), "", File},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,34 +114,40 @@ func TestKustomization_Inputs(t *testing.T) {
 
 func TestPlugin_Inputs(t *testing.T) {
 	t.Parallel()
+	prefix := manifesttest.Builtin("join", &builtins.PrefixTransformerPlugin{Prefix: "app-"})
+	combined := prefix.DeepCopy()
+	combined.SetKind("PrefixSuffixTransformer")
+	unknown := manifesttest.Builtin("other", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"hidden"}})
+	unknown.SetKind("Unknown")
 	for _, tc := range []struct {
-		kind, fields, want string
-		known              bool
+		plugin *unstructured.Unstructured
+		want   string
+		known  bool
 	}{
-		{"ConfigMapGenerator", "files: [key=../data]", "../data", true},
-		{"SecretGenerator", "envs: [../env]", "../env", true},
-		{"SecretGenerator", "env: ignored", "", true},
-		{"PatchTransformer", "path: ../patch", "../patch", true},
-		{"PatchJson6902Transformer", "path: ../patch", "../patch", true},
-		{"PatchStrategicMergeTransformer", "paths: [../patch]", "../patch", true},
-		{"ReplacementTransformer", "replacements: [{path: ../rules}]", "../rules", true},
-		{"ValueAddTransformer", "targetFilePath: ../target", "../target", true},
-		{"NamespaceTransformer", "namespace: apps", "", true},
-		{"IAMPolicyGenerator", "", "", true},
-		{"AnnotationsTransformer", "annotations: {owner: apps}", "", true},
-		{"HashTransformer", "", "", true},
-		{"ImageTagTransformer", "imageTag: {name: app, newTag: test}", "", true},
-		{"LabelTransformer", "labels: {owner: apps}", "", true},
-		{"PrefixSuffixTransformer", "prefix: app-", "", true},
-		{"PrefixTransformer", "prefix: app-", "", true},
-		{"SuffixTransformer", "suffix: -app", "", true},
-		{"ReplicaCountTransformer", "replica: {name: app, count: 2}", "", true},
-		{"Unknown", "files: [hidden]", "", false},
+		{manifesttest.Builtin("files", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"key=../data"}}), "../data", true},
+		{manifesttest.Builtin("envs", &builtins.SecretGeneratorPlugin{EnvSources: []string{"../env"}}), "../env", true},
+		{manifesttest.Builtin("env", &builtins.SecretGeneratorPlugin{EnvSource: "ignored"}), "", true},
+		{manifesttest.Builtin("patch", &builtins.PatchTransformerPlugin{Path: "../patch"}), "../patch", true},
+		{manifesttest.Builtin("json", &builtins.PatchJson6902TransformerPlugin{Path: "../patch"}), "../patch", true},
+		{manifesttest.Builtin("merge", &builtins.PatchStrategicMergeTransformerPlugin{Paths: []types.PatchStrategicMerge{"../patch"}}), "../patch", true},
+		{manifesttest.Builtin("rules", &builtins.ReplacementTransformerPlugin{ReplacementList: []types.ReplacementField{{Path: "../rules"}}}), "../rules", true},
+		{manifesttest.Builtin("value", &builtins.ValueAddTransformerPlugin{TargetFilePath: "../target"}), "../target", true},
+		{manifesttest.Builtin("namespace", &builtins.NamespaceTransformerPlugin{Namespace: "apps"}), "", true},
+		{manifesttest.Builtin("policy", &builtins.IAMPolicyGeneratorPlugin{}), "", true},
+		{manifesttest.Builtin("annotations", &builtins.AnnotationsTransformerPlugin{Annotations: map[string]string{"owner": "apps"}}), "", true},
+		{manifesttest.Builtin("hash", &builtins.HashTransformerPlugin{}), "", true},
+		{manifesttest.Builtin("image", &builtins.ImageTagTransformerPlugin{ImageTag: types.Image{Name: "app", NewTag: "test"}}), "", true},
+		{manifesttest.Builtin("labels", &builtins.LabelTransformerPlugin{Labels: map[string]string{"owner": "apps"}}), "", true},
+		{combined, "", true},
+		{prefix, "", true},
+		{manifesttest.Builtin("suffix", &builtins.SuffixTransformerPlugin{Suffix: "-app"}), "", true},
+		{manifesttest.Builtin("replica", &builtins.ReplicaCountTransformerPlugin{Replica: types.Replica{Name: "app", Count: 2}}), "", true},
+		{unknown, "", false},
 	} {
-		t.Run(tc.kind+"/"+tc.fields, func(t *testing.T) {
+		t.Run(tc.plugin.GetKind()+"/"+tc.plugin.GetName(), func(t *testing.T) {
 			t.Parallel()
 			var doc yaml.Node
-			assert.NoError(t, yaml.Unmarshal([]byte("apiVersion: builtin\nkind: "+tc.kind+"\n"+tc.fields), &doc))
+			assert.NoError(t, yaml.Unmarshal([]byte(manifesttest.YAML(tc.plugin)), &doc))
 			refs, known := Plugin(&doc)
 			assert.FatalIf(t, known != tc.known || tc.want == "" && len(refs) != 0 ||
 				tc.want != "" &&
@@ -126,13 +158,13 @@ func TestPlugin_Inputs(t *testing.T) {
 
 func TestKustomization_InlineConfiguration(t *testing.T) {
 	t.Parallel()
-	var doc types.Kustomization
-	assert.NoError(t, syaml.Unmarshal(
-		[]byte(
-			"generators:\n  - |\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata: {name: data}\n    files: [input]\npatchesStrategicMerge:\n  - |\n    apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: data}\n",
-		),
-		&doc,
-	))
+	generator := manifesttest.Builtin("data", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"input"}})
+	doc := types.Kustomization{
+		Generators: []string{manifesttest.YAML(generator)},
+		PatchesStrategicMerge: []types.PatchStrategicMerge{ //nolint:staticcheck // Kustomize still accepts inline strategic merge patches.
+			types.PatchStrategicMerge(manifesttest.YAML(manifesttest.ConfigMap("", "data", nil))),
+		},
+	}
 	refs := slices.Collect(Kustomization(&doc))
 	assert.FatalIf(
 		t,
@@ -144,9 +176,16 @@ func TestKustomization_InlineConfiguration(t *testing.T) {
 
 func TestKustomization_InputFields(t *testing.T) {
 	t.Parallel()
-	const body = "resources: [a, b]\npatches: [{patch: inline}, {path: c}]\nopenapi: {path: schema}\nconfigMapGenerator:\n  - files: [d, e, f, g, h, i, j, k, l, m, 'n']\n  - envs: [o]\n"
-	var doc types.Kustomization
-	assert.NoError(t, syaml.Unmarshal([]byte(body), &doc))
+	doc := types.Kustomization{
+		Resources: []string{"a", "b"},
+		Patches:   []types.Patch{{Patch: "inline"}, {Path: "c"}},
+		OpenAPI:   map[string]string{"path": "schema"},
+		ConfigMapGenerator: []types.ConfigMapArgs{
+			{FileSources: []string{"d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"}},
+			{EnvSources: []string{"o"}},
+		},
+	}
+	body := manifesttest.YAML(doc)
 	refs := slices.Collect(Kustomization(&doc))
 	want := []string{
 		".resources[0]", ".resources[1]", ".patches[1].path", ".openapi.path",
@@ -194,7 +233,7 @@ func TestConfigurationPreservesOrdering_FieldScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			config := []byte("nameReference:\n- kind: ConfigMap\n  fieldSpecs:\n  - path: " + tc.path + "\n")
+			config := []byte(testutil.NameReferences("", &types.FieldSpec{Path: tc.path}, manifest.KindConfigMap))
 			assert.Equal(t, ConfigurationPreservesOrdering(config), tc.preserves)
 		})
 	}

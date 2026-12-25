@@ -11,6 +11,10 @@ import (
 	"testing/fstest"
 	"testing/synctest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -372,11 +376,9 @@ func checkPrivateOverlayScopes(t *testing.T, scenario **testRenderConcurrentPriv
 	t.Helper()
 
 	for _, tc := range *(*scenario).scopeCases {
-		doc := map[string]any{
-			"apiVersion": tc.version,
-			"kind":       tc.kind,
-			"metadata":   map[string]any{"name": "scope"},
-		}
+		doc := manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: tc.version, Kind: tc.kind, Name: "scope"},
+		)
 		parsed, err := manifest.ParseDoc(
 			doc,
 			manifest.ParseDocOptions{DefaultNamespace: "apps"},

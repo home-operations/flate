@@ -3,6 +3,8 @@ package manifest
 import (
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -31,7 +33,7 @@ func TestRawObject_ReconcileInput(t *testing.T) {
 					},
 				},
 			}
-			obj := &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator"}
+			obj := &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind}
 			reconciliation := obj.ReconcileInput(doc)
 			uid, disabled, consumes := reconciliation.UID, reconciliation.Disabled, reconciliation.Consumes
 			assert.FatalIf(

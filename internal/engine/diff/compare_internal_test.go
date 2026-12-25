@@ -10,6 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -49,7 +55,7 @@ func TestCompare_OptionalBatchIdentities(t *testing.T) {
 		Changes    []Change      `json:"changes"`
 		Suppressed []Suppression `json:"suppressed"`
 	}{[]Change{{
-		APIVersion: "v1", Kind: manifest.KindConfigMap, Namespace: "apps", Name: "config",
+		APIVersion: corev1.SchemeGroupVersion.String(), Kind: manifest.KindConfigMap, Namespace: "apps", Name: "config",
 		Status: ChangeStatus("changed"), Old: fixtureJSON(t, left[0].Manifest), New: fixtureJSON(t, right[0].Manifest),
 	}}, []Suppression{}}, "", "  ")
 	assert.NoError(t, err)
@@ -178,7 +184,7 @@ func TestCompare_InvalidBatchIdentities(t *testing.T) {
 						Path: "clusters/apps",
 						Resource: manifest.NamedResource{
 							Group: manifest.FluxOperatorDomain,
-							Kind:  "FluxInstance",
+							Kind:  fluxopv1.FluxInstanceKind,
 							Name:  "cluster",
 						},
 					}
@@ -285,7 +291,7 @@ func TestCompare_SelectedErrorsRetained(t *testing.T) {
 
 func TestCompare_SuppressionSubject(t *testing.T) {
 	t.Parallel()
-	for _, applier := range []manifest.NamedResource{{}, {Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "flux-system", Name: "cluster"}} {
+	for _, applier := range []manifest.NamedResource{{}, {Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "cluster"}} {
 		for _, side := range []side{sideOrig, sideCurrent, sideBoth} {
 			t.Run(string(side)+"/"+applier.Name, func(t *testing.T) {
 				t.Parallel()
@@ -430,15 +436,16 @@ func TestCompareImages_HealthyProducerContributionsAndCounts(t *testing.T) {
 		"ephemeralContainers": []any{map[string]any{"image": "ghcr.io/demo/stale:v1"}},
 	}
 	other := &manifest.HelmRelease{Name: "healthy", Namespace: "monitoring"}
-	declaration := map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2",
-		"kind":       "HelmRelease",
-		"metadata":   map[string]any{"name": "suspended", "namespace": "apps"},
-		"spec": map[string]any{
-			"suspend": true,
-			"values":  map[string]any{"image": "ghcr.io/demo/suspended:v1"},
+	declaration := manifesttest.Document(
+		&helmv2.HelmRelease{
+			Name:      "suspended",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				Suspend: true,
+				Values:  manifesttest.JSON(map[string]any{"image": "ghcr.io/demo/suspended:v1"}),
+			},
 		},
-	}
+	)
 	left.Manifests[0] = testutil.DocumentBatch(
 		left.Manifests[0].Parent,
 		append(left.Manifests[0].Documents, declaration),
@@ -754,7 +761,7 @@ func testCompareMixedBatchIdentities(t *testing.T, omitted int, reverse bool) {
 			})
 		}
 		expected = append(expected, Change{
-			Parent: Parent{NamedResource: parent.Named()}, APIVersion: "v1",
+			Parent: Parent{NamedResource: parent.Named()}, APIVersion: corev1.SchemeGroupVersion.String(),
 			Kind: manifest.KindConfigMap, Name: ids[producer].Name,
 			Status: ChangeStatus("changed"), Old: fixtureJSON(t, docs[0]), New: fixtureJSON(t, docs[1]),
 		})

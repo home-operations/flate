@@ -21,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -238,14 +239,9 @@ func TestFailDependsOnCycles_EmittedAfterCapture(t *testing.T) {
 func TestFailDependsOnCycles_RenderEmittedCycle(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/parent.yaml", ksYAML("parent", "parent", ""))
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [trigger.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"parent/trigger.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: trigger, namespace: ns}\n",
-	)
+	testutil.WriteFile(t, root, "flux/parent.yaml", manifesttest.YAML(dagOwner("parent", "parent", "")))
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("trigger.yaml"))
+	testutil.WriteManifests(t, root, "parent/trigger.yaml", manifesttest.ConfigMap("ns", "trigger", nil))
 	o, err := newTestOrchestrator(t, Tree{Path: root, RepoRoot: root}, Config{CacheDir: t.TempDir(), Concurrency: 2})
 	assert.NoError(t, err)
 	defer o.stop()

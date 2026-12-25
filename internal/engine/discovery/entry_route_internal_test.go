@@ -13,6 +13,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -154,13 +155,13 @@ func TestEntryRoute_AcceptedNamedWinnersReplaceEarlierRoute(t *testing.T) {
 func TestEntryRoute_AcceptedNamedWithdrawalClearsWinner(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
-	testutil.WriteFile(t, repo, "apps/kustomization.yaml", "resources: [workload.yaml]\n")
+	testutil.WriteFile(t, repo, "apps/kustomization.yaml", manifesttest.Resources("workload.yaml"))
 	workload := testutil.KustomizationID("apps", "workload")
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		repo,
 		"apps/workload.yaml",
-		testutil.KustomizationYAML(workload.Name, workload.Namespace, "  path: ./workload\n"),
+		manifesttest.Kustomization(workload.Namespace, workload.Name, "./workload"),
 	)
 
 	st := store.New()

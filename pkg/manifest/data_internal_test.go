@@ -2,10 +2,17 @@ package manifest
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -33,7 +40,10 @@ func TestSecret_Value_ShadowedAndUnrequestedKeys(t *testing.T) {
 func TestParseDoc_AuthoritativeSanitation(t *testing.T) {
 	t.Parallel()
 	const cipher = "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"
-	const embedded = "enabled: " + cipher + "\n"
+	embedded := manifesttest.YAML(map[string]string{"enabled": cipher})
+	document := map[string]map[string]string{"sops": {"mac": "ENC[fixture]"}}
+	jsonDocument, err := json.MarshalIndent(document, "", "  ")
+	assert.NoError(t, err)
 	for _, tc := range []struct {
 		name, kind, field, wantRead             string
 		raw                                     any
@@ -49,8 +59,8 @@ func TestParseDoc_AuthoritativeSanitation(t *testing.T) {
 		{name: "clear encoded metadata", kind: KindSecret, field: "data", raw: "short", encode: true, metadata: true, wantRead: "short"},
 		{name: "malformed encoded metadata", kind: KindSecret, field: "data", raw: "malformed!", metadata: true, readError: true},
 		{name: "base64 ciphertext encoded field", kind: KindSecret, field: "data", raw: cipher, encode: true, metadata: true, unreadable: true},
-		{name: "yaml document", kind: KindSecret, field: "data", raw: "sops:\n  mac: ENC[fixture]\n", encode: true, unreadable: true},
-		{name: "json document", kind: KindSecret, field: "data", raw: `{"sops": {"mac": "ENC[fixture]"}}`, encode: true, unreadable: true},
+		{name: "yaml document", kind: KindSecret, field: "data", raw: manifesttest.YAML(document), encode: true, unreadable: true},
+		{name: "json document", kind: KindSecret, field: "data", raw: string(jsonDocument), encode: true, unreadable: true},
 		{name: "dotenv document", kind: KindSecret, field: "data", raw: "sops_mac=ENC[fixture]", encode: true, unreadable: true},
 		{name: "shortest ini document", kind: KindSecret, field: "data", raw: "[sops]", encode: true, unreadable: true},
 		{name: "plaintext document", kind: KindSecret, field: "stringData", raw: "sops_mac=ENC[fixture]", wantRead: "sops_mac=ENC[fixture]"},
@@ -96,11 +106,11 @@ func testParseDocAuthoritativeSanitationCase1(t *testing.T, tc *struct {
 	if tc.field == "binaryData" || (tc.kind == KindSecret && tc.field == "data") {
 		clearValue = base64.StdEncoding.EncodeToString([]byte(clearValue))
 	}
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       tc.kind, tc.
-				field: map[string]any{"VALUE": raw, "CLEAR": clearValue},
-	}
+	doc := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: corev1.SchemeGroupVersion.String(), Kind: tc.kind},
+	)
+	delete(doc, "metadata")
+	doc[tc.field] = map[string]any{"VALUE": raw, "CLEAR": clearValue}
 	if tc.metadata {
 		doc["sops"] = map[string]any{"version": "3.13.3"}
 	}
@@ -137,7 +147,7 @@ func testParseDocAuthoritativeSanitationCase1(t *testing.T, tc *struct {
 		ReleaseDoc(doc)
 		next, err := decodeDocMaps(
 			strings.NewReader(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next}\ndata: {VALUE: next}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("", "next", map[string]string{"VALUE": "next"})),
 			),
 		)
 		assert.NoError(t, err)
@@ -236,12 +246,16 @@ func TestData_OpaqueCoverage(t *testing.T) {
 	for _, kind := range []string{KindConfigMap, KindSecret} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       kind,
-				"metadata":   map[string]any{"name": "input", "namespace": "apps"},
-				"data":       cipher,
-			}
+			declaration := manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       kind,
+					Name:       "input",
+					Namespace:  "apps",
+				},
+			)
+			declaration["data"] = cipher
+			doc := declaration
 			parsed, err := ParseDoc(doc, ParseDocOptions{RequiredIdentity: true})
 			assert.NoError(t, err)
 			data := parsed.Object.(Data)

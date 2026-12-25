@@ -6,10 +6,12 @@ import (
 	"testing/fstest"
 
 	"github.com/spf13/pflag"
+	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,7 +24,7 @@ func TestBindCommon_SkipKindsRenderKey(t *testing.T) {
 		assert.NoError(t, fs.Parse([]string{"--skip-kinds=" + value}))
 		cfg := buildOrchCfg(&flags)
 		docs, err := manifest.DecodeDocs(
-			strings.NewReader("apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: retained}\n"),
+			strings.NewReader(manifesttest.Manifests(&appsv1.Deployment{Name: "retained"})),
 			manifest.RequiredDocuments,
 		)
 		assert.NoError(t, err)

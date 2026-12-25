@@ -1,15 +1,20 @@
 package cli
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"helm.sh/helm/v4/pkg/registry"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
@@ -18,29 +23,20 @@ func TestRun_ProviderCredentialPolicy(t *testing.T) {
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }),
 	)
 	t.Cleanup(server.Close)
-	root := substitutionFixture(t, "", "local")
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, source.yaml, remote.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"source.yaml",
-		fmt.Sprintf(
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: cloud, namespace: apps}\nspec: {provider: aws, insecure: true, url: 'oci://%s/image'}\n",
-			strings.TrimPrefix(server.URL, "https://"),
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"remote.yaml",
-		testutil.KustomizationYAML(
-			"remote",
-			"apps",
-			"  path: ./remote\n  sourceRef: {kind: OCIRepository, name: cloud}\n",
-		),
-	)
-	registry := filepath.Join(t.TempDir(), "config.json")
-	testutil.WriteFileAt(t, registry, `{"auths":{}}`)
+	root := substitutionFixture(t, nil, "local")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "source.yaml", "remote.yaml"))
+	source := &sourcev1.OCIRepository{Name: "cloud", Namespace: "apps", Spec: sourcev1.OCIRepositorySpec{
+		Provider: sourcev1.AmazonOCIProvider,
+		Insecure: true,
+		URL:      (&url.URL{Scheme: registry.OCIScheme, Host: strings.TrimPrefix(server.URL, "https://"), Path: "image"}).String(),
+	}}
+	testutil.WriteManifests(t, root, "source.yaml", source)
+	testutil.WriteManifests(t, root, "remote.yaml", manifesttest.KustomizationFrom(
+		source.Namespace, "remote", "./remote",
+		kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: source.Name},
+	))
+	config := filepath.Join(t.TempDir(), "config.json")
+	testutil.WriteFileAt(t, config, `{"auths":{}}`)
 	for _, tc := range []struct {
 		name, selection string
 		want            int
@@ -55,7 +51,7 @@ func TestRun_ProviderCredentialPolicy(t *testing.T) {
 				"--path",
 				root,
 				"--registry-config",
-				registry,
+				config,
 				"--allow-missing-kinds="+tc.selection,
 				"--concurrency=2",
 			)

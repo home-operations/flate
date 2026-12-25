@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -122,17 +126,15 @@ func TestScheduler_RegisteredLateDeclaration(t *testing.T) {
 				if id == driver.Named() {
 					e.Tasks.YieldSlot(func() { <-read })
 					docs := []map[string]any{
-						{
-							"apiVersion": "example.test/v1",
-							"kind":       manifest.KindKustomization,
-							"metadata":   map[string]any{"name": "late", "namespace": "ns"},
-						},
-						{
-							"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-							"kind":       manifest.KindKustomization,
-							"metadata":   map[string]any{"name": "late", "namespace": "ns"},
-							"spec":       map[string]any{"path": "./late"},
-						},
+						manifesttest.Document(
+							&metav1.PartialObjectMetadata{
+								APIVersion: "example.test/v1",
+								Kind:       manifest.KindKustomization,
+								Name:       "late",
+								Namespace:  "ns",
+							},
+						),
+						manifesttest.Document(manifesttest.Kustomization("ns", "late", "./late")),
 					}
 					_, _, next := e.Reads.GetEmission(id)
 					defer next.Finish()

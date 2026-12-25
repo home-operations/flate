@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -264,7 +267,10 @@ func TestAdmission_MaterializerTargetLifetime(t *testing.T) {
 			}
 			if tc.output {
 				child := &manifest.RawObject{
-					APIVersion: "v1", Kind: manifest.KindSecret, Name: input.Name, Namespace: input.Namespace,
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       manifest.KindSecret,
+					Name:       input.Name,
+					Namespace:  input.Namespace,
 				}
 				if tc.nonmatching {
 					child.Name = "other"
@@ -293,7 +299,7 @@ func TestAdmission_PreparedOrdinaryDeclaration(t *testing.T) {
 		object manifest.BaseManifest
 		admit  bool
 	}{
-		{name: "runnable producer", object: &manifest.RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Name: "prepared", Namespace: "apps"}, admit: true},
+		{name: "runnable producer", object: &manifest.RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Name: "prepared", Namespace: "apps"}, admit: true},
 		{name: "unavailable secret", object: &manifest.Secret{Name: "prepared", Namespace: "apps"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

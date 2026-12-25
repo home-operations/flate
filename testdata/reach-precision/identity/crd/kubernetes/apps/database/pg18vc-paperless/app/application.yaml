@@ -1,9 +1,0 @@
-apiVersion: postgresql.cnpg.io/v1
-kind: Database
-metadata:
-  name: paperless
-spec:
-  cluster:
-    name: pg18vc
-  name: paperless
-  owner: paperless

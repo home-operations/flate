@@ -30,6 +30,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -269,25 +270,11 @@ func testAliasBootstrapSourcesLocalPathOwnershipCase(
 				testCaseInput.kind,
 			)
 		}
-		ref := ""
-		if testCaseInput.kind == manifest.KindGitRepository {
-			ref = "\n  ref: {tag: v1.0.0}"
-		}
-		field := "url"
-		if testCaseInput.kind == manifest.KindBucket {
-			field, ref = "endpoint", "\n  bucketName: cluster"
-		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"authored/source.yaml",
-			fmt.Sprintf(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: %s\nmetadata: {name: cluster, namespace: flux-system}\nspec:\n  %s: %q%s\n",
-				testCaseInput.kind,
-				field,
-				testCaseInput.url,
-				ref,
-			),
+			declaredSource(id, testCaseInput.url, &sourcev1.GitRepositoryRef{Tag: "v1.0.0"}),
 		)
 		latest, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
 		assert.NoError(t, err)
@@ -483,10 +470,12 @@ func testAliasBootstrapSourcesPreservesCanonicalSourceMutableAliasRefresh(
 ) {
 	t.Helper()
 
-	testutil.WriteFile(t, (*testCaseInput.root), "chart/Chart.yaml", "apiVersion: v2\nname: chart\nversion: 1.0.0\n")
-	testutil.WriteFile(
-		t, (*testCaseInput.root), "chart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: main\n",
+	testutil.WriteFile(t, (*testCaseInput.root), "chart/Chart.yaml", manifesttest.ChartMetadata("chart", "1.0.0"))
+	testutil.WriteManifests(
+		t,
+		(*testCaseInput.root),
+		"chart/templates/cm.yaml",
+		manifesttest.ConfigMap("", "main", nil),
 	)
 	testutil.WriteFile(t, (*testCaseInput.root), "excluded/file", "hidden")
 	alias := &manifest.GitRepository{Name: "alias", Namespace: "flux-system", URL: (*testCaseInput.repository).URL}
@@ -524,9 +513,11 @@ func testAliasBootstrapSourcesPreservesCanonicalSourceMutableAliasRefresh(
 	}
 	for _, exists := range []bool{false, true, false} {
 		if exists {
-			testutil.WriteFile(
-				t, (*testCaseInput.root), "chart/templates/arrived/deep/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: arrived\n",
+			testutil.WriteManifests(
+				t,
+				(*testCaseInput.root),
+				"chart/templates/arrived/deep/cm.yaml",
+				manifesttest.ConfigMap("", "arrived", nil),
 			)
 		} else {
 			{

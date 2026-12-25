@@ -19,21 +19,22 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func sourceValuesCacheFixture(t *testing.T) (string, *store.Store, *manifest.HelmRelease) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "charts/demo/values.yaml", "marker: default\n")
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteFile(t, root, "charts/demo/values.yaml", manifesttest.YAML(map[string]string{"marker": "default"}))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  marker: {{ .Values.marker | quote }}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"marker": "{{ .Values.marker }}"})),
 	)
-	testutil.WriteFile(t, root, "config/prod.yaml", "marker: first\n")
+	testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": "first"}))
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
 	admittedDirectory, err := gittree.OpenDirectory(t.Context(), location)
@@ -107,7 +108,7 @@ func (c *Client) assertSourceValuesChanges(t *testing.T, hr *manifest.HelmReleas
 		if marker == "" {
 			assert.NoError(t, os.Remove(filepath.Join(root, "config", "prod.yaml")))
 		} else {
-			testutil.WriteFile(t, root, "config/prod.yaml", "marker: "+marker+"\n")
+			testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": marker}))
 		}
 		out, receipt39, err := testutil.RenderMaps(
 			c.Template(t.Context(), hr, nil, RenderOptions{Options: Options{}, Sources: cliSources}),
@@ -270,7 +271,12 @@ func testTemplateCacheSourceRootValuesFilesPackagedCacheCannotMaskMissingSourceV
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	sourceValuesCacheFixtureRoot2, st, hr := sourceValuesCacheFixture(t)
 	artifact := st.GetArtifact(hr.ChartSource(), store.ArtifactContent).(*store.SourceArtifact)
-	testutil.WriteFile(t, sourceValuesCacheFixtureRoot2, "charts/demo/prod.yaml", "marker: packaged\n")
+	testutil.WriteFile(
+		t,
+		sourceValuesCacheFixtureRoot2,
+		"charts/demo/prod.yaml",
+		manifesttest.YAML(map[string]string{"marker": "packaged"}),
+	)
 	hr.Chart.Source.Kind = manifest.KindExternalArtifact
 	hr.ChartValuesFiles = []string{"prod.yaml"}
 	hr.IgnoreMissingValuesFiles = false

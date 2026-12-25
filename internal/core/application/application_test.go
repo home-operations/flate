@@ -5,6 +5,17 @@ import (
 	"regexp"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/core/application"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -16,11 +27,11 @@ func TestContains_Forms(t *testing.T) {
 		possible      bool
 	}{
 		{"empty", "", false},
-		{"workload", "apiVersion: apps/v1\nkind: Deployment\n", false},
-		{"kustomize group", "kustomize.toolkit.fluxcd.io/v1", true},
-		{"operator group", "fluxcd.controlplane.io/v1", true},
-		{"helm group", "helm.toolkit.fluxcd.io/v2", true},
-		{"unrelated group", "source.toolkit.fluxcd.io/v1", false},
+		{"workload", manifesttest.YAML(&appsv1.Deployment{}), false},
+		{"kustomize group", kustomizev1.GroupVersion.String(), true},
+		{"operator group", fluxopv1.GroupVersion.String(), true},
+		{"helm group", helmv2.GroupVersion.String(), true},
+		{"unrelated group", sourcev1.GroupVersion.String(), false},
 		{"kustomization", "kind: Kustomization", true},
 		{"flux instance", "kind: FluxInstance", true},
 		{"helm release", "kind: HelmRelease", true},
@@ -54,8 +65,8 @@ func TestContains_Forms(t *testing.T) {
 		{"envsubst kind", "kind: ${KIND}", false},
 		{"later match", "kind: Deployment\nkind: ResourceSet", true},
 		{"overlapping quoted keys", "'kind'kind': ResourceSet", true},
-		{"resource set computed group", "apiVersion: << inputs.group >>.toolkit.fluxcd.io/v1\nkind: Kustomization\n", true},
-		{"helm computed group", "apiVersion: {{ printf \"%s.%s\" \"fluxcd\" \"controlplane.io/v1\" }}\nkind: FluxInstance\n", true},
+		{"resource set computed group", manifesttest.Manifests(&metav1.PartialObjectMetadata{APIVersion: "<< inputs.group >>.toolkit.fluxcd.io/v1", Kind: "Kustomization"}), true},
+		{"helm computed group", manifesttest.YAML(&metav1.PartialObjectMetadata{APIVersion: "{{ printf \"%s.%s\" \"fluxcd\" \"controlplane.io/v1\" }}", Kind: fluxopv1.FluxInstanceKind}), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,7 +79,7 @@ func FuzzContains(f *testing.F) {
 	for _, seed := range []string{
 		"", "kind: Deployment", "kind: ResourceSet", `{"kind":"HelmRelease"}`,
 		"'kind'kind': FluxInstance", "kind:\t{{", "kind: <<", "kind: ResourceSet\xff",
-		"kustomize.toolkit.fluxcd.io", "fluxcd.controlplane.io", "helm.toolkit.fluxcd.io",
+		kustomizev1.GroupVersion.Group, fluxopv1.GroupVersion.Group, helmv2.GroupVersion.Group,
 	} {
 		f.Add([]byte(seed))
 	}
@@ -76,9 +87,9 @@ func FuzzContains(f *testing.F) {
 		`(?:kind\s*:|["']kind["']\s*:)\s*["']?(?:(?:Kustomization|FluxInstance|HelmRelease|ResourceSet)(?:[^A-Za-z0-9_]|$)|\{\{|<<)`,
 	)
 	f.Fuzz(func(t *testing.T, content []byte) {
-		want := bytes.Contains(content, []byte("kustomize.toolkit.fluxcd.io")) ||
-			bytes.Contains(content, []byte("fluxcd.controlplane.io")) ||
-			bytes.Contains(content, []byte("helm.toolkit.fluxcd.io")) || screen.Match(content)
+		want := bytes.Contains(content, []byte(kustomizev1.GroupVersion.Group)) ||
+			bytes.Contains(content, []byte(fluxopv1.GroupVersion.Group)) ||
+			bytes.Contains(content, []byte(helmv2.GroupVersion.Group)) || screen.Match(content)
 		assert.Equal(t, application.Contains(content), want)
 	})
 }

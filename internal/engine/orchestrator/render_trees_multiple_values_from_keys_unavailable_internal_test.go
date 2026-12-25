@@ -5,9 +5,15 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -67,38 +73,53 @@ func writeUnavailableValuesTree(t *testing.T, state string, side int) Tree {
 	t.Helper()
 	root := t.TempDir()
 
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/app.yaml",
-		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: app, namespace: flux-system}\nspec:\n  interval: 1m\n  path: ./app\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+	app := manifesttest.KustomizationFrom(
+		"flux-system",
+		"app",
+		"./app",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [release.yaml, input.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"app/release.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: consumer, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}\n  valuesFrom:\n    - {kind: Secret, name: input, valuesKey: value, targetPath: value}\n    - {kind: Secret, name: input, valuesKey: value, targetPath: value}\n    - {kind: Secret, name: input, valuesKey: keep, targetPath: keep}\n",
-	)
+	app.Spec.Interval.Duration = time.Minute
+	testutil.WriteManifests(t, root, "flux/app.yaml", app)
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("release.yaml", "input.yaml"))
+	consumer := testutil.HelmRelease("consumer", "apps", "charts/demo", manifest.BootstrapSourceID)
+	consumer.Spec.ValuesFrom = []helmv2.ValuesReference{
+		{Kind: "Secret", Name: "input", ValuesKey: "value", TargetPath: "value"},
+		{Kind: "Secret", Name: "input", ValuesKey: "value", TargetPath: "value"},
+		{Kind: "Secret", Name: "input", ValuesKey: "keep", TargetPath: "keep"},
+	}
+	testutil.WriteManifests(t, root, "app/release.yaml", consumer)
 	value := "readable"
 	unknown := state != "readable"
 	if unknown && state == "encrypted" {
 		value = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
 	}
-	input := fmt.Sprintf(
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: input, namespace: apps}\nstringData: {value: '%s', keep: retained}\n",
-		value,
+	input := manifesttest.YAML(
+		&corev1.Secret{
+			Name:       "input",
+			Namespace:  "apps",
+			StringData: map[string]string{"value": value, "keep": "retained"},
+		},
 	)
 	if unknown && state == "produced" {
-		input = "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: cluster, namespace: apps}\nspec: {target: {name: input}}\n"
+		input = manifesttest.YAML(manifesttest.ExternalSecret("apps", "cluster", "input"))
 	}
 	testutil.WriteFile(t, root, "app/input.yaml", input)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata:\n  value: {{ .Values.value | default \"fallback\" | quote }}\n  keep: {{ .Values.keep | default \"fallback\" | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"output",
+				map[string]string{
+					"value": "{{ .Values.value | default \"fallback\" }}",
+					"keep":  "{{ .Values.keep | default \"fallback\" }}",
+				},
+			),
+		),
 	)
 	return Tree{
 		RepoRoot: root,

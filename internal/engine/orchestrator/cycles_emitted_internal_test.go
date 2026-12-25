@@ -17,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -147,9 +148,9 @@ func emittedCycleChanges(t *testing.T, root string, cycle bool) *change.Set {
 		if cycle == (side == 1) {
 			dep = "b"
 		}
-		testutil.WriteFile(t, dir, "a.yaml", ksYAML("a", "a", dep))
-		testutil.WriteFile(t, dir, "parent.yaml", ksYAML("parent", "parent-"+dep, ""))
-		testutil.WriteFile(t, dir, "parent/b.yaml", ksYAML("b", "b", "a"))
+		testutil.WriteFile(t, dir, "a.yaml", manifesttest.YAML(dagOwner("a", "a", dep)))
+		testutil.WriteFile(t, dir, "parent.yaml", manifesttest.YAML(dagOwner("parent", "parent-"+dep, "")))
+		testutil.WriteFile(t, dir, "parent/b.yaml", manifesttest.YAML(dagOwner("b", "b", "a")))
 	}
 	oldInput, _, err := baseline.AdmitDirectory(t.Context(), before, before, manifest.WorkScope{})
 	assert.NoError(t, err)

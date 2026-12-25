@@ -2,9 +2,12 @@ package manifest
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -14,9 +17,13 @@ import (
 
 func TestParseHelmRelease_DependsOn(t *testing.T) {
 	t.Parallel()
-	hr, err := parseHelmRelease(helmReleaseDoc(t, `  dependsOn:
-    - name: other
-    - {name: cross, namespace: other-ns}`))
+	hr, err := parseHelmRelease(
+		helmReleaseDoc(
+			&helmv2.HelmReleaseSpec{
+				DependsOn: []helmv2.DependencyReference{{Name: "other"}, {Name: "cross", Namespace: "other-ns"}},
+			},
+		),
+	)
 	assert.FatalIf(t, err != nil, "parseHelmRelease: %v", err)
 	deps := refsForUse(t, hr, "dependsOn")
 	{
@@ -34,30 +41,30 @@ func TestParseHelmRelease_DependsOn(t *testing.T) {
 
 func TestParseHelmRelease_Inline(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: podinfo
-  namespace: podinfo
-spec:
-  targetNamespace: apps
-  chart:
-    spec:
-      chart: podinfo
-      version: 6.3.2
-      sourceRef:
-        kind: HelmRepository
-        name: podinfo
-        namespace: flux-system
-  values:
-    replicaCount: 3
-  valuesFrom:
-    - kind: ConfigMap
-      name: extra
-      valuesKey: values.yaml
-      optional: true
-`)
+	doc := manifesttest.Document(
+		&helmv2.HelmRelease{
+			Name:      "podinfo",
+			Namespace: "podinfo",
+			Spec: helmv2.HelmReleaseSpec{
+				TargetNamespace: "apps",
+				Chart: &helmv2.HelmChartTemplate{
+					Spec: helmv2.HelmChartTemplateSpec{
+						Chart:   "podinfo",
+						Version: "6.3.2",
+						SourceRef: &helmv2.CrossNamespaceObjectReference{
+							Kind:      sourcev1.HelmRepositoryKind,
+							Name:      "podinfo",
+							Namespace: "flux-system",
+						},
+					},
+				},
+				Values: manifesttest.JSON(map[string]any{"replicaCount": 3}),
+				ValuesFrom: []fluxmeta.ValuesReference{
+					{Kind: "ConfigMap", Name: "extra", ValuesKey: "values.yaml", Optional: true},
+				},
+			},
+		},
+	)
 	hr, err := parseHelmRelease(doc)
 	assert.FatalIf(t, err != nil, "parseHelmRelease: %v", err)
 
@@ -87,14 +94,16 @@ spec:
 
 func TestParseHelmRelease_ReleaseNameOverride(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, spec, want string }{
-		{"metadata namespace only", "", "hr"},
-		{"target namespace", "  targetNamespace: apps", "apps-hr"},
-		{"explicit override", "  targetNamespace: apps\n  releaseName: my-explicit-release", "my-explicit-release"},
+	for _, tc := range []struct{ name, target, override, want string }{
+		{"metadata namespace only", "", "", "hr"},
+		{"target namespace", "apps", "", "apps-hr"},
+		{"explicit override", "apps", "my-explicit-release", "my-explicit-release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			hr, err := parseHelmRelease(helmReleaseDoc(t, tc.spec))
+			hr, err := parseHelmRelease(
+				helmReleaseDoc(&helmv2.HelmReleaseSpec{TargetNamespace: tc.target, ReleaseName: tc.override}),
+			)
 			assert.NoError(t, err)
 			before := Fingerprint(hr.HelmReleaseSpec)
 			assert.Equal(t, hr.ReleaseName(), tc.want)
@@ -127,18 +136,19 @@ func TestReleaseName_Shortens(t *testing.T) {
 
 func TestParseHelmRelease_ChartRef(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: podinfo
-  namespace: podinfo
-spec:
-  chartRef:
-    kind: HelmChart
-    name: my-chart
-    namespace: flux-system
-`)
+	doc := manifesttest.Document(
+		&helmv2.HelmRelease{
+			Name:      "podinfo",
+			Namespace: "podinfo",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.HelmChartKind,
+					Name:      "my-chart",
+					Namespace: "flux-system",
+				},
+			},
+		},
+	)
 	hr, err := parseHelmRelease(doc)
 	assert.FatalIf(t, err != nil, "parseHelmRelease: %v", err)
 	assert.Equal(
@@ -183,16 +193,13 @@ spec:
 
 func TestParseHelmRepository_OCI(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: podinfo
-  namespace: flux-system
-spec:
-  url: oci://ghcr.io/stefanprodan/charts
-  type: oci
-`)
+	doc := manifesttest.Document(
+		&sourcev1.HelmRepository{
+			Name:      "podinfo",
+			Namespace: "flux-system",
+			Spec:      sourcev1.HelmRepositorySpec{URL: "oci://ghcr.io/stefanprodan/charts", Type: "oci"},
+		},
+	)
 	r, err := parseHelmRepository(doc)
 	assert.FatalIf(t, err != nil, "parseHelmRepository: %v", err)
 	if r.Type != "oci" {
@@ -214,19 +221,20 @@ func TestParseHelmRelease_DisableValidationCombinations(t *testing.T) {
 		for _, stage := range []string{"neither", "install", "upgrade", "both"} {
 			t.Run(flags.name+"/"+stage, func(t *testing.T) {
 				t.Parallel()
-				enabled := fmt.Sprintf(
-					"{disableSchemaValidation: %t, disableOpenAPIValidation: %t}",
-					flags.schema,
-					flags.openAPI,
-				)
-				var spec string
+				var spec helmv2.HelmReleaseSpec
 				if stage == "install" || stage == "both" {
-					spec += "  install: " + enabled + "\n"
+					spec.Install = &helmv2.Install{
+						DisableSchemaValidation:  flags.schema,
+						DisableOpenAPIValidation: flags.openAPI,
+					}
 				}
 				if stage == "upgrade" || stage == "both" {
-					spec += "  upgrade: " + enabled + "\n"
+					spec.Upgrade = &helmv2.Upgrade{
+						DisableSchemaValidation:  flags.schema,
+						DisableOpenAPIValidation: flags.openAPI,
+					}
 				}
-				hr, err := parseHelmRelease(helmReleaseDoc(t, spec))
+				hr, err := parseHelmRelease(helmReleaseDoc(&spec))
 				assert.NoError(t, err)
 				wantSchema := (stage == "install" || stage == "both") && flags.schema
 				assert.Equal(t, hr.DisableSchemaValidation, wantSchema)

@@ -3,9 +3,14 @@ package loader
 import (
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -16,25 +21,66 @@ func TestFinalizeIndex_DeclaredOutputsStayUnpublished(t *testing.T) {
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: secure\nresources:\n  - ./declared.yaml\n  - ./datafrom.yaml\n  - ./preexisting.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "secure",
+				Resources:  []string{"./declared.yaml", "./datafrom.yaml", "./preexisting.yaml"},
+			},
+		),
+	)
+	producer2 := manifesttest.ExternalSecret("", "app", "app-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer2.Object,
+			map[string]string{"HOST": "{{ .h }}", "TOKEN": "{{ .t }}"},
+			"spec",
+			"target",
+			"template",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/declared.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: app\nspec:\n  target:\n    name: app-secret\n    template:\n      data:\n        HOST: \"{{ .h }}\"\n        TOKEN: \"{{ .t }}\"\n",
+		manifesttest.YAML(producer2),
+	)
+	producer3 := manifesttest.ExternalSecret("", "dyn", "dyn-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer3.Object,
+			[]any{map[string]any{"extract": map[string]any{"key": "vault/dyn"}}},
+			"spec",
+			"dataFrom",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/datafrom.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: dyn\nspec:\n  target:\n    name: dyn-secret\n  dataFrom:\n    - extract:\n        key: vault/dyn\n",
+		manifesttest.YAML(producer3),
+	)
+	producer4 := manifesttest.ExternalSecret("", "pre", "pre-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer4.Object,
+			map[string]string{"K": "{{ .k }}"},
+			"spec",
+			"target",
+			"template",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/preexisting.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: pre\nspec:\n  target:\n    name: pre-secret\n    template:\n      data:\n        K: \"{{ .k }}\"\n",
+		manifesttest.YAML(producer4),
 	)
 
 	s := store.New()
@@ -45,11 +91,23 @@ func TestFinalizeIndex_DeclaredOutputsStayUnpublished(t *testing.T) {
 	existing := &manifest.Secret{Name: "pre-secret", Namespace: "secure", StringData: map[string]any{"K": "real"}}
 	s.AddObject(existing)
 
+	producer5 := manifesttest.ExternalSecret("", "deferred", "deferred-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer5.Object,
+			map[string]string{"KEY": "placeholder"},
+			"spec",
+			"target",
+			"template",
+			"data",
+		),
+	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"implicit/deep/declared.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: deferred}\nspec: {target: {name: deferred-secret, template: {data: {KEY: placeholder}}}}\n",
+		manifesttest.YAML(producer5),
 	)
 	deferred := &manifest.Kustomization{
 		Name:            "deferred",
@@ -88,13 +146,32 @@ func TestFinalizeIndex_DeclaredOutputRemainsAbsent(t *testing.T) {
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: secure\nresources:\n  - ./es.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "secure",
+				Resources:  []string{"./es.yaml"},
+			},
+		),
+	)
+	producer6 := manifesttest.ExternalSecret("", "app", "app-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer6.Object,
+			map[string]string{"TOKEN": "{{ .t }}"},
+			"spec",
+			"target",
+			"template",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/es.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: app\nspec:\n  target:\n    name: app-secret\n    template:\n      data:\n        TOKEN: \"{{ .t }}\"\n",
+		manifesttest.YAML(producer6),
 	)
 
 	s := store.New()

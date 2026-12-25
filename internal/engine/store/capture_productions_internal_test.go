@@ -112,6 +112,31 @@ func TestReadSet_BoundInventoryPublication(t *testing.T) {
 	}
 }
 
+func TestProductions_CompetingReader(t *testing.T) {
+	t.Parallel()
+	st := New()
+	winner, reader := ownerID("winner"), ownerID("reader")
+	for _, id := range []manifest.NamedResource{winner, reader} {
+		st.AddObject(&manifest.Kustomization{Name: id.Name, Namespace: id.Namespace})
+	}
+	first := emissionChild("shared", "first")
+	publish := func(owner manifest.NamedResource, child Child) {
+		st.RecordEmitted(owner, &Emission{Children: []Child{child}, Complete: true}, nil)
+	}
+	publish(winner, first)
+	publish(reader, emissionChild("shared", "other"))
+	var reads ReadSet
+	reads.Init(st, reader, nil)
+	defer reads.Retire()
+	id := first.Obj.Named()
+	assert.Equal(t, reads.GetObject(id), first.Obj)
+	assert.Equal(t, len(reads.Productions(id, nil)), 2)
+	publish(reader, emissionChild("shared", "revised"))
+	assert.Equal(t, reads.Valid(), true)
+	publish(winner, emissionChild("shared", "replacement"))
+	assert.Equal(t, reads.Valid(), false)
+}
+
 func TestReadSet_MatchesProducerAvailability(t *testing.T) {
 	t.Parallel()
 	st := New()
@@ -209,11 +234,17 @@ func TestProductions_IndependentInputCaptures(t *testing.T) {
 	var inputs [2]Input
 	reads.Init(st, ownerID("consumer"), inputs[:])
 	defer reads.Close()
+	reads.ReserveIndex(index)
 	capturedFirst := reads.Productions(first, index)
 	capturedSecond := reads.Productions(second, index)
+	index.Records[first].Productions[0].Owner = secondOwner
 	assert.Diff(t, capturedFirst, []manifest.Production{{Owner: firstOwner}})
 	assert.Diff(t, capturedSecond, []manifest.Production{{Owner: secondOwner}})
 	assert.Diff(t, reads.Productions(first, index), capturedFirst)
 	assert.Diff(t, reads.Productions(second, index), capturedSecond)
 	assert.Equal(t, reads.Valid(), true)
+	var fresh ReadSet
+	fresh.Init(st, reads.ID(), nil)
+	defer fresh.Close()
+	assert.Equal(t, fresh.Matches(&reads), false)
 }

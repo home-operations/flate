@@ -7,6 +7,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -20,10 +30,14 @@ func TestParsedInputs_DeclarationFingerprints(t *testing.T) {
 		t.Run(strconv.FormatBool(conflict), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			body := "apiVersion: v1\n" +
-				"kind: ConfigMap\n" +
-				"metadata: {name: data, namespace: apps, labels: {kustomize.toolkit.fluxcd.io/name: owner}}\n" +
-				"data: {KEY: 'ENC[AES256_GCM,data:original,iv:iv,tag:tag,type:str]'}\n"
+			body := manifesttest.YAML(
+				&corev1.ConfigMap{
+					Name:      "data",
+					Namespace: "apps",
+					Labels:    map[string]string{"kustomize.toolkit.fluxcd.io/name": "owner"},
+					Data:      map[string]string{"KEY": "ENC[AES256_GCM,data:original,iv:iv,tag:tag,type:str]"},
+				},
+			)
 			documents, err := manifest.DecodeDocs(strings.NewReader(body), manifest.IncidentalDocuments)
 			assert.NoError(t, err)
 			raw := manifest.Fingerprint(manifest.WithoutOwnershipLabels(documents[0].Document))
@@ -83,10 +97,7 @@ func TestParsedInputs_DeclarationFingerprints(t *testing.T) {
 
 	t.Run("empty labels", func(t *testing.T) {
 		t.Parallel()
-		nilLabels := map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": map[string]any{"name": "data", "namespace": "apps"},
-		}
+		nilLabels := manifesttest.Document(manifesttest.ConfigMap("apps", "data", nil))
 		emptyLabels := manifest.DeepCopyMap(nilLabels)
 		emptyLabels["metadata"].(map[string]any)["labels"] = map[string]any{}
 		content := New(store.New()).DeclarationContents()
@@ -98,8 +109,16 @@ func TestParsedInputs_DeclarationFingerprints(t *testing.T) {
 
 func TestParsedInputs_DeclarationKindsAndRoles(t *testing.T) {
 	t.Parallel()
-	resource := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: work}\nspec: {replicas: 2}\n"
-	custom := "apiVersion: example.io/v1\nkind: Widget\nmetadata: {name: custom}\nspec: {value: authored}\n"
+	resource := manifesttest.YAML(
+		&appsv1.Deployment{Name: "work", Spec: appsv1.DeploymentSpec{Replicas: new(int32(2))}},
+	)
+	widget := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.io/v1", Kind: "Widget", Name: "custom"},
+		),
+	}
+	widget.Object["spec"] = map[string]any{"value": "authored"}
+	custom := manifesttest.YAML(widget)
 	for _, tc := range []struct {
 		name, body string
 		complete   bool
@@ -107,12 +126,12 @@ func TestParsedInputs_DeclarationKindsAndRoles(t *testing.T) {
 	}{
 		{name: "work.YAML", body: resource, complete: true, objects: 1},
 		{name: "custom.YmL", body: custom, complete: true, objects: 1},
-		{name: "list.JSON", body: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"work"}},{"apiVersion":"example.io/v1","kind":"Widget","metadata":{"name":"custom"}}]}`, complete: true, objects: 2},
+		{name: "list.JSON", body: string(manifesttest.JSON(manifesttest.List(&appsv1.Deployment{Name: "work"}, &metav1.PartialObjectMetadata{APIVersion: "example.io/v1", Kind: "Widget", Name: "custom"})).Raw), complete: true, objects: 2},
 		{name: "empty.yaml", complete: true},
 		{name: "null.json", body: "null\n", complete: true},
 		{name: "broken.yaml", body: resource + "---\nbroken: [", objects: 1},
 		{name: "unresolved.yaml", body: strings.ReplaceAll(resource, "name: work", "name: '${NAME}'")},
-		{name: "partial.yaml", body: "apiVersion: v1\nkind: ConfigMap\nmetadata: {}\n"},
+		{name: "partial.yaml", body: manifesttest.YAML(manifesttest.ConfigMap("", "", nil))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -151,7 +170,7 @@ func TestParsedInputs_DeclarationKindsAndRoles(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: [resource]\n")},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("resource"))},
 			"resource":           {Data: []byte(custom)},
 			"script.sh":          {Data: []byte(resource)},
 		}},
@@ -170,7 +189,7 @@ func TestParsedInputs_DeclarationKindsAndRoles(t *testing.T) {
 
 func TestCompleteDeclarations_RequiredFileRoles(t *testing.T) {
 	t.Parallel()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: required}\n"
+	body := manifesttest.YAML(manifesttest.ConfigMap("", "required", nil))
 	for _, mode := range []string{"cached", "parsed", "replaced"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

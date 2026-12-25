@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"slices"
-	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/cli/output"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -60,8 +61,8 @@ func TestFinishSelected_WarningScope(t *testing.T) {
 
 func TestCollectRendered_OrderAndImmutability(t *testing.T) {
 	t.Parallel()
-	secret := map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "z"}}
-	config := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "a"}}
+	secret := manifesttest.Document(&corev1.Secret{Name: "z"})
+	config := manifesttest.Document(manifesttest.ConfigMap("", "a", nil))
 	identities := []manifest.NamedResource{
 		{Kind: manifest.KindSecret, Namespace: "other", Name: "z"},
 		{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "a"},
@@ -131,58 +132,6 @@ func TestCollectRendered_OrderAndImmutability(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Diff(t, after, before)
 			}
-		})
-	}
-}
-
-//nolint:paralleltest // Run calls setLogLevel and updates the process egress policy.
-func TestRun_OutputMembership(t *testing.T) {
-	root := t.TempDir()
-	testutil.GitInit(t, root)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux.yaml",
-		testutil.KustomizationYAML(
-			"root",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
-	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: config, namespace: apps}\ndata: {token: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
-	)
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{name: "build", args: []string{"build"}},
-		{name: "filtered build", args: []string{"build", "--only-kinds", "Deployment"}},
-		{name: "resource rows", args: []string{"get", "ks"}},
-		{name: "images", args: []string{"get", "images"}},
-		{name: "test roster", args: []string{"test", "ks"}},
-		{name: "document diff", args: []string{"diff", "--path-orig", t.TempDir(), "--output", "json"}},
-		{name: "brief diff", args: []string{"diff", "--path-orig", t.TempDir(), "--output", "brief"}},
-		{name: "image diff", args: []string{"diff", "images", "--path-orig", t.TempDir()}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := append(
-				slices.Clone(tc.args),
-				"--path",
-				root,
-				"--cache-dir",
-				t.TempDir(),
-				"--concurrency",
-				"2",
-				"--no-progress",
-			)
-			result := runCLI(t, args...)
-			assert.Equal(t, result.code, 0)
-			assert.Equal(t, strings.Contains(result.stderr, "encrypted"), false)
 		})
 	}
 }

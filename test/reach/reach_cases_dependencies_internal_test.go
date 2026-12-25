@@ -1,592 +1,379 @@
 package reach
 
-const mqttBrokerName = "mosquit" + "to"
+import (
+	"net/url"
+	"path"
+	"strconv"
+	"testing"
+	"time"
 
-func reachDependencyCases() []reachCase {
-	return []reachCase{
-		{
-			name: "global-configmap",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/apache-musicindex/apache-musicindex",
-				"HelmRelease.helm.toolkit.fluxcd.io/authentik/authentik",
-				"HelmRelease.helm.toolkit.fluxcd.io/authentik/authentik-valkey",
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-cephfs/ceph-csi-cephfs",
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-rbd/ceph-csi-rbd",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/dnsmadeeasy-webhook",
-				"HelmRelease.helm.toolkit.fluxcd.io/deepstack/deepstack",
-				"HelmRelease.helm.toolkit.fluxcd.io/descheduler/descheduler",
-				"HelmRelease.helm.toolkit.fluxcd.io/envoy-gateway/envoy-gateway",
-				"HelmRelease.helm.toolkit.fluxcd.io/esphome/esphome",
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-operator",
-				"HelmRelease.helm.toolkit.fluxcd.io/forgejo/forgejo",
-				"HelmRelease.helm.toolkit.fluxcd.io/gatus/gatus",
-				"HelmRelease.helm.toolkit.fluxcd.io/handbrake/handbrake",
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/appdaemon",
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/home-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/jellyfin/jellyfin",
-				"HelmRelease.helm.toolkit.fluxcd.io/longhorn-system/longhorn",
-				"HelmRelease.helm.toolkit.fluxcd.io/lorawan/lorawan-chirpstack-packet-multiplexer",
-				"HelmRelease.helm.toolkit.fluxcd.io/maddy/maddy",
-				"HelmRelease.helm.toolkit.fluxcd.io/mealie/mealie",
-				"HelmRelease.helm.toolkit.fluxcd.io/" + mqttBrokerName + "/" + mqttBrokerName,
-				"HelmRelease.helm.toolkit.fluxcd.io/music-assistant/music-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-push-service",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-talk-signaling",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-whiteboard",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-freecad",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-kicad",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-prusaslicer",
-				"HelmRelease.helm.toolkit.fluxcd.io/openebs/openebs",
-				"HelmRelease.helm.toolkit.fluxcd.io/openshift-operators/plugin-barman-cloud",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-alicia",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-casa",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-daniel",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-edu",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-javi",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-madrid",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-mireille-work",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-recipes",
-				"HelmRelease.helm.toolkit.fluxcd.io/photoprism/photoprism",
-				"HelmRelease.helm.toolkit.fluxcd.io/reflector/reflector",
-				"HelmRelease.helm.toolkit.fluxcd.io/reloader/reloader",
-				"HelmRelease.helm.toolkit.fluxcd.io/reverse-proxy/reverse-proxy",
-				"HelmRelease.helm.toolkit.fluxcd.io/routeboard/routeboard",
-				"HelmRelease.helm.toolkit.fluxcd.io/searxng/searxng",
-				"HelmRelease.helm.toolkit.fluxcd.io/tt-rss/comics",
-				"HelmRelease.helm.toolkit.fluxcd.io/tt-rss/tt-rss",
-				"HelmRelease.helm.toolkit.fluxcd.io/unifi/unifi",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn-gateway/vpn-gateway",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/lidarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/mega",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/milar3",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/prowlarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/qbittorrent",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/radarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/sonarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/terminal",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/ubuntu",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apache-musicindex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/authentik",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-cephfs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-rbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-certificate",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-common",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars-global",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/deepstack",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/esphome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/forgejo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/gatus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/handbrake",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-app-daemon",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-db",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/jellyfin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/lorawan",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/maddy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/mealie",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/" + mqttBrokerName,
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/music-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/nextcloud",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-freecad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-kicad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-prusaslicer",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openebs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-ingress-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-local-storage",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-marketplace",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-monitoring",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-operators",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/paperless",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/photoprism",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reflector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reverse-proxy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/routeboard",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/searxng",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/tt-rss",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-gateway-secret",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-lidarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-mega",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-milar3",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-readarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-terminal",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-ubuntu",
-				"ResourceSet.fluxcd.controlplane.io/authentik/authentik-db",
-				"ResourceSet.fluxcd.controlplane.io/forgejo/forgejo-db",
-				"ResourceSet.fluxcd.controlplane.io/home-assistant/home-assistant-db",
-				"ResourceSet.fluxcd.controlplane.io/maddy/maddy-db",
-				"ResourceSet.fluxcd.controlplane.io/nextcloud/nextcloud-db",
-				"ResourceSet.fluxcd.controlplane.io/paperless/paperless",
-				"ResourceSet.fluxcd.controlplane.io/tt-rss/tt-rss-db",
-			},
-			fixture: "global",
-			entry:   "clusters/test",
-			selfURL: "https://github.com/angelnu/k8s-gitops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apache-musicindex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/authentik",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-cephfs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-rbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-certificate",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-common",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars-global",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/deepstack",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/esphome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/forgejo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/gatus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/handbrake",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-app-daemon",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-db",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/jellyfin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/lorawan",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/maddy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/mealie",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/" + mqttBrokerName,
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/music-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/nextcloud",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-freecad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-kicad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-prusaslicer",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openebs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-ingress-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-local-storage",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-marketplace",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-monitoring",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-operators",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/paperless",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/photoprism",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reflector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reverse-proxy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/routeboard",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/searxng",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/tt-rss",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-gateway-secret",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-lidarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-mega",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-milar3",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-terminal",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-ubuntu",
-			},
-			templates: map[string]uint64{
-				"HelmRelease.helm.toolkit.fluxcd.io/apache-musicindex/apache-musicindex":           2,
-				"HelmRelease.helm.toolkit.fluxcd.io/authentik/authentik-valkey":                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-cephfs/ceph-csi-cephfs":                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-rbd/ceph-csi-rbd":                         1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager":                     1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/dnsmadeeasy-webhook":              1,
-				"HelmRelease.helm.toolkit.fluxcd.io/deepstack/deepstack":                           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/descheduler/descheduler":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/envoy-gateway/envoy-gateway":                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/esphome/esphome":                               1,
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-operator":                     1,
-				"HelmRelease.helm.toolkit.fluxcd.io/gatus/gatus":                                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/handbrake/handbrake":                           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/appdaemon":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/home-assistant":                 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/jellyfin/jellyfin":                             2,
-				"HelmRelease.helm.toolkit.fluxcd.io/longhorn-system/longhorn":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/lorawan/lorawan-chirpstack-packet-multiplexer": 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/mealie/mealie":                                 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/" + mqttBrokerName + "/" + mqttBrokerName:      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/music-assistant/music-assistant":               2,
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud":                           2,
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-push-service":              1,
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-talk-signaling":            1,
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-whiteboard":                1,
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-freecad":                           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-kicad":                             1,
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-prusaslicer":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/openebs/openebs":                               1,
-				"HelmRelease.helm.toolkit.fluxcd.io/openshift-operators/plugin-barman-cloud":       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-alicia":                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-casa":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-daniel":                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-edu":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-javi":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-madrid":                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-mireille-work":             1,
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-recipes":                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/photoprism/photoprism":                         1,
-				"HelmRelease.helm.toolkit.fluxcd.io/reflector/reflector":                           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/reloader/reloader":                             1,
-				"HelmRelease.helm.toolkit.fluxcd.io/reverse-proxy/reverse-proxy":                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/routeboard/routeboard":                         1,
-				"HelmRelease.helm.toolkit.fluxcd.io/searxng/searxng":                               1,
-				"HelmRelease.helm.toolkit.fluxcd.io/tt-rss/comics":                                 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/unifi/unifi":                                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn-gateway/vpn-gateway":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/lidarr":                                    2,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/mega":                                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/milar3":                                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/prowlarr":                                  2,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/qbittorrent":                               2,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/radarr":                                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/sonarr":                                    1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/terminal":                                  1,
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/ubuntu":                                    1,
-			},
-			outputOwners: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/apache-musicindex/apache-musicindex",
-				"HelmRelease.helm.toolkit.fluxcd.io/authentik/authentik-valkey",
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-cephfs/ceph-csi-cephfs",
-				"HelmRelease.helm.toolkit.fluxcd.io/ceph-rbd/ceph-csi-rbd",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/dnsmadeeasy-webhook",
-				"HelmRelease.helm.toolkit.fluxcd.io/deepstack/deepstack",
-				"HelmRelease.helm.toolkit.fluxcd.io/descheduler/descheduler",
-				"HelmRelease.helm.toolkit.fluxcd.io/envoy-gateway/envoy-gateway",
-				"HelmRelease.helm.toolkit.fluxcd.io/esphome/esphome",
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-operator",
-				"HelmRelease.helm.toolkit.fluxcd.io/gatus/gatus",
-				"HelmRelease.helm.toolkit.fluxcd.io/handbrake/handbrake",
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/appdaemon",
-				"HelmRelease.helm.toolkit.fluxcd.io/home-assistant/home-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/jellyfin/jellyfin",
-				"HelmRelease.helm.toolkit.fluxcd.io/longhorn-system/longhorn",
-				"HelmRelease.helm.toolkit.fluxcd.io/lorawan/lorawan-chirpstack-packet-multiplexer",
-				"HelmRelease.helm.toolkit.fluxcd.io/mealie/mealie",
-				"HelmRelease.helm.toolkit.fluxcd.io/" + mqttBrokerName + "/" + mqttBrokerName,
-				"HelmRelease.helm.toolkit.fluxcd.io/music-assistant/music-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-push-service",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-talk-signaling",
-				"HelmRelease.helm.toolkit.fluxcd.io/nextcloud/nextcloud-whiteboard",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-freecad",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-kicad",
-				"HelmRelease.helm.toolkit.fluxcd.io/novnc/novnc-prusaslicer",
-				"HelmRelease.helm.toolkit.fluxcd.io/openebs/openebs",
-				"HelmRelease.helm.toolkit.fluxcd.io/openshift-operators/plugin-barman-cloud",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-alicia",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-casa",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-daniel",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-edu",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-javi",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-madrid",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-mireille-work",
-				"HelmRelease.helm.toolkit.fluxcd.io/paperless/paperless-recipes",
-				"HelmRelease.helm.toolkit.fluxcd.io/photoprism/photoprism",
-				"HelmRelease.helm.toolkit.fluxcd.io/reflector/reflector",
-				"HelmRelease.helm.toolkit.fluxcd.io/reloader/reloader",
-				"HelmRelease.helm.toolkit.fluxcd.io/reverse-proxy/reverse-proxy",
-				"HelmRelease.helm.toolkit.fluxcd.io/routeboard/routeboard",
-				"HelmRelease.helm.toolkit.fluxcd.io/searxng/searxng",
-				"HelmRelease.helm.toolkit.fluxcd.io/tt-rss/comics",
-				"HelmRelease.helm.toolkit.fluxcd.io/unifi/unifi",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn-gateway/vpn-gateway",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/lidarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/mega",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/milar3",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/prowlarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/qbittorrent",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/radarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/sonarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/terminal",
-				"HelmRelease.helm.toolkit.fluxcd.io/vpn/ubuntu",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apache-musicindex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/authentik",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-cephfs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ceph-csi-rbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-certificate",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cert-manager-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-common",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-vars-global",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/deepstack",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/envoy-gateway-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/esphome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/forgejo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/gatus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/handbrake",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-app-daemon",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/home-assistant-db",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/jellyfin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/longhorn-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/lorawan",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/maddy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/mealie",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/metallb-system-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/" + mqttBrokerName,
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/music-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/nextcloud",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-freecad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-kicad",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/novnc-prusaslicer",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openebs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-ingress-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-local-storage",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-marketplace",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-monitoring",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/openshift-operators",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/paperless",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/photoprism",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reflector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/reverse-proxy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/routeboard",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/searxng",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/tt-rss",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-lidarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-mega",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-milar3",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-terminal",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-ubuntu",
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/go-git/go-git/v6/plumbing"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	"helm.sh/helm/v4/pkg/registry"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/engine/orchestrator"
+	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+	"github.com/home-operations/flate/pkg/manifest"
+)
+
+const (
+	checkoutURL  = "https://" + cluster + ".invalid"
+	packageFile  = "kustomization.yaml"
+	contentFile  = "data.yaml"
+	firstVersion = "0.1.0"
+)
+
+type reachFiles map[string]string
+
+// The installer is visible only after chart rendering. Declaring a full instance in the values would reveal it to bootstrap discovery.
+func chartFiles() reachFiles {
+	metadata := chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: chartSource, Version: firstVersion}
+	cm := manifesttest.ConfigMap(
+		"{{ .Release.Namespace }}",
+		"{{ .Release.Name }}",
+		map[string]string{variables: "{{ toJson .Values }}"},
+	)
+	instance := &fluxopv1.FluxInstance{
+		Name:      fluxopv1.DefaultInstanceName,
+		Namespace: system,
+		Spec: fluxopv1.FluxInstanceSpec{
+			Sync: &fluxopv1.Sync{
+				Name: cluster,
+				Kind: sourcev1.GitRepositoryKind,
+				URL:  checkoutURL,
+				Ref:  plumbing.Main.String(),
+				Path: "./" + applicationRoot,
 			},
 		},
+	}
+	template := "{{ if .Values.provide }}" + manifesttest.YAML(
+		instance,
+	) + "{{ else }}\n" + manifesttest.YAML(
+		cm,
+	) + "{{ end }}"
+	return reachFiles{
+		path.Join(metadata.Name, chartutil.ChartfileName):             manifesttest.YAML(metadata),
+		path.Join(metadata.Name, chartutil.TemplatesDir, contentFile): template,
+	}
+}
 
-		{
-			name: "crd",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/kube-system/multus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/arc",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/arc-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/agent-sandbox-system/agent-sandbox",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager-issuers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cluster-ca-bundle",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/trust-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cnpg-barman-cloud",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/influxdb",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-bookorbit",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-dashbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-dawarich",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-homebox",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-immich",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-kite",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-litellm",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-mealie",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-memini",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-memos",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-miniflux",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-netbox",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-netronome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-openshell",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-paperless",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-plane",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-pocket-id",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-readur",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-spoolman",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-tenants",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-toolhive-registry",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-tracearr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/database/pg18vc-zipline",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/bookorbit",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/browserr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/buildkit",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/changedetection",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/cleanrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/crd-schema-publisher",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/dashbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/dawarich",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/docker-registry-ui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/esphome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/etampe",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/gluetun-update",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/gpu-claim-templates",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/homebox",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/houndarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/immich",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/immich-pet-tagger",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/immich-skylight",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/immich-valkey",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/karakeep",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/komga",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/livesync",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/mealie",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/media-pv",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/memos",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/miniflux",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/netbox",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/netbox-valkey",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/nextflux",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/paperless",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/pgadmin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/photon",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/pocket-id",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/readur",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/spoolman",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/stash",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/tracearr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/ytptube",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/zipline",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/zot",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets-stores",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/konflate",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/ocharted",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur-repository",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/coredns",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cpufreq-kantai1",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/csi-driver-smb",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/generic-device-plugin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/kubelet-csr-approver",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/metrics-server",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/multus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/multus-networks",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/node-feature-discovery",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/node-feature-discovery-custom",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/runtimes",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/snapshot-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/spegel",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/zfs-static-csi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/litellm-operator/litellm-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/litellm/litellm",
-				"Kustomization.kustomize.toolkit.fluxcd.io/mcp/flux-operator-mcp",
-				"Kustomization.kustomize.toolkit.fluxcd.io/mcp/ha-mcp",
-				"Kustomization.kustomize.toolkit.fluxcd.io/mcp/telemetry",
-				"Kustomization.kustomize.toolkit.fluxcd.io/memini/memini",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/cloudflared",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/echo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-cf-crd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-cf-crd-proxied",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-cf-gatewayroutes",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-cf-httproute-proxied",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/edns-unifi-crd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/external-dns-common",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/gateway-certificates",
-				"Kustomization.kustomize.toolkit.fluxcd.io/network/tailscale-dns",
-				"Kustomization.kustomize.toolkit.fluxcd.io/nvidia-system/dra-driver-nvidia-gpu",
-				"Kustomization.kustomize.toolkit.fluxcd.io/nvidia-system/gpu-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/node-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/scrutiny-collector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/scrutiny-collector-zfs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/smartctl-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/telegraf-powerwall",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/telegraf-zfs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability-agents/vlagent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/beszel",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/blackbox-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/dozzle",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/exportarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/gatus-sidecar",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-dashboards",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kite",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/netronome",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/nut-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/prometheus-operator-crds",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/scrutiny",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator-silences",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/siren",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/speedtest-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/trove",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/unpoller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-logs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-metrics",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/opencode/opencode",
-				"Kustomization.kustomize.toolkit.fluxcd.io/openebs-system/openebs-localpv",
-				"Kustomization.kustomize.toolkit.fluxcd.io/openshell/openshell",
-				"Kustomization.kustomize.toolkit.fluxcd.io/plane/plane",
-				"Kustomization.kustomize.toolkit.fluxcd.io/renovate/renovate-jobs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/renovate/renovate-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/ceph-csi-drivers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph-cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/storage/backups",
-				"Kustomization.kustomize.toolkit.fluxcd.io/storage/kantai1-samba",
-				"Kustomization.kustomize.toolkit.fluxcd.io/storage/storage-maintenance-kantai1",
-				"Kustomization.kustomize.toolkit.fluxcd.io/storage/storage-pv",
-				"Kustomization.kustomize.toolkit.fluxcd.io/tailscale/netpols",
-				"Kustomization.kustomize.toolkit.fluxcd.io/tailscale/tailscale-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/talos-admin/etcd-defrag",
-				"Kustomization.kustomize.toolkit.fluxcd.io/talos-admin/talos-backup",
-				"Kustomization.kustomize.toolkit.fluxcd.io/talos-admin/tuppr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/talos-admin/tuppr-upgrades",
-				"Kustomization.kustomize.toolkit.fluxcd.io/toolhive-system/toolhive-crds",
-				"Kustomization.kustomize.toolkit.fluxcd.io/toolhive-system/toolhive-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/toolhive-system/toolhive-registry-server",
-			},
-			fixture: "crd",
-			entry:   "kubernetes/cluster",
-			selfURL: "https://github.com/jfroy/flatops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/multus",
-			},
-			templates: map[string]uint64{},
-			outputOwners: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster-apps",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/multus",
+func reachRegistry(t *testing.T, cfg *orchestrator.Config) *sourcev1.OCIRepository {
+	t.Helper()
+	server := testutil.NewChartRegistry(t, []map[string]string{chartFiles()}, false)
+	endpoint, err := url.Parse(server.URL)
+	assert.NoError(t, err)
+	cfg.RegistryConfig = testutil.AnonymousRegistry(t, endpoint.Host)
+	return &sourcev1.OCIRepository{
+		Name: chartSource, Namespace: system,
+		Spec: sourcev1.OCIRepositorySpec{
+			URL:       server.URL,
+			Insecure:  true,
+			Reference: &sourcev1.OCIRepositoryRef{Tag: firstVersion},
+			LayerSelector: &sourcev1.OCILayerSelector{
+				MediaType: registry.ChartLayerMediaType,
+				Operation: sourcev1.OCILayerCopy,
 			},
 		},
+	}
+}
+
+func reachOwner(id manifest.NamedResource, dir string) *kustomizev1.Kustomization {
+	obj := manifesttest.KustomizationFrom(id.Namespace, id.Name, "./"+dir, manifesttest.GitSource(system, cluster))
+	obj.Spec.Interval.Duration = time.Hour
+	obj.Spec.Prune = true
+	return obj
+}
+
+func reachRelease(id manifest.NamedResource, remote bool) *helmv2.HelmRelease {
+	source := manifest.NamedResource{
+		Group:     sourcev1.GroupVersion.Group,
+		Kind:      sourcev1.GitRepositoryKind,
+		Namespace: system,
+		Name:      cluster,
+	}
+	if remote {
+		source.Kind, source.Name = sourcev1.OCIRepositoryKind, chartSource
+	}
+	hr := testutil.HelmRelease(id.Name, id.Namespace, chartSource, source)
+	hr.Spec.Interval.Duration = time.Hour
+	return hr
+}
+
+func (f reachFiles) resources(dir string, objects ...runtime.Object) {
+	f[path.Join(dir, packageFile)] = manifesttest.Resources(contentFile)
+	f[path.Join(dir, contentFile)] = manifesttest.Manifests(objects...)
+}
+
+func (f reachFiles) excluded(width int, suspend, empty bool) {
+	declarations := make([]runtime.Object, width)
+	for i := range width {
+		id := testutil.KustomizationID("unrelated", appName(i))
+		dir := path.Join(applicationRoot, id.Namespace, id.Name, workload)
+		owner := reachOwner(id, dir)
+		owner.Spec.Suspend = suspend
+		declarations[i] = owner
+		if empty {
+			f[path.Join(dir, packageFile)] = manifesttest.Resources()
+			continue
+		}
+		image := id.Name + ".invalid/" + id.Name
+		pod := &corev1.Pod{Name: id.Name, Namespace: id.Namespace, Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: id.Name, Image: image}},
+		}}
+		f.resources(dir, pod)
+	}
+	f[path.Join(applicationRoot, "excluded.yaml")] = manifesttest.Manifests(declarations...)
+}
+
+func (c *reachCase) files(head bool, oci *sourcev1.OCIRepository, scale bool) reachFiles {
+	files := reachFiles{}
+	switch c.name {
+	case intervalEdit, timeoutEdit:
+		files.excluded(untouched, !scale, scale)
+		files.chartOwners(c.name, head, oci)
+	case globalEdit:
+		files.global(head, oci)
+	default:
+		files = chartFiles()
+		files.gitPackages(c.name, head)
+	}
+	return files
+}
+
+func (f reachFiles) chartOwners(edit string, head bool, oci *sourcev1.OCIRepository) {
+	f[path.Join(applicationRoot, chartSource+".yaml")] = manifesttest.YAML(oci)
+	for i := range registryOwners {
+		id := registryOwner(i)
+		dir := path.Join(applicationRoot, id.Namespace, id.Name)
+		owner := reachOwner(id, path.Join(dir, workload))
+		if head && i == changed {
+			const timeout = 2 * time.Minute
+			if edit == intervalEdit {
+				owner.Spec.Interval.Duration *= 2
+			} else {
+				owner.Spec.Timeout = &metav1.Duration{Duration: timeout}
+			}
+		}
+		f[path.Join(dir, contentFile)] = manifesttest.YAML(owner)
+		hr := reachRelease(id, true)
+		docs := []runtime.Object{hr}
+		hr.Spec.Values = manifesttest.JSON(map[string]bool{"provide": i == installer})
+		if i == twoChildren {
+			id.Name += "-second"
+			second := reachRelease(id, true)
+			second.Spec.Values = hr.Spec.Values
+			docs = append(docs, second)
+		}
+		f.resources(owner.Spec.Path, docs...)
+	}
+}
+
+func (f reachFiles) gitPackages(edit string, head bool) {
+	width := 1
+	switch edit {
+	case sharedInput:
+		width = groupWidth
+	case scheduledInput:
+		width = scheduledWidth
+	case crdEdit:
+		parent := reachOwner(testutil.KustomizationID(system, applicationRoot), applicationRoot)
+		f[path.Join(cluster, contentFile)] = manifesttest.YAML(parent)
+		f.excluded(unrelated, false, false)
+		id := componentOwner(0)
+		f[path.Join(applicationRoot, packageFile)] = manifesttest.Resources(
+			path.Join(id.Namespace, id.Name, contentFile),
+			"excluded.yaml",
+		)
+	}
+	for i := range width {
+		id := componentOwner(i)
+		dir := path.Join(applicationRoot, id.Namespace, id.Name)
+		owner := reachOwner(id, path.Join(dir, workload))
+		docs := []runtime.Object{reachRelease(id, false)}
+		native := &types.Kustomization{Resources: []string{contentFile}}
+		switch edit {
+		case sharedInput, scheduledInput:
+			owner.Spec.TargetNamespace = id.Namespace
+			native.Components = []string{"../../../../" + edit}
+			f.component(edit, head)
+		case crdEdit:
+			docs = append(docs, definition(head))
+		case fileEdit, fileRename:
+			filename := "payload.yaml"
+			ref := filename
+			value := id.Name
+			if edit == fileRename && head {
+				filename = "moved.yaml"
+				ref += "=" + filename
+			}
+			if edit == fileEdit && head {
+				value = id.Namespace
+			}
+			f[path.Join(owner.Spec.Path, filename)] = manifesttest.YAML(map[string]string{workload: value})
+			native.ConfigMapGenerator = []types.ConfigMapArgs{
+				{
+					Name:        workload,
+					FileSources: []string{ref},
+				},
+			}
+			native.GeneratorOptions = &types.GeneratorOptions{DisableNameSuffixHash: true}
+		}
+		f[path.Join(dir, contentFile)] = manifesttest.YAML(owner)
+		f[path.Join(owner.Spec.Path, contentFile)] = manifesttest.Manifests(docs...)
+		f[path.Join(owner.Spec.Path, packageFile)] = manifesttest.YAML(native)
+	}
+}
+
+func definition(head bool) *apiextensionsv1.CustomResourceDefinition {
+	const group = "apps.invalid"
+	schema := &apiextensionsv1.JSONSchemaProps{Type: "object", Description: "Application settings."}
+	if head {
+		schema.Description = "Application configuration."
+	}
+	version := apiextensionsv1.CustomResourceDefinitionVersion{
+		Name:    "v1",
+		Served:  true,
+		Storage: true,
+		Schema:  &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: schema},
+	}
+	return &apiextensionsv1.CustomResourceDefinition{
+		Name: "workloads." + group, Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group:    group,
+			Names:    apiextensionsv1.CustomResourceDefinitionNames{Plural: "workloads", Kind: "Workload"},
+			Scope:    apiextensionsv1.NamespaceScoped,
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{version},
+		},
+	}
+}
+
+func (f reachFiles) component(edit string, head bool) {
+	f[path.Join(edit, packageFile)] = manifesttest.YAML(&types.Kustomization{
+		APIVersion: types.ComponentVersion, Kind: types.ComponentKind, Resources: []string{contentFile},
+	})
+	if edit == sharedInput {
+		scale := &autoscalingv2.HorizontalPodAutoscaler{
+			APIVersion: autoscalingv2.SchemeGroupVersion.String(), Kind: "HorizontalPodAutoscaler", Name: workload,
+			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
+					Kind: "Deployment",
+					Name: workload,
+				},
+				MaxReplicas: 2,
+			},
+		}
+		if head {
+			scale.Spec.MaxReplicas++
+		}
+		f[path.Join(edit, contentFile)] = manifesttest.YAML(scale)
+		return
+	}
+	job := &batchv1.CronJob{Name: workload, Spec: batchv1.CronJobSpec{Schedule: "0 * * * *"}}
+	job.Spec.JobTemplate.Spec.Template.Spec = corev1.PodSpec{
+		RestartPolicy: corev1.RestartPolicyNever,
+		Containers:    []corev1.Container{{Name: workload, Image: edit + ".invalid/" + workload}},
+	}
+	if head {
+		job.Spec.Schedule = "1 * * * *"
+	}
+	f[path.Join(edit, contentFile)] = manifesttest.YAML(job)
+}
+
+const music = "NFS_MUSIC"
+
+func globalOwner(name, dir string) *kustomizev1.Kustomization {
+	owner := reachOwner(testutil.KustomizationID(system, name), dir)
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, variables)
+	return owner
+}
+
+func (f reachFiles) global(head bool, oci *sourcev1.OCIRepository) {
+	dir := path.Join(cluster, variables)
+	root := reachOwner(testutil.KustomizationID(system, variables), dir)
+	f[path.Join(cluster, contentFile)] = manifesttest.Manifests(
+		root,
+		globalOwner(chartSource, chartSource),
+		globalOwner(applicationRoot, applicationRoot),
+		globalOwner(workload, workload),
+	)
+	input := manifesttest.ConfigMap(
+		system,
+		variables,
+		map[string]string{music: cluster, "UNCHANGED": workload, "MISSING": variables},
+	)
+	if head {
+		input.Data[music] = workload
+	}
+	f.resources(dir, input)
+	f.resources(workload, manifesttest.ConfigMap(system, workload, nil))
+	common := []runtime.Object{oci, manifesttest.ConfigMap(system, chartSource, nil)}
+	for i := individual; i < globalReleases; i++ {
+		common = append(common, globalRelease(i))
+	}
+	const separate = 2
+	for i := separate; i < connectionSets; i++ {
+		common = append(common, connectionSet(i))
+	}
+	f.resources(chartSource, common...)
+	owners := make([]runtime.Object, 0, independent+1)
+	for i := range independent + 1 {
+		id := appSetting(i)
+		app := path.Join(applicationRoot, id.Name, workload)
+		child := globalOwner(id.Name, app)
+		owners = append(owners, child)
+		if i == independent {
+			child.Spec.PostBuild = nil
+			child.Spec.Suspend = true
+			continue
+		}
+		input := []runtime.Object{manifesttest.ConfigMap(system, id.Name, map[string]string{workload: id.Name})}
+		if i == independent-1 {
+			input = []runtime.Object{&corev1.Secret{Name: id.Name, Namespace: system}}
+		}
+		if i < individual {
+			input = append(input, globalRelease(i))
+		}
+		if i < separate {
+			input = append(input, connectionSet(i))
+		}
+		f.resources(app, input...)
+	}
+	f.resources(applicationRoot, owners...)
+}
+
+func globalRelease(index int) *helmv2.HelmRelease {
+	release := reachRelease(settingRelease(index), true)
+	values := map[string]string{workload: "${UNCHANGED}"}
+	switch {
+	case index < globalUsers:
+		values[variables] = "${" + music + "}"
+	case index < globalUsers+unavailable:
+		release.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: manifest.KindSecret, Name: "${MISSING}"}}
+	}
+	release.Spec.Values = manifesttest.JSON(values)
+	return release
+}
+
+func connectionSet(index int) *fluxopv1.ResourceSet {
+	id := connection(index)
+	obj := manifesttest.ConfigMap(id.Namespace, id.Name+"-connection", map[string]string{workload: strconv.Itoa(index)})
+	return &fluxopv1.ResourceSet{
+		Name:        id.Name,
+		Namespace:   id.Namespace,
+		Annotations: map[string]string{fluxopv1.ReconcileAnnotation: fluxopv1.DisabledValue},
+		Spec:        fluxopv1.ResourceSetSpec{Resources: []*apiextensionsv1.JSON{manifesttest.JSON(obj)}},
 	}
 }

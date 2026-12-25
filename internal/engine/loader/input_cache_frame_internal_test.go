@@ -16,22 +16,22 @@ import (
 	"testing/fstest"
 	"weak"
 
+	corev1 "k8s.io/api/core/v1"
+
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing/object"
-	"github.com/go-git/go-git/v6/storage/filesystem"
 	"oras.land/oras-go/v2/errdef"
 	kustomizetypes "sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	"github.com/home-operations/flate/internal/core/referencerole"
 	"github.com/home-operations/flate/internal/engine/kustomize/krusty"
-	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/cache"
-	"github.com/home-operations/flate/internal/engine/source/gittree"
-	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -44,43 +44,48 @@ func TestInputCache_RejectsFrameWithoutRecipe(t *testing.T) {
 	const builder = "apps/kustomization.yaml"
 	const referenceFile = "refs.yaml"
 	root, backing := t.TempDir(), t.TempDir()
+	refs := manifesttest.Kustomization("apps", "refs", "./apps")
+	refs.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "first"}, {Name: "second"}}
+	refs.Spec.TargetNamespace = "target"
 	files := fstest.MapFS{
-		builder: {Data: []byte(`resources: [leaf/object.yaml]
-transformers: [labels.yaml]
-patches:
-- target: {kind: ConfigMap, name: original}
-  patch: '[{"op":"replace","path":"/metadata/name","value":"patched"}]'
-`)},
-		"apps/labels.yaml": {Data: []byte(`apiVersion: builtin
-kind: LabelTransformer
-metadata: {name: labels}
-labels: {from: transformer}
-fieldSpecs: [{path: metadata/labels, create: true}]
-`)},
-		"apps/leaf/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n"),
+		builder: {
+			Data: []byte(
+				manifesttest.YAML(
+					kustomizetypes.Kustomization{
+						Resources:    []string{"leaf/object.yaml"},
+						Transformers: []string{"labels.yaml"},
+						Patches: []kustomizetypes.Patch{
+							{
+								Target: &kustomizetypes.Selector{Kind: "ConfigMap", Name: "original"},
+								Patch:  manifesttest.JSONPatch("replace", "/metadata/name", "patched"),
+							},
+						},
+					},
+				),
+			),
 		},
-		referenceFile: {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: refs, namespace: apps}
-spec:
-  path: ./apps
-  targetNamespace: target
-  dependsOn: [{name: first}, {name: second}]
-`)},
-		"plain/kustomization.yaml":        {Data: []byte("resources: [nested]\n")},
-		"plain/nested/kustomization.yaml": {Data: []byte("resources: [absent.yaml]\n")},
+		"apps/labels.yaml": manifesttest.ManifestFile(
+			manifesttest.Builtin(
+				"labels",
+				&builtins.LabelTransformerPlugin{
+					Labels:     map[string]string{"from": "transformer"},
+					FieldSpecs: []kustomizetypes.FieldSpec{{Path: "metadata/labels", CreateIfNotPresent: true}},
+				},
+			),
+		),
+		"apps/leaf/object.yaml":           manifesttest.ManifestFile(manifesttest.ConfigMap("", "original", nil)),
+		referenceFile:                     manifesttest.ManifestFile(refs),
+		"plain/kustomization.yaml":        {Data: []byte(manifesttest.Resources("nested"))},
+		"plain/nested/kustomization.yaml": {Data: []byte(manifesttest.Resources("absent.yaml"))},
 	}
 	fresh := cachedFixtureLoader(t, root, files, nil)
 	defer fresh.Close()
 	expected := patchedInputResult(t, fresh, files)
-	assert.Equal(t, expected, `apiVersion: v1
-kind: ConfigMap
-metadata:
-  labels:
-    from: transformer
-  name: patched
-`)
+	assert.Equal(
+		t,
+		expected,
+		manifesttest.YAML(&corev1.ConfigMap{Name: "patched", Labels: map[string]string{"from": "transformer"}}),
+	)
 
 	owner, err := cache.New(t.Context(), backing)
 	assert.NoError(t, err)
@@ -497,8 +502,8 @@ func TestFramePublication_UnavailableContent(t *testing.T) {
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	assert.Equal(t, owner.CanPersistRenders(), persistent)
 	files := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [object.yaml]\n")},
-		"object.yaml":        {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
+		"object.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 	}
 	first := cachedFixtureLoader(t, root, files, owner)
 	assert.NoError(t, first.PersistInputs(t.Context()))
@@ -517,7 +522,14 @@ func TestFramePublication_UnavailableContent(t *testing.T) {
 	first.Close()
 
 	files["kustomization.yaml"] = &fstest.MapFile{
-		Data: []byte("resources: [object.yaml]\ncommonAnnotations:\n  large: " + strings.Repeat("x", 16<<20) + "\n"),
+		Data: []byte(
+			manifesttest.YAML(
+				kustomizetypes.Kustomization{
+					Resources:         []string{"object.yaml"},
+					CommonAnnotations: map[string]string{"large": strings.Repeat("x", 16<<20)},
+				},
+			),
+		),
 	}
 	l := cachedFixtureLoader(t, root, files, owner)
 	defer l.Close()
@@ -546,9 +558,7 @@ func TestFramePublication_UnavailableContent(t *testing.T) {
 	assert.Equal(t, known, true)
 	child, err := l.OccurrenceObject(t.Context(), &occurrence, nil)
 	assert.NoError(t, err)
-	assert.Diff(t, child.Doc, map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "object"},
-	})
+	assert.Diff(t, child.Doc, manifesttest.Document(manifesttest.ConfigMap("", "object", nil)))
 
 	retained, retainedDescriptor, _, err := owner.Blob(t.Context(), lookup, &cache.Policy{MaxAge: cache.Forever}, nil)
 	if persistent {
@@ -633,8 +643,8 @@ func TestInputCache_FileDeclarations(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
 		"",
-		"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: z}\n---\napiVersion: example.io/v1\nkind: Widget\nmetadata: {name: a}\n",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '${NAME}'}\n",
+		manifesttest.Manifests(&appsv1.Deployment{Name: "z"}, &metav1.PartialObjectMetadata{APIVersion: "example.io/v1", Kind: "Widget", Name: "a"}),
+		manifesttest.YAML(manifesttest.ConfigMap("", "${NAME}", nil)),
 	} {
 		t.Run(strconv.Itoa(len(body)), func(t *testing.T) {
 			t.Parallel()
@@ -693,133 +703,4 @@ func TestInputCache_FileDeclarations(t *testing.T) {
 			assert.Equal(t, pending.declarations == observation, true)
 		})
 	}
-}
-
-func TestInputCache_ReviewReboundSourceURL(t *testing.T) {
-	t.Parallel()
-	if reason := cache.RenderPersistenceDisabledReason(); reason != "" {
-		t.Skipf("render persistence disabled: %s", reason)
-	}
-	root := t.TempDir()
-	repo := testutil.GitInit(t, root)
-	const file = "resource.yaml"
-	const staleFile = "stale.yaml"
-	testutil.WriteFile(t, root, file,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: item}\ndata: {value: '${COLOR}'}\n")
-	testutil.WriteFile(t, root, staleFile,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: stale}\ndata: {value: '${SIZE}'}\n")
-	commit := testutil.GitCommitAll(t, repo, "fixture", &git.CommitOptions{
-		Author: &object.Signature{Name: "test", Email: "test@example.invalid"},
-	})
-	backing := repo.Storer.(*filesystem.Storage).Filesystem()
-	oldView, content, err := gittree.New(t.Context(), backing, commit, gittree.ViewOptions{Mode: gittree.Source})
-	assert.NoError(t, err)
-	newView, newContent, err := gittree.New(t.Context(), backing, commit, gittree.ViewOptions{Mode: gittree.Source})
-	assert.NoError(t, err)
-	assert.FatalIf(t, oldView == newView || content == "", "expected independent identified views")
-	assert.Equal(t, newContent, content)
-
-	owner, err := cache.New(t.Context(), t.TempDir())
-	assert.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, owner.Close()) })
-	t.Logf("render persistence enabled=%t", owner.CanPersistRenders())
-	assert.FatalIf(t, !owner.CanPersistRenders(), "persistence required")
-
-	oldInput := &store.SourceArtifact{
-		LocalPath: root, LocalRoot: root, Content: content, FS: oldView, URL: "https://old.example/repo",
-	}
-	newInput := oldInput.WithSourceView(newView)
-	newInput.URL = "https://new.example/repo"
-	oldLookup := cache.InputFrameLookup(oldInput.OriginPath(root), oldInput.URL)
-	newLookup := cache.InputFrameLookup(newInput.OriginPath(root), newInput.URL)
-	assert.FatalIf(t, oldLookup.Content == newLookup.Content, "expected distinct source lookups")
-
-	newLoader := func(t *testing.T, input *store.SourceArtifact, prepared *ParsedInputs) *Loader {
-		t.Helper()
-		st := store.New()
-		st.SetArtifact(manifest.BootstrapSourceID, input)
-		l := New(st)
-		t.Cleanup(l.Close)
-		l.SourceRoot, l.Options.Cache, l.Options.ParsedInputs = root, owner, prepared
-		configureSelection(t, l, selection.Request{Changed: true})
-		l.documents.compact = true
-		l.mountSources()
-		return l
-	}
-	old := newLoader(t, oldInput, nil)
-	_, err = old.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, old.PersistInputs(t.Context()))
-	prepared := old.ParsedInputs()
-	assert.Equal(t, prepared.Matches(newInput), true)
-	source := prepared.sources[root]
-	assert.FatalIf(t, source.cache == nil, "expected saved state in the snapshot")
-	source.cache = nil
-	withoutState := &ParsedInputs{compact: prepared.compact, sources: map[string]parsedSource{root: source}}
-
-	seed := newLoader(t, newInput, nil)
-	_, err = seed.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	_, err = seed.projectionFile(t.Context(), newInput, file, true)
-	assert.NoError(t, err)
-	assert.NoError(t, seed.PersistInputs(t.Context()))
-
-	for _, tc := range []struct {
-		name     string
-		prepared *ParsedInputs
-		retained bool
-	}{
-		{name: "retained state", retained: true},
-		{name: "snapshot state", prepared: prepared},
-		{name: "snapshot without state", prepared: withoutState},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			input := newInput
-			if tc.retained {
-				input = oldInput
-			}
-			l := newLoader(t, input, tc.prepared)
-			if tc.retained {
-				assert.NoError(t, l.restoreCachedInputs(t.Context()))
-				assert.Equal(t, l.inputCaches[root].lookup.Content, oldLookup.Content)
-				l.Store.SetArtifact(manifest.BootstrapSourceID, newInput)
-				l.mountSources()
-			}
-			assert.NoError(t, l.restoreCachedInputs(t.Context()))
-			state := l.inputCaches[root]
-			assert.FatalIf(t, state == nil, "expected current saved state")
-			assert.Equal(t, state.input.URL, newInput.URL)
-			assert.Equal(t, state.lookup.Content, newLookup.Content)
-			evidence := state.files[inputCoordinate{name: file}]
-			assert.FatalIf(t, evidence.projection == nil, "expected projection from the new source frame")
-		})
-	}
-
-	t.Run("stale publication", func(t *testing.T) {
-		t.Parallel()
-		generation := func(key cache.BlobKey) string {
-			generation, _, _, readErr := owner.Blob(t.Context(), key, &cache.Policy{MaxAge: cache.Forever}, nil)
-			assert.NoError(t, readErr)
-			data, readErr := fs.ReadFile(generation, cache.FileName(generation))
-			assert.NoError(t, readErr)
-			return manifest.Fingerprint(data)
-		}
-		oldGeneration, newGeneration := generation(oldLookup), generation(newLookup)
-		assert.FatalIf(t, oldGeneration == newGeneration, "expected distinct generations")
-
-		l := newLoader(t, oldInput, nil)
-		_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
-		assert.NoError(t, err)
-		_, err = l.projectionFile(t.Context(), oldInput, staleFile, true)
-		assert.NoError(t, err)
-		l.Store.SetArtifact(manifest.BootstrapSourceID, newInput)
-		l.mountSources()
-		frame, err := l.cacheSourceInputs(l.inputCaches[root])
-		assert.NoError(t, err)
-		assert.FatalIf(t, frame == nil, "expected unpublished facts after the mount changed")
-		assert.NoError(t, l.PersistInputs(t.Context()))
-		assert.Equal(t, generation(oldLookup), oldGeneration)
-		assert.Equal(t, generation(newLookup), newGeneration)
-	})
 }

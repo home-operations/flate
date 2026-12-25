@@ -4,6 +4,11 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/home-operations/flate/internal/testutil"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -15,12 +20,10 @@ import (
 func TestRun_AnonymousAdmissionPreparation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	app := testutil.HelmRelease("app", "apps", "charts/demo", manifest.BootstrapSourceID)
+	app.Spec.Interval.Duration = time.Hour
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: fstest.MapFS{
-		"entry/release.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: app, namespace: apps}\nspec:\n  interval: 1h\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-			),
-		},
+		"entry/release.yaml": manifesttest.ManifestFile(app),
 	}}
 	var work manifest.WorkRecorder
 	st := store.New()

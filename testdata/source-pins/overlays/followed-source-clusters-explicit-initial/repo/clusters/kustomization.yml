@@ -1,2 +1,0 @@
-namespace: flux-system
-resources: [repo.yaml, apps.yaml]

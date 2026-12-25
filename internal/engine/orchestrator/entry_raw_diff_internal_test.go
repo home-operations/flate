@@ -9,72 +9,78 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRenderTrees_RawEntryDescendantDiff(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.test/raw-entry"
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	for side, root := range roots {
-		testutil.WriteFile(t, root, "entry/config/kustomization.yaml", "resources: [cluster.yaml]\n")
-		testutil.WriteFile(t, root, "entry/config/cluster.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: self, namespace: apps}
-spec:
-  url: `+url+`
-  ignore: |
-    /*
-    !/entry
-    !/applications
-    !/workload
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: cluster, namespace: apps}
-spec:
-  path: ./entry
-  postBuild:
-    substituteFrom: [{kind: Secret, name: vars}]
-`)
+		testutil.WriteFile(t, root, "entry/config/kustomization.yaml", manifesttest.Resources("cluster.yaml"))
+		cluster := manifesttest.Kustomization("apps", "cluster", "./entry")
+		cluster.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "vars")
 		testutil.WriteFile(
 			t,
 			root,
-			"entry/apps.yaml",
-			testutil.KustomizationYAML("applications", "apps", `  path: ./applications
-  sourceRef: {kind: GitRepository, name: self}
-  postBuild:
-    substituteFrom: [{kind: Secret, name: vars}]
-`),
+			"entry/config/cluster.yaml",
+			manifesttest.Manifests(
+				&sourcev1.GitRepository{
+					Name:      "self",
+					Namespace: "apps",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:    "https://example.test/raw-entry",
+						Ignore: new("/*\n!/entry\n!/applications\n!/workload\n"),
+					},
+				},
+				cluster,
+			),
 		)
-		testutil.WriteFile(
+		applications := manifesttest.KustomizationFrom(
+			"apps",
+			"applications",
+			"./applications",
+			manifesttest.GitSource("", "self"),
+		)
+		applications.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "vars")
+		testutil.WriteManifests(t, root, "entry/apps.yaml", applications)
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/vars/secret.yaml",
-			"apiVersion: v1\nkind: Secret\nmetadata: {name: vars, namespace: apps}\n"+
-				"stringData: {TOKEN: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
+			manifesttest.WithSOPS(
+				&corev1.Secret{
+					Name:       "vars",
+					Namespace:  "apps",
+					StringData: map[string]string{"TOKEN": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+				},
+				map[string]any{"mac": "encrypted"},
+			),
 		)
-		testutil.WriteFile(t, root, "applications/kustomization.yaml", "resources: [child.fragment]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"applications/child.fragment",
-			testutil.KustomizationYAML("child", "apps", `  path: ./workload
-  sourceRef: {kind: GitRepository, name: self}
-  postBuild:
-    substituteFrom: [{kind: Secret, name: vars}]
-`),
-		)
-		testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [value.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "applications/kustomization.yaml", manifesttest.Resources("child.fragment"))
+		owner := manifesttest.KustomizationFrom("apps", "child", "./workload", manifesttest.GitSource("", "self"))
+		owner.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "vars")
+		testutil.WriteManifests(t, root, "applications/child.fragment", owner)
+		testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("value.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"workload/value.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: value, namespace: apps}\ndata: {value: "+[]string{"before", "after"}[side]+"}\n",
+			manifesttest.ConfigMap("apps", "value", map[string]string{"value": []string{"before", "after"}[side]}),
 		)
 	}
 	inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
@@ -197,10 +203,10 @@ func assertEntryInstallationsBySide(t *testing.T, logs string) {
 func transformingEntryTrees(t *testing.T, edit string) []Tree {
 	t.Helper()
 	const url = "https://example.test/transforming-entry"
-	const source = "  sourceRef: {kind: GitRepository, name: self}\n"
+
 	trees := make([]Tree, 2)
 	for side := range trees {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		patch, value := "before", "before"
 		if side == 1 && edit == "patch" {
 			patch = "after"
@@ -208,33 +214,59 @@ func transformingEntryTrees(t *testing.T, edit string) []Tree {
 		if side == 1 && edit == "descendant" {
 			value = "after"
 		}
-		testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [source.yaml, sync.yaml, ../apps]\n")
-		testutil.WriteFile(t, root, "entry/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: self, namespace: apps}
-spec: {url: `+url+`, ref: {branch: main}}
-`)
-		testutil.WriteFile(t, root, "entry/sync.yaml", testutil.KustomizationYAML("sync", "apps",
-			"  path: ./entry\n"+source+`  patches:
-    - target: {kind: Kustomization, name: app}
-      patch: |-
-        - op: add
-          path: /spec/postBuild
-          value: {substitute: {MARKER: `+patch+`}}
-`))
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [app.yaml]\n")
 		testutil.WriteFile(
 			t,
 			root,
-			"apps/app.yaml",
-			testutil.KustomizationYAML("app", "apps", "  path: ./apps/workload\n"+source),
+			"entry/kustomization.yaml",
+			manifesttest.Resources("source.yaml", "sync.yaml", "../apps"),
 		)
-		testutil.WriteFile(t, root, "apps/workload/kustomization.yaml", "resources: [value.yaml]\n")
-		testutil.WriteFile(t, root, "apps/workload/value.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: value, namespace: apps}
-data: {marker: "${MARKER}", value: `+value+`}
-`)
+		testutil.WriteFile(
+			t,
+			root,
+			"entry/source.yaml",
+			manifesttest.YAML(
+				&sourcev1.GitRepository{
+					Name:      "self",
+					Namespace: "apps",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://example.test/transforming-entry",
+						Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+					},
+				},
+			),
+		)
+		sync := manifesttest.KustomizationFrom("apps", "sync", "./entry", manifesttest.GitSource("", "self"))
+		sync.Spec.Patches = []fluxpatch.Patch{
+			{
+				Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind, Name: "app"},
+				Patch: manifesttest.YAML(
+					[]fluxpatch.JSON6902{
+						{
+							Op:   "add",
+							Path: "/spec/postBuild",
+							Value: manifesttest.JSON(
+								kustomizev1.PostBuild{Substitute: map[string]string{"MARKER": patch}},
+							),
+						},
+					},
+				),
+			},
+		}
+		testutil.WriteManifests(t, root, "entry/sync.yaml", sync)
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("app.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/app.yaml",
+			manifesttest.KustomizationFrom("apps", "app", "./apps/workload", manifesttest.GitSource("", "self")),
+		)
+		testutil.WriteFile(t, root, "apps/workload/kustomization.yaml", manifesttest.Resources("value.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/workload/value.yaml",
+			manifesttest.ConfigMap("apps", "value", map[string]string{"marker": "${MARKER}", "value": value}),
+		)
 		trees[side] = Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
 			RepoRoot: root,
@@ -250,25 +282,16 @@ func TestRenderTrees_TransformedOrderingOutsideEntry(t *testing.T) {
 	t.Parallel()
 	trees := make([]Tree, 2)
 	for side := range trees {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		for path, data := range map[string]string{
-			"apps/kustomization.yaml": `resources: [entry, support.yaml]
-patches:
-- target: {kind: Kustomization, name: literal}
-  patch: |-
-    - op: replace
-      path: /metadata/name
-      value: support
-`,
-			"apps/entry/kustomization.yaml": "resources: [consumer.yaml]\n",
-			"apps/entry/consumer.yaml": testutil.KustomizationYAML("consumer", "apps",
-				"  path: ./workload\n  dependsOn: [{name: support}]\n"),
-			"apps/support.yaml":           testutil.KustomizationYAML("literal", "apps", "  path: ./prerequisite\n"),
-			"workload/kustomization.yaml": "resources: [value.yaml]\n",
-			"workload/value.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: value}\ndata: {value: " +
-				[]string{"before", "after"}[side] + "}\n",
-			"prerequisite/kustomization.yaml": "resources: [support.yaml]\n",
-			"prerequisite/support.yaml":       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: support-output}\n",
+			"apps/kustomization.yaml":         manifesttest.YAML(types.Kustomization{Resources: []string{"entry", "support.yaml"}, Patches: []types.Patch{{Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "literal"}, Patch: manifesttest.JSONPatch("replace", "/metadata/name", "support")}}}),
+			"apps/entry/kustomization.yaml":   manifesttest.Resources("consumer.yaml"),
+			"apps/entry/consumer.yaml":        manifesttest.YAML(&kustomizev1.Kustomization{Name: "consumer", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{Path: "./workload", DependsOn: []kustomizev1.DependencyReference{{Name: "support"}}}}),
+			"apps/support.yaml":               manifesttest.YAML(manifesttest.Kustomization("apps", "literal", "./prerequisite")),
+			"workload/kustomization.yaml":     manifesttest.Resources("value.yaml"),
+			"workload/value.yaml":             manifesttest.YAML(manifesttest.ConfigMap("", "value", map[string]string{"value": []string{"before", "after"}[side]})),
+			"prerequisite/kustomization.yaml": manifesttest.Resources("support.yaml"),
+			"prerequisite/support.yaml":       manifesttest.YAML(manifesttest.ConfigMap("", "support-output", nil)),
 		} {
 			testutil.WriteFile(t, root, path, data)
 		}

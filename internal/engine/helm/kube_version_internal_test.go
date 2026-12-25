@@ -9,19 +9,25 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestTemplate_KubeVersion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: capabilities
-data:
-  version: {{ .Capabilities.KubeVersion.Version | quote }}
-`)
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/cm.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"capabilities",
+				map[string]string{"version": "{{ .Capabilities.KubeVersion.Version }}"},
+			),
+		),
+	)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 
 	for _, tc := range []struct {

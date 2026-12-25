@@ -4,6 +4,11 @@ import (
 	"fmt"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,23 +21,20 @@ import (
 func BenchmarkRender_Matrix(b *testing.B) {
 	for _, strategy := range []string{fluxopv1.InputStrategyFlatten, fluxopv1.InputStrategyPermute} {
 		b.Run(strategy, func(b *testing.B) {
+			name := "<< inputs.name >>"
+			if strategy == fluxopv1.InputStrategyPermute {
+				name = "<< inputs.apps.name >>"
+			}
 			rs := &manifest.ResourceSet{
 				Name:          "apps",
 				Namespace:     "default",
 				InputStrategy: &fluxopv1.InputStrategySpec{Name: strategy},
-				Resources: []*apix.JSON{
-					{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"<< inputs.name >>"}}`)},
-				},
-			}
-			if strategy == fluxopv1.InputStrategyPermute {
-				rs.Resources[0].Raw = []byte(
-					`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"<< inputs.apps.name >>"}}`,
-				)
+				Resources:     []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap("", name, nil))},
 			}
 			for i := range 10 {
 				rs.Inputs = append(
 					rs.Inputs,
-					fluxopv1.ResourceSetInput{"name": {Raw: []byte(fmt.Sprintf(`"app-%d"`, i))}},
+					fluxopv1.ResourceSetInput{"name": manifesttest.JSON(fmt.Sprintf("app-%d", i))},
 				)
 			}
 			b.ReportAllocs()
@@ -58,12 +60,23 @@ func benchmarkRenderMatrixCompletion(b *testing.B) {
 	b.Helper()
 	b.Run("resourcesTemplate", func(b *testing.B) {
 		rs := &manifest.ResourceSet{
-			Name:              "apps",
-			Namespace:         "default",
-			ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.name >>'}\n---\napiVersion: v1\nkind: Service\nmetadata: {name: '<< inputs.name >>'}\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: '<< inputs.name >>'}",
+			Name:      "apps",
+			Namespace: "default",
+			ResourcesTemplate: manifesttest.Manifests(
+				manifesttest.ConfigMap("", "<< inputs.name >>", nil),
+				&metav1.PartialObjectMetadata{
+					APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Service", Name: "<< inputs.name >>",
+				},
+				&metav1.PartialObjectMetadata{
+					APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment", Name: "<< inputs.name >>",
+				},
+			),
 		}
 		for i := range 50 {
-			rs.Inputs = append(rs.Inputs, fluxopv1.ResourceSetInput{"name": {Raw: []byte(fmt.Sprintf(`"app-%d"`, i))}})
+			rs.Inputs = append(
+				rs.Inputs,
+				fluxopv1.ResourceSetInput{"name": manifesttest.JSON(fmt.Sprintf("app-%d", i))},
+			)
 		}
 		b.ReportAllocs()
 		for b.Loop() {

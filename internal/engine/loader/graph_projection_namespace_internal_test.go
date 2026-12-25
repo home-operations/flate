@@ -4,6 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"sigs.k8s.io/kustomize/api/types"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -25,13 +29,22 @@ func testAdmitGraphProjectionEffectiveNamesIncludeNamespaceTransformation(t *tes
 			t,
 			root,
 			side+"/kustomization.yaml",
-			"namespace: "+side+"\nnamePrefix: pre-\nnameSuffix: -post\nresources: [objects.yaml]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Namespace:  side,
+					NamePrefix: "pre-",
+					NameSuffix: "-post",
+					Resources:  []string{"objects.yaml"},
+				},
+			),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			side+"/objects.yaml",
-			"apiVersion: v1\nkind: Namespace\nmetadata: {name: _}\n---\napiVersion: foreign.example/v2\nkind: Namespace\nmetadata: {name: _}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: values}\n",
+			&corev1.Namespace{Name: "_"},
+			&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v2", Kind: "Namespace", Name: "_"},
+			manifesttest.ConfigMap("", "values", nil),
 		)
 	}
 	l := New(store.New())
@@ -179,23 +192,30 @@ func TestRecordNamespaces_PrefixEligibility(t *testing.T) {
 func TestAdmit_BootstrapSiblingNamespaceProjection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [sibling.yaml]\ntransformers: [transformers]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"app/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"sibling.yaml"}, Transformers: []string{"transformers"}},
+		),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"app/transformers/kustomization.yaml",
-		"namespace: apps\nresources: [../../transformers]\n",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"../../transformers"}}),
 	)
-	testutil.WriteFile(t, root, "transformers/kustomization.yaml", "resources: [transformer.yaml]\n")
-	testutil.WriteFile(t, root, "transformers/transformer.yaml", namespaceTransformer)
+	testutil.WriteFile(t, root, "transformers/kustomization.yaml", manifesttest.Resources("transformer.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
-		"app/sibling.yaml",
-		testutil.KustomizationYAML("sibling", "flux-system", "  path: ./leaf\n"),
+		"transformers/transformer.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
 	)
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "leaf/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: leaf}\n")
+	testutil.WriteManifests(t, root, "app/sibling.yaml", manifesttest.Kustomization("flux-system", "sibling", "./leaf"))
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "leaf/cm.yaml", manifesttest.ConfigMap("", "leaf", nil))
 	l := New(store.New())
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -260,8 +280,8 @@ func TestAdmit_BootstrapSiblingNamespaceProjection(t *testing.T) {
 func TestAdmit_ExcludedBootstrapSibling(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "app/sibling.yaml", testutil.KustomizationYAML("sibling", "apps", "  path: ./leaf\n"))
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteManifests(t, root, "app/sibling.yaml", manifesttest.Kustomization("apps", "sibling", "./leaf"))
 	l := New(store.New())
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)

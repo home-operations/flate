@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -26,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -50,7 +53,7 @@ func TestOrchestrator_DebugSelection(t *testing.T) {
 					log.SetFlags(flags)
 				})
 				root := t.TempDir()
-				testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
+				testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
 				o, err := newTestOrchestrator(
 					t,
 					Tree{Path: root},
@@ -364,23 +367,19 @@ func TestOrchestrator_StopBeforeBootstrapCompletion(t *testing.T) {
 //nolint:paralleltest // The test changes process-wide environment variables.
 func TestOrchestrator_SimpleCluster(t *testing.T) {
 	dir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps",
+			"./apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: hello
-data: {k: v}
-`)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "apps/cm.yaml", manifesttest.ConfigMap("", "hello", map[string]string{"k": "v"}))
 
 	fallback := t.TempDir()
 	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP", "LOCALAPPDATA", "FLATE_CACHE_DIR"} {
@@ -423,35 +422,36 @@ data: {k: v}
 func TestOrchestrator_TwoKSSameSpecPathNoSpuriousTimeout(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "peers/kustomization.yaml", "resources: [../flux/repo.yaml]\n")
-	testutil.WriteFile(t, dir, "flux/repo.yaml", testutil.KustomizationYAML("config-a", "flux-system", `  path: ./flux
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`)+"---\n"+
-		testutil.KustomizationYAML("config-b", "flux-system", `  path: ./flux
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`))
-	testutil.WriteFile(t, dir, "flux/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "flux/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: flux-cm}
-data: {k: v}
-`)
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "peers/kustomization.yaml", manifesttest.Resources("../flux/repo.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
-		"consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
+		"flux/repo.yaml",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  dependsOn:\n    - name: config-a\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"config-a",
+			"./flux",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		),
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"config-b",
+			"./flux",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: hello}
-data: {k: v}
-`)
+	testutil.WriteFile(t, dir, "flux/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "flux/cm.yaml", manifesttest.ConfigMap("", "flux-cm", map[string]string{"k": "v"}))
+	consumer := manifesttest.KustomizationFrom(
+		"flux-system",
+		"consumer",
+		"./apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	consumer.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "config-a"}}
+	testutil.WriteManifests(t, dir, "consumer.yaml", consumer)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "apps/cm.yaml", manifesttest.ConfigMap("", "hello", map[string]string{"k": "v"}))
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 4})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -508,19 +508,24 @@ func TestOrchestrator_ExplicitRepoRootNoGit(t *testing.T) {
 
 	writeCluster := func(t *testing.T, dir string) {
 		t.Helper()
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"kubernetes/flux/cluster/ks.yaml",
-			testutil.KustomizationYAML(
-				"cluster-apps",
+			manifesttest.KustomizationFrom(
 				"flux-system",
-				"  path: ./kubernetes/apps\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+				"cluster-apps",
+				"./kubernetes/apps",
+				manifesttest.GitSource("flux-system", "flux-system"),
 			),
 		)
-		testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-		testutil.WriteFile(t, dir, "kubernetes/apps/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo, namespace: default}\ndata: {k: v}\n")
+		testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
+			t,
+			dir,
+			"kubernetes/apps/cm.yaml",
+			manifesttest.ConfigMap("default", "demo", map[string]string{"k": "v"}),
+		)
 	}
 	clusterApps := testutil.KustomizationID("flux-system", "cluster-apps")
 	rendersDemo := func(t *testing.T, cfg treeConfig) bool {
@@ -578,29 +583,46 @@ func TestOrchestrator_ExplicitRepoRootNoGit(t *testing.T) {
 func TestOrchestrator_SelfSubstituteBareDirNoDeadlock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [kubernetes/flux/cluster-apps.yaml]\n")
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/flux/cluster-apps.yaml",
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  path: ./kubernetes/apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substituteFrom:
-      - kind: ConfigMap
-        name: cluster-settings
-`),
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("kubernetes/flux/cluster-apps.yaml"))
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-settings")
+	testutil.WriteManifests(t, dir, "kubernetes/flux/cluster-apps.yaml", owner)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/flux-system/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\ncomponents:\n  - ../../components/substitutions\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Components: []string{"../../components/substitutions"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/components/substitutions/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources:\n  - ./cluster-settings.yaml\n")
-	testutil.WriteFile(t, dir, "kubernetes/components/substitutions/cluster-settings.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cluster-settings\ndata:\n  CLUSTER_NAME: home\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/components/substitutions/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./cluster-settings.yaml"},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/components/substitutions/cluster-settings.yaml",
+		manifesttest.ConfigMap("", "cluster-settings", map[string]string{"CLUSTER_NAME": "home"}),
+	)
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 4})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -641,26 +663,33 @@ func TestOrchestrator_SelfSubstituteBareDirNoDeadlock(t *testing.T) {
 func TestOrchestrator_SelfSubstituteAbsentCMFailsLoud(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/flux/cluster-apps.yaml",
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  path: ./kubernetes/apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substituteFrom:
-      - kind: ConfigMap
-        name: cluster-settings
-`),
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-settings")
+	testutil.WriteManifests(t, dir, "kubernetes/flux/cluster-apps.yaml", owner)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/flux-system/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources:\n  - ./cm.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Resources:  []string{"./cm.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/apps/flux-system/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\ndata:\n  k: v\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/apps/flux-system/cm.yaml",
+		manifesttest.ConfigMap("", "other", map[string]string{"k": "v"}),
+	)
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 4})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -697,57 +726,67 @@ func testOrchestratorCommentedOutKSNotReconciledCase(
 
 	dir := t.TempDir()
 	testutil.GitInit(t, dir)
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [kubernetes/flux/cluster-apps.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("kubernetes/flux/cluster-apps.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/flux/cluster-apps.yaml",
-		testutil.KustomizationYAML(
-			"cluster-apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./kubernetes/apps/test\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"cluster-apps",
+			"./kubernetes/apps/test",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	resources := "namespace: network\nresources: [echo.yaml]\n"
+	resources := manifesttest.YAML(types.Kustomization{Namespace: "network", Resources: []string{"echo.yaml"}})
 	if *testCaseInput.enabled {
-		resources = "namespace: network\nresources: [echo.yaml, tunnel.yaml]\n"
+		resources = manifesttest.YAML(
+			types.Kustomization{Namespace: "network", Resources: []string{"echo.yaml", "tunnel.yaml"}},
+		)
 	}
 	testutil.WriteFile(t, dir, "kubernetes/apps/test/network/kustomization.yaml", resources)
 	for _, name := range []string{"echo", "tunnel"} {
-		spec := "  path: ./kubernetes/apps/base/" + name + "\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
+		owner := manifesttest.Kustomization("network", name, "./kubernetes/apps/base/"+name)
+		owner.Spec.SourceRef = manifesttest.GitSource("flux-system", "flux-system")
 		if name == "tunnel" {
-			spec += "  components: [../../../components/backup]\n"
+			owner.Spec.Components = []string{"../../../components/backup"}
 		}
 		testutil.WriteFile(
 			t,
 			dir,
 			"kubernetes/apps/test/network/"+name+".yaml",
-			testutil.KustomizationYAML(name, "network", spec),
+			manifesttest.YAML(owner),
 		)
 		testutil.WriteFile(
 			t,
 			dir,
 			"kubernetes/apps/base/"+name+"/kustomization.yaml",
-			"resources: [cm.yaml]\n",
+			manifesttest.Resources("cm.yaml"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"kubernetes/apps/base/"+name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"-cm}\n",
+			manifesttest.ConfigMap("", name+"-cm", nil),
 		)
 	}
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/components/backup/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [backup.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"backup.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/components/backup/backup.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: backup-cm}\n",
+		manifesttest.ConfigMap("", "backup-cm", nil),
 	)
 	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 		[]Tree{

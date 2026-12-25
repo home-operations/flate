@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -16,7 +18,7 @@ func TestWorkSnapshot_FinalAndRetired(t *testing.T) {
 		var root manifest.WorkRecorder
 		s.SetWorkTree(manifest.TreeID{Side: manifest.TreeHead}, root.Scope())
 		owner := &manifest.RawObject{
-			APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator",
+			APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind,
 			Name: "generator", Namespace: "apps",
 			Spec: map[string]any{"sources": []any{
 				map[string]any{"kind": manifest.KindGitRepository, "name": "first"},

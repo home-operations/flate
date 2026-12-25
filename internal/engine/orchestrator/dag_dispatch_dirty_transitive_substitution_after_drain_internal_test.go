@@ -8,6 +8,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -17,40 +21,50 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDAGDispatch_DirtyTransitiveSubstitutionAfterDrain(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [consumer.yaml, bridge.yaml, pin.yaml]\n")
-	testutil.WriteFile(t, root, "consumer.yaml", ksYAML("consumer", "consumer", "")+`  postBuild:
-    substituteFrom: [{kind: ConfigMap, name: bridge-settings, optional: true}]
-`)
-	testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [../shared/consumer.yaml]\n")
 	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.Resources("consumer.yaml", "bridge.yaml", "pin.yaml"),
+	)
+	consumerInput := dagOwner("consumer", "consumer", "")
+	consumerInput.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "bridge-settings", Optional: true}},
+	}
+	testutil.WriteFile(t, root, "consumer.yaml", manifesttest.YAML(consumerInput))
+	testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("../shared/consumer.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"shared/consumer.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumer, namespace: flux-system}\ndata: {value: '${value}', mode: dirty}\n",
+		manifesttest.ConfigMap("flux-system", "consumer", map[string]string{"value": "${value}", "mode": "dirty"}),
 	)
-	testutil.WriteFile(t, root, "bridge.yaml", ksYAML("bridge", "bridge", "")+`  postBuild:
-    substituteFrom: [{kind: ConfigMap, name: hello, optional: true}]
-`)
-	testutil.WriteFile(t, root, "bridge/kustomization.yaml", "resources: [settings.yaml]\n")
-	testutil.WriteFile(
+	bridgeInput := dagOwner("bridge", "bridge", "")
+	bridgeInput.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "hello", Optional: true}},
+	}
+	testutil.WriteFile(t, root, "bridge.yaml", manifesttest.YAML(bridgeInput))
+	testutil.WriteFile(t, root, "bridge/kustomization.yaml", manifesttest.Resources("settings.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"bridge/settings.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: bridge-settings, namespace: flux-system}\ndata: {value: '${value}'}\n",
+		manifesttest.ConfigMap("flux-system", "bridge-settings", map[string]string{"value": "${value}"}),
 	)
-	testutil.WriteFile(t, root, "pin.yaml", ksYAML("pin", "pin", ""))
-	testutil.WriteFile(t, root, "pin/kustomization.yaml", "resources: [hello.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "pin.yaml", manifesttest.YAML(dagOwner("pin", "pin", "")))
+	testutil.WriteFile(t, root, "pin/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"pin/hello.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: flux-system}\ndata: {value: provisional}\n",
+		manifesttest.ConfigMap("flux-system", "hello", map[string]string{"value": "provisional"}),
 	)
 	o, err := newTestOrchestrator(
 		t,
@@ -108,6 +122,8 @@ func TestDAGDispatch_DirtyTransitiveSubstitutionAfterDrain(t *testing.T) {
 						Namespace: "flux-system",
 						Data:      map[string]any{"value": "pinned"},
 					}
+					configMap := manifesttest.Document(&corev1.ConfigMap{Name: "hello", Namespace: "flux-system"})
+					configMap["data"] = obj.Data
 					run.Emit(
 						t.Context(),
 						id,
@@ -115,12 +131,7 @@ func TestDAGDispatch_DirtyTransitiveSubstitutionAfterDrain(t *testing.T) {
 							Children: []store.Child{{Obj: obj}},
 							Manifests: testutil.DocumentOccurrences(
 								[]map[string]any{
-									{
-										"apiVersion": "v1",
-										"kind":       "ConfigMap",
-										"metadata":   map[string]any{"name": "hello", "namespace": "flux-system"},
-										"data":       obj.Data,
-									},
+									configMap,
 								},
 							),
 							Complete: true,
@@ -176,11 +187,7 @@ func TestDAGDispatch_CanceledCommittedNotificationHarvest(t *testing.T) {
 			),
 			nil,
 		)
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "withdrawn", "namespace": "apps"},
-		}
+		doc := manifesttest.Document(manifesttest.ConfigMap("apps", "withdrawn", nil))
 		_, _, accepted := s.GetEmission(child)
 		parsedChildren1 := (&base.Execution{Controller: base.New(s, tasks)}).ParseChildren(
 			s.GetObject(child),

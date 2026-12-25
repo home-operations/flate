@@ -13,6 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -52,7 +58,11 @@ func testPreflightRemoteResourcesRemoteObservationsRootAfterNested(t *testing.T)
 	remote := memoryTree(
 		t,
 		map[string]string{
-			"kustomization.yaml": "configMapGenerator: [{name: nested, files: ['chosen=" + url + "']}]\n",
+			"kustomization.yaml": manifesttest.YAML(
+				types.Kustomization{
+					ConfigMapGenerator: []types.ConfigMapArgs{{Name: "nested", FileSources: []string{"chosen=" + url}}},
+				},
+			),
 		},
 	)
 	c := newTestTreeCache(t, "")
@@ -74,7 +84,14 @@ func testPreflightRemoteResourcesRemoteObservationsRootAfterNested(t *testing.T)
 		memoryTree(
 			t,
 			map[string]string{
-				"kustomization.yaml": "resources: ['" + gitURL + "?ref=main']\nconfigMapGenerator: [{name: root, files: ['chosen=" + url + "', 'other=" + url + "']}]\n",
+				"kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"file:///example.invalid/owner/repo.git?ref=main"},
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "root", FileSources: []string{"chosen=" + url, "other=" + url}},
+						},
+					},
+				),
 			},
 		),
 		"/src",
@@ -178,51 +195,57 @@ func testPreflightRemoteResourcesRemoteObservationsCase(
 	}
 	plugin := remoteInput{Operation: remoteHTTP, URL: srv.URL + "/plugin-one"}
 	otherPlugin := remoteInput{Operation: remoteHTTP, URL: srv.URL + "/plugin-two"}
-	leaf := "configMapGenerator: [{name: nested, files: ['chosen=" + child.URL + "']}]\n"
-	root := "resources: ['" + a.URL + "//subdir?ref=main']\n"
+	leaf := manifesttest.YAML(
+		types.Kustomization{
+			ConfigMapGenerator: []types.ConfigMapArgs{{Name: "nested", FileSources: []string{"chosen=" + child.URL}}},
+		},
+	)
+	root := manifesttest.Resources(a.URL + "//subdir?ref=main")
 	repositories := map[string]map[string]string{}
 	want := map[remoteInput][]remoteInput{a: nil}
 	switch *testCaseInput {
 	case "nested-git":
 		repositories[a.URL] = map[string]string{
-			"subdir/kustomization.yaml": "resources: ['" + b.URL + "//subdir?ref=main']\n",
+			"subdir/kustomization.yaml": manifesttest.Resources(b.URL + "//subdir?ref=main"),
 		}
 		repositories[b.URL] = map[string]string{"subdir/kustomization.yaml": leaf}
 		want[b], want[child] = []remoteInput{a}, []remoteInput{a, b}
 	case "http-plugin":
 		repositories[a.URL] = map[string]string{
-			"subdir/kustomization.yaml": "generators: ['" + plugin.URL + "']\n",
+			"subdir/kustomization.yaml": manifesttest.YAML(types.Kustomization{Generators: []string{plugin.URL}}),
 		}
 		want[plugin], want[child] = []remoteInput{a}, []remoteInput{a, plugin}
 	case "shared-mount":
-		root = "resources: ['" + a.URL + "//subdir?ref=main', '" + b.URL + "//subdir?ref=main']\n"
+		root = manifesttest.Resources(a.URL+"//subdir?ref=main", b.URL+"//subdir?ref=main")
 		for _, parent := range []remoteInput{a, b} {
 			repositories[parent.URL] = map[string]string{
-				"subdir/kustomization.yaml": "resources: ['" + shared.URL + "//subdir?ref=main']\n",
+				"subdir/kustomization.yaml": manifesttest.Resources(shared.URL + "//subdir?ref=main"),
 			}
 		}
 		repositories[shared.URL] = map[string]string{
-			"subdir/kustomization.yaml": "resources: [../inner]\n",
-			"inner/kustomization.yaml":  "resources: ['" + probe.URL + "']\n",
+			"subdir/kustomization.yaml": manifesttest.Resources("../inner"),
+			"inner/kustomization.yaml":  manifesttest.Resources(probe.URL),
 		}
 		repositories[selected.URL] = map[string]string{"subdir/kustomization.yaml": leaf}
 		want[b], want[shared] = nil, []remoteInput{a, b}
 		want[probe], want[selected] = []remoteInput{a, b, shared}, []remoteInput{a, b, shared}
 		want[child] = []remoteInput{a, b, shared, selected}
 	case "shared-plugin":
-		root = "generators: ['" + a.URL + "//plugins?ref=main', '" + b.URL + "//plugins?ref=main']\n"
+		root = manifesttest.YAML(
+			types.Kustomization{Generators: []string{a.URL + "//plugins?ref=main", b.URL + "//plugins?ref=main"}},
+		)
 		for _, parent := range []remoteInput{a, b} {
 			repositories[parent.URL] = map[string]string{
-				"plugins/kustomization.yaml": "resources: ['" + plugin.URL + "']\n",
+				"plugins/kustomization.yaml": manifesttest.Resources(plugin.URL),
 			}
 		}
 		want[b], want[plugin], want[child] = nil, []remoteInput{a, b}, []remoteInput{a, b, plugin}
 	case "equal-content-plugins":
-		root = "generators: ['" + plugin.URL + "', '" + otherPlugin.URL + "']\n"
+		root = manifesttest.YAML(types.Kustomization{Generators: []string{plugin.URL, otherPlugin.URL}})
 		want = map[remoteInput][]remoteInput{plugin: nil, otherPlugin: nil, child: {plugin, otherPlugin}}
 	case "same-repository-subpaths":
 		repositories[a.URL] = map[string]string{
-			"subdir/kustomization.yaml": "resources: ['" + a.URL + "//leaf?ref=main']\n",
+			"subdir/kustomization.yaml": manifesttest.Resources(a.URL + "//leaf?ref=main"),
 			"leaf/kustomization.yaml":   leaf,
 		}
 		want[child] = []remoteInput{a}
@@ -340,11 +363,12 @@ func remoteObservationHandler(
 		}
 		body := "remote data"
 		if strings.HasPrefix(r.URL.Path, "/plugin-") {
-			body = "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: ['chosen=" + (*srv).URL + "/a-child']\n"
+			plugin := &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"chosen=" + (*srv).URL + "/a-child"}}
 			if changed.Load() == 2 && r.URL.Path == "/plugin-one" ||
 				changed.Load() == 3 && r.URL.Path == "/plugin-two" {
-				body += "behavior: merge\n"
+				plugin.Behavior = types.BehaviorMerge.String()
 			}
+			body = manifesttest.YAML(manifesttest.Builtin("generated", plugin))
 		}
 		_, _ = io.WriteString(w, body)
 	}

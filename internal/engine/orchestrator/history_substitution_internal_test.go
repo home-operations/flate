@@ -8,6 +8,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/engine/controllers/base"
+	"github.com/home-operations/flate/internal/engine/kustomize"
+	"github.com/home-operations/flate/internal/engine/values"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -16,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -71,49 +78,29 @@ func TestBuildChangeFilter_EffectiveSubstitutionHistory(t *testing.T) {
 
 func writeSubstitutionHistoryCluster(t *testing.T, root string) {
 	t.Helper()
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/emitter.yaml",
-		testutil.KustomizationYAML(
-			"emitter",
-			"apps",
-			"  path: ./producers\n"+
-				"  postBuild:\n"+
-				"    substituteFrom: [{kind: ConfigMap, name: supplied, optional: true}]\n",
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
-			"apps",
-			"  path: ./app\n"+
-				"  postBuild:\n"+
-				"    substituteFrom: [{kind: ConfigMap, name: wanted, optional: true}]\n",
-		),
-	)
-	testutil.WriteFile(t, root, "producers/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	emitter := manifesttest.Kustomization("apps", "emitter", "./producers")
+	emitter.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "supplied", Optional: true}},
+	}
+	testutil.WriteManifests(t, root, "flux/emitter.yaml", emitter)
+	consumer := manifesttest.Kustomization("apps", "consumer", "./app")
+	consumer.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "wanted", Optional: true}},
+	}
+	testutil.WriteManifests(t, root, "flux/consumer.yaml", consumer)
+	testutil.WriteFile(t, root, "producers/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"producers/cm.yaml",
-		"apiVersion: v1\n"+
-			"kind: ConfigMap\n"+
-			"metadata: {name: '${NAME:=unrelated}', namespace: apps}\n"+
-			"data: {value: '${USED:=kept}'}\n",
+		manifesttest.ConfigMap("apps", "${NAME:=unrelated}", map[string]string{"value": "${USED:=kept}"}),
 	)
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/cm.yaml",
-		"apiVersion: v1\n"+
-			"kind: ConfigMap\n"+
-			"metadata: {name: result, namespace: apps}\n"+
-			"data: {value: literal}\n",
+		manifesttest.ConfigMap("apps", "result", map[string]string{"value": "literal"}),
 	)
 }
 
@@ -146,7 +133,7 @@ func testBuildChangeFilterEffectiveSubstitutionHistoryCase(
 	t.Helper()
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 
-	root, cacheDir := t.TempDir(), t.TempDir()
+	root, cacheDir := testutil.TempDir(t), t.TempDir()
 	writeSubstitutionHistoryCluster(t, root)
 	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
 
@@ -245,18 +232,42 @@ func testBuildChangeFilterEffectiveSubstitutionHistoryCase(
 		testHistoryInputSides(t, &historyInputSides{
 			root: root, file: "flux/supplied.yaml", document: document, consumer: consumer,
 			files: map[string]string{
-				"flux/emitter.yaml": testutil.KustomizationYAML(
-					"emitter",
-					"apps",
-					"  path: ./producers\n  postBuild:\n    substitute: {NAME: wanted, UNUSED: enabled}\n    substituteFrom: [{kind: ConfigMap, name: supplied, optional: true}]\n",
+				"flux/emitter.yaml": manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      "emitter",
+						Namespace: "apps",
+						Spec: kustomizev1.KustomizationSpec{
+							Path: "./producers",
+							PostBuild: &kustomizev1.PostBuild{
+								Substitute: map[string]string{"NAME": "wanted", "UNUSED": "enabled"},
+								SubstituteFrom: []kustomizev1.SubstituteReference{
+									{Kind: "ConfigMap", Name: "supplied", Optional: true},
+								},
+							},
+						},
+					},
 				),
-				"flux/consumer.yaml": testutil.KustomizationYAML(
-					"consumer",
-					"apps",
-					"  path: ./app\n  postBuild:\n    substitute: {UNUSED: enabled}\n    substituteFrom: [{kind: ConfigMap, name: wanted, optional: true}]\n",
+				"flux/consumer.yaml": manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      "consumer",
+						Namespace: "apps",
+						Spec: kustomizev1.KustomizationSpec{
+							Path: "./app",
+							PostBuild: &kustomizev1.PostBuild{
+								Substitute: map[string]string{"UNUSED": "enabled"},
+								SubstituteFrom: []kustomizev1.SubstituteReference{
+									{Kind: "ConfigMap", Name: "wanted", Optional: true},
+								},
+							},
+						},
+					},
 				),
-				"producers/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: wanted, namespace: apps}\ndata: {value: '${USED:=absent}'}\n",
-				"app/cm.yaml":       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result, namespace: apps}\ndata: {value: '${value:=absent}'}\n",
+				"producers/cm.yaml": manifesttest.YAML(
+					manifesttest.ConfigMap("apps", "wanted", map[string]string{"value": "${USED:=absent}"}),
+				),
+				"app/cm.yaml": manifesttest.YAML(
+					manifesttest.ConfigMap("apps", "result", map[string]string{"value": "${value:=absent}"}),
+				),
 			},
 		})
 	}
@@ -284,7 +295,7 @@ func testHistoryInputSides(t *testing.T, fixture *historyInputSides) {
 
 func testHistoryInputDirection(t *testing.T, fixture *historyInputSides, reverse bool) {
 	t.Helper()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	trees := make([]Tree, 0, len(roots))
 	oracles := make([]Rendered, 0, len(roots))
 	wantError := false
@@ -304,11 +315,11 @@ func testHistoryInputDirection(t *testing.T, fixture *historyInputSides, reverse
 		} else if err := os.Remove(filepath.Join(root, fixture.file)); err != nil {
 			assert.Equal(t, os.IsNotExist(err), true)
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/independent.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: independent, namespace: "+orphan.Namespace+"}\ndata: {value: independent}\n",
+			manifesttest.ConfigMap(orphan.Namespace, "independent", map[string]string{"value": "independent"}),
 		)
 		kind := manifest.TreeBase
 		if side == 1 {
@@ -364,4 +375,114 @@ func testHistoryInputDirection(t *testing.T, fixture *historyInputSides, reverse
 			assert.Equal(t, input.LocalPath, roots[side])
 		}
 	}
+}
+
+func testBuildChangeFilterPartialApplicationHistory(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	t.Logf("render persistence reason=%q backing=disk", sourcecache.RenderPersistenceDisabledReason())
+	root := t.TempDir()
+	factory := manifesttest.Kustomization("apps", "factory", "./producers")
+	factory.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "supplied")
+	testutil.WriteManifests(t, root, "flux/factory.yaml", factory)
+	consumerOwner := manifesttest.Kustomization("apps", "consumer", "./workload")
+	consumerOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "target")
+	testutil.WriteManifests(t, root, "flux/consumer.yaml", consumerOwner)
+	testutil.WriteFile(t, root, "producers/kustomization.yaml", manifesttest.Resources("applier.yaml", "target.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"producers/applier.yaml",
+		manifesttest.Kustomization("apps", "applier", "./${ENTRY}"),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"producers/target.yaml",
+		manifesttest.ConfigMap("apps", "target", map[string]string{"VALUE": "rendered"}),
+	)
+	testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("result.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"workload/result.yaml",
+		manifesttest.ConfigMap("apps", "result", map[string]string{"value": "${VALUE}"}),
+	)
+	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
+	cfg := Config{
+		CacheDir:            t.TempDir(),
+		Concurrency:         2,
+		StrictSubstitutions: true,
+		Supply: []store.Declaration{
+			{
+				Doc: testutil.ObjectDocument(&manifest.ConfigMap{
+					Name: "supplied", Namespace: "apps", Data: map[string]any{"ENTRY": "flux"},
+				}),
+				Role: store.SuppliedDeclaration,
+			},
+		},
+	}
+	warm, err := newTestOrchestrator(t, tree, cfg)
+	assert.NoError(t, err)
+	assert.NoError(t, warm.bootstrap(t.Context()))
+	warm.configureControllers()
+	owner := testutil.KustomizationID("apps", "factory")
+	var reads store.ReadSet
+	reads.Init(warm.store, owner, nil)
+	prepared, err := kustomize.Prepare(
+		warm.store.GetObject(owner).(*manifest.Kustomization),
+		resolveHistoryInputs(
+			warm.store.GetObject(owner),
+			values.NewStoreProvider(&reads, reads.ID()),
+			warm.cfg.missing,
+		),
+	)
+	assert.NoError(t, err)
+	source := reads.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
+	request := kustomize.RenderRequest{
+		Source: source,
+
+		SubPath:             prepared.Path,
+		Spec:                prepared,
+		StrictSubstitutions: true,
+	}
+	documents, receipt, err := kustomize.Render(t.Context(), warm.ksc.Trees, request, cfg.SourceRetry)
+	assert.NoError(t, err)
+	base.PrepareDocuments(prepared, documents)
+	shaping := kustomize.PrepareShape(&request, documents)
+	content := shaping.Content()
+	assert.NoError(t, shaping.Apply(t.Context(), kustomize.ShapeOptions{Strict: true}))
+	parseChildrenResult := (&base.Execution{Controller: warm.ksc.Controller}).ParseChildren(
+		prepared,
+		documents,
+		manifest.ParseDocOptions{},
+	)
+	children, failures := parseChildrenResult.Children, parseChildrenResult.Failures
+	assert.Equal(t, len(failures), 0)
+	assert.NoError(
+		t,
+		warm.cache.RecordRender(
+			t.Context(),
+			sourcecache.RenderAcceptance{
+				Owner:   owner,
+				Receipt: receipt,
+				Content: content,
+				Records: warm.store.ChildFootprint(owner, children, warm.index),
+			},
+		),
+	)
+	reads.Retire()
+	warm.stop()
+	tree.ExternalChanges = detectChanges(t, []string{"flux/consumer.yaml"}, []string{"flux/consumer.yaml"})
+	fresh, err := newTestOrchestrator(t, tree, cfg)
+	assert.NoError(t, err)
+	t.Cleanup(fresh.stop)
+	result, err := fresh.render(t.Context(), t)
+	assert.NoError(t, err)
+	assert.Equal(t, fresh.entryBinding.Producer, testutil.KustomizationID("apps", "applier"))
+	assert.Equal(t, fresh.selection.Snapshot().Reconcile(owner), true)
+	assert.Diff(t, configMapNames(result), map[string]bool{"target": true, "result": true})
+	consumer := outputByParent(result.Manifests)[testutil.KustomizationID("apps", "consumer")]
+	assert.Equal(t, len(consumer), 1)
+	assert.Diff(t, consumer[0]["data"], any(map[string]any{"value": "rendered"}))
 }

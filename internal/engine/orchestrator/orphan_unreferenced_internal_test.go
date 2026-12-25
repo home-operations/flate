@@ -3,9 +3,12 @@ package orchestrator
 import (
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -13,51 +16,51 @@ func TestOrchestrator_UnreferencedBaseKSNotAdmitted(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [cluster/flux-system.yaml]\n")
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("cluster/flux-system.yaml"))
 
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"cluster/flux-system.yaml",
-		testutil.KustomizationYAML(
-			"cluster-apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps/test\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
+			"cluster-apps",
+			"./apps/test",
+			manifesttest.GitSource("", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/test/kustomization.yaml", "resources:\n  - ./app-a\n  - ./app-b\n")
-	testutil.WriteFile(t, dir, "apps/test/app-a/kustomization.yaml", "resources:\n  - ../../base/app-a\n")
-	testutil.WriteFile(t, dir, "apps/test/app-b/kustomization.yaml", "resources:\n  - ../../base/app-b\n")
+	testutil.WriteFile(t, dir, "apps/test/kustomization.yaml", manifesttest.Resources("./app-a", "./app-b"))
+	testutil.WriteFile(t, dir, "apps/test/app-a/kustomization.yaml", manifesttest.Resources("../../base/app-a"))
+	testutil.WriteFile(t, dir, "apps/test/app-b/kustomization.yaml", manifesttest.Resources("../../base/app-b"))
 
 	for _, app := range []string{"app-a", "app-b"} {
-		testutil.WriteFile(t, dir, "apps/base/"+app+"/kustomization.yaml", "resources:\n  - cm.yaml\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, dir, "apps/base/"+app+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			dir,
 			"apps/base/"+app+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: "+app+"-cm\n  namespace: flux-system\n",
+			manifesttest.ConfigMap("flux-system", app+"-cm", nil),
 		)
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"apps/base/app-a/ks.yaml",
-		testutil.KustomizationYAML(
+		manifesttest.KustomizationFrom(
+			"flux-system",
 			"app-a",
-			"flux-system",
-			"  path: ./apps/${CLUSTER_ENV}/app-a\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
+			"./apps/${CLUSTER_ENV}/app-a",
+			manifesttest.GitSource("", "flux-system"),
 		),
 	)
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/base/app-b/ks.yaml",
-		testutil.KustomizationYAML(
-			"app-b",
-			"flux-system",
-			"  path: ./apps/${CLUSTER_ENV}/app-b\n  dependsOn:\n    - name: app-a\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
-		),
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"app-b",
+		"./apps/${CLUSTER_ENV}/app-b",
+		manifesttest.GitSource("", "flux-system"),
 	)
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "app-a"}}
+	testutil.WriteManifests(t, dir, "apps/base/app-b/ks.yaml", owner)
 
 	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},

@@ -19,6 +19,8 @@ import (
 	"helm.sh/helm/v4/pkg/chart/loader/archive"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
@@ -27,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -62,7 +65,7 @@ func TestLoadChart_ArtifactKeyIsolation(t *testing.T) {
 		if name == "invalid-metadata" || name == "invalid-archive" {
 			version = "invalid"
 		}
-		data := []byte("apiVersion: v2\nname: " + name + "\nversion: " + version + "\n")
+		data := []byte(manifesttest.ChartMetadata(name, version))
 		input := fstest.MapFS{"Chart.yaml": {Data: data}}
 		if name == "invalid-archive" {
 			input = fstest.MapFS{
@@ -142,7 +145,7 @@ func BenchmarkLoadChart_FSWarm(b *testing.B) {
 	},
 		&store.SourceArtifact{
 			Kind: manifest.KindHelmChart, Key: "generation",
-			FS: fstest.MapFS{"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")}},
+			FS: fstest.MapFS{"chart/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))}},
 		})
 	hr := &manifest.HelmRelease{
 		Chart: manifest.HelmChart{
@@ -183,7 +186,7 @@ func TestLoadFSChart_ArchiveSizeLimit(t *testing.T) {
 	t.Cleanup(func() { archive.MaxDecompressedChartSize = old })
 	t.Run("oversized", func(t *testing.T) {
 		payload := testutil.TarGz(t, map[string]string{
-			"chart/Chart.yaml":  "apiVersion: v2\nname: chart\nversion: 1.0.0\n",
+			"chart/Chart.yaml":  manifesttest.ChartMetadata("chart", "1.0.0"),
 			"chart/values.yaml": strings.Repeat(" ", int(archive.MaxDecompressedChartSize)+1),
 		}, 0o600, gzip.DefaultCompression)
 		assert.Equal(t, int64(len(payload)) < archive.MaxDecompressedChartSize, true)
@@ -202,7 +205,7 @@ func TestLoadFSChart_ArchiveSizeLimit(t *testing.T) {
 		assert.Equal(t, err.Error(), wantErr.Error())
 	})
 	t.Run("valid reload", func(t *testing.T) {
-		data := "apiVersion: v2\nname: chart\nversion: 1.0.0\n"
+		data := manifesttest.ChartMetadata("chart", "1.0.0")
 		payload := testutil.TarGz(t, map[string]string{"chart/Chart.yaml": data}, 0o600, gzip.NoCompression)
 		assert.Equal(t, int64(len(data)) < archive.MaxDecompressedChartSize, true)
 		assert.Equal(t, int64(len(payload)) > archive.MaxDecompressedChartSize, true)
@@ -247,8 +250,8 @@ func TestLoadFSChart_DecompressedBudgetMatchesHelm(t *testing.T) {
 func TestLoadFSChart_NestedArchiveBudget(t *testing.T) {
 	old := archive.MaxDecompressedChartSize
 	defer func() { archive.MaxDecompressedChartSize = old }()
-	const parent = "\xef\xbb\xbfapiVersion: v2\nname: parent\nversion: 1.0.0\n"
-	const child = "apiVersion: v2\nname: child\nversion: 1.0.0\n"
+	parent := manifesttest.ChartMetadata("parent", "1.0.0")
+	child := manifesttest.ChartMetadata("child", "1.0.0")
 	packed := testutil.TarGz(t, map[string]string{"child/Chart.yaml": child}, 0o644, gzip.DefaultCompression)
 	root := testutil.WriteTree(t, map[string]string{"Chart.yaml": parent, "charts/child-1.0.0.tgz": string(packed)})
 	for _, delta := range []int{0, 1} {
@@ -291,7 +294,7 @@ func TestLoadChart_ReleasedPinRejectsHostChart(t *testing.T) {
 	cli := NewClient(owner, nil)
 	cliSources := NewSources(st, nil)
 	label := t.TempDir()
-	testutil.WriteFile(t, label, "Chart.yaml", "apiVersion: v2\nname: host\nversion: 1.0.0\n")
+	testutil.WriteFile(t, label, "Chart.yaml", manifesttest.ChartMetadata("host", "1.0.0"))
 	hr := &manifest.HelmRelease{
 		Chart: manifest.HelmChart{
 			Source: manifest.NamedResource{
@@ -349,7 +352,7 @@ func TestLoadChart_MutableArchiveInvalidates(t *testing.T) {
 	} {
 		payload := testutil.TarGz(
 			t,
-			map[string]string{"chart/Chart.yaml": "apiVersion: v2\nname: chart\nversion: " + tc.version + "\n"},
+			map[string]string{"chart/Chart.yaml": manifesttest.ChartMetadata("chart", tc.version)},
 			0o600,
 			gzip.NoCompression,
 		)
@@ -438,16 +441,16 @@ func testLoadFSChartMatchesHelmDirLoaderCase(
 
 	root := t.TempDir()
 	for name, data := range map[string]string{
-		"Chart.yaml":            "\xef\xbb\xbfapiVersion: v2\nname: parent\nversion: 1.0.0\n",
-		"values.yaml":           "\xef\xbb\xbfanswer: 42\n",
-		"templates/config.yaml": "\xef\xbb\xbfkind: ConfigMap\n",
-		"crds/example.yaml":     "kind: CustomResourceDefinition\n",
+		"Chart.yaml":            manifesttest.ChartMetadata("parent", "1.0.0"),
+		"values.yaml":           "\xef\xbb\xbf" + manifesttest.YAML(map[string]int{"answer": 42}),
+		"templates/config.yaml": "\xef\xbb\xbf" + manifesttest.YAML(manifesttest.ConfigMap("", "parent", nil)),
+		"crds/example.yaml":     manifesttest.YAML(&apix.CustomResourceDefinition{Name: "examples.test"}),
 		".helmignore":           "drop.txt\nignored/\n*.tmp\n",
 		"drop.txt":              "ignored", "ignored/Chart.yaml": "invalid",
 		"other.tmp": "ignored", "templates/.hidden": "default ignore",
-		"charts/child/Chart.yaml":            "apiVersion: v2\nname: child\nversion: 2.0.0\n",
-		"charts/child/values.yaml":           "enabled: true\n",
-		"charts/child/templates/config.yaml": "kind: Secret\n",
+		"charts/child/Chart.yaml":            manifesttest.ChartMetadata("child", "2.0.0"),
+		"charts/child/values.yaml":           manifesttest.YAML(map[string]bool{"enabled": true}),
+		"charts/child/templates/config.yaml": manifesttest.YAML(&corev1.Secret{Name: "child"}),
 	} {
 		testutil.WriteFile(t, root, name, data)
 	}
@@ -507,14 +510,14 @@ func testLoadChartArtifactKeyIsolationSharedChartSourceValues(
 	var canonical *chart.Chart
 	for _, marker := range []string{"first", "second", "first"} {
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
+		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
 		testutil.WriteFile(
 			t,
 			root,
 			"charts/demo/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  marker: {{ .Values.marker | quote }}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"marker": "{{ .Values.marker }}"})),
 		)
-		testutil.WriteFile(t, root, "config/prod.yaml", "marker: "+marker+"\n")
+		testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": marker}))
 		location, err := gitrepo.Locate(t.Context(), root, root)
 		assert.NoError(t, err)
 		admittedDirectory2, err := gittree.OpenDirectory(t.Context(), location)
@@ -565,7 +568,7 @@ func testLoadFSChartDecompressedBudgetMatchesHelmCase(
 	testCaseInput *testLoadFSChartDecompressedBudgetMatchesHelmCaseInputs,
 ) {
 	t.Helper()
-	metadata := "\xef\xbb\xbfapiVersion: v2\nname: chart\nversion: 1.0.0\n"
+	metadata := manifesttest.ChartMetadata("chart", "1.0.0")
 	policy := "templates/.hidden\n"
 	files := map[string]string{
 		"Chart.yaml": metadata, ".helmignore": policy,
@@ -674,11 +677,11 @@ func testLoadChartAnonymousMutableInputsDoNotShareMemoCase(
 	canonical := map[string]chartDescription{}
 	for _, value := range []string{"one", "two", "one"} {
 		input := fstest.MapFS{
-			"Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-			"values.yaml": {Data: []byte("answer: " + value + "\n")},
+			"Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
+			"values.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"answer": value}))},
 		}
 		for _, version := range []string{"1.0.0", "2.0.0"} {
-			input["Chart.yaml"].Data = []byte("apiVersion: v2\nname: demo\nversion: " + version + "\n")
+			input["Chart.yaml"].Data = []byte(manifesttest.ChartMetadata("demo", version))
 			admitted := input
 			(*testCaseInput.hr).Chart.Name = "."
 			if *testCaseInput.archive {

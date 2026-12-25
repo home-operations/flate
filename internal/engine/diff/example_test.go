@@ -5,6 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -14,18 +20,18 @@ import (
 func Example() {
 	parent := &manifest.HelmRelease{Namespace: "media", Name: "sonarr"}
 	deployment := func(chartVer, image string) map[string]any {
-		return map[string]any{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]any{
-				"name": "sonarr", "namespace": "media",
-				"labels": map[string]any{"helm.sh/chart": "app-template-" + chartVer},
+		return manifesttest.Document(
+			&appsv1.Deployment{
+				Labels:    map[string]string{"helm.sh/chart": "app-template-" + chartVer},
+				Name:      "sonarr",
+				Namespace: "media",
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: image, Name: "main"}}},
+					},
+				},
 			},
-			"spec": map[string]any{
-				"template": map[string]any{"spec": map[string]any{
-					"containers": []any{map[string]any{"name": "main", "image": image}},
-				}},
-			},
-		}
+		)
 	}
 	base := diff.Snapshot{Manifests: []manifest.DocumentBatch{{
 		Parent: parent, Documents: []map[string]any{deployment("4.0.0", "ghcr.io/home-operations/sonarr:4.0.0")},

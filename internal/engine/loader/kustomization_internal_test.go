@@ -9,6 +9,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/core/kustpath"
@@ -17,6 +27,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -136,8 +147,8 @@ func TestFinalizeIndex_ResourceMembership(t *testing.T) {
 		name, resources string
 		builder, want   bool
 	}{
-		{"omitted", "resources: [cm.yaml]\n", true, false},
-		{"listed", "resources: [ks.yaml, cm.yaml]\n", true, true},
+		{"omitted", manifesttest.Resources("cm.yaml"), true, false},
+		{"listed", manifesttest.Resources("ks.yaml", "cm.yaml"), true, true},
 		{"builder-free", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,13 +183,13 @@ func TestLoader_KustomizationFilenames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, tc.name, "resources: [included.yaml]\nunknownDirective: ignored\n")
+			testutil.WriteFile(t, root, tc.name, manifesttest.Resources("included.yaml")+"unknownDirective: ignored\n")
 			for _, file := range []string{"included.yaml", "unlisted.yaml"} {
 				testutil.WriteFile(
 					t,
 					root,
 					file,
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: "+file+"}\nspec: {url: https://example.test/repo.git}\n",
+					manifesttest.YAML(manifesttest.GitRepository("", file, "https://example.test/repo.git")),
 				)
 			}
 			{
@@ -201,15 +212,15 @@ func TestDocumentReader_SourceViewsAndReuse(t *testing.T) {
 	r := documentReader{cache: map[string]document{}}
 	working := filepath.Join(t.TempDir(), "apps")
 	committed := filepath.Join(t.TempDir(), "apps")
-	testutil.WriteFile(t, working, "Kustomization", "namespace: working\n")
-	testutil.WriteFile(t, committed, "Kustomization", "namespace: host\n")
-	testutil.WriteFile(t, committed, "host.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: host}\n")
+	testutil.WriteFile(t, working, "Kustomization", manifesttest.YAML(types.Kustomization{Namespace: "working"}))
+	testutil.WriteFile(t, committed, "Kustomization", manifesttest.YAML(types.Kustomization{Namespace: "host"}))
+	testutil.WriteManifests(t, committed, "host.yaml", manifesttest.ConfigMap("", "host", nil))
 	{
 		name := new(r).input(filepath.VolumeName(working) + string(filepath.Separator)).name
 		assert.FatalIf(t, name != ".", "filesystem root name = %q, want dot", name)
 	}
 	r.views = map[string]fs.FS{working: os.DirFS(working), committed: fstest.MapFS{
-		"Kustomization": {Data: []byte("namespace: committed\n")},
+		"Kustomization": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "committed"}))},
 	}}
 	builder2 := r.read(working)
 	first, file := builder2.body, builder2.file
@@ -231,7 +242,7 @@ func TestDocumentReader_SourceViewsAndReuse(t *testing.T) {
 			failed[0].Obj != nil ||
 			failed[0].Doc != nil, "absent committed file fell through to disk: %+v", failed)
 	}
-	testutil.WriteFile(t, working, "Kustomization", "namespace: changed\n")
+	testutil.WriteFile(t, working, "Kustomization", manifesttest.YAML(types.Kustomization{Namespace: "changed"}))
 	{
 		builder4 := r.read(working)
 		got, gotFile := builder4.body, builder4.file
@@ -242,7 +253,7 @@ func TestDocumentReader_SourceViewsAndReuse(t *testing.T) {
 		got := r.read(missing).body
 		assert.FatalIf(t, got != nil, "%s", "missing kustomization was discovered")
 	}
-	testutil.WriteFile(t, missing, "kustomization.yaml", "namespace: late\n")
+	testutil.WriteFile(t, missing, "kustomization.yaml", manifesttest.YAML(types.Kustomization{Namespace: "late"}))
 	{
 		got := r.read(missing).body
 		assert.FatalIf(t, got != nil, "%s", "negative result was re-read")
@@ -313,8 +324,8 @@ func testFinalizeIndexResourceMembershipCase(
 	if testCaseInput.builder {
 		testutil.WriteFile(t, root, "app/kustomization.yaml", testCaseInput.resources)
 	}
-	testutil.WriteFile(t, root, "app/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\n")
-	testutil.WriteFile(t, root, "app/ks.yaml", testutil.KustomizationYAML("stray", "apps", "  path: ./leaf\n"))
+	testutil.WriteManifests(t, root, "app/cm.yaml", manifesttest.ConfigMap("", "input", nil))
+	testutil.WriteManifests(t, root, "app/ks.yaml", manifesttest.Kustomization("apps", "stray", "./leaf"))
 	l := New(store.New())
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -341,18 +352,25 @@ func testFinalizeIndexResourceMembershipCase2(
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [selected.yaml]\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("selected.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
 		"selected.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: selected, namespace: apps}\nspec: {url: https://example.test/repo.git}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "selected", "https://example.test/repo.git"),
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"excluded.yaml",
-		"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: excluded}\nspec:\n  dependsOn: [{apiVersion: '"+(*testCaseInput)+"', kind: Kustomization, name: missing}]\n",
+		&fluxopv1.ResourceSet{
+			Name: "excluded",
+			Spec: fluxopv1.ResourceSetSpec{
+				DependsOn: []fluxopv1.Dependency{{APIVersion: *testCaseInput, Kind: "Kustomization", Name: "missing"}},
+			},
+		},
 	)
 	l := New(store.New())
 	_, err := loadForTest(t.Context(), t, l, root)
@@ -378,42 +396,23 @@ func testDocumentReaderSourceViewsAndReuseRetainedObjectsThroughSkipsAndErrors(t
 
 	root := t.TempDir()
 	reader := documentReader{views: map[string]fs.FS{root: os.DirFS(root)}}
-	testutil.WriteFile(t, root, "mixed.yaml", `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: retained}
-spec: {path: ./apps, sourceRef: {kind: GitRepository, name: source}}
----
-plain: data
----
-{}
----
-# empty document
----
-apiVersion: v1
-kind: ConfigMap
-metadata: 7
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: '${TEMPLATE}'}
----
-apiVersion: example.test/v1
-kind: Widget
-metadata: {name: ignored}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: values}
-data: {VALUE: keep}
----
-apiVersion: example.test/v1/extra
-kind: Widget
-metadata: {name: invalid}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: pending}
-`)
+	invalid := manifesttest.Document(&corev1.ConfigMap{})
+	invalid["metadata"] = 7
+	testutil.WriteFile(t, root, "mixed.yaml", manifesttest.Manifests(
+		manifesttest.KustomizationFrom(
+			"",
+			"retained",
+			"./apps",
+			manifesttest.GitSource("", "source"),
+		),
+	)+"---\n"+manifesttest.YAML(map[string]string{"plain": "data"})+"---\n{}\n---\n# empty document\n---\n"+manifesttest.Manifests(
+		&unstructured.Unstructured{Object: invalid},
+		&kustomizev1.Kustomization{Name: "${TEMPLATE}"},
+		&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Widget", Name: "ignored"},
+		manifesttest.ConfigMap("", "values", map[string]string{"VALUE": "keep"}),
+		&metav1.PartialObjectMetadata{APIVersion: "example.test/v1/extra", Kind: "Widget", Name: "invalid"},
+		manifesttest.ConfigMap("", "pending", nil),
+	))
 	var objects []manifest.BaseManifest
 	opts := manifest.ParseDocOptions{DefaultNamespace: "apps"}
 	var ordinals []int
@@ -440,11 +439,11 @@ metadata: {name: pending}
 	c := objects[1].(*manifest.ConfigMap)
 	before, err := k.RenderDocument()
 	assert.NoError(t, err)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"next.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next}\ndata: {VALUE: replaced}\n",
+		manifesttest.ConfigMap("", "next", map[string]string{"VALUE": "replaced"}),
 	)
 	_, err = reader.parseFile(t.Context(), filepath.Join(root, "next.yaml"), opts)
 	assert.NoError(t, err)
@@ -466,10 +465,10 @@ func testDocumentReaderSourceViewsAndReuseLoadMissingMountedChild(
 	t.Helper()
 
 	child := filepath.Join((*testCaseInput), "child")
-	testutil.WriteFile(t, child, "ks.yaml", testutil.KustomizationYAML("decoy", "", "  {path: ./apps}\n"))
+	testutil.WriteManifests(t, child, "ks.yaml", manifesttest.Kustomization("", "decoy", "./apps"))
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: (*testCaseInput), FS: fstest.MapFS{
-		"Kustomization": {Data: []byte("namespace: committed\n")},
+		"Kustomization": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "committed"}))},
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	l := New(st)
@@ -553,10 +552,10 @@ func testDocumentReaderSourceViewsAndReuseArtifactMembershipAndInvalidation(t *t
 	} {
 		id := tc.obj.Named()
 		path := filepath.Join(root, id.Name)
-		testutil.WriteFile(t, path, "Kustomization", "namespace: host\n")
+		testutil.WriteFile(t, path, "Kustomization", manifesttest.YAML(types.Kustomization{Namespace: "host"}))
 		st.AddObject(tc.obj)
 		st.SetArtifact(id, &store.SourceArtifact{LocalRoot: root, LocalPath: path, FS: fstest.MapFS{
-			"Kustomization": {Data: []byte("namespace: " + id.Name + "\n")},
+			"Kustomization": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: id.Name}))},
 		}})
 		if tc.mount {
 			mounted = append(mounted, path)
@@ -575,7 +574,7 @@ func testDocumentReaderSourceViewsAndReuseArtifactMembershipAndInvalidation(t *t
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: bootstrapPath, FS: fstest.MapFS{
-			"Kustomization": {Data: []byte("namespace: bootstrap\n")},
+			"Kustomization": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "bootstrap"}))},
 		}},
 	)
 	assert.Equal(t, st.GetObject(manifest.BootstrapSourceID) == nil, true)
@@ -605,8 +604,8 @@ func testDocumentReaderSourceViewsAndReuseArtifactMembershipAndInvalidation(t *t
 		assert.FatalIf(t, body != nil, "%s", "unexpected document before replacement")
 	}
 	st.SetArtifact(oci.Named(), &store.SourceArtifact{LocalPath: ociPath, FS: fstest.MapFS{
-		"Kustomization":      {Data: []byte("namespace: replaced\n")},
-		"late/Kustomization": {Data: []byte("namespace: late\n")},
+		"Kustomization":      {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "replaced"}))},
+		"late/Kustomization": {Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "late"}))},
 	}})
 	st.DeleteObject(bucket.Named())
 	assert.Diff(t, reader.mountSources(st, nil, nil), []string{bucketPath, ociPath})
@@ -637,8 +636,10 @@ func testDocumentReaderSourceViewsAndReuseArtifactMembershipAndInvalidation(t *t
 func testDocumentReaderSourceViewsAndReuseNativeReaderOwnership(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "namespace: native\n")
+	root := testutil.WriteTree(
+		t,
+		map[string]string{"kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "native"})},
+	)
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
 	artifactDirectory, err := gittree.OpenDirectory(t.Context(), location)
@@ -666,15 +667,24 @@ func testDocumentReaderSourceViewsAndReuseRemoteLifetime(t *testing.T) {
 	admitForTest(st, root)
 	source := &manifest.OCIRepository{Name: "bundle", Namespace: "apps"}
 	st.AddObject(source)
-	testutil.WriteFile(t, root, "flux/owner.yaml", testutil.KustomizationYAML("load", "apps",
-		"  path: ./apps/b\n  sourceRef: {kind: OCIRepository, name: bundle}\n"))
-	testutil.WriteFile(t, root, "apps/b/kustomization.yaml", "namespace: local\nresources: [child.yaml]\n")
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/owner.yaml",
+		manifesttest.KustomizationFrom(
+			"apps",
+			"load",
+			"./apps/b",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "bundle"},
+		),
+	)
 	testutil.WriteFile(
 		t,
 		root,
-		"apps/b/child.yaml",
-		testutil.KustomizationYAML("local-only", "apps", "  path: ./payload\n"),
+		"apps/b/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "local", Resources: []string{"child.yaml"}}),
 	)
+	testutil.WriteManifests(t, root, "apps/b/child.yaml", manifesttest.Kustomization("apps", "local-only", "./payload"))
 	l := New(st)
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
@@ -691,17 +701,24 @@ func testDocumentReaderSourceViewsAndReuseRemoteLifetime(t *testing.T) {
 						Content:   manifest.Fingerprint([]byte(state)),
 						FS: fstest.MapFS{
 							"apps/b/kustomization.yaml": {
-								Data: []byte("namespace: " + state + "\nresources: [child.yaml]\n"),
-							},
-							"apps/b/child.yaml": {
 								Data: []byte(
-									testutil.KustomizationYAML(
-										state,
-										"apps",
-										"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: bundle, namespace: apps}\n",
+									manifesttest.YAML(
+										types.Kustomization{Namespace: state, Resources: []string{"child.yaml"}},
 									),
 								),
 							},
+							"apps/b/child.yaml": manifesttest.ManifestFile(
+								manifesttest.KustomizationFrom(
+									"apps",
+									state,
+									"./payload",
+									kustomizev1.CrossNamespaceSourceReference{
+										Kind:      sourcev1.OCIRepositoryKind,
+										Name:      "bundle",
+										Namespace: "apps",
+									},
+								),
+							),
 						},
 					}
 				}

@@ -6,6 +6,14 @@ import (
 	"testing"
 	"unsafe"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -46,7 +54,7 @@ func TestReferenceCapacity_DataInputBounds(t *testing.T) {
 		obj  BaseManifest
 		data int
 	}{
-		{"artifact_sources", &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Spec: map[string]any{"sources": []any{nil, map[string]any{}, map[string]any{"kind": KindGitRepository, "name": "repo"}}}}, 0},
+		{"artifact_sources", &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Spec: map[string]any{"sources": []any{nil, map[string]any{}, map[string]any{"kind": KindGitRepository, "name": "repo"}}}}, 0},
 		{"source", &Kustomization{SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: KindGitRepository, Name: "source"}}, 0},
 		{"ordering", &Kustomization{DependsOn: []kustomizev1.DependencyReference{{Name: "parent"}}}, 0},
 		{"selector", &ResourceSet{InputsFrom: []fluxopv1.InputProviderReference{{Selector: &metav1.LabelSelector{}}}}, 0},
@@ -130,7 +138,7 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 			ReadyExpr:  "true",
 		},
 		{APIVersion: FluxKustomizeDomain + "/v1", Kind: KindKustomization, Name: "exists"},
-		{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "cluster", Namespace: "ignored"},
+		{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole", Name: "cluster", Namespace: "ignored"},
 		{APIVersion: "foreign.example/v1", Kind: "ClusterRole", Name: "foreign"},
 		{APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy", Name: "gpu", Namespace: "ignored"},
 		{APIVersion: "foreign.example/v1", Kind: "ClusterPolicy", Name: "foreign-policy"},
@@ -138,7 +146,7 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 		{APIVersion: "cert-manager.io/v1", Kind: "ClusterIssuer", Name: "issuer", Namespace: "ignored"},
 		{APIVersion: "external-secrets.io/v1beta1", Kind: "ClusterSecretStore", Name: "store", Namespace: "ignored"},
 		{APIVersion: "rbac.authorization.k8s.io/v999", Kind: "ClusterRole", Name: "unknown-version"},
-		{APIVersion: "v1", Kind: KindKustomization, Name: "ready"},
+		{APIVersion: corev1.SchemeGroupVersion.String(), Kind: KindKustomization, Name: "ready"},
 		{APIVersion: "foreign.example/v2", Kind: KindKustomization, Name: "ready"},
 		{APIVersion: FluxKustomizeDomain + "/v2", Kind: KindKustomization, Name: "ready"},
 	}
@@ -149,13 +157,13 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 		{Kind: "Unsupported", Name: "inputs"},
 		{Selector: &metav1.LabelSelector{}},
 		{Name: "inputs"},
-		{APIVersion: "v1", Name: "inputs"},
+		{APIVersion: corev1.SchemeGroupVersion.String(), Name: "inputs"},
 		{Kind: KindGitRepository, Name: "source"},
 		{APIVersion: "foreign.example/v1", Kind: KindResourceSetInputProvider, Name: "inputs"},
 	}
 	g := &RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Namespace:  "authored",
 		Spec: map[string]any{"sources": []any{
 			map[string]any{"alias": "first", "kind": KindOCIRepository, "name": "remote", "namespace": "other"},
@@ -164,13 +172,22 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 			map[string]any{"alias": "fourth", "kind": KindExternalArtifact, "name": "generated"},
 		}},
 	}
-	parsed2, err := ParseDoc(map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": KindExternalArtifact,
-		"metadata": map[string]any{"name": "generated", "namespace": "authored"},
-		"spec": map[string]any{"sourceRef": map[string]any{
-			"apiVersion": "source.extensions.fluxcd.io/v1beta1", "kind": "ArtifactGenerator", "name": "generator",
-		}},
-	}, ParseDocOptions{})
+	parsed2, err := ParseDoc(
+		manifesttest.Document(
+			&sourcev1.ExternalArtifact{
+				Name:      "generated",
+				Namespace: "authored",
+				Spec: sourcev1.ExternalArtifactSpec{
+					SourceRef: &fluxmeta.NamespacedObjectKindReference{
+						APIVersion: watcherv1.GroupVersion.String(),
+						Kind:       watcherv1.ArtifactGeneratorKind,
+						Name:       "generator",
+					},
+				},
+			},
+		),
+		ParseDocOptions{},
+	)
 	e := parsed2.Object
 	assert.NoError(t, err)
 	for _, tc := range []struct {
@@ -199,19 +216,19 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 			{Group: SourceDomain, Kind: KindExternalArtifact, Namespace: "effective", Name: "generated", Use: "artifact", Position: 3, Content: true},
 		}},
 		{"externalartifact", "effective", e, []Reference{
-			{Group: "source.extensions.fluxcd.io", Kind: "ArtifactGenerator", Namespace: "effective", Name: "generator", Use: "materializer"},
+			{Group: watcherv1.GroupVersion.Group, Kind: watcherv1.ArtifactGeneratorKind, Namespace: "effective", Name: "generator", Use: "materializer"},
 		}},
 		{"resourceset", "apps", r, []Reference{
 			{Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "apps", Name: "ready", Use: "dependsOn", ReadyExpr: new("true")},
 			{Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "apps", Name: "exists", Use: "dependsOn", Position: 1},
-			{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster", Use: "dependsOn", Position: 2},
+			{Group: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster", Use: "dependsOn", Position: 2},
 			{Group: "foreign.example", Kind: "ClusterRole", Namespace: "apps", Name: "foreign", Use: "dependsOn", Position: 3},
 			{Group: "nvidia.com", Kind: "ClusterPolicy", Namespace: "ignored", Name: "gpu", Use: "dependsOn", Position: 4},
 			{Group: "foreign.example", Kind: "ClusterPolicy", Namespace: "apps", Name: "foreign-policy", Use: "dependsOn", Position: 5},
 			{Group: "kyverno.io", Kind: "ClusterPolicy", Namespace: "ignored", Name: "policy", Use: "dependsOn", Position: 6},
 			{Group: "cert-manager.io", Kind: "ClusterIssuer", Namespace: "ignored", Name: "issuer", Use: "dependsOn", Position: 7},
 			{Group: "external-secrets.io", Kind: "ClusterSecretStore", Namespace: "ignored", Name: "store", Use: "dependsOn", Position: 8},
-			{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Namespace: "apps", Name: "unknown-version", Use: "dependsOn", Position: 9},
+			{Group: rbacv1.GroupName, Kind: "ClusterRole", Namespace: "apps", Name: "unknown-version", Use: "dependsOn", Position: 9},
 			{Kind: KindKustomization, Namespace: "apps", Name: "ready", Use: "dependsOn", Position: 10},
 			{Group: "foreign.example", Kind: KindKustomization, Namespace: "apps", Name: "ready", Use: "dependsOn", Position: 11},
 			{Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "apps", Name: "ready", Use: "dependsOn", Position: 12},
@@ -230,29 +247,6 @@ func TestReferences_EffectiveNamespace(t *testing.T) {
 		)
 	}
 	assert.Equal(t, r.InputsFrom[0].Kind, "Unsupported")
-}
-
-func TestResolveChartSource_EffectiveNamespace(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, namespace, want, apiVersion, group string
-		kind, version                            string
-		resolve                                  bool
-	}{
-		{"inherited namespace", "", "effective", "", SourceDomain, KindHelmChart, "", true},
-		{"explicit namespace", "other", "other", "", SourceDomain, KindHelmChart, "", true},
-		{"explicit source group", "", "effective", SourceDomain + "/v1", SourceDomain, KindHelmChart, "", true},
-		{"explicit core group", "", "effective", "v1", "", KindHelmChart, "", false},
-		{"foreign group", "", "effective", "foreign.example/v1", "foreign.example", KindHelmChart, "", false},
-		{"non-chart kind", "", "effective", "", SourceDomain, KindOCIRepository, "", false},
-		{"already versioned", "", "effective", "", SourceDomain, KindHelmChart, "1.2.3", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			testResolveChartSourceEffectiveNamespaceCase(t, &tc)
-		},
-		)
-	}
 }
 
 func TestReferences_ActiveCredentials(t *testing.T) {
@@ -477,18 +471,22 @@ func TestReferences_NoAllocations(t *testing.T) {
 		assert.Equal(t, unsafe.Sizeof(Reference{}), uintptr(184))
 		assert.Equal(t, unsafe.Sizeof(KindInfo{}), uintptr(64))
 	}
-	KindOf(&RawObject{APIVersion: "v1", Kind: KindConfigMap}).Namespaced()
-	generator, err := parseRawObject(map[string]any{
-		"apiVersion": SourceExtensionsDomain + "/v1beta1",
-		"kind":       KindArtifactGenerator,
-		"metadata":   map[string]any{"name": "generator"},
-		"spec": map[string]any{
-			"sources":   []any{map[string]any{"alias": "repo", "kind": KindGitRepository, "name": "input"}},
-			"artifacts": []any{map[string]any{"name": "bundle", "revision": "@repo"}},
-		},
-	})
+	KindOf(&RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: KindConfigMap}).Namespaced()
+	generator, err := parseRawObject(
+		manifesttest.Document(
+			&watcherv1.ArtifactGenerator{
+				Name: "generator",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					OutputArtifacts: []watcherv1.OutputArtifact{{Name: "bundle", Revision: "@repo"}},
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: KindGitRepository, Name: "input"},
+					},
+				},
+			},
+		),
+	)
 	assert.NoError(t, err)
-	for _, obj := range []BaseManifest{&Kustomization{DependsOn: []kustomizev1.DependencyReference{{Name: "dependency", ReadyExpr: "true"}}, SourceRef: kustomizev1.CrossNamespaceSourceReference{Name: "source"}, PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: KindConfigMap, Name: "values"}}}}, &HelmRelease{Name: "release", Namespace: "apps", ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: KindOCIRepository, Name: "chart"}, DependsOn: []helmv2.DependencyReference{{Name: "dependency", ReadyExpr: "true"}}, ValuesFrom: []ValuesReference{{Name: "values"}}}, &HelmRelease{Name: "values-only", Namespace: "apps", ValuesFrom: []ValuesReference{{Name: "values"}}}, &HelmChartSource{Chart: "./charts/demo", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: KindBucket, Name: "source"}, ValuesFiles: []string{"config/prod.yaml"}}, &ResourceSet{DependsOn: []fluxopv1.Dependency{{APIVersion: "v1", Kind: KindConfigMap, Name: "dependency", ReadyExpr: "true"}}, InputsFrom: []fluxopv1.InputProviderReference{{Name: "input"}}}, &GitRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &OCIRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &HelmRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &Bucket{SecretRef: &LocalObjectReference{Name: "auth"}}, generator} {
+	for _, obj := range []BaseManifest{&Kustomization{DependsOn: []kustomizev1.DependencyReference{{Name: "dependency", ReadyExpr: "true"}}, SourceRef: kustomizev1.CrossNamespaceSourceReference{Name: "source"}, PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: KindConfigMap, Name: "values"}}}}, &HelmRelease{Name: "release", Namespace: "apps", ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: KindOCIRepository, Name: "chart"}, DependsOn: []helmv2.DependencyReference{{Name: "dependency", ReadyExpr: "true"}}, ValuesFrom: []ValuesReference{{Name: "values"}}}, &HelmRelease{Name: "values-only", Namespace: "apps", ValuesFrom: []ValuesReference{{Name: "values"}}}, &HelmChartSource{Chart: "./charts/demo", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: KindBucket, Name: "source"}, ValuesFiles: []string{"config/prod.yaml"}}, &ResourceSet{DependsOn: []fluxopv1.Dependency{{APIVersion: corev1.SchemeGroupVersion.String(), Kind: KindConfigMap, Name: "dependency", ReadyExpr: "true"}}, InputsFrom: []fluxopv1.InputProviderReference{{Name: "input"}}}, &GitRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &OCIRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &HelmRepository{SecretRef: &LocalObjectReference{Name: "auth"}}, &Bucket{SecretRef: &LocalObjectReference{Name: "auth"}}, generator} {
 		t.Run(obj.Named().Kind, func(t *testing.T) {
 			testReferencesNoAllocationsCase(t, obj)
 		},
@@ -608,12 +606,11 @@ func testReferencesEffectiveNamespaceCase(t *testing.T, testCaseInput *struct {
 	var fields map[string]any
 	assert.NoError(t, json.Unmarshal(body, &fields))
 	info := KindOf(testCaseInput.obj)
-	doc := map[string]any{
-		"apiVersion": info.Group + "/v1",
-		"kind":       info.Kind,
-		"metadata":   map[string]any{"name": "projected"},
-		"spec":       fields,
-	}
+	declaration := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: info.Group + "/v1", Kind: info.Kind, Name: "projected"},
+	)
+	declaration["spec"] = fields
+	doc := declaration
 	before := DeepCopyMap(doc)
 	parsed3, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: testCaseInput.namespace})
 	obj, authoritative, changed := parsed3.Object, parsed3.Document, parsed3.Changed
@@ -635,101 +632,6 @@ func testReferencesEffectiveNamespaceCase(t *testing.T, testCaseInput *struct {
 	assert.Diff(t, doc, before)
 	before["metadata"].(map[string]any)["namespace"] = testCaseInput.namespace
 	assert.Diff(t, authoritative, before)
-}
-
-func testResolveChartSourceEffectiveNamespaceCase(
-	t *testing.T,
-	testCaseInput *struct {
-		name       string
-		namespace  string
-		want       string
-		apiVersion string
-		group      string
-		kind       string
-		version    string
-		resolve    bool
-	},
-) {
-	t.Helper()
-
-	ref := map[string]any{"kind": testCaseInput.kind, "name": "chart"}
-	if testCaseInput.namespace != "" {
-		ref["namespace"] = testCaseInput.namespace
-	}
-	if testCaseInput.apiVersion != "" {
-		ref["apiVersion"] = testCaseInput.apiVersion
-	}
-	parsed4, err := ParseDoc(map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": KindHelmRelease,
-		"metadata": map[string]any{"name": "app", "namespace": "authored"},
-		"spec":     map[string]any{"chartRef": ref},
-	}, ParseDocOptions{DefaultNamespace: ""})
-	obj := parsed4.Object
-	assert.NoError(t, err)
-	hr := obj.(*HelmRelease)
-	hr.Chart.Version = testCaseInput.version
-	assert.Equal(t, hr.ChartRef.Namespace, testCaseInput.namespace)
-	projected := hr.WithNamespace("effective").(*HelmRelease)
-	before := projected.Chart
-	assert.Equal(
-		t,
-		projected.ChartSource(),
-		NamedResource{
-			Group:     testCaseInput.group,
-			Kind:      testCaseInput.kind,
-			Namespace: testCaseInput.want,
-			Name:      "chart",
-		},
-	)
-	called := false
-	{
-		err := projected.ResolveChartSource(func(id NamedResource) BaseManifest {
-			called = true
-			assert.Equal(
-				t,
-				id,
-				NamedResource{
-					Group:     SourceDomain,
-					Kind:      KindHelmChart,
-					Namespace: testCaseInput.want,
-					Name:      "chart",
-				},
-			)
-			return &HelmChartSource{
-				Namespace:                id.Namespace,
-				Chart:                    "resolved",
-				ValuesFiles:              []string{"values.yaml"},
-				IgnoreMissingValuesFiles: true,
-				SourceRef: sourcev1.LocalHelmChartSourceReference{
-					Kind: KindHelmRepository,
-					Name: id.Name,
-				},
-			}
-		})
-		assert.NoError(t, err)
-	}
-	assert.Equal(t, called, testCaseInput.resolve)
-	if testCaseInput.resolve {
-		assert.Equal(
-			t,
-			projected.ChartSource(),
-			NamedResource{Group: SourceDomain, Kind: KindHelmChart, Namespace: testCaseInput.want, Name: "chart"},
-		)
-		assert.Equal(t, projected.Chart.Name, "resolved")
-		assert.Equal(t, projected.Chart.Version, "")
-		assert.Diff(t, projected.ChartValuesFiles, []string{"values.yaml"})
-		assert.Equal(t, projected.IgnoreMissingValuesFiles, true)
-	} else {
-		assert.Equal(t, projected.Chart, before)
-	}
-	assert.Equal(t, hr.ChartSource().Namespace, func() string {
-		if testCaseInput.namespace != "" {
-			return testCaseInput.namespace
-		}
-		return "authored"
-	}())
-	assert.Equal(t, hr.ChartRef.Namespace, testCaseInput.namespace)
-	assert.Equal(t, hr.Namespace, "authored")
 }
 
 func testReferencesNoAllocationsCase(t *testing.T, testCaseInput BaseManifest,

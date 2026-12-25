@@ -1,6 +1,0 @@
-resources: [platform.yaml, ks.yaml, rs.yaml]
-configMapGenerator:
-- name: cluster-vars
-  namespace: flux-system
-  envs: [.cluster-vars.env]
-  options: {disableNameSuffixHash: true}

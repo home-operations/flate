@@ -3,6 +3,15 @@ package helmrelease
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/helm"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -89,15 +98,22 @@ func BenchmarkHelmReleaseFingerprint_SourceLookup(b *testing.B) {
 }
 
 func BenchmarkHelmReleaseEmission_Children(b *testing.B) {
+	repo := manifesttest.GitRepository("apps", "repo", "https://example.com/repo")
+	repo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: "main"}
+	source := manifesttest.Document(repo)
+	delete(source, "status")
+	unstructured.RemoveNestedField(source, "spec", "interval")
+	service := manifesttest.Document(&metav1.PartialObjectMetadata{
+		APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Service", Name: "service", Namespace: "apps",
+	})
 	for _, tc := range []struct {
-		name    string
-		doc     map[string]any
-		publish bool
+		name string
+		doc  map[string]any
 	}{
-		{"source", map[string]any{"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository", "metadata": map[string]any{"name": "repo", "namespace": "apps"}, "spec": map[string]any{"url": "https://example.com/repo", "ref": map[string]any{"branch": "main"}}}, true},
-		{"raw", map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "service", "namespace": "apps"}}, true},
-		{"source_replay", map[string]any{"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository", "metadata": map[string]any{"name": "repo", "namespace": "apps"}, "spec": map[string]any{"url": "https://example.com/repo", "ref": map[string]any{"branch": "main"}}}, false},
-		{"raw_replay", map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "service", "namespace": "apps"}}, false},
+		{"source", source},
+		{"raw", service},
+		{"source_replay", runtime.DeepCopyJSON(source)},
+		{"raw_replay", runtime.DeepCopyJSON(service)},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			st := store.New()

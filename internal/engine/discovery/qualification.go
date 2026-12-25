@@ -407,7 +407,8 @@ func (w *qualificationWalk) captureOwner(evidence *applicationEvidence) {
 	for i := range productions {
 		production := &productions[i]
 		owner := production.Owner
-		if owner == (manifest.NamedResource{}) && production.Declaration != (manifest.NamedResource{}) &&
+		if (owner == (manifest.NamedResource{}) || store.GeneratedEntryProjection(production)) &&
+			production.Declaration != (manifest.NamedResource{}) &&
 			production.Declaration != evidence.object.Named() && w.reads.GeneratedDocument(evidence.object.Named()) {
 			current, document, emission := w.reads.GetEmission(evidence.object.Named())
 			emission.Finish()

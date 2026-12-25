@@ -6,6 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,8 +20,18 @@ func BenchmarkListenerFire_ChangedWrite(b *testing.B) {
 				s.AddListener(EventObjectAdded, func(manifest.NamedResource, any) {}, false)
 			}
 			objects := [2]*manifest.RawObject{
-				{APIVersion: "v1", Kind: "ConfigMap", Name: "app", Spec: map[string]any{"data": "first"}},
-				{APIVersion: "v1", Kind: "ConfigMap", Name: "app", Spec: map[string]any{"data": "second"}},
+				{
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       "ConfigMap",
+					Name:       "app",
+					Spec:       map[string]any{"data": "first"},
+				},
+				{
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       "ConfigMap",
+					Name:       "app",
+					Spec:       map[string]any{"data": "second"},
+				},
 			}
 			var i int
 			for b.Loop() {
@@ -39,7 +52,10 @@ func BenchmarkAddRendered(b *testing.B) {
 						s.AddListener(EventObjectAdded, func(manifest.NamedResource, any) {}, false)
 					}
 					obj := &manifest.RawObject{
-						APIVersion: "apps/v1", Kind: "Deployment", Name: "app", Namespace: "ns",
+						APIVersion: appsv1.SchemeGroupVersion.String(),
+						Kind:       "Deployment",
+						Name:       "app",
+						Namespace:  "ns",
 						Spec: map[string]any{"replicas": 2, "template": map[string]any{
 							"spec": map[string]any{"containers": []any{map[string]any{
 								"name": "app", "image": "example/app:1.0",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
@@ -19,13 +20,16 @@ func TestRun_Build_PartialRenderAndDocumentWriteFailure(t *testing.T) {
 		t,
 		root,
 		"apps-a/stray.yaml",
-		testutil.KustomizationYAML(
-			"stray",
-			"alpha",
-			"  path: ./missing-stray\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+		manifesttest.Manifests(
+			manifesttest.KustomizationFrom(
+				"alpha",
+				"stray",
+				"./missing-stray",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			),
 		),
 	)
-	testutil.WriteFile(t, root, "apps-b/kustomization.yaml", "resources: [missing.yaml]\n")
+	testutil.WriteFile(t, root, "apps-b/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 	args := []string{"build", "ks", "--path", root, "--cache-dir", t.TempDir(), "--concurrency", "2", "-o", "json"}
 	cli := runCLI(t, args...)
 	full, stderr, code := cli.stdout, cli.stderr, cli.code

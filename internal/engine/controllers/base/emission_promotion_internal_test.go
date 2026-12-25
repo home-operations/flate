@@ -19,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -200,17 +201,11 @@ func TestKeepEmitted_RequiredDeclarationSurvivesAdmissionRetry(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{
-		"owner.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner, namespace: apps}\nspec: {path: ./app}\n",
-			),
-		},
-		"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"app/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: {value: test}\n",
-			),
-		},
+		"owner.yaml":             manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./app")),
+		"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"app/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "input", map[string]string{"value": "test"}),
+		),
 	}})
 	l := loader.New(st)
 	l.SourceRoot = root
@@ -243,16 +238,21 @@ func TestKeepEmitted_DirtyInputDoesNotConsumeReaders(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{
-		"input.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: {VALUE: stable}\n",
-			),
-		},
-		"consumer.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: apps}\nspec:\n  path: ./app\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: input}]\n",
-			),
-		},
+		"input.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "input", map[string]string{"VALUE": "stable"}),
+		),
+		"consumer.yaml": manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      "consumer",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					Path: "./app",
+					PostBuild: &kustomizev1.PostBuild{
+						SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "input"}},
+					},
+				},
+			},
+		),
 	}})
 	l := loader.New(st)
 	l.SourceRoot = root

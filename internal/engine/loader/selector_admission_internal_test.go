@@ -7,6 +7,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -26,25 +32,35 @@ func TestAdmission_SelectorInputs(t *testing.T) {
 	})
 	root := t.TempDir()
 	st := store.New()
+	resourceSetInputProvider := &fluxopv1.ResourceSetInputProvider{
+		APIVersion: "foreign.example/v1",
+		Kind:       fluxopv1.ResourceSetInputProviderKind,
+		Name:       "foreign",
+		Namespace:  "apps",
+		Labels:     map[string]string{"app": "selected"},
+		Spec:       fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+	}
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"set.yaml": {Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSet\n" +
-				"metadata: {name: app, namespace: apps}\n" +
-				"spec:\n" +
-				"  inputsFrom: [{kind: ResourceSetInputProvider, selector: {matchLabels: {app: selected}}}]\n" +
-				"  resourcesTemplate: 'apiVersion: v1'\n")},
-			"chosen.yaml": {
-				Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSetInputProvider\n" +
-					"metadata: {name: chosen, namespace: apps, labels: {app: selected}}\n" +
-					"spec: {type: Static}\n"),
-			},
-			"other.yaml": {Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSetInputProvider\n" +
-				"metadata: {name: other, namespace: apps, labels: {app: other}}\n" +
-				"spec: {type: Static}\n")},
-			"foreign.yaml": {Data: []byte("apiVersion: foreign.example/v1\n" + "kind: ResourceSetInputProvider\n" +
-				"metadata: {name: foreign, namespace: apps, labels: {app: selected}}\n" +
-				"spec: {type: Static}\n")},
+			"set.yaml": manifesttest.ManifestFile(selectingSet()),
+			"chosen.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSetInputProvider{
+					Name:      "chosen",
+					Namespace: "apps",
+					Labels:    map[string]string{"app": "selected"},
+					Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+				},
+			),
+			"other.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSetInputProvider{
+					Name:      "other",
+					Namespace: "apps",
+					Labels:    map[string]string{"app": "other"},
+					Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+				},
+			),
+			"foreign.yaml": {Data: []byte(manifesttest.YAML(resourceSetInputProvider))},
 		}},
 	)
 	l := New(st)
@@ -86,17 +102,11 @@ func TestAdmission_LateSelectorInput(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"parent.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: parent, namespace: apps}\nspec: {path: ./workload}\n",
-				),
-			},
-			"workload/kustomization.yaml": {Data: []byte("resources: []\n")},
-			"set.yaml": {Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSet\n" +
-				"metadata: {name: app, namespace: apps}\n" +
-				"spec:\n" +
-				"  inputsFrom: [{kind: ResourceSetInputProvider, selector: {matchLabels: {app: selected}}}]\n" +
-				"  resourcesTemplate: 'apiVersion: v1'\n")},
+			"parent.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("apps", "parent", "./workload"),
+			),
+			"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+			"set.yaml":                    manifesttest.ManifestFile(selectingSet()),
 		}},
 	)
 	l := New(st)
@@ -232,19 +242,25 @@ func selectorAdmissionPair(t *testing.T, selectedSide manifest.TreeSide) (
 			label = "selected"
 		}
 		artifact := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"chosen.yaml": {
-				Data: []byte(
-					fmt.Sprintf(
-						"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: chosen, namespace: apps, labels: {app: %s}}\nspec: {}\n",
-						label,
-					),
-				),
-			},
-			"set.yaml": {
-				Data: []byte(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: app, namespace: apps}\nspec:\n  inputsFrom: [{selector: {matchLabels: {app: selected}}}]\n",
-				),
-			},
+			"chosen.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSetInputProvider{
+					Name:      "chosen",
+					Namespace: "apps",
+					Labels:    map[string]string{"app": label},
+					Spec:      fluxopv1.ResourceSetInputProviderSpec{},
+				},
+			),
+			"set.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "app",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						InputsFrom: []fluxopv1.InputProviderReference{
+							{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "selected"}}},
+						},
+					},
+				},
+			),
 		}}
 		st.SetArtifact(manifest.BootstrapSourceID, artifact)
 		provider := &manifest.ResourceSetInputProvider{
@@ -453,11 +469,21 @@ func selectorVisibilityPair(t *testing.T, incoming bool, visibleSide manifest.Tr
 		if !incoming {
 			for _, consumer := range []*manifest.ResourceSet{app, &other} {
 				label := consumer.InputsFrom[0].Selector.MatchLabels["app"]
-				input[consumer.Name+".yaml"] = &fstest.MapFile{Data: []byte(fmt.Sprintf(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: %s, namespace: apps}\nspec:\n  inputsFrom: [{selector: {matchLabels: {app: %s}}}]\n",
-					consumer.Name,
-					label,
-				))}
+				input[consumer.Name+".yaml"] = &fstest.MapFile{
+					Data: []byte(
+						manifesttest.YAML(
+							&fluxopv1.ResourceSet{
+								Name:      consumer.Name,
+								Namespace: "apps",
+								Spec: fluxopv1.ResourceSetSpec{
+									InputsFrom: []fluxopv1.InputProviderReference{
+										{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": label}}},
+									},
+								},
+							},
+						),
+					),
+				}
 			}
 		}
 		st.SetArtifact(
@@ -523,17 +549,29 @@ func TestAdmission_CompactSelectorInputs(t *testing.T) {
 		st.SetArtifact(
 			manifest.BootstrapSourceID,
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"kustomization.yaml": {Data: []byte("resources: [a.yaml, z.yaml]\nnamePrefix: built-\n")},
-				"a.yaml": {
+				"kustomization.yaml": {
 					Data: []byte(
-						"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: a, namespace: apps, labels: {app: selected}}\nspec: {type: Static}\n",
+						manifesttest.YAML(
+							types.Kustomization{Resources: []string{"a.yaml", "z.yaml"}, NamePrefix: "built-"},
+						),
 					),
 				},
-				"z.yaml": {
-					Data: []byte(
-						"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: z, namespace: apps, labels: {app: selected}}\nspec: {type: Static}\n",
-					),
-				},
+				"a.yaml": manifesttest.ManifestFile(
+					&fluxopv1.ResourceSetInputProvider{
+						Name:      "a",
+						Namespace: "apps",
+						Labels:    map[string]string{"app": "selected"},
+						Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+					},
+				),
+				"z.yaml": manifesttest.ManifestFile(
+					&fluxopv1.ResourceSetInputProvider{
+						Name:      "z",
+						Namespace: "apps",
+						Labels:    map[string]string{"app": "selected"},
+						Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+					},
+				),
 			}},
 		)
 		l := New(st)
@@ -640,4 +678,16 @@ func testSelectorVisibilityCase(t *testing.T, incoming bool, visibleSide manifes
 			assert.Equal(t, slices.Contains(proposal.Needed, control.Named()), false)
 		}
 	}
+}
+
+func selectingSet() *fluxopv1.ResourceSet {
+	return &fluxopv1.ResourceSet{Name: "app", Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{
+		InputsFrom: []fluxopv1.InputProviderReference{
+			{
+				Kind:     fluxopv1.ResourceSetInputProviderKind,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "selected"}},
+			},
+		},
+		ResourcesTemplate: manifesttest.YAML(&metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String()}),
+	}}
 }

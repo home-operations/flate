@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: Pod
-metadata:
-  name: cpufreq-kantai1
-  namespace: kube-system
-spec:
-  containers:
-  - name: app
-    image: docker.io/library/alpine:latest

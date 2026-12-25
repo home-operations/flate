@@ -1,3 +1,0 @@
-namespace: observability-agents
-resources:
-- application.yaml

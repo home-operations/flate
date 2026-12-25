@@ -8,11 +8,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/networktest"
@@ -32,6 +37,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 // fakeWorktree writes files into a fresh dir and returns its path,
@@ -81,13 +87,18 @@ func withFakeGitBase(t *testing.T, c *TreeCache, worktree string, calls *atomic.
 func TestPreflightGitBase_RewritesToDirectory(t *testing.T) {
 	t.Parallel()
 	worktree := fakeWorktree(t, map[string]string{
-		"kustomization.yaml":               "resources:\n  - ./cm.yaml\n",
-		"cm.yaml":                          "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: base}\n",
-		"overlays/prod/kustomization.yaml": "resources:\n  - ../../\n",
+		"kustomization.yaml":               manifesttest.Resources("./cm.yaml"),
+		"cm.yaml":                          manifesttest.YAML(manifesttest.ConfigMap("", "base", nil)),
+		"overlays/prod/kustomization.yaml": manifesttest.Resources("../../"),
 	})
 
 	const gitURL = "git::https://github.com/o/r//overlays/prod?ref=v1"
-	fsys := memFSWith(t, map[string]string{"kustomization.yaml": "resources:\n  - " + gitURL + "\n"})
+	fsys := memFSWith(
+		t,
+		map[string]string{
+			"kustomization.yaml": manifesttest.Resources("git::https://github.com/o/r//overlays/prod?ref=v1"),
+		},
+	)
 
 	cache := newTestTreeCache(t, "")
 	withFakeGitBase(t, cache, worktree, nil)
@@ -137,12 +148,12 @@ func TestPreflightGitBase_NonResourceBody(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	worktree := fakeWorktree(t, map[string]string{
-		"kustomization.yaml": "resources:\n  - ./cm.yaml\n",
-		"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: base}\n",
+		"kustomization.yaml": manifesttest.Resources("./cm.yaml"),
+		"cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "base", nil)),
 	})
 
 	// A git URL (carries ?ref=) pointing at the HTML server.
-	fsys := memFSWith(t, map[string]string{"kustomization.yaml": "resources:\n  - " + srv.URL + "/o/r?ref=v1\n"})
+	fsys := memFSWith(t, map[string]string{"kustomization.yaml": manifesttest.Resources(srv.URL + "/o/r?ref=v1")})
 
 	cache := newTestTreeCache(t, "")
 	withFakeGitBase(t, cache, worktree, nil)
@@ -173,15 +184,15 @@ func TestPreflightGitBase_NonResourceBody(t *testing.T) {
 func TestPreflightGitBase_WholeRepoPreservesParentRefs(t *testing.T) {
 	t.Parallel()
 	worktree := fakeWorktree(t, map[string]string{
-		"apps/foo/kustomization.yaml":        "resources:\n  - ../../crds/shared\n",
-		"crds/shared/kustomization.yaml":     "resources:\n  - ./cm.yaml\n",
-		"crds/shared/cm.yaml":                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: from-parent-ref\n",
-		"examples/kustomization.yaml":        "resources:\n  - http://127.0.0.1:1/unreachable.yaml\n",
-		"apps/foo/unused/kustomization.yaml": "resources:\n  - http://127.0.0.1:1/unreachable.yaml\n",
+		"apps/foo/kustomization.yaml":        manifesttest.Resources("../../crds/shared"),
+		"crds/shared/kustomization.yaml":     manifesttest.Resources("./cm.yaml"),
+		"crds/shared/cm.yaml":                manifesttest.YAML(manifesttest.ConfigMap("", "from-parent-ref", nil)),
+		"examples/kustomization.yaml":        manifesttest.Resources("http://127.0.0.1:1/unreachable.yaml"),
+		"apps/foo/unused/kustomization.yaml": manifesttest.Resources("http://127.0.0.1:1/unreachable.yaml"),
 	})
 
 	src := testutil.WriteTree(t, map[string]string{
-		"kustomization.yaml": "resources:\n  - git::https://example.com/o/r//apps/foo?ref=v1\n",
+		"kustomization.yaml": manifesttest.Resources("git::https://example.com/o/r//apps/foo?ref=v1"),
 	})
 
 	cache := newTestTreeCache(t, "")
@@ -196,12 +207,7 @@ func TestPreflightGitBase_WholeRepoPreservesParentRefs(t *testing.T) {
 				Label:  src,
 
 				SubPath: ".",
-				Spec: parsedKS(t, map[string]any{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-					"kind":       "Kustomization",
-					"metadata":   map[string]any{"name": "apps", "namespace": "flux-system"},
-					"spec":       map[string]any{"path": "."},
-				}),
+				Spec:    parsedKS(t, manifesttest.Document(manifesttest.Kustomization("flux-system", "apps", "."))),
 			},
 			sourcecache.RetryConfig{},
 		),
@@ -221,11 +227,11 @@ func TestPreflightGitBase_WholeRepoPreservesParentRefs(t *testing.T) {
 func TestPreflightGitBase_SourceTreeImmutable(t *testing.T) {
 	t.Parallel()
 	worktree := fakeWorktree(t, map[string]string{
-		"kustomization.yaml": "resources:\n  - ./cm.yaml\n",
-		"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: base}\n",
+		"kustomization.yaml": manifesttest.Resources("./cm.yaml"),
+		"cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "base", nil)),
 	})
 
-	original := "resources:\n  - git::https://example.com/o/r?ref=v1\n"
+	original := manifesttest.Resources("git::https://example.com/o/r?ref=v1")
 	src := testutil.WriteTree(t, map[string]string{"kustomization.yaml": original})
 
 	cache := newTestTreeCache(t, "")
@@ -241,12 +247,7 @@ func TestPreflightGitBase_SourceTreeImmutable(t *testing.T) {
 					Label:  src,
 
 					SubPath: ".",
-					Spec: parsedKS(t, map[string]any{
-						"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-						"kind":       "Kustomization",
-						"metadata":   map[string]any{"name": "apps", "namespace": "flux-system"},
-						"spec":       map[string]any{"path": "."},
-					}),
+					Spec:    parsedKS(t, manifesttest.Document(manifesttest.Kustomization("flux-system", "apps", "."))),
 				},
 				sourcecache.RetryConfig{},
 			),
@@ -267,7 +268,10 @@ func TestPreflightGitBase_SourceTreeImmutable(t *testing.T) {
 // base surfaces a clear error rather than silently HTTP-GETting the URL.
 func TestPreflightGitBase_NilFetcherErrors(t *testing.T) {
 	t.Parallel()
-	fsys := memFSWith(t, map[string]string{"kustomization.yaml": "resources:\n  - https://github.com/o/r?ref=v1\n"})
+	fsys := memFSWith(
+		t,
+		map[string]string{"kustomization.yaml": manifesttest.Resources("https://github.com/o/r?ref=v1")},
+	)
 	err := preflightRemoteResources(context.Background(), newTestTreeCache(t, ""), fsys, ".")
 	assert.FatalIf(t, err == nil, "%s", "expected error when no git fetcher is wired")
 	assert.ErrorIf(
@@ -283,21 +287,21 @@ func TestPreflightGitBase_ReusesMountWithinRender(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "remote", nil))))
 	}))
 	t.Cleanup(srv.Close)
 	worktree := fakeWorktree(t, map[string]string{
-		"kustomization.yaml":     "resources:\n  - ./cm.yaml\n",
-		"cm.yaml":                "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: base}\n",
-		"one/kustomization.yaml": "resources:\n  - " + srv.URL + "/one.yaml\n",
-		"two/kustomization.yaml": "resources:\n  - " + srv.URL + "/two.yaml\n",
+		"kustomization.yaml":     manifesttest.Resources("./cm.yaml"),
+		"cm.yaml":                manifesttest.YAML(manifesttest.ConfigMap("", "base", nil)),
+		"one/kustomization.yaml": manifesttest.Resources(srv.URL + "/one.yaml"),
+		"two/kustomization.yaml": manifesttest.Resources(srv.URL + "/two.yaml"),
 	})
 
 	fsys := memFSWith(t, map[string]string{
-		"kustomization.yaml":   "resources: [a, b, c]\n",
-		"a/kustomization.yaml": "resources:\n  - git::https://example.com/o/r//one?ref=v1\n",
-		"b/kustomization.yaml": "resources:\n  - git::https://example.com/o/r//two?ref=v1\n",
-		"c/kustomization.yaml": "resources:\n  - git::https://example.com/o/r//one?ref=v1\n",
+		"kustomization.yaml":   manifesttest.Resources("a", "b", "c"),
+		"a/kustomization.yaml": manifesttest.Resources("git::https://example.com/o/r//one?ref=v1"),
+		"b/kustomization.yaml": manifesttest.Resources("git::https://example.com/o/r//two?ref=v1"),
+		"c/kustomization.yaml": manifesttest.Resources("git::https://example.com/o/r//one?ref=v1"),
 	})
 
 	var calls atomic.Int32
@@ -349,13 +353,13 @@ func TestPreflightGitBase_SymlinkEscapeNotMaterialized(t *testing.T) {
 	outside := t.TempDir()
 	const sentinel = "host-secret-exfil"
 	hostFile := filepath.Join(outside, "host.yaml")
-	testutil.WriteFileAt(t, hostFile, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: "+sentinel+"\n")
+	testutil.WriteFileAt(t, hostFile, manifesttest.YAML(manifesttest.ConfigMap("", sentinel, nil)))
 
 	worktree := fakeWorktree(t, map[string]string{
-		"kustomization.yaml":  "resources:\n  - ./cm.yaml\n  - ./creds.yaml\n",
+		"kustomization.yaml":  manifesttest.Resources("./cm.yaml", "./creds.yaml"),
 		".github/x.yaml":      "hidden",
 		"node_modules/y.yaml": "hidden",
-		"cm.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: base}\n",
+		"cm.yaml":             manifesttest.YAML(manifesttest.ConfigMap("", "base", nil)),
 	})
 	// The attacker's symlink: a referenced resource whose target escapes the base.
 	if err := os.Symlink(hostFile, filepath.Join(worktree, "creds.yaml")); err != nil {
@@ -373,7 +377,7 @@ func TestPreflightGitBase_SymlinkEscapeNotMaterialized(t *testing.T) {
 
 	fsys := memFSWith(
 		t,
-		map[string]string{"kustomization.yaml": "resources:\n  - git::https://example.com/o/r?ref=v1\n"},
+		map[string]string{"kustomization.yaml": manifesttest.Resources("git::https://example.com/o/r?ref=v1")},
 	)
 	cache := newTestTreeCache(t, "")
 	withFakeGitBase(t, cache, worktree, nil)
@@ -425,21 +429,20 @@ func TestRender_NestedGitBasesAndIntervals(t *testing.T) {
 	}{
 		{
 			name:          "resources",
-			kustomization: "resources:\n  - package\n",
-			resource:      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n",
+			kustomization: manifesttest.Resources("package"),
+			resource:      manifesttest.YAML(manifesttest.ConfigMap("", "first", nil)),
 			marker:        "name: ",
 		},
 		{
 			name:          "transformers",
-			kustomization: "resources:\n  - root.yaml\ntransformers:\n  - package\n",
-			resource: "apiVersion: builtin\nkind: LabelTransformer\nmetadata: {name: labels}\n" +
-				"labels: {nested: first}\nfieldSpecs:\n  - path: metadata/labels\n    create: true\n",
-			marker: "nested: ",
+			kustomization: manifesttest.YAML(types.Kustomization{Resources: []string{"root.yaml"}, Transformers: []string{"package"}}),
+			resource:      manifesttest.YAML(manifesttest.Builtin("labels", &builtins.LabelTransformerPlugin{Labels: map[string]string{"nested": "first"}, FieldSpecs: []types.FieldSpec{{Path: "metadata/labels", CreateIfNotPresent: true}}})),
+			marker:        "nested: ",
 		},
 		{
 			name:          "generators",
-			kustomization: "generators:\n  - package\n",
-			resource:      "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: first}\nliterals: [nested=gitbase]\n",
+			kustomization: manifesttest.YAML(types.Kustomization{Generators: []string{"package"}}),
+			resource:      manifesttest.YAML(manifesttest.Builtin("first", &builtins.ConfigMapGeneratorPlugin{LiteralSources: []string{"nested=gitbase"}})),
 			marker:        "name: ",
 		},
 	} {
@@ -468,12 +471,14 @@ func testRenderNestedGitBasesAndIntervalsCase(
 	const childURL = "file:///example.invalid/o/child.git"
 
 	parent := fakeWorktree(t, map[string]string{
-		"kustomization.yaml":         testCaseInput.kustomization,
-		"package/kustomization.yaml": "resources:\n  - " + childURL + "?timeout=9s&submodules=true\n",
-		"root.yaml":                  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: root}\n",
+		"kustomization.yaml": testCaseInput.kustomization,
+		"package/kustomization.yaml": manifesttest.Resources(
+			childURL + "?timeout=9s&submodules=true",
+		),
+		"root.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "root", nil)),
 	})
 	child := fakeWorktree(t, map[string]string{
-		"kustomization.yaml": "resources:\n  - cm.yaml\n", "cm.yaml": testCaseInput.resource,
+		"kustomization.yaml": manifesttest.Resources("cm.yaml"), "cm.yaml": testCaseInput.resource,
 	})
 	for _, dir := range []string{parent, child} {
 		r := testutil.GitInit(t, dir)
@@ -521,7 +526,7 @@ func testRenderNestedGitBasesAndIntervalsCase(
 		Key: "root",
 		FS: fstest.MapFS{
 			"kustomization.yaml": &fstest.MapFile{
-				Data: []byte("resources:\n  - " + parentURL + "?timeout=5s&submodules=false\n"),
+				Data: []byte(manifesttest.Resources(parentURL + "?timeout=5s&submodules=false")),
 			},
 		},
 	}
@@ -584,7 +589,7 @@ func testRenderNestedGitBasesAndIntervalsCase(
 			assert.FatalIf(t, request.MaxAge != tc.maxAge, "nested interval = %v, want %v", request.MaxAge, tc.maxAge)
 		}
 	}
-	update("kustomization.yaml", "resources:\n  - "+parentURL+"?timeout=5s&submodules=false\n")
+	update("kustomization.yaml", manifesttest.Resources(parentURL+"?timeout=5s&submodules=false"))
 	{
 		_, err := render("1ns")
 		assert.FatalIf(
@@ -600,11 +605,21 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 	t.Parallel()
 	const base = "apps/base"
 	const child = base + "/child"
-	const control = "resources: [cm.yaml]\n"
-	const generator = "apiVersion: builtin\nkind: ConfigMapGenerator\n" +
-		"metadata: {name: child}\noptions: {disableNameSuffixHash: true}\nliterals: [key=value]\n"
-	const transformer = "apiVersion: builtin\nkind: ValueAddTransformer\nmetadata: {name: loader}\n" +
-		"targets:\n  - fieldPath: data/loader\n    selector: {kind: ConfigMap}\n"
+	control := manifesttest.Resources("cm.yaml")
+	generator := manifesttest.YAML(
+		manifesttest.Builtin(
+			"child",
+			&builtins.ConfigMapGeneratorPlugin{
+				Options:        &types.GeneratorOptions{DisableNameSuffixHash: true},
+				LiteralSources: []string{"key=value"},
+			},
+		),
+	)
+	plugin := &builtins.ValueAddTransformerPlugin{}
+	plugin.Targets = slices.Grow(plugin.Targets, 1)[:1]
+	plugin.Targets[0].FieldPath = "data/loader"
+	plugin.Targets[0].Selector = &types.Selector{Kind: manifest.KindConfigMap}
+	transformer := manifesttest.YAML(manifesttest.Builtin("loader", plugin))
 	linkedControl := [2]string{child + "/kustomization.yaml", "../control.yaml"}
 	alternate := map[string]string{child + "/kustomization.yml": control}
 	multiple := map[string]string{
@@ -652,15 +667,15 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 			name: "cycle", link: linkedControl, artifact: true,
 			wantError: "cycle detected", wantPath: child + "/descendant",
 			files: map[string]string{
-				child + "/kustomization.yml":             "resources: [descendant]\n",
-				child + "/descendant/kustomization.yaml": "resources: [..]\n",
+				child + "/kustomization.yml":             manifesttest.Resources("descendant"),
+				child + "/descendant/kustomization.yaml": manifesttest.Resources(".."),
 			},
 		},
 		{
 			name: "duplicate", link: linkedControl, artifact: true,
 			wantError: "already registered id", wantPath: base + "/local",
 			files: map[string]string{
-				base + "/kustomization.yaml":       "resources: [child, local]\n",
+				base + "/kustomization.yaml":       manifesttest.Resources("child", "local"),
 				child + "/kustomization.yml":       control,
 				child + "/cm.yaml":                 cmYAML("shared"),
 				base + "/local/kustomization.yaml": control,
@@ -670,14 +685,14 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 		{
 			name: "canonical-child", artifact: true, data: map[string]any{"loader": "child"},
 			files: map[string]string{
-				child + "/kustomization.yaml": control + "transformers: [loader.yaml]\n",
+				child + "/kustomization.yaml": manifesttest.YAML(types.Kustomization{Resources: []string{"cm.yaml"}, Transformers: []string{"loader.yaml"}}),
 				child + "/loader.yaml":        transformer,
 			},
 		},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			t.Parallel()
-			field, input := "resources", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\n"
+			field, input := "resources", manifesttest.YAML(manifesttest.ConfigMap("", "child", nil))
 			if fixture.generators {
 				field, input = "generators", generator
 			}
@@ -702,9 +717,7 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 				}
 				assert.NoError(t, err)
 				assert.FatalIf(t, len(output) != 1, "got %d rendered objects, want 1", len(output))
-				want := map[string]any{
-					"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "child"},
-				}
+				want := manifesttest.Document(manifesttest.ConfigMap("", "child", nil))
 				if fixture.data != nil {
 					want["data"] = fixture.data
 				}
@@ -728,7 +741,7 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 					assert.Diff(t, cached.Warnings, first.Warnings)
 				}
 				source := &store.SourceArtifact{Key: "root", FS: fstest.MapFS{"kustomization.yaml": {
-					Data: []byte("resources:\n  - " + url + "//" + entry + "?ref=" + ref + "\n"),
+					Data: []byte(manifesttest.Resources(url + "//" + entry + "?ref=" + ref)),
 				}}}
 				check(t, cache, source, ".")
 			})
@@ -750,10 +763,10 @@ func TestRender_RemoteLinkPolicies(t *testing.T) {
 
 func TestRender_DuplicateID_RemoteControlView(t *testing.T) {
 	t.Parallel()
-	const control = "resources: [cm.yaml]\n"
+	control := manifesttest.Resources("cm.yaml")
 	cm := cmYAML("shared")
 	checkout := newRemoteLinkCheckout(t, map[string]string{
-		"apps/base/kustomization.yaml":      "resources: [child]\n",
+		"apps/base/kustomization.yaml":      manifesttest.Resources("child"),
 		"apps/base/control.yaml":            control,
 		"apps/base/child/kustomization.yml": control,
 		"apps/base/child/cm.yaml":           cm,
@@ -762,7 +775,7 @@ func TestRender_DuplicateID_RemoteControlView(t *testing.T) {
 	cache := newTestTreeCache(t, "")
 	cache.SetGitBaseFetcher(remoteLinkFixtureFetcher(t))
 	source := &store.SourceArtifact{Key: "root", FS: fstest.MapFS{
-		"kustomization.yaml":       {Data: []byte("resources:\n  - " + remote + "\n  - local\n")},
+		"kustomization.yaml":       {Data: []byte(manifesttest.Resources(remote, "local"))},
 		"local/kustomization.yaml": {Data: []byte(control)},
 		"local/cm.yaml":            {Data: []byte(cm)},
 	}}

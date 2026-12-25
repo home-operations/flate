@@ -10,7 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,100 +35,96 @@ func (r *countedInput) Read(p []byte) (int, error) {
 
 func TestLoadInputs_Stdin(t *testing.T) {
 	t.Parallel()
+	const cipher = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
+	data := map[string]string{"Z": cipher, "A": cipher, "PLAIN": "readable", "EMPTY": ""}
 	for _, tc := range []struct {
 		name         string
 		paths        []string
-		body         string
+		encrypted    runtime.Object
 		cancel, fail bool
 	}{
 		{name: "single", paths: []string{"-"}},
 		{name: "duplicate", paths: []string{"-", "-"}, fail: true},
 		{name: "canceled", paths: []string{"-"}, cancel: true, fail: true},
 		{name: "file"},
-		{name: "encrypted Secret", paths: []string{"-"}, body: "apiVersion: v1\nkind: Secret\nmetadata: {name: encrypted, namespace: apps}\nstringData: {Z: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]', A: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]', PLAIN: readable, EMPTY: ''}\n"},
-		{name: "encrypted ConfigMap", paths: []string{"-"}, body: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: encrypted, namespace: apps}\ndata: {Z: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]', A: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]', PLAIN: readable, EMPTY: ''}\n"},
+		{name: "encrypted Secret", paths: []string{"-"}, encrypted: &corev1.Secret{Name: "encrypted", Namespace: "apps", StringData: data}},
+		{name: "encrypted ConfigMap", paths: []string{"-"}, encrypted: manifesttest.ConfigMap("apps", "encrypted", data)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testLoadInputsStdinCase1(t, &tc)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			body := manifesttest.Manifests(externalConfig("supplied"))
+			if tc.encrypted != nil {
+				body = manifesttest.Manifests(tc.encrypted)
+			}
+			input := &countedInput{reader: strings.NewReader(body)}
+			paths := tc.paths
+			if paths == nil {
+				paths = []string{substitutionInput(t, body)}
+			}
+			c := commonFlags{supply: paths}
+			err := c.loadInputs(ctx, input)
+			assert.FatalIf(t, (err != nil) != tc.fail, "load: %v", err)
+			want := 0
+			if !tc.fail && tc.paths != nil {
+				want = len(body)
+			}
+			assert.Equal(t, input.bytes, want)
+			if tc.fail {
+				return
+			}
+			assert.FatalIf(t, len(c.suppliedObjects) != 1, "objects=%d", len(c.suppliedObjects))
+			if tc.encrypted != nil {
+				child := c.suppliedObjects[0]
+				checkSuppliedData(t, child.Obj.(manifest.Data), "A", "Z")
+				assert.Equal(t, len(child.Warnings), 0)
+			}
 		})
 	}
 }
 
-func testLoadInputsStdinCase1(t *testing.T, tc *struct {
-	name   string
-	paths  []string
-	body   string
-	cancel bool
-	fail   bool
-},
-) {
+func checkSuppliedData(t *testing.T, data manifest.Data, encrypted ...string) {
 	t.Helper()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	if tc.cancel {
-		cancel()
+	for _, key := range encrypted {
+		value, err := data.Value(key)
+		assert.NoError(t, err)
+		assert.Equal(t, value.Found, true)
+		assert.Equal(t, value.Encrypted, true)
 	}
-	body := tc.body
-	if body == "" {
-		body = externalCM
-	}
-	input := &countedInput{reader: strings.NewReader(body)}
-	paths := tc.paths
-	if paths == nil {
-		paths = []string{substitutionInput(t, externalCM)}
-	}
-	c := commonFlags{supply: paths}
-	err := c.loadInputs(ctx, input)
-	assert.FatalIf(t, (err != nil) != tc.fail,
-		"load: %v", err)
-
-	want := 0
-	if tc.name == "single" || tc.body != "" {
-		want = len(body)
-	}
-	assert.FatalIf(t, input.bytes != want,
-		"stdin bytes=%d, want %d", input.bytes, want)
-	assert.FatalIf(t, !tc.fail && len(c.suppliedObjects) != 1,
-		"objects=%d", len(c.suppliedObjects))
-
-	if tc.body != "" {
-		child := c.suppliedObjects[0]
-		data := child.Obj.(manifest.Data)
-		for _, key := range []string{"A", "Z"} {
-			adaptedResult1, err := data.Value(key)
-			present := adaptedResult1.Found
-			assert.NoError(t, err)
-			assert.Equal(t, present, true)
-			assert.Equal(t, adaptedResult1.Encrypted, true)
-		}
-		for key, want := range map[string]string{"PLAIN": "readable", "EMPTY": ""} {
-			adaptedResult2, err := data.Value(key)
-			got, present := adaptedResult2.Value, adaptedResult2.Found
-			assert.NoError(t, err)
-			assert.Equal(t, present, true)
-			assert.Equal(t, got, want)
-		}
-		assert.Equal(t, len(child.Warnings), 0)
+	for key, want := range map[string]string{"PLAIN": "readable", "EMPTY": ""} {
+		value, err := data.Value(key)
+		assert.NoError(t, err)
+		assert.Equal(t, value.Found, true)
+		assert.Equal(t, value.Value, want)
 	}
 }
 
 func TestLoadInputs_AnyKind(t *testing.T) {
 	t.Parallel()
-	body := externalCM + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: remote, namespace: apps}\nspec: {url: 'file:///fixture'}\n---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: widgets.example.io}\nspec: {group: example.io}\n---\napiVersion: example.io/v1\nkind: Widget\nmetadata: {name: custom, namespace: apps}\nspec: {payload: retained}\n"
-	cipher := "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"
-	var bodySb112 strings.Builder
-	for _, kind := range []string{manifest.KindSecret, manifest.KindConfigMap} {
-		field := "data"
-		if kind == manifest.KindSecret {
-			field = "stringData"
-		}
-		bodySb112.WriteString(
-			"---\napiVersion: v1\nkind: " + kind + "\nmetadata: {name: auth, namespace: apps}\n" + field + ": {VALUE: '" + cipher + "', EMPTY: '', PLAIN: readable}\nsops: {encrypted_regex: " + field + "}\n",
-		)
+	const cipher = "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"
+	values := map[string]string{"VALUE": cipher, "PLAIN": "readable", "EMPTY": ""}
+	secret := &unstructured.Unstructured{
+		Object: manifesttest.Document(&corev1.Secret{Name: "auth", Namespace: "apps", StringData: values}),
 	}
-	body += bodySb112.String()
+	secret.Object["sops"] = map[string]any{"encrypted_regex": "stringData"}
+	cm := &unstructured.Unstructured{Object: manifesttest.Document(manifesttest.ConfigMap("apps", "auth", values))}
+	cm.Object["sops"] = map[string]any{"encrypted_regex": "data"}
+	body := manifesttest.Manifests(
+		externalConfig("supplied"),
+		&sourcev1.GitRepository{
+			Name:      "remote",
+			Namespace: "apps",
+			Spec:      sourcev1.GitRepositorySpec{URL: "file:///fixture"},
+		},
+		widgetDefinition(apix.NamespaceScoped),
+		suppliedWidget("apps"),
+		secret,
+		cm,
+	)
 	c := commonFlags{supply: []string{"-"}}
 	if err := c.loadInputs(t.Context(), strings.NewReader(body)); err != nil {
 		t.Fatal(err)
@@ -135,25 +139,13 @@ func TestLoadInputs_AnyKind(t *testing.T) {
 	)
 
 	for _, child := range c.suppliedObjects[4:] {
-		data := child.Obj.(manifest.Data)
-		adaptedResult3, err := data.Value("VALUE")
-		present := adaptedResult3.Found
-		assert.NoError(t, err)
-		assert.Equal(t, present, true)
-		assert.Equal(t, adaptedResult3.Encrypted, true)
-		for key, want := range map[string]string{"PLAIN": "readable", "EMPTY": ""} {
-			adaptedResult4, err := data.Value(key)
-			got, present := adaptedResult4.Value, adaptedResult4.Found
-			assert.NoError(t, err)
-			assert.Equal(t, present, true)
-			assert.Equal(t, got, want)
-		}
+		checkSuppliedData(t, child.Obj.(manifest.Data), "VALUE")
 		assert.Equal(t, len(child.Warnings), 0)
 	}
 }
 
-func testLoadInputsDevStdin(t *testing.T) {
-	t.Helper()
+func TestLoadInputs_DeviceStdin(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("/dev/stdin"); err != nil {
 		t.Skip("/dev/stdin unavailable")
 	}
@@ -163,7 +155,7 @@ func testLoadInputsDevStdin(t *testing.T) {
 
 		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$")
 		cmd.Env = append(os.Environ(), "FLATE_TEST_DEV_STDIN=1")
-		cmd.Stdin = strings.NewReader(externalCM)
+		cmd.Stdin = strings.NewReader(manifesttest.Manifests(externalConfig("supplied")))
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("stdin test: %v: %s", err, output)
 		}
@@ -182,10 +174,11 @@ func testLoadInputsDevStdin(t *testing.T) {
 	)
 }
 
-func testRunSupplyStdin(t *testing.T) {
-	t.Helper()
+//nolint:paralleltest // CLI invocations set the process logger.
+func TestRun_SupplyStdin(t *testing.T) {
 	root := substitutionFixture(t, substitutionReference("ConfigMap", false), "${VALUE}")
-	input := &countedInput{reader: strings.NewReader(externalCM)}
+	body := manifesttest.Manifests(externalConfig("supplied"))
+	input := &countedInput{reader: strings.NewReader(body)}
 	var stdout, stderr bytes.Buffer
 	cmd := New("test", RunConfig{})
 	cmd.SetIn(input)
@@ -195,7 +188,7 @@ func testRunSupplyStdin(t *testing.T) {
 	if err := cmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("stdin command: %v: %s", err, stderr.String())
 	}
-	if got := substitutionOutput(t, stdout.String()); got != "supplied" || input.bytes != len(externalCM) {
+	if got := substitutionOutput(t, stdout.String()); got != "supplied" || input.bytes != len(body) {
 		t.Fatalf("stdin result=%q bytes=%d", got, input.bytes)
 	}
 }

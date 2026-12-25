@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	gogit "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/protocol"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/plumbing/transport/file"
@@ -19,40 +21,63 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+const remoteInput = "app/cm.yaml"
+
 type countedFixtureLoader struct {
-	fixture *testfixture.Fixture
-	calls   atomic.Int64
+	store             storage.Storer
+	endpoint          url.URL
+	revision, payload string
+	calls             atomic.Int64
 }
 
 func (l *countedFixtureLoader) Load(endpoint *url.URL) (storage.Storer, error) {
 	l.calls.Add(1)
-	return l.fixture.Load(endpoint)
+	if endpoint.String() != l.endpoint.String() {
+		return nil, transport.ErrRepositoryNotFound
+	}
+	return struct{ storage.Storer }{l.store}, nil
+}
+
+func remoteFetcher(t *testing.T, cacheRoot string) (*Fetcher, *countedFixtureLoader) {
+	t.Helper()
+	dir := t.TempDir()
+	payload := manifesttest.YAML(manifesttest.ConfigMap("apps", "output", map[string]string{"value": "committed"}))
+	mustInitRepoWithFiles(t, dir, map[string]string{remoteInput: payload})
+	revision := mustSetRefToHEAD(t, dir, plumbing.Main.String())
+	remote, err := gogit.PlainOpen(dir)
+	assert.NoError(t, err)
+	loader := &countedFixtureLoader{
+		store: remote.Storer, payload: payload, revision: revision,
+		endpoint: url.URL{Scheme: "git", Host: "remote.invalid", Path: "/source"},
+	}
+	server := file.NewTransport(file.Options{Loader: loader})
+	fetcher := &Fetcher{
+		Network: networktest.New(t),
+		Cache:   cachetest.New(t, cacheRoot, sourcecache.New),
+		Depth:   0,
+		GitTransports: Transports{
+			loader.endpoint.Scheme: func(ctx context.Context, req TransportRequest) (Connection, error) {
+				return server.Connect(
+					ctx,
+					&transport.Request{URL: req.URL, Command: req.Command, Protocol: protocol.Version(req.Protocol)},
+				)
+			},
+		},
+	}
+	return fetcher, loader
 }
 
 func TestFetcher_FixtureConcurrentAndWarmCache(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "remote-inputs", "git-source")
-	loader := &countedFixtureLoader{fixture: fixture}
-	server := file.NewTransport(file.Options{Loader: loader})
-	fetcher := &Fetcher{
-		Network: networktest.New(t),
-		Cache:   cachetest.New(t, t.TempDir(), sourcecache.New),
-		Depth:   0,
-		GitTransports: Transports{"git": func(ctx context.Context, req TransportRequest) (Connection, error) {
-			return server.Connect(
-				ctx,
-				&transport.Request{URL: req.URL, Command: req.Command, Protocol: protocol.Version(req.Protocol)},
-			)
-		}},
-	}
+	fetcher, loader := remoteFetcher(t, t.TempDir())
 	repo := &manifest.GitRepository{
-		Name: "remote", Namespace: "apps", URL: "git://remote.fixture.invalid/source",
-		Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+		Name: "remote", Namespace: "apps", URL: loader.endpoint.String(),
+		Reference: &sourcev1.GitRepositoryRef{Branch: plumbing.Main.Short()},
 	}
 	var artifacts [2]*store.SourceArtifact
 	var errors [2]error
@@ -87,8 +112,8 @@ func TestFetcher_FixtureConcurrentAndWarmCache(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, loader.calls.Load(), int64(1))
 	assert.Equal(t, warm.Key, artifacts[0].Key)
-	assert.Equal(t, warm.Revision, fixture.Resolve(t, "@@commit:remote@@", ""))
-	data, err := fs.ReadFile(warm.FS, "app/cm.yaml")
+	assert.Equal(t, warm.Revision, loader.revision)
+	data, err := fs.ReadFile(warm.FS, remoteInput)
 	assert.NoError(t, err)
-	assert.Equal(t, string(data), fixture.Read(t, "remote/app/cm.yaml", ""))
+	assert.Equal(t, string(data), loader.payload)
 }

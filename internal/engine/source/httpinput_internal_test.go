@@ -17,6 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/fetcherr"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -111,16 +113,18 @@ func testAcquireConditionalValidationCompletion(t *testing.T) {
 	var version atomic.Int32
 	version.Store(1)
 	var trace remoteHTTPTrace
-	srv := trace.serve(t, func() string { return fmt.Sprintf("version: v%d\n", version.Load()) })
+	srv := trace.serve(t, func() string {
+		return manifesttest.YAML(map[string]string{"version": fmt.Sprintf("v%d", version.Load())})
+	})
 	root := t.TempDir()
 	for _, run := range []struct {
 		name              string
 		version           int32
 		status, bodyBytes int
 	}{
-		{"initial", 1, http.StatusOK, len("version: v1\n")},
+		{"initial", 1, http.StatusOK, len(manifesttest.YAML(map[string]string{"version": "v1"}))},
 		{"unchanged", 1, http.StatusNotModified, 0},
-		{"changed", 2, http.StatusOK, len("version: v2\n")},
+		{"changed", 2, http.StatusOK, len(manifesttest.YAML(map[string]string{"version": "v2"}))},
 	} {
 		version.Store(run.version)
 		c := newTestHTTPInputs(t, root)
@@ -134,8 +138,15 @@ func testAcquireConditionalValidationCompletion(t *testing.T) {
 			assert.NoError(t, err)
 
 			body, err := fs.ReadFile(input, "content")
-			assert.FatalIf(t, err != nil || string(body) != fmt.Sprintf("version: v%d\n", run.version),
-				"%s: body=%q, error=%v", run.name, body, err)
+			assert.FatalIf(
+				t,
+				err != nil ||
+					string(body) != manifesttest.YAML(map[string]string{"version": fmt.Sprintf("v%d", run.version)}),
+				"%s: body=%q, error=%v",
+				run.name,
+				body,
+				err,
+			)
 		}
 		got := trace.snapshot()[before:]
 		t.Logf("%s: requests=%+v accepted_connections=%d", run.name, got, trace.connections.Load())
@@ -500,9 +511,9 @@ func testAcquireConditionalValidationCase(t *testing.T, validator *string,
 		body, err := fs.ReadFile(input, "content")
 		identity := sourcecache.AcquisitionIdentity(input)
 		t.Logf("run=%d body=%q identity=%s requests=%+v", run, body, identity, trace.snapshot())
-		want := "version: v2\n"
+		want := manifesttest.YAML(map[string]string{"version": "v2"})
 		if run == 1 {
-			want = "version: v1\n"
+			want = manifesttest.YAML(map[string]string{"version": "v1"})
 			if identity == firstIdentity {
 				t.Error("changed alias target retained acquisition identity")
 			}
@@ -521,9 +532,19 @@ func testAcquireConditionalValidationCase(t *testing.T, validator *string,
 	}
 	assert.Diff(t, trace.snapshot(), []remoteHTTPRequest{
 		{Method: http.MethodGet, Path: "/latest.yaml", Status: http.StatusFound},
-		{Method: http.MethodGet, Path: "/v2.yaml", Status: http.StatusOK, Bytes: len("version: v2\n")},
+		{
+			Method: http.MethodGet,
+			Path:   "/v2.yaml",
+			Status: http.StatusOK,
+			Bytes:  len(manifesttest.YAML(map[string]string{"version": "v2"})),
+		},
 		{Method: http.MethodGet, Path: "/latest.yaml", Status: http.StatusFound},
-		{Method: http.MethodGet, Path: "/v1.yaml", Status: http.StatusOK, Bytes: len("version: v1\n")},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1.yaml",
+			Status: http.StatusOK,
+			Bytes:  len(manifesttest.YAML(map[string]string{"version": "v1"})),
+		},
 	})
 }
 
@@ -570,7 +591,7 @@ func testAcquireConditionalValidationCase2(t *testing.T, scenario *string,
 		body, err := fs.ReadFile(input, "content")
 		assert.FatalIf(
 			t,
-			err != nil || string(body) != fmt.Sprintf("object: %d\n", run),
+			err != nil || string(body) != manifesttest.YAML(map[string]int{"object": run}),
 			"run=%d body=%q, error=%v",
 			run,
 			body,
@@ -645,11 +666,8 @@ func testAcquireConditionalValidationCaseCallback(
 		w.Header().Set("Last-Modified", testCaseInput.older.Format(http.TimeFormat))
 	}
 
-	record.Bytes, _ = fmt.Fprintf(
-		w,
-		"version: %s\n",
-		strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".yaml"),
-	)
+	version := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".yaml")
+	record.Bytes, _ = io.WriteString(w, manifesttest.YAML(map[string]string{"version": version}))
 }
 
 type testAcquireConditionalValidationCase2CallbackInputs struct {
@@ -685,7 +703,7 @@ func testAcquireConditionalValidationCase2Callback(
 		if testCaseInput.phase.Load() == 0 && strings.HasPrefix((*(*testCaseInput.scenario)), "direct-to-") {
 			w.Header().Set("ETag", etag)
 			w.Header().Set("Last-Modified", modified)
-			_, _ = io.WriteString(w, "object: 0\n")
+			_, _ = io.WriteString(w, manifesttest.YAML(map[string]int{"object": 0}))
 			return
 		}
 		http.Redirect(w, r, "/hop", http.StatusFound)
@@ -710,5 +728,5 @@ func testAcquireConditionalValidationCase2Callback(
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	_, _ = fmt.Fprintf(w, "object: %d\n", testCaseInput.phase.Load())
+	_, _ = io.WriteString(w, manifesttest.YAML(map[string]int32{"object": testCaseInput.phase.Load()}))
 }

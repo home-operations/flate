@@ -9,10 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v6/plumbing/protocol"
-	"github.com/go-git/go-git/v6/plumbing/transport"
-	"github.com/go-git/go-git/v6/plumbing/transport/file"
-
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -20,10 +16,7 @@ import (
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
-	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -140,27 +133,12 @@ func gitCompositionSnapshot(t *testing.T, root string) map[string]gitComposition
 
 func TestFetcher_CompositionCheckout(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "remote-inputs", "git-source")
-	server := file.NewTransport(file.Options{Loader: fixture})
-	fetcher := &Fetcher{
-		Network: networktest.New(t),
-		Cache:   cachetest.New(t, "", sourcecache.New),
-		GitTransports: Transports{"git": func(ctx context.Context, request TransportRequest) (Connection, error) {
-			return server.Connect(
-				ctx,
-				&transport.Request{
-					URL:      request.URL,
-					Command:  request.Command,
-					Protocol: protocol.Version(request.Protocol),
-				},
-			)
-		}},
-	}
-	ignore := "app/cm.yaml\n"
+	fetcher, loader := remoteFetcher(t, "")
+	ignore := remoteInput + "\n"
 	repository := &manifest.GitRepository{
 		Name:      "remote",
 		Namespace: "ns",
-		URL:       "git://remote.fixture.invalid/source",
+		URL:       loader.endpoint.String(),
 		Ignore:    &ignore,
 		Include:   []sourcev1.GitRepositoryInclude{{GitRepositoryRef: manifest.LocalObjectReference{Name: "input"}}},
 	}
@@ -173,7 +151,7 @@ func TestFetcher_CompositionCheckout(t *testing.T) {
 		nil,
 	)
 	assert.NoError(t, err)
-	data, err := fs.ReadFile(artifact.FS, "app/cm.yaml")
+	data, err := fs.ReadFile(artifact.FS, remoteInput)
 	assert.NoError(t, err)
-	assert.Equal(t, string(data), fixture.Read(t, "remote/app/cm.yaml", ""))
+	assert.Equal(t, string(data), loader.payload)
 }

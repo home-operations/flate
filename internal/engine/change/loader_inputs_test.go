@@ -1,7 +1,6 @@
 package change_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path"
@@ -10,6 +9,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
@@ -17,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,23 +39,32 @@ func TestFinalizeIndex_ImplicitAndTerminalInputs(t *testing.T) {
 				t,
 				root,
 				"entry/sibling.json",
-				`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"sibling"}}`,
+				string(manifesttest.JSON(manifesttest.ConfigMap("", "sibling", nil)).Raw),
 			)
-			testutil.WriteFile(t, root, overlay+"/kustomization.yaml", "resources: ["+filepath.ToSlash(base)+"]\n")
+			testutil.WriteFile(t, root, overlay+"/kustomization.yaml", manifesttest.Resources(filepath.ToSlash(base)))
 			testutil.WriteFile(
 				t,
 				root,
 				"shared/kustomization.yaml",
-				"resources: [cm.yaml]\npatches: [{path: ../inputs/patch}]\nconfigMapGenerator: [{name: values, files: [key=../inputs/value], env: ../inputs/env}]\nreplacements: [{path: ../inputs/missing}]\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"cm.yaml"},
+						Patches:   []types.Patch{{Path: "../inputs/patch"}},
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "values", FileSources: []string{"key=../inputs/value"}, EnvSource: "../inputs/env"},
+						},
+						Replacements: []types.ReplacementField{{Path: "../inputs/missing"}},
+					},
+				),
 			)
-			testutil.WriteFile(t, root, "shared/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n")
-			testutil.WriteFile(t, root, "inputs/patch", "- op: add\n  path: /data\n  value: {key: changed}\n")
+			testutil.WriteManifests(t, root, "shared/cm.yaml", manifesttest.ConfigMap("", "cm", nil))
 			testutil.WriteFile(
 				t,
 				root,
-				"inputs/value",
-				testutil.KustomizationYAML("terminal", "apps", "  path: ./hidden\n"),
+				"inputs/patch",
+				manifesttest.JSONPatch("add", "/data", map[string]string{"key": "changed"}),
 			)
+			testutil.WriteManifests(t, root, "inputs/value", manifesttest.Kustomization("apps", "terminal", "./hidden"))
 			testutil.WriteFile(t, root, "inputs/env", "KEY=value\n")
 			s := store.New()
 			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./entry"}
@@ -130,24 +146,7 @@ func TestFinalizeIndex_ImplicitAndTerminalInputs(t *testing.T) {
 
 func TestFilter_DuplicateDocumentKeys(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../shared]\nnamespace: one\nnamespace: two\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"shared/kustomization.yaml",
-		"resources: [cm.yaml]\npatches: [{path: ../inputs/ignored, path: ../inputs/patch}]\n",
-	)
-	testutil.WriteFile(t, root, "shared/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n")
-	testutil.WriteFile(t, root, "inputs/ignored", "[]\n")
-	testutil.WriteFile(t, root, "inputs/patch", "- op: add\n  path: /data\n  value: {key: changed}\n")
-	testutil.WriteFile(t, root, "alias/kustomization.yaml", "namespace: one\nx: &namespace y\n*namespace: z\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"merge/kustomization.yaml",
-		"a: &a {namespace: one}\nb: &b {namePrefix: pre-}\n<<: *a\n<<: *b\n",
-	)
+	root := testutil.DuplicateKustomizationKeys(t)
 	s := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./entry"}
 	s.AddObject(owner)
@@ -238,10 +237,17 @@ func testFinalizeIndexInputSourceViewsCase(t *testing.T, testCaseInput *string,
 	root := t.TempDir()
 	local := filepath.Join(root, ".artifacts", (*testCaseInput))
 	input := fstest.MapFS{
-		"entry/nested/kustomization.yaml": {Data: []byte("resources: [../../shared]\n")},
-		"shared/kustomization.yaml":       {Data: []byte("patches: [{path: ../inputs/patch}]\n")},
+		"entry/nested/kustomization.yaml": {Data: []byte(manifesttest.Resources("../../shared"))},
+		"shared/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Patches: []types.Patch{{Path: "../inputs/patch"}}})),
+		},
 	}
-	testutil.WriteFile(t, local, "shared/kustomization.yaml", "patches: [{path: ../inputs/host-only}]\n")
+	testutil.WriteFile(
+		t,
+		local,
+		"shared/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Patches: []types.Patch{{Path: "../inputs/host-only"}}}),
+	)
 	s := store.New()
 	source := &manifest.GitRepository{Name: "cluster", Namespace: "flux-system"}
 	s.AddObject(source)
@@ -331,36 +337,32 @@ func testFinalizeIndexSourceValuesReadersCase(
 	if (*testCaseInput) != "working" {
 		testutil.WriteFile(t, root, "charts/demo/host-only.yaml", "must not be read")
 	}
-	files, err := json.Marshal(
-		[]string{
-			"./config/prod.yaml",
-			"config/prod.yaml",
-			"config/missing.yaml",
-			"../escape.yaml",
-			"/absolute.yaml",
-			"config/../../escape.yaml",
-			"",
-			".",
-			"bad\x00.yaml",
-		},
-	)
-	assert.NoError(t, err)
-	group := manifest.SourceDomain
-	if (*testCaseInput) == "foreign" {
-		group = "foreign.example"
+	source := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster", Namespace: "flux-system"}
+	release := testutil.HelmRelease("demo", "", "charts/demo", source)
+	chart := &release.Spec.Chart.Spec
+	chart.SourceRef.APIVersion = sourcev1.GroupVersion.String()
+	if *testCaseInput == "foreign" {
+		chart.SourceRef.APIVersion = "foreign.example/v1"
 	}
-	testutil.WriteFile(t, root, "manifests/kustomization.yaml", "namespace: apps\nresources: [hr.yaml]\n")
-	testutil.WriteFile(t, root, "manifests/hr.yaml", fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: demo}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {apiVersion: %s/v1, kind: GitRepository, name: cluster, namespace: flux-system}
-      valuesFiles: %s
-      ignoreMissingValuesFiles: true
-`, group, files))
+	chart.ValuesFiles = []string{
+		"./config/prod.yaml",
+		"config/prod.yaml",
+		"config/missing.yaml",
+		"../escape.yaml",
+		"/absolute.yaml",
+		"config/../../escape.yaml",
+		"",
+		".",
+		"bad\x00.yaml",
+	}
+	chart.IgnoreMissingValuesFiles = true
+	testutil.WriteFile(
+		t,
+		root,
+		"manifests/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"hr.yaml"}}),
+	)
+	testutil.WriteManifests(t, root, "manifests/hr.yaml", release)
 	newLoader := func() (*loader.Loader, *readerForFilter, []string) {
 		t.Helper()
 		st := store.New()
@@ -486,18 +488,32 @@ func testFinalizeIndexSourceValuesReadersChartRef(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [chart.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("chart.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/chart.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata: {name: chart, namespace: apps}\nspec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: values}, valuesFiles: [config/prod.yaml, config/prod.yaml, entry/kustomization.yaml]}\n",
+		&sourcev1.HelmChart{
+			Name:      "chart",
+			Namespace: "apps",
+			Spec: sourcev1.HelmChartSpec{
+				Chart:       "charts/demo",
+				SourceRef:   sourcev1.LocalHelmChartSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "values"},
+				ValuesFiles: []string{"config/prod.yaml", "config/prod.yaml", "entry/kustomization.yaml"},
+			},
+		},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"hr.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo, namespace: apps}\nspec: {chartRef: {kind: HelmChart, name: chart}}\n",
+		&helmv2.HelmRelease{
+			Name:      "demo",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.HelmChartKind, Name: "chart"},
+			},
+		},
 	)
 	st := store.New()
 	admitForFilter(st, root)
@@ -607,24 +623,30 @@ func testFinalizeIndexOwnersOfFileResourcesEscapeCase(
 	testutil.WriteFile(
 		t,
 		dir, testCaseInput.
-			overlay+"/kustomization.yaml", "resources: ["+filepath.ToSlash(base)+"]\n",
+			overlay+"/kustomization.yaml", manifesttest.Resources(filepath.ToSlash(base)),
 	)
 	if testCaseInput.mixed {
-		testutil.WriteFile(
-			t,
-			dir,
-			"apps/homelab/sibling.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling}\n",
-		)
+		testutil.WriteManifests(t, dir, "apps/homelab/sibling.yaml", manifesttest.ConfigMap("", "sibling", nil))
 	}
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/base/postgres/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - cluster.yaml\npatches: [{path: ../../../inputs/patch}]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"cluster.yaml"},
+				Patches:    []types.Patch{{Path: "../../../inputs/patch"}},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "apps/base/postgres/cluster.yaml",
-		"apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: postgres\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/base/postgres/cluster.yaml",
+		&metav1.PartialObjectMetadata{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "postgres"},
+	)
 
 	s := store.New()
 	want := make([]manifest.FileReader, 0, 2)

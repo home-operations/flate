@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/cli/output"
@@ -195,13 +197,9 @@ func groupedComparisonFixture(selectedErr error) selectedInvocation {
 }
 
 func groupedComparisonDocument(name, value, noise string) map[string]any {
-	return map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{
-			"namespace": "apps", "name": name,
-			"annotations": map[string]any{"example.test/ignored": noise},
-		},
-		"data": map[string]any{"value": value},
-		"spec": map[string]any{"noise": noise},
-	}
+	cm := manifesttest.ConfigMap("apps", name, map[string]string{"value": value})
+	cm.Annotations = map[string]string{"example.test/ignored": noise}
+	doc := manifesttest.Document(cm)
+	doc["spec"] = map[string]any{"noise": noise}
+	return doc
 }

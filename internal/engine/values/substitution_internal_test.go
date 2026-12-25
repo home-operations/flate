@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -21,6 +23,17 @@ func TestSubstitutionNames_UnknownNode(t *testing.T) {
 
 func TestSubstitutionNames_ExcludedAndUnproved(t *testing.T) {
 	t.Parallel()
+	opaque := func(value any) map[string]any {
+		doc := manifesttest.Document(
+			manifesttest.ConfigMap(
+				"",
+				"",
+				map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
+			),
+		)
+		doc["value"] = value
+		return doc
+	}
 	for _, tc := range []struct {
 		name           string
 		doc            map[string]any
@@ -44,37 +57,23 @@ func TestSubstitutionNames_ExcludedAndUnproved(t *testing.T) {
 		{name: "no round trip", doc: map[string]any{"value": "literal"}, active: true, proven: true},
 		{name: "scalar round trip", doc: map[string]any{"value": math.Copysign(0, -1)}, active: true, proven: true, prepared: true, needs: true},
 		{
-			name: "opaque bare dollar",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-			},
+			name:   "opaque bare dollar",
+			doc:    manifesttest.Document(manifesttest.ConfigMap("", "", map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"})),
 			active: true, proven: true,
 		},
 		{
-			name: "opaque trailing dollar",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:token$,iv:y,tag:z,type:str]"},
-			},
+			name:   "opaque trailing dollar",
+			doc:    manifesttest.Document(manifesttest.ConfigMap("", "", map[string]string{"TOKEN": "ENC[AES256_GCM,data:token$,iv:y,tag:z,type:str]"})),
 			active: true, proven: true,
 		},
 		{
-			name: "opaque dollar with int64 framing",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": int64(9007199254740993),
-			},
+			name:   "opaque dollar with int64 framing",
+			doc:    opaque(int64(9007199254740993)),
 			active: true, proven: true, prepared: true,
 		},
 		{
-			name: "opaque dollar with timestamp framing",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC),
-			},
+			name:   "opaque dollar with timestamp framing",
+			doc:    opaque(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)),
 			active: true, proven: true, prepared: true,
 		},
 		{
@@ -83,12 +82,8 @@ func TestSubstitutionNames_ExcludedAndUnproved(t *testing.T) {
 			active: true, proven: true,
 		},
 		{
-			name: "opaque dollar with custom representation",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": countedSubstitutionYAML{count: new(int)},
-			},
+			name:   "opaque dollar with custom representation",
+			doc:    opaque(countedSubstitutionYAML{count: new(int)}),
 			active: true, proven: true, prepared: true, names: []string{"VALUE"},
 		},
 		{
@@ -122,37 +117,32 @@ func TestSubstitutionNames_ExcludedAndUnproved(t *testing.T) {
 
 func TestNeedsSubstitution_BinaryFraming(t *testing.T) {
 	t.Parallel()
+	config := func(data map[string]string) map[string]any {
+		doc := manifesttest.Document(manifesttest.ConfigMap("", "", data))
+		delete(doc, "metadata")
+		return doc
+	}
+	binaryKey := config(map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"})
+	binaryKey["\xff"] = "binary"
 	for _, tc := range []struct {
 		name string
 		doc  map[string]any
 	}{
 		{
 			name: "binary opaque dollar",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:\xff$TOKEN,iv:y,tag:z,type:str]"},
-			},
+			doc:  config(map[string]string{"TOKEN": "ENC[AES256_GCM,data:\xff$TOKEN,iv:y,tag:z,type:str]"}),
 		},
 		{
 			name: "binary value with opaque dollar",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]", "RAW": "\xff"},
-			},
+			doc:  config(map[string]string{"RAW": "\xff", "TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"}),
 		},
 		{
 			name: "binary key normalization",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"\xff": "binary",
-			},
+			doc:  binaryKey,
 		},
 		{
 			name: "binary without projected syntax",
-			doc: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"RAW": "\xff"},
-			},
+			doc:  config(map[string]string{"RAW": "\xff"}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

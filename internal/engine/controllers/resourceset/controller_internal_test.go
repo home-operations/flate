@@ -5,18 +5,23 @@ import (
 	"slices"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"github.com/google/go-cmp/cmp"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/resourceset"
@@ -48,8 +53,7 @@ func staticRSIP(
 ) *manifest.ResourceSetInputProvider {
 	vals := fluxopv1.ResourceSetInput{}
 	for k, v := range defaults {
-		raw := apiextensionsv1.JSON{Raw: []byte(`"` + v + `"`)}
-		vals[k] = &raw
+		vals[k] = manifesttest.JSON(v)
 	}
 	return &manifest.ResourceSetInputProvider{
 		Name: name, Namespace: ns,
@@ -84,15 +88,19 @@ func TestReconcile_NamedInputsFrom_ParksOnRSIP(t *testing.T) {
 	t.Parallel()
 	c, s := newController(t)
 	rs := &manifest.ResourceSet{
-		Name: "acl", Namespace: "flux-system",
+		Name:      "acl",
+		Namespace: "flux-system",
 		InputsFrom: []fluxopv1.InputProviderReference{
 			{Name: "rsip"},
 		},
-		ResourcesTemplate: `---
-apiVersion: example.com/v1
-kind: Widget
-metadata: {name: << inputs.user >>, namespace: flux-system}
-`,
+		ResourcesTemplate: "---\n" + manifesttest.Manifests(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "example.com/v1",
+				Kind:       "Widget",
+				Name:       "<< inputs.user >>",
+				Namespace:  "flux-system",
+			},
+		),
 	}
 	s.AddObject(rs)
 
@@ -251,34 +259,17 @@ func TestReconcile_EmitsFluxChildToStore(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "fleet", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"path": &apiextensionsv1.JSON{Raw: []byte(`"first"`)}},
-			{"path": &apiextensionsv1.JSON{Raw: []byte(`"second"`)}},
+			{"path": manifesttest.JSON("first")},
+			{"path": manifesttest.JSON("second")},
 		},
-		ResourcesTemplate: "---\n" +
-			testutil.KustomizationYAML("child", "", `  path: '<< inputs.path >>'
-  sourceRef: {kind: GitRepository, name: flux-system}
-`) + "---\n" +
-			`apiVersion: apps/v1
-kind: Deployment
-metadata: {name: bare}
-` + "---\n" +
-			`apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: bare}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: config}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: explicit, namespace: other}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: fleet}
-spec: {}
-`,
+		ResourcesTemplate: "---\n" + manifesttest.Manifests(
+			manifesttest.KustomizationFrom("", "child", "<< inputs.path >>", manifesttest.GitSource("", "flux-system")),
+			&appsv1.Deployment{Name: "bare"},
+			&rbacv1.ClusterRole{Name: "bare"},
+			manifesttest.ConfigMap("", "config", nil),
+			manifesttest.ConfigMap("other", "explicit", nil),
+			&fluxopv1.ResourceSet{Name: "fleet"},
+		),
 	}
 	s.AddObject(rs)
 
@@ -396,9 +387,11 @@ func TestReconcile_NamedOnlyRetainsNamedGate(t *testing.T) {
 func TestReconcile_AlreadyReady_NoTransientPending(t *testing.T) {
 	t.Parallel()
 	c, s := newController(t)
-	rs := &manifest.ResourceSet{Name: "ready", Namespace: "apps", ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}`}
+	rs := &manifest.ResourceSet{
+		Name:              "ready",
+		Namespace:         "apps",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", nil)),
+	}
 	s.AddObject(rs)
 	{
 		info := controllertest.DispatchToFixpoint(
@@ -440,19 +433,17 @@ func TestReconcile_DisabledUsesSuspensionGate(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			t.Parallel()
 			c, s := newController(t)
-			doc := map[string]any{
-				"apiVersion": fluxopv1.GroupVersion.String(),
-				"kind":       manifest.KindResourceSet,
-				"metadata": map[string]any{
-					"name":        "disabled",
-					"namespace":   "default",
-					"annotations": map[string]any{fluxopv1.ReconcileAnnotation: value},
+			doc := manifesttest.Document(
+				&fluxopv1.ResourceSet{
+					Annotations: map[string]string{fluxopv1.ReconcileAnnotation: value},
+					Name:        "disabled",
+					Namespace:   "default",
+					Spec: fluxopv1.ResourceSetSpec{
+						InputsFrom:        []fluxopv1.InputProviderReference{{Name: "missing"}},
+						ResourcesTemplate: "<< inputs.missing >>",
+					},
 				},
-				"spec": map[string]any{
-					"inputsFrom":        []any{map[string]any{"name": "missing"}},
-					"resourcesTemplate": "<< inputs.missing >>",
-				},
-			}
+			)
 			parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{DefaultNamespace: ""})
 			obj := parsed.Object
 			assert.FatalIf(t, err != nil, "%v", err)
@@ -483,7 +474,7 @@ func testReconcileRenderErrorMarksFailedCase(
 	c, s := newController(t)
 	rs := &manifest.ResourceSet{
 		Name: "broken", Namespace: "flux-system",
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", nil)),
 	}
 	provider := staticRSIP("input", rs.Namespace, nil, map[string]string{"value": "valid"})
 	switch *testCaseInput {
@@ -516,11 +507,13 @@ func testReconcileRenderErrorMarksFailedCase(
 	switch *testCaseInput {
 	case "template":
 		changed := *rs
-		changed.ResourcesTemplate = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: << .nonexistent.field >>}\n"
+		changed.ResourcesTemplate = manifesttest.YAML(manifesttest.ConfigMap("", "<< .nonexistent.field >>", nil))
 		s.AddObject(&changed)
 	case "typed child":
 		changed := *rs
-		changed.ResourcesTemplate += "---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: invalid}\nspec: {interval: []}\n"
+		invalid := manifesttest.Document(&helmv2.HelmRelease{Name: "invalid"})
+		assert.NoError(t, unstructured.SetNestedField(invalid, []any{}, "spec", "interval"))
+		changed.ResourcesTemplate += "---\n" + manifesttest.YAML(invalid)
 		s.AddObject(&changed)
 	case "provider export":
 		changed := *provider

@@ -11,6 +11,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/KimMachineGun/automemlimit/memlimit"
 
@@ -82,15 +89,28 @@ func TestMain_RegistryUserAgent(t *testing.T) {
 	t.Cleanup(registry.Close)
 	root := t.TempDir()
 	testutil.WriteFile(t, root, registryConfig, `{"auths":{"example.invalid":{}}}`)
-	testutil.WriteFile(t, root, "release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: demo, namespace: apps}
-spec:
-  interval: 1h
-  chart:
-    kind: OCIRepository
-    spec: {url: 'oci://`+strings.TrimPrefix(registry.URL, "https://")+`/demo', insecure: true, ref: {tag: '1.0.0'}}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"release.yaml",
+		manifesttest.Manifests(
+			&helmv2.HelmRelease{
+				Name:      "demo",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					Chart: &helmv2.HelmChartTemplate{
+						Kind: sourcev1.OCIRepositoryKind,
+						Spec: helmv2.HelmChartTemplateSpec{
+							URL:       "oci://" + strings.TrimPrefix(registry.URL, "https://") + "/demo",
+							Insecure:  true,
+							Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+						},
+					},
+				},
+			},
+		),
+	)
 
 	executable, err := os.Executable()
 	assert.NoError(t, err)

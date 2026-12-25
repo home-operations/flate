@@ -4,6 +4,12 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -11,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,44 +33,51 @@ import (
 func TestLoader_OrphanNestedSubtreeSkipped(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "default/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ./valheim/ks.yaml
-  # - ./atuin/ks.yaml   # commented toggle stub — should be invisible
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"default/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"./valheim/ks.yaml"},
+			},
+		)+"# - ./atuin/ks.yaml   \n",
+	)
 	for _, app := range []string{"valheim", "atuin"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"default/"+app+"/ks.yaml",
-			testutil.KustomizationYAML(
-				app,
+			manifesttest.KustomizationFrom(
 				"",
-				"  path: ./default/"+app+"/app\n  sourceRef: { kind: GitRepository, name: flux-system, namespace: flux-system }\n",
+				app,
+				"./default/"+app+"/app",
+				manifesttest.GitSource("flux-system", "flux-system"),
 			),
 		)
 		testutil.WriteFile(
 			t,
 			dir,
 			"default/"+app+"/app/kustomization.yaml",
-			`apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ./helmrelease.yaml
-`,
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.KustomizationVersion,
+					Kind:       types.KustomizationKind,
+					Resources:  []string{"./helmrelease.yaml"},
+				},
+			),
 		)
-		testutil.WriteFile(t, dir, "default/"+app+"/app/helmrelease.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: `+app+`
-spec:
-  chart:
-    spec:
-      chart: app-template
-      sourceRef: { kind: HelmRepository, name: bjw-s, namespace: flux-system }
-      version: "5.0.0"
-`)
+		release := testutil.HelmRelease(
+			app,
+			"",
+			"app-template",
+			manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "bjw-s", Namespace: "flux-system"},
+		)
+		release.Spec.Interval.Duration = 0
+		release.Spec.Chart.Spec.Version = "5.0.0"
+		testutil.WriteManifests(t, dir, "default/"+app+"/app/helmrelease.yaml", release)
 	}
 	s := store.New()
 	// Entry the loader at `default/` so its kustomization.yaml is the
@@ -121,33 +135,35 @@ spec:
 func TestLoader_OrphanYAMLSkipped(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "apps/games/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: games
-resources:
-  - ./valheim.yaml
-  # - ./vrising.yaml   # disabled toggle stub
-`)
 	testutil.WriteFile(
 		t,
 		dir,
-		"apps/games/valheim.yaml",
-		testutil.KustomizationYAML(
-			"valheim",
-			"",
-			"  interval: 1h\n  path: ./apps/base/games/valheim\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
-		),
+		"apps/games/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "games",
+				Resources:  []string{"./valheim.yaml"},
+			},
+		)+"# - ./vrising.yaml   \n",
 	)
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/games/vrising.yaml",
-		testutil.KustomizationYAML(
-			"vrising",
-			"",
-			"  interval: 1h\n  path: ./apps/base/games/vrising\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
-		),
+	owner := manifesttest.KustomizationFrom(
+		"",
+		"valheim",
+		"./apps/base/games/valheim",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
+	owner.Spec.Interval.Duration = time.Hour
+	testutil.WriteManifests(t, dir, "apps/games/valheim.yaml", owner)
+	vrisingOwner := manifesttest.KustomizationFrom(
+		"",
+		"vrising",
+		"./apps/base/games/vrising",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	vrisingOwner.Spec.Interval.Duration = time.Hour
+	testutil.WriteManifests(t, dir, "apps/games/vrising.yaml", vrisingOwner)
 	s := store.New()
 	s.AddObject(&manifest.Kustomization{Name: "games", Path: "./apps/games"})
 	l := New(s)
@@ -178,46 +194,55 @@ resources:
 func TestLoader_DiscoveryRecordsComponentDataResources(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "components/settings/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-resources:
-  - ./cluster-settings.yaml
-  - ./cluster-secret.yaml
-  - ./templated-ks.yaml
-`)
-	testutil.WriteFile(t, dir, "components/settings/cluster-settings.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cluster-settings
-  namespace: flux-system
-data:
-  FOO: bar
-`)
-	testutil.WriteFile(t, dir, "components/settings/cluster-secret.yaml", `apiVersion: v1
-kind: Secret
-metadata:
-  name: cluster-secret
-  namespace: flux-system
-stringData:
-  TOKEN: fixture
-`)
-	testutil.WriteFile(t, dir, "consumer.yaml", testutil.KustomizationYAML("consumer", "flux-system", `  path: ./app
-  sourceRef: {kind: GitRepository, name: flux-system}
-  postBuild:
-    substituteFrom:
-      - {kind: ConfigMap, name: cluster-settings}
-      - {kind: Secret, name: cluster-secret}
-`))
 	testutil.WriteFile(
 		t,
 		dir,
-		"components/settings/templated-ks.yaml",
-		testutil.KustomizationYAML(
-			"${APP}-leak",
-			"ns",
-			"  path: ./irrelevant\n  sourceRef: {kind: GitRepository, name: flux-system}\n  interval: 1h\n",
+		"components/settings/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./cluster-settings.yaml", "./cluster-secret.yaml", "./templated-ks.yaml"},
+			},
 		),
 	)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"components/settings/cluster-settings.yaml",
+		manifesttest.ConfigMap("flux-system", "cluster-settings", map[string]string{"FOO": "bar"}),
+	)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"components/settings/cluster-secret.yaml",
+		&corev1.Secret{
+			Name:       "cluster-secret",
+			Namespace:  "flux-system",
+			StringData: map[string]string{"TOKEN": "fixture"},
+		},
+	)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"consumer",
+		"./app",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{
+			{Kind: "ConfigMap", Name: "cluster-settings"},
+			{Kind: "Secret", Name: "cluster-secret"},
+		},
+	}
+	testutil.WriteManifests(t, dir, "consumer.yaml", owner)
+	ownerOwner := manifesttest.KustomizationFrom(
+		"ns",
+		"${APP}-leak",
+		"./irrelevant",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	ownerOwner.Spec.Interval.Duration = time.Hour
+	testutil.WriteManifests(t, dir, "components/settings/templated-ks.yaml", ownerOwner)
 	s := store.New()
 	l := loaderFixture(s, nil)
 	l.SourceRoot = dir
@@ -262,11 +287,26 @@ func TestLoader_DiscoveryRecordsSourceRefs(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hr.yaml")
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"hr.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: envoy-gateway, namespace: envoy-gateway}\nspec:\n  chartRef: {kind: OCIRepository, name: envoy-gateway, namespace: flux-system}\n  dependsOn: [{name: parent}]\n  valuesFrom: [{kind: ConfigMap, name: settings}, {kind: Secret, name: credentials, optional: true}]\n",
+		&helmv2.HelmRelease{
+			Name:      "envoy-gateway",
+			Namespace: "envoy-gateway",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "envoy-gateway",
+					Namespace: "flux-system",
+				},
+				DependsOn: []helmv2.DependencyReference{{Name: "parent"}},
+				ValuesFrom: []helmv2.ValuesReference{
+					{Kind: "ConfigMap", Name: "settings"},
+					{Kind: "Secret", Name: "credentials", Optional: true},
+				},
+			},
+		},
 	)
 	s := store.New()
 	l := loaderFixture(s, nil)
@@ -290,7 +330,7 @@ func TestLoader_DiscoveryRecordsSourceRefs(t *testing.T) {
 	assert.Diff(t, l.Index.Records[hrID].Refs, want)
 	assert.Equal(t, len(l.documents.cache[path].objects), 1)
 	ksPath := filepath.Join(dir, "ks.yaml")
-	testutil.WriteFile(t, dir, "ks.yaml", testutil.KustomizationYAML("app", "apps", "  {path: ./apps}\n"))
+	testutil.WriteManifests(t, dir, "ks.yaml", manifesttest.Kustomization("apps", "app", "./apps"))
 	{
 		_, err := l.loadFile(t.Context(), ksPath, &l.documents)
 		assert.NoError(t, err)
@@ -298,11 +338,11 @@ func TestLoader_DiscoveryRecordsSourceRefs(t *testing.T) {
 	assert.Equal(t, len(l.documents.cache[ksPath].objects), 1)
 	for _, kind := range []string{manifest.KindConfigMap, manifest.KindSecret} {
 		file := filepath.Join(dir, kind+".yaml")
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			kind+".yaml",
-			"apiVersion: v1\nkind: "+kind+"\nmetadata: {name: data, namespace: apps}\n",
+			&metav1.PartialObjectMetadata{APIVersion: "v1", Kind: kind, Name: "data", Namespace: "apps"},
 		)
 		{
 			_, err := l.loadFile(t.Context(), file, &l.documents)
@@ -325,7 +365,7 @@ func TestLoader_DiscoveryRecordsSourceRefs(t *testing.T) {
 		t,
 		l.Index.Records[chart.Named()].Refs,
 		[]manifest.NamedResource{
-			{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindHelmRepository, Namespace: "apps", Name: "source"},
+			{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindHelmRepository, Namespace: "apps", Name: "source"},
 		},
 	)
 	for _, source := range []kustomizev1.CrossNamespaceSourceReference{{Kind: manifest.KindGitRepository}, {Name: "source"}, {}} {
@@ -357,24 +397,36 @@ func TestLoader_DiscoveryRecordsSourceRefs(t *testing.T) {
 func TestLoader_DiscoveryRecordsNestedComponentData(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "components/outer/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-components:
-  - ../inner
-`)
-	testutil.WriteFile(t, dir, "components/inner/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-resources:
-  - ./shared.yaml
-`)
-	testutil.WriteFile(t, dir, "components/inner/shared.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: shared-cm
-  namespace: flux-system
-data:
-  KEY: value
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"components/outer/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Components: []string{"../inner"},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"components/inner/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./shared.yaml"},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"components/inner/shared.yaml",
+		manifesttest.ConfigMap("flux-system", "shared-cm", map[string]string{"KEY": "value"}),
+	)
 	s := store.New()
 	l := loaderFixture(s, nil)
 	l.SourceRoot = dir
@@ -398,19 +450,25 @@ data:
 		t.Run("ordinary directory through "+role, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../component, ../ordinary]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"component/kustomization.yaml",
-				"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n"+role+": [../ordinary]\n",
+				"entry/kustomization.yaml",
+				manifesttest.Resources("../component", "../ordinary"),
 			)
-			testutil.WriteFile(t, root, "ordinary/kustomization.yaml", "resources: [ks.yaml]\n")
-			testutil.WriteFile(
+			component := types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind}
+			if role == "resources" {
+				component.Resources = []string{"../ordinary"}
+			} else {
+				component.Components = []string{"../ordinary"}
+			}
+			testutil.WriteFile(t, root, "component/kustomization.yaml", manifesttest.YAML(component))
+			testutil.WriteFile(t, root, "ordinary/kustomization.yaml", manifesttest.Resources("ks.yaml"))
+			testutil.WriteManifests(
 				t,
 				root,
 				"ordinary/ks.yaml",
-				testutil.KustomizationYAML("ordinary", "apps", "  path: ./workload\n"),
+				manifesttest.Kustomization("apps", "ordinary", "./workload"),
 			)
 			l := New(store.New())
 			l.SourceRoot = root
@@ -437,16 +495,30 @@ data:
 func TestLoader_DiscoveryComponentCycleTerminates(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "components/a/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-components:
-  - ../b
-`)
-	testutil.WriteFile(t, dir, "components/b/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-components:
-  - ../a
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"components/a/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Components: []string{"../b"},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"components/b/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Components: []string{"../a"},
+			},
+		),
+	)
 	s := store.New()
 	l := loaderFixture(s, nil)
 	// No timeout context: if cycle protection fails, the test hangs

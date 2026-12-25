@@ -118,7 +118,8 @@ func (r *editWitnessRun) render(t *testing.T) []byte {
 	cacheDir := t.TempDir()
 	cfg := Config{RecordWork: true, Concurrency: 2, CacheDir: cacheDir}
 	if regime == "hot" || regime == "warm-after-edit" {
-		_, err := renderTreesForTest(t.Context(), t, []Tree{witnessTree(roots[0], manifest.TreeBase)}, cfg)
+		warm, err := RenderTrees(t.Context(), []Tree{witnessTree(roots[0], manifest.TreeBase)}, cfg)
+		assert.NoError(t, warm.Close())
 		assert.NoError(t, err)
 	}
 	trees := []Tree{witnessTree(roots[0], manifest.TreeBase), witnessTree(roots[1], manifest.TreeHead)}
@@ -233,7 +234,7 @@ func (tc *editWitnessCase) run(t *testing.T) {
 	if tc.second != "" {
 		after[tc.second] = strings.ReplaceAll(after[tc.second], "value: old", "value: new")
 	}
-	roots := [2]string{writeWitness(t, before), writeWitness(t, after)}
+	roots := [2]string{testutil.WriteTree(t, before), testutil.WriteTree(t, after)}
 	var full [2]*Result
 	for side, root := range roots {
 		runs, err := renderTreesForTest(t.Context(), t,

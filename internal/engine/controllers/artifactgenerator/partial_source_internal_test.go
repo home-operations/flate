@@ -7,6 +7,9 @@ import (
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
+	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/controllers/kustomization"
@@ -20,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -81,16 +85,14 @@ func partialSourcePublicationCase(t *testing.T, output *[]map[string]any) {
 		},
 		&store.SourceArtifact{Key: "unused", Content: "unused", FS: fstest.MapFS{"file": {Data: []byte("unused")}}},
 	)
-	consumerDoc := map[string]any{
-		"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-		"kind":       manifest.KindKustomization,
-		"metadata":   map[string]any{"name": "consumer", "namespace": "apps"},
-		"spec": map[string]any{
-			"interval":  "1m",
-			"path":      "./app",
-			"sourceRef": map[string]any{"kind": manifest.KindExternalArtifact, "name": "input"},
-		},
-	}
+	consumerOwner := manifesttest.KustomizationFrom(
+		"apps",
+		"consumer",
+		"./app",
+		kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindExternalArtifact, Name: "input"},
+	)
+	consumerOwner.Spec.Interval.Duration = time.Minute
+	consumerDoc := manifesttest.Document(consumerOwner)
 	parsed, err := manifest.ParseDoc(consumerDoc, manifest.ParseDocOptions{})
 	consumer, authoritative := parsed.Object, parsed.Document
 	assert.FatalIf(t, err != nil, "%v", err)
@@ -102,12 +104,10 @@ func partialSourcePublicationCase(t *testing.T, output *[]map[string]any) {
 		Name:      "repo",
 	}
 	st.SetArtifact(repo, &store.SourceArtifact{Key: "stable", Content: "stable", FS: fstest.MapFS{
-		"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"app/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered, namespace: apps}\ndata: {value: stable}\n",
-			),
-		},
+		"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"app/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "rendered", map[string]string{"value": "stable"}),
+		),
 	}})
 	gen := New(st, bodies, owner)
 	gen.StartLifecycle()

@@ -8,6 +8,9 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -15,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,25 +31,26 @@ func TestBootstrap_RemoteGeneratorSharedAcquisition(t *testing.T) {
 	}))
 	defer server.Close()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml]\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml"))
+	owner := manifesttest.Kustomization("apps", "owner", "./apps")
+	owner.Spec.Interval.Duration = 5 * time.Minute
+	testutil.WriteManifests(t, root, "flux.yaml", owner)
 	testutil.WriteFile(
 		t,
 		root,
-		"flux.yaml",
-		testutil.KustomizationYAML("owner", "apps", "  path: ./apps\n  interval: 5m\n"),
+		"apps/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: "apps",
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "env", EnvSources: []string{server.URL}},
+					{Name: "file", FileSources: []string{"payload=" + server.URL}},
+				},
+				SecretGenerator:  []types.SecretArgs{{Name: "secret", EnvSources: []string{server.URL}}},
+				GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", fmt.Sprintf(`namespace: apps
-configMapGenerator:
-- name: env
-  envs: [%[1]s]
-- name: file
-  files: [payload=%[1]s]
-secretGenerator:
-- name: secret
-  envs: [%[1]s]
-generatorOptions:
-  disableNameSuffixHash: true
-`, server.URL))
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: root, RepoRoot: root},

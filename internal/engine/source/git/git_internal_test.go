@@ -14,6 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"golang.org/x/crypto/ssh"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -73,7 +79,9 @@ func TestFetcher_SourceLinksOmitted(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
 	mustInitRepoWithFiles(t, src, map[string]string{
-		"hello.txt": "hi", "apps/cm.yaml": "kind: ConfigMap", "ignore-patterns": "apps/cm.yaml\n",
+		"hello.txt":       "hi",
+		"apps/cm.yaml":    manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)),
+		"ignore-patterns": "apps/cm.yaml\n",
 	})
 	for name, target := range map[string]string{"alias": "hello.txt", "dirlink": "apps", ".sourceignore": "ignore-patterns"} {
 		{
@@ -95,7 +103,7 @@ func TestFetcher_SourceLinksOmitted(t *testing.T) {
 
 	data, err := fs.ReadFile(art.FS, "apps/cm.yaml")
 	assert.NoError(t, err)
-	assert.Equal(t, string(data), "kind: ConfigMap")
+	assert.Equal(t, string(data), manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)))
 
 	for _, name := range []string{"alias", "dirlink", "dirlink/cm.yaml", ".sourceignore"} {
 		if file, openErr := art.FS.Open(name); !errors.Is(openErr, fs.ErrNotExist) {
@@ -273,7 +281,9 @@ func TestFetcher_References(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
 	mustInitRepoWithFiles(t, src, map[string]string{
-		"hello.txt": "hi", "apps/a/manifest.yaml": "kind: ConfigMap", "apps/b/manifest.yaml": "kind: Secret",
+		"hello.txt":            "hi",
+		"apps/a/manifest.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)),
+		"apps/b/manifest.yaml": manifesttest.YAML(&corev1.Secret{Name: "b"}),
 	})
 	first := mustTagHEAD(t, src, "v1.0.0")
 	mustSetRefToHash(t, src, "refs/heads/staging", first)
@@ -436,7 +446,7 @@ func TestFetcher_AppliesSpecIgnore(t *testing.T) {
 	src := t.TempDir()
 	mustInitRepoWithFiles(t, src, map[string]string{
 		".sourceignore":        "/parent/\n",
-		"apps/deployment.yaml": "kind: Deployment",
+		"apps/deployment.yaml": manifesttest.YAML(&appsv1.Deployment{Name: "app"}),
 		"apps/scratch.tmp":     "noise",
 		"docs/notes.md":        "drop-me",
 		"parent/.sourceignore": "!keep.yaml\n!override.yaml\n",
@@ -477,7 +487,7 @@ func TestFetcher_AppliesSpecIgnore(t *testing.T) {
 			[]string{".", ".sourceignore", "apps", "apps/deployment.yaml", "parent", "parent/keep.yaml"},
 		)
 		for name, expected := range map[string]string{
-			"apps/deployment.yaml": "kind: Deployment",
+			"apps/deployment.yaml": manifesttest.YAML(&appsv1.Deployment{Name: "app"}),
 			"parent/keep.yaml":     "restored",
 		} {
 			data, readErr := fs.ReadFile(art.FS, name)

@@ -1,2 +1,0 @@
-resources: [deployment.yaml, child.yaml]
-nameSuffix: -dev

@@ -7,6 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -194,24 +200,31 @@ func TestReconcile_ResourceDataReplay(t *testing.T) {
 
 func copyResourceSet(name string, source manifest.NamedResource, destination string) *manifest.ResourceSet {
 	return &manifest.ResourceSet{
-		Name: name, Namespace: "apps",
-		ResourcesTemplate: fmt.Sprintf(`apiVersion: v1
-kind: %s
-metadata:
-  name: %s
-  namespace: apps
-  annotations:
-    %s: %s/%s
-`, source.Kind, destination, fluxopv1.CopyFromAnnotation, source.Namespace, source.Name),
+		Name:      name,
+		Namespace: "apps",
+		ResourcesTemplate: manifesttest.Manifests(
+			&metav1.PartialObjectMetadata{
+				APIVersion:  "v1",
+				Kind:        source.Kind,
+				Name:        destination,
+				Namespace:   "apps",
+				Annotations: map[string]string{fluxopv1.CopyFromAnnotation: source.Namespace + "/" + source.Name},
+			},
+		),
 	}
 }
 
 func sourceDocument(source manifest.NamedResource, field string, value any) map[string]any {
-	return map[string]any{
-		"apiVersion": "v1", "kind": source.Kind,
-		"metadata": map[string]any{"name": source.Name, "namespace": source.Namespace},
-		field:      value,
-	}
+	doc := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: corev1.SchemeGroupVersion.String(),
+			Kind:       source.Kind,
+			Name:       source.Name,
+			Namespace:  source.Namespace,
+		},
+	)
+	doc[field] = value
+	return doc
 }
 
 func reconcileData(t *testing.T, c *Controller, rs *manifest.ResourceSet) store.StatusInfo {
@@ -229,19 +242,18 @@ func TestReconcile_ResourceDataProviderInvalidatesAnnotationFreeReplay(t *testin
 	c := New(st, task.NewBounded(2), nil)
 	c.Configure(base.Options{})
 	c.StartLifecycle()
+	output := manifesttest.ConfigMap("apps", "output", nil)
+	copied := output.DeepCopy()
+	copied.Annotations = map[string]string{fluxopv1.CopyFromAnnotation: "apps/source"}
 	reader := &manifest.ResourceSet{
-		Name: "reader", Namespace: "apps",
+		Name:       "reader",
+		Namespace:  "apps",
 		InputsFrom: []fluxopv1.InputProviderReference{{Name: "input"}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: output
-  namespace: apps
-  << if eq inputs.mode "copy" >>
-  annotations:
-    fluxcd.controlplane.io/copyFrom: apps/source
-  << end >>
-`,
+		ResourcesTemplate: `<< if eq inputs.mode "copy" >>` + manifesttest.YAML(
+			copied,
+		) + "<< else >>" + manifesttest.YAML(
+			output,
+		) + "<< end >>",
 	}
 	input := staticRSIP("input", "apps", nil, map[string]string{"mode": "plain"})
 	source := &manifest.ConfigMap{Name: "source", Namespace: "apps", Data: map[string]any{"value": "copied"}}
@@ -287,11 +299,13 @@ func TestReconcile_ResourceDataReplaysAfterReadInvalidation(t *testing.T) {
 	c.Configure(base.Options{})
 	c.StartLifecycle()
 
-	rs := &manifest.ResourceSet{Name: "reader", Namespace: "apps", ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}
-data: {value: rendered}
-`}
+	rs := &manifest.ResourceSet{
+		Name:      "reader",
+		Namespace: "apps",
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap("", "output", map[string]string{"value": "rendered"}),
+		),
+	}
 	input := &manifest.ConfigMap{Name: "source", Namespace: "apps"}
 	st.AddObject(rs)
 	st.AddObject(input)
@@ -334,23 +348,21 @@ func TestReconcile_ResourceDataPendingEncryptedSecret(t *testing.T) {
 	c.Configure(base.Options{Missing: depwait.NewMissingPolicy([]string{manifest.KindSecret})})
 	c.StartLifecycle()
 	reader := &manifest.ResourceSet{Name: "reader", Namespace: "apps"}
-	reader.ResourcesTemplate = `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: output
-  namespace: apps
-  annotations:
-    fluxcd.controlplane.io/checksumFrom: Secret/apps/pending
-    fluxcd.controlplane.io/checksum: authored
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: pending
-  namespace: apps
-stringData:
-  item: 'ENC[AES256_GCM,data:eA==,iv:eA==,tag:eA==,type:str]'
-`
+	reader.ResourcesTemplate = manifesttest.Manifests(
+		&corev1.ConfigMap{
+			Name:      "output",
+			Namespace: "apps",
+			Annotations: map[string]string{
+				"fluxcd.controlplane.io/checksumFrom": "Secret/apps/pending",
+				"fluxcd.controlplane.io/checksum":     "authored",
+			},
+		},
+		&corev1.Secret{
+			Name:       "pending",
+			Namespace:  "apps",
+			StringData: map[string]string{"item": "ENC[AES256_GCM,data:eA==,iv:eA==,tag:eA==,type:str]"},
+		},
+	)
 	st.AddObject(reader)
 	for range 2 {
 		assert.Equal(t, reconcileData(t, c, reader).Status, store.StatusReady)

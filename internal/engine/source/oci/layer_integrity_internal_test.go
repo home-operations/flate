@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -48,11 +50,14 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 ) {
 	t.Helper()
 
-	honest := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
+	honest := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})},
+	)
 	broken := honest
 	payload := testutil.TarGz(
 		t,
-		map[string]string{"app.yaml": "version: v2\n"},
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v2"})},
 		0o644,
 		gzip.DefaultCompression,
 	)
@@ -162,7 +167,7 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 
 	{
 		got := mustReadFile(t, art.FS, "app.yaml")
-		assert.FatalIf(t, got != "version: v1\n", "published %q", got)
+		assert.FatalIf(t, got != manifesttest.YAML(map[string]string{"version": "v1"}), "published %q", got)
 	}
 }
 

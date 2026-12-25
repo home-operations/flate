@@ -6,12 +6,21 @@ import (
 	"strconv"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -21,43 +30,72 @@ func TestAdmission_ParentPatchRemoval(t *testing.T) {
 	var loaders [2]*Loader
 	for side := range stores {
 		root := t.TempDir()
-		files := fstest.MapFS{
-			"flux/consumer.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: flux-system}\nspec:\n interval: 10m\n path: ./app\n sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n postBuild:\n  substituteFrom: [{kind: ConfigMap, name: vars}]\n patches:\n - target: {kind: HelmRelease, name: a}\n   patch: |\n    - op: add\n      path: /metadata/annotations\n      value: {kustomize.toolkit.fluxcd.io/substitute: disabled}\n",
-				),
-			},
-			"flux/vars.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: flux-system}\ndata:\n FLAG: old\n",
-				),
-			},
-			"app/kustomization.yaml": {Data: []byte("resources: [hr.yaml]\n")},
-			"chart/Chart.yaml":       {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-			"chart/values.yaml":      {Data: []byte("value: original\n")},
-			"chart/payload.txt":      {Data: []byte("original")},
-			"chart/templates/cm.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: \"{{ .Release.Name }}\", namespace: apps}\ndata:\n value: {{ .Values.value | quote }}\n version: {{ .Chart.Version | quote }}\n file: {{ .Files.Get \"payload.txt\" | quote }}\n",
-				),
-			},
-			"app/hr.yaml": {
-				Data: []byte(
-					"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: a, namespace: apps}\nspec:\n interval: 10m\n releaseName: a\n chart:\n  spec:\n   chart: ./chart\n   sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n values: {value: \"${FLAG}\"}\n",
+		consumer := manifesttest.KustomizationFrom(
+			"flux-system",
+			"consumer",
+			"./app",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		)
+		consumer.Spec.Interval.Duration = 10 * time.Minute
+		consumer.Spec.Patches = []fluxpatch.Patch{
+			{
+				Target: &fluxpatch.Selector{Kind: helmv2.HelmReleaseKind, Name: "a"},
+				Patch: manifesttest.JSONPatch(
+					"add",
+					"/metadata/annotations",
+					map[string]string{"kustomize.toolkit.fluxcd.io/substitute": "disabled"},
 				),
 			},
 		}
+		consumer.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "vars")
+		release := testutil.HelmRelease("a", "apps", "./chart", manifest.BootstrapSourceID)
+		release.Spec.Interval.Duration = 10 * time.Minute
+		release.Spec.ReleaseName = "a"
+		release.Spec.Values = manifesttest.JSON(map[string]string{"value": "${FLAG}"})
+		files := fstest.MapFS{
+			"flux/consumer.yaml": manifesttest.ManifestFile(consumer),
+			"flux/vars.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("flux-system", "vars", map[string]string{"FLAG": "old"}),
+			),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("hr.yaml"))},
+			"chart/Chart.yaml":       {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
+			"chart/values.yaml":      {Data: []byte(manifesttest.YAML(map[string]string{"value": "original"}))},
+			"chart/payload.txt":      {Data: []byte("original")},
+			"chart/templates/cm.yaml": {
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.ConfigMap(
+							"apps",
+							"{{ .Release.Name }}",
+							map[string]string{
+								"value":   "{{ .Values.value }}",
+								"version": "{{ .Chart.Version }}",
+								"file":    "{{ .Files.Get \"payload.txt\" }}",
+							},
+						),
+					),
+				),
+			},
+			"app/hr.yaml": manifesttest.ManifestFile(release),
+		}
 		if side == 1 {
-			files["flux/vars.yaml"] = &fstest.MapFile{
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: flux-system}\ndata:\n FLAG: new\n",
-				),
-			}
-			files["flux/consumer.yaml"] = &fstest.MapFile{
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: flux-system}\nspec:\n interval: 10m\n path: ./app\n sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n postBuild:\n  substituteFrom: [{kind: ConfigMap, name: vars}]\n",
-				),
-			}
+			files["flux/vars.yaml"] = manifesttest.ManifestFile(
+				manifesttest.ConfigMap("flux-system", "vars", map[string]string{"FLAG": "new"}),
+			)
+			files["flux/consumer.yaml"] = manifesttest.ManifestFile(&kustomizev1.Kustomization{
+				Name:      "consumer",
+				Namespace: "flux-system",
+				Spec: kustomizev1.KustomizationSpec{
+					Interval:  metav1.Duration{Duration: 10 * time.Minute},
+					Path:      "./app",
+					SourceRef: manifesttest.GitSource("flux-system", "flux-system"),
+					PostBuild: &kustomizev1.PostBuild{
+						SubstituteFrom: []kustomizev1.SubstituteReference{
+							{Kind: "ConfigMap", Name: "vars"},
+						},
+					},
+				},
+			})
 		}
 		st := store.New()
 		st.SetArtifact(
@@ -122,17 +160,19 @@ func testAdmissionHistoryOwnerDeclarationAndInputsCase(
 	t.Helper()
 
 	root := t.TempDir()
+	emitter := testutil.HelmRelease(
+		"emitter",
+		"apps",
+		"./charts/demo",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
+	)
+	emitter.Spec.Values = manifesttest.JSON(map[string]string{"marker": "keep"})
+	emitter.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "supplied"}}
 	input := fstest.MapFS{
-		"release.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: emitter, namespace: apps}\nspec:\n  interval: 1m\n  values: {marker: keep}\n  valuesFrom: [{kind: ConfigMap, name: supplied}]\n  chart: {spec: {chart: ./charts/demo, sourceRef: {kind: GitRepository, name: charts}}}\n",
-			),
-		},
-		"values.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: supplied, namespace: apps}\ndata: {values.yaml: '{}'}\n",
-			),
-		},
+		"release.yaml": manifesttest.ManifestFile(emitter),
+		"values.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "supplied", map[string]string{"values.yaml": "{}"}),
+		),
 	}
 	st := store.New()
 	st.SetArtifact(

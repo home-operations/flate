@@ -7,6 +7,11 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+// GeneratedEntryProjection distinguishes a literal entry's sync pair from output that must wait on another owner.
+func GeneratedEntryProjection(p *manifest.Production) bool {
+	return p.Owner.ReportHidden() && p.Declaration.CanDeclareGeneratedEntry()
+}
+
 // ListProductionCandidates returns visible objects with indexed, prospective, or published ownership.
 // A prospective key without a namespace includes every namespace.
 func (s *Store) ListProductionCandidates(

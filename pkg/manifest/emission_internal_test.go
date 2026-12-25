@@ -3,6 +3,12 @@ package manifest
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -38,11 +44,14 @@ func TestEmissionPolicy_EmittedIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			metadata := map[string]any{"name": "config"}
-			if tc.namespace != "" {
-				metadata["namespace"] = tc.namespace
-			}
-			doc := map[string]any{"apiVersion": "v1", "kind": tc.kind, "metadata": metadata}
+			doc := manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       tc.kind,
+					Name:       "config",
+					Namespace:  tc.namespace,
+				},
+			)
 			assert.Diff(t, tc.parent.EmissionPolicy().EmittedIdentity(doc), tc.want)
 			assert.Equal(t, DocMetadata(doc).Namespace, tc.namespace)
 		})

@@ -1,4 +1,0 @@
-
-  ⚠ warnings (2)
-    [OmittedValues] ConfigMap flux-system/absent: ResourceSet input ConfigMap/flux-system/absent omitted from offline render
-    [OmittedValues] ConfigMap frontend/deferred: ResourceSet input ConfigMap/frontend/deferred omitted from offline render

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -14,12 +16,7 @@ import (
 
 func TestRenderDocument_SequentialClone(t *testing.T) {
 	t.Parallel()
-	ks, err := parseKustomization(mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps}
-spec: {path: ./p0}
-`))
+	ks, err := parseKustomization(manifesttest.Document(manifesttest.Kustomization("", "apps", "./p0")))
 	assert.NoError(t, err)
 	first, err := ks.RenderDocument()
 	assert.NoError(t, err)
@@ -44,12 +41,7 @@ func TestRenderDocument_BufferOwnership(t *testing.T) {
 		encoder = factory().(*kustomizationEncoder)
 		return encoder
 	}}
-	ks, err := parseKustomization(mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps}
-spec: {path: ./p0}
-`))
+	ks, err := parseKustomization(manifesttest.Document(manifesttest.Kustomization("", "apps", "./p0")))
 	assert.NoError(t, err)
 	_, err = ks.RenderDocument()
 	assert.NoError(t, err)
@@ -62,20 +54,39 @@ spec: {path: ./p0}
 
 func TestRenderDocument_TypedSpec(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, spec string }{
-		{"absent", "{}"},
-		{"null fields", "{targetNamespace: null, namePrefix: null, nameSuffix: null, patches: null, images: null, components: null, buildMetadata: null}"},
-		{"empty fields", "{targetNamespace: '', namePrefix: '', nameSuffix: '', patches: [], images: [], components: [], buildMetadata: []}"},
-		{"zero elements", "{patches: [null], images: [null], components: [null], buildMetadata: [null]}"},
-		{"metadata values", "{commonMetadata: {labels: {app: null, team: typed}, annotations: {note: null, owner: typed}}}"},
-		{"generator-only fields", "{patchesStrategicMerge: [{metadata: {name: ignored}}], patchesJson6902: not-a-list}"},
+	scalars := []string{"targetNamespace", "namePrefix", "nameSuffix"}
+	lists := []string{"patches", "images", "components", "buildMetadata"}
+	nulls, empty, zero := map[string]any{}, map[string]any{}, map[string]any{}
+	for _, key := range scalars {
+		nulls[key] = nil
+		empty[key] = ""
+	}
+	for _, key := range lists {
+		nulls[key] = nil
+		empty[key] = []any{}
+		zero[key] = []any{nil}
+	}
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"absent", map[string]any{}},
+		{"null fields", nulls},
+		{"empty fields", empty},
+		{"zero elements", zero},
+		{"metadata values", map[string]any{"commonMetadata": map[string]any{
+			"labels":      map[string]any{"app": nil, "team": "typed"},
+			"annotations": map[string]any{"note": nil, "owner": "typed"},
+		}}},
+		{"generator-only fields", map[string]any{
+			"patchesStrategicMerge": []any{map[string]any{"metadata": map[string]any{"name": "ignored"}}},
+			"patchesJson6902":       "not-a-list",
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			doc := mustYAML(
-				t,
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: apps}\nspec: "+tc.spec+"\n",
-			)
+			doc := manifesttest.Document(manifesttest.Kustomization("", "apps", ""))
+			doc["spec"] = tc.fields
 			raw, err := json.Marshal(doc)
 			assert.NoError(t, err)
 			var cr kustomizev1.Kustomization

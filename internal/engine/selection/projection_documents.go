@@ -216,6 +216,9 @@ func (s *selectionSide) selectedObject(obj manifest.BaseManifest, other *Snapsho
 	if s.run.producerOutput(id, other, false).output || s.run.Store.GetObject(id) == nil {
 		return true
 	}
+	if s.run.Decision.changedOnly {
+		return false
+	}
 	parent, owned := s.run.Store.Parent(id, s.run.Index)
 	parentSelected := s.run.Decision.Output(parent)
 	return owned && parentSelected

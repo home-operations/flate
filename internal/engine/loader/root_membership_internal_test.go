@@ -8,10 +8,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -91,16 +95,10 @@ func admissionMembershipFixture(
 		&manifest.GitRepository{Name: manifest.BootstrapSourceID.Name, Namespace: manifest.BootstrapSourceID.Namespace},
 	)
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: fstest.MapFS{
-		"declarations/child.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"child",
-					"apps",
-					"  path: ./payload\n  sourceRef: {kind: GitRepository, name: local, namespace: sources}\n",
-				),
-			),
-		},
-		"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"declarations/child.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "child", "./payload", manifesttest.GitSource("sources", "local")),
+		),
+		"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	source := &manifest.GitRepository{Name: "local", Namespace: "sources"}
@@ -164,9 +162,9 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 				other.LocalPath = t.TempDir()
 				other.LocalRoot = other.LocalPath
 				other.FS = fstest.MapFS{
-					"declarations/child.yaml": {
-						Data: []byte(testutil.KustomizationYAML("child", "apps", "  path: ./foreign-payload\n")),
-					},
+					"declarations/child.yaml": manifesttest.ManifestFile(
+						manifesttest.Kustomization("apps", "child", "./foreign-payload"),
+					),
 				}
 				switch tc.mode {
 				case "alias":
@@ -212,10 +210,13 @@ func TestAdmission_SourceQualifiedMembership(t *testing.T) {
 				t,
 				local.FS.(fstest.MapFS)["declarations/child.yaml"].Data,
 				[]byte(
-					testutil.KustomizationYAML(
-						"child",
-						"apps",
-						"  path: ./payload\n  sourceRef: {kind: GitRepository, name: local, namespace: sources}\n",
+					manifesttest.YAML(
+						manifesttest.KustomizationFrom(
+							"apps",
+							"child",
+							"./payload",
+							manifesttest.GitSource("sources", "local"),
+						),
 					),
 				),
 			)
@@ -499,14 +500,18 @@ func TestEntryRoots_NativeOperand(t *testing.T) {
 		t.Run(strconv.FormatBool(native), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"one/object.yaml",
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: one, namespace: apps}\nspec: {resources: []}\n",
+				&fluxopv1.ResourceSet{
+					Name:      "one",
+					Namespace: "apps",
+					Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+				},
 			)
 			if native {
-				testutil.WriteFile(t, root, "one/kustomization.yaml", "resources: [object.yaml]\n")
+				testutil.WriteFile(t, root, "one/kustomization.yaml", manifesttest.Resources("object.yaml"))
 			}
 			st := store.New()
 			st.SetArtifact(
@@ -551,16 +556,12 @@ func TestEntryRoots_NativeEntryApplicationProjection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	entryPath := filepath.Join(root, "entry")
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [applier.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("applier.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/applier.yaml",
-		testutil.KustomizationYAML(
-			"applier",
-			"apps",
-			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: alias}\n",
-		),
+		manifesttest.KustomizationFrom("apps", "applier", "./entry", manifesttest.GitSource("", "alias")),
 	)
 	st := store.New()
 	input := &store.SourceArtifact{

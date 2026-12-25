@@ -8,6 +8,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/values"
@@ -390,7 +399,7 @@ func TestStamp_CommonMetadataIntroducesHook(t *testing.T) {
 			Annotations: map[string]string{"helm.sh/hook": ""},
 		},
 	}
-	doc := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "hook"}}
+	doc := manifesttest.Document(manifesttest.ConfigMap("", "hook", nil))
 	h.EmissionPolicy().Stamp(testutil.DocumentOccurrences([]map[string]any{doc}))
 	metadata := doc["metadata"].(map[string]any)
 	assert.Diff(t, metadata["labels"], map[string]any{manifest.HelmReleaseDomain + "/name": "common"})
@@ -409,8 +418,8 @@ func TestEmit_ProducerNamespacePolicy(t *testing.T) {
 			t.Parallel()
 			c := New(store.New(), task.NewBounded(2))
 			docs := []map[string]any{
-				{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "data"}},
-				{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "cluster"}},
+				manifesttest.Document(manifesttest.ConfigMap("", "data", nil)),
+				manifesttest.Document(&corev1.Namespace{Name: "cluster"}),
 			}
 			parsed2 := (&Execution{Controller: c}).ParseChildren(
 				producer,
@@ -468,7 +477,12 @@ func TestEmit_KindExclusionPolicy(t *testing.T) {
 			c.Configure(Options{SkipKinds: []string{"ConfigMap", "Kustomization", "GitRepository"}})
 			docs, err := testutil.SplitDocs(
 				[]byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data, namespace: apps}\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: nested, namespace: apps}\nspec: {path: ., sourceRef: {kind: GitRepository, name: repo}}\n---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: repo, namespace: apps}\nspec: {url: https://example.test/repo}\n---\napiVersion: v1\nkind: ServiceAccount\nmetadata: {name: visible, namespace: apps}\n",
+					manifesttest.Manifests(
+						manifesttest.ConfigMap("apps", "data", nil),
+						manifesttest.KustomizationFrom("apps", "nested", ".", manifesttest.GitSource("", "repo")),
+						manifesttest.GitRepository("apps", "repo", "https://example.test/repo"),
+						&corev1.ServiceAccount{Name: "visible", Namespace: "apps"},
+					),
 				),
 			)
 			assert.NoError(t, err)
@@ -567,31 +581,24 @@ func TestRequireRefresh_ArtifactReferences(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		kind       string
-		apiVersion string
-		spec       map[string]any
+		resource   runtime.Object
 		dependency manifest.BaseManifest
 		stage      manifest.GateStage
 		parent     bool
 	}{
 		{
-			name: "generator source", kind: "ArtifactGenerator", apiVersion: "source.extensions.fluxcd.io/v1beta1",
-			spec:       map[string]any{"sources": []any{map[string]any{"alias": "repo", "kind": manifest.KindGitRepository, "name": "repo", "namespace": "other"}}},
+			name: "generator source", resource: &watcherv1.ArtifactGenerator{Name: "consumer", Namespace: "apps", Spec: watcherv1.ArtifactGeneratorSpec{Sources: []watcherv1.SourceReference{{Alias: "repo", Name: "repo", Namespace: "other", Kind: sourcev1.GitRepositoryKind}}}},
 			dependency: &manifest.GitRepository{Name: "repo", Namespace: "other"}, stage: manifest.GateArtifacts, parent: true,
 		},
 		{
-			name: "source materializer", kind: manifest.KindExternalArtifact, apiVersion: "source.toolkit.fluxcd.io/v1",
-			spec:       map[string]any{"sourceRef": map[string]any{"apiVersion": "source.extensions.fluxcd.io/v1beta1", "kind": "ArtifactGenerator", "name": "generator"}},
-			dependency: &manifest.RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Name: "generator", Namespace: "apps"}, stage: manifest.GateInputs,
+			name: "source materializer", resource: &sourcev1.ExternalArtifact{Name: "consumer", Namespace: "apps", Spec: sourcev1.ExternalArtifactSpec{SourceRef: &fluxmeta.NamespacedObjectKindReference{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Name: "generator"}}},
+			dependency: &manifest.RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Name: "generator", Namespace: "apps"}, stage: manifest.GateInputs,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := store.New()
-			parsed, err := manifest.ParseDoc(map[string]any{
-				"apiVersion": tc.apiVersion, "kind": tc.kind,
-				"metadata": map[string]any{"name": "consumer", "namespace": "apps"}, "spec": tc.spec,
-			}, manifest.ParseDocOptions{})
+			parsed, err := manifest.ParseDoc(manifesttest.Document(tc.resource), manifest.ParseDocOptions{})
 			obj := parsed.Object
 			assert.NoError(t, err)
 			parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}

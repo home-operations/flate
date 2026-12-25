@@ -10,6 +10,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,13 +19,8 @@ func TestPreviousRender_SourceBinding(t *testing.T) {
 	t.Logf("render persistence reason=%q backing=disk", cache.RenderPersistenceDisabledReason())
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n",
-	)
+	testutil.WriteFile(t, root, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, root, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "original", nil))
 	hr := newHR()
 	input := RenderOptions{Sources: localChartResolver(t, "chart-repo", "flux-system", root)}
 	for _, tc := range []struct {

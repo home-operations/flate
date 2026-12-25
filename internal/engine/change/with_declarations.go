@@ -403,6 +403,38 @@ func freezeArtifacts(
 	return inputs
 }
 
+func (s *Set) declaredChanged(source, id manifest.NamedResource) Comparison {
+	if s == nil {
+		return Comparison{}
+	}
+	fact := s.declarations[comparisonKey{source: source, owner: id, input: id}]
+	return Comparison{Changed: fact.declared[0] != fact.declared[1], Known: fact.declaredKnown}
+}
+
+// DeclarationChanged MUST retain comparison-only behavior for a nil content value.
+func (s *Set) DeclarationChanged(
+	side manifest.TreeSide,
+	source, id manifest.NamedResource,
+	content *store.DeclarationContent,
+) Comparison {
+	comparison := s.declaredChanged(source, id)
+	if content != nil && content.Exact == "" {
+		return Comparison{}
+	}
+	if !comparison.Known || comparison.Changed || content == nil || side > manifest.TreeHead {
+		return comparison
+	}
+	fact := s.declarations[comparisonKey{source: source, owner: id, input: id}]
+	current := content.Exact
+	if fact.implicitNamespace[side] && content.Namespace != "" && content.Namespace == id.Namespace {
+		current = content.WithoutNamespace
+	}
+	if current == "" {
+		return Comparison{}
+	}
+	return Comparison{Changed: current != fact.declared[side], Known: true}
+}
+
 // OutputChanged reads a frozen verdict only while the same local declaration and reference apply.
 // Source artifact applicability MUST be checked by the caller against ForSource first.
 //

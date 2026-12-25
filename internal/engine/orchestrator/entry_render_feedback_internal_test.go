@@ -9,8 +9,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/helm"
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -18,7 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,29 +37,22 @@ func TestRenderTrees_EntryRenderFeedback(t *testing.T) {
 		policyOnly         bool
 		repeatMarker       bool
 	}{
-		{name: "omission", edit: "edit-omit", marker: "before", accepted: []string{"before"}},
+		{name: "omission", edit: "omit", marker: "before", accepted: []string{"before"}},
 		{name: "convergence", marker: "after", accepted: []string{"before", "after"}},
-		{name: "longer chain", edit: "edit-converge", marker: "after", accepted: []string{"before", "middle", "after"}},
-		{name: "cycle", edit: "edit-cycle", marker: "middle", accepted: []string{"before", "middle"}},
-		{name: "policy only", marker: "before", accepted: []string{"before"}, policyOnly: true},
-		{name: "equal markers", marker: "before", accepted: []string{"before", "before"}, repeatMarker: true},
+		{name: "longer chain", edit: "converge", marker: "after", accepted: []string{"before", "middle", "after"}},
+		{name: "cycle", edit: "cycle", marker: "middle", accepted: []string{"before", "middle"}},
+		{name: "policy only", edit: "policy", marker: "before", accepted: []string{"before"}, policyOnly: true},
+		{name: "equal markers", edit: "sequence", marker: "before", accepted: []string{"before", "before"}, repeatMarker: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "flux-instance-aggregate-values", "generator-values")
-			step := slices.IndexFunc(fixture.Plan.Steps, func(step testfixture.Step) bool { return step.ID == tc.edit })
-			if step >= 0 {
-				fixture.Edit(t, fixture.Plan.Steps[step])
-			}
-			if tc.policyOnly || tc.repeatMarker {
-				writeEntryFeedbackPatch(t, fixture.Repo, tc.repeatMarker)
-			}
+			repo := feedbackChart(t, tc.edit)
 			const path = "kubernetes/apps"
 			release := testutil.HelmReleaseID("flux-system", "flux-instance")
-			run, witness := renderEntryFeedbackFixture(t, fixture.Repo, path, release)
-			cycle := tc.edit == "edit-cycle"
+			run, witness := renderEntryFeedbackFixture(t, repo, path, release)
+			cycle := tc.edit == "cycle"
 			assert.Equal(t, run.Err != nil, cycle)
-			want := witness.assertAcceptances(fixture.Repo, tc.accepted, tc.repeatMarker, tc.policyOnly)
+			want := witness.assertAcceptances(repo, tc.accepted, tc.repeatMarker, tc.policyOnly)
 			assertEntryFeedbackWork(t, run, release, want)
 			t.Logf("accepted Helm keys and markers: %+v", want)
 			witness.assertRejection(run, want[0].Key, cycle)
@@ -64,7 +64,7 @@ func TestRenderTrees_EntryRenderFeedback(t *testing.T) {
 			}
 			entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, path, manifest.NamedResource{}).Named()
 			assert.Equal(t, run.entryBinding.Key, entry)
-			assert.Equal(t, run.entryBinding.Producer == entry, tc.edit == "edit-omit")
+			assert.Equal(t, run.entryBinding.Producer == entry, tc.edit == "omit")
 			docs := outputByParent(run.Result.Manifests)[release]
 			for _, doc := range docs {
 				if doc["kind"] != manifest.KindConfigMap {
@@ -79,25 +79,59 @@ func TestRenderTrees_EntryRenderFeedback(t *testing.T) {
 	}
 }
 
-func writeEntryFeedbackPatch(t *testing.T, repo string, repeatMarker bool) {
+func feedbackChart(t *testing.T, mode string) string {
 	t.Helper()
-	const template = "charts/bootstrap/templates/instance.yaml"
-	original, err := os.ReadFile(filepath.Join(repo, template))
-	assert.NoError(t, err)
-	patch := `- op: add
-                    path: /spec/upgrade
-                    value: {remediation: {retries: 3}}`
-	if repeatMarker {
-		patch = `- op: add
-                    path: /spec/values/sequence
-                    value: second`
+	instance := plexInstance("sync", "", nil)
+	instance.Spec.Sync.Path = "./{{ .Values.area }}/{{ .Values.directory }}"
+	source := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "bootstrap"}
+	release := testutil.HelmRelease("flux-instance", instance.Namespace, "charts/bootstrap", source)
+	values := map[string]string{"area": "kubernetes", "directory": "apps", "marker": "before", "target": "after"}
+	update := manifesttest.AddSpec("values/marker", "{{ .Values.target }}")
+	switch mode {
+	case "policy":
+		update = manifesttest.AddSpec("upgrade", helmv2.Upgrade{Remediation: &helmv2.UpgradeRemediation{Retries: 3}})
+	case "sequence":
+		update = manifesttest.AddSpec("values/sequence", "second")
+	case "converge", "cycle":
+		values["first"], values["middle"] = values["marker"], "middle"
+		if mode == "cycle" {
+			values["target"] = values["first"]
+		}
+		update = manifesttest.AddSpec(
+			"values/marker",
+			"{{ ternary .Values.middle .Values.target (eq .Values.marker .Values.first) }}",
+		)
 	}
-	changed := strings.Replace(string(original),
-		`- op: replace
-                    path: /spec/values/marker
-                    value: {{ default "after" .Values.result | quote }}`, patch, 1)
-	assert.FatalIf(t, changed == string(original), "missing feedback patch")
-	testutil.WriteFile(t, repo, template, changed)
+	release.Spec.Values = manifesttest.JSON(values)
+	manifesttest.PatchSync(
+		instance, "sync-service-account",
+		[]fluxpatch.Patch{
+			{
+				Target: &fluxpatch.Selector{
+					Kind:      helmv2.HelmReleaseKind,
+					Name:      release.Name,
+					Namespace: instance.Namespace,
+				},
+				Patch: manifesttest.YAML([]fluxpatch.JSON6902{update}),
+			},
+		},
+	)
+	body := manifesttest.YAML(instance)
+	if mode == "omit" {
+		body = "{{- if eq .Values.area .Values.directory }}\n" + body + "{{- end }}\n"
+	}
+	marker := manifesttest.ConfigMap(instance.Namespace, "witness", map[string]string{"marker": "{{ .Values.marker }}"})
+	const dir = plexApps + "/ns/"
+	return newPlexCheckout(t, map[string]string{
+		dir + "kustomization.yaml":    manifesttest.Resources("source.yaml", "instance-release.yaml"),
+		dir + "instance-release.yaml": manifesttest.YAML(release),
+		dir + "source.yaml": manifesttest.YAML(
+			manifesttest.GitRepository(instance.Namespace, source.Name, plexOrigin),
+		),
+		"charts/bootstrap/Chart.yaml":            manifesttest.ChartMetadata(source.Name, "1.0.0"),
+		"charts/bootstrap/templates/marker.yaml": manifesttest.YAML(marker),
+		plexTemplate:                             body,
+	})
 }
 
 type entryFeedbackAcceptance struct {
@@ -287,41 +321,52 @@ func renderEntryFeedbackFixture(
 
 func TestRenderTrees_EntryQualificationLatePrivateDependencies(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "flux-instance-aggregate-values", "generator-values")
-	root := fixture.Repo
+	root := feedbackChart(t, "")
 	const entry = "kubernetes/apps"
 	const ns = entry + "/ns/"
-	testutil.WriteFile(t, root, ns+"kustomization.yaml", "resources: [source.yaml, values.yaml, generator.yaml]\n")
-	assert.NoError(t, os.Remove(filepath.Join(root, ns+"instance-release.yaml")))
-	testutil.WriteFile(t, root, ns+"values.yaml", testutil.KustomizationYAML("values", "flux-system", `  path: ./values
-  sourceRef: {kind: GitRepository, name: bootstrap}
-`))
 	testutil.WriteFile(
 		t,
 		root,
-		ns+"generator.yaml",
-		testutil.KustomizationYAML("generator", "flux-system", `  path: ./generator
-  sourceRef: {kind: GitRepository, name: bootstrap}
-  dependsOn: [{name: values}]
-`),
+		ns+"kustomization.yaml",
+		manifesttest.Resources("source.yaml", "values.yaml", "generator.yaml"),
 	)
-	testutil.WriteFile(t, root, "values/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "values/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: feedback-values, namespace: flux-system}
-data: {values.yaml: 'marker: from-prerequisite'}
-`)
-	testutil.WriteFile(t, root, "generator/kustomization.yaml", "resources: [release.yaml]\n")
-	testutil.WriteFile(t, root, "generator/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: flux-instance, namespace: flux-system}
-spec:
-  interval: 10m
-  chart:
-    spec: {chart: charts/bootstrap, sourceRef: {kind: GitRepository, name: bootstrap}}
-  valuesFrom: [{kind: ConfigMap, name: feedback-values}]
-  values: {area: kubernetes, directory: apps}
-`)
+	assert.NoError(t, os.Remove(filepath.Join(root, ns+"instance-release.yaml")))
+	testutil.WriteManifests(
+		t,
+		root,
+		ns+"values.yaml",
+		manifesttest.KustomizationFrom("flux-system", "values", "./values", manifesttest.GitSource("", "bootstrap")),
+	)
+	generator := manifesttest.KustomizationFrom(
+		"flux-system",
+		"generator",
+		"./generator",
+		manifesttest.GitSource("", "bootstrap"),
+	)
+	generator.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "values"}}
+	testutil.WriteManifests(t, root, ns+"generator.yaml", generator)
+	testutil.WriteFile(t, root, "values/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"values/cm.yaml",
+		manifesttest.ConfigMap(
+			"flux-system",
+			"feedback-values",
+			map[string]string{"values.yaml": manifesttest.YAML(map[string]string{"marker": "from-prerequisite"})},
+		),
+	)
+	testutil.WriteFile(t, root, "generator/kustomization.yaml", manifesttest.Resources("release.yaml"))
+	release := testutil.HelmRelease(
+		"flux-instance",
+		"flux-system",
+		"charts/bootstrap",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "bootstrap"},
+	)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	release.Spec.Values = manifesttest.JSON(map[string]string{"area": "kubernetes", "directory": "apps"})
+	release.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "feedback-values"}}
+	testutil.WriteManifests(t, root, "generator/release.yaml", release)
 	runs, err := renderTreesForTest(t.Context(), t, []Tree{{
 		ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
 		RepoRoot: root,
@@ -362,31 +407,28 @@ func TestRenderTrees_GeneratedRootCoverageDiff(t *testing.T) {
 			t.Parallel()
 			var trees [2]Tree
 			for i, value := range []string{"before", "after"} {
-				fixture := testfixture.Materialize(t, "flux-instance-root", "descendant")
-				fixture.Edit(t, fixture.Plan.Steps[0])
-				if i == 1 {
-					template, err := os.ReadFile(filepath.Join(fixture.Repo, rootTemplate))
-					assert.NoError(t, err)
-					testutil.WriteFile(
-						t,
-						fixture.Repo,
-						rootTemplate,
-						strings.Replace(string(template), "retries: 2", "retries: 3", 1),
+				files := plexFiles(entry, plexInstance("sync", "media", manifesttest.UpgradePatches(nil, 2+i)), false)
+				files[plexApps+"/kustomization.yaml"] = manifesttest.Resources("media", "outside")
+				files[plexApps+"/outside/kustomization.yaml"] = manifesttest.Resources("sibling.yaml")
+				files[plexApps+"/outside/sibling.yaml"] = manifesttest.YAML(
+					manifesttest.KustomizationFrom(
+						"media",
+						"outside",
+						"./"+plexApps+"/outside/workload",
+						manifesttest.GitSource("flux-system", "bootstrap"),
+					),
+				)
+				files[plexApps+"/outside/workload/kustomization.yaml"] = manifesttest.Resources("value.yaml")
+				for file, name := range map[string]string{plexTemplate: "plex", siblingValue: "outside"} {
+					files[file] = manifesttest.YAML(
+						manifesttest.ConfigMap("media", name, map[string]string{"value": value}),
 					)
 				}
-				source := testDirectoryInput(t, fixture.Repo)
-				testutil.WriteFile(t, fixture.Repo, plexTemplate, `apiVersion: v1
-kind: ConfigMap
-metadata: {name: plex, namespace: media}
-data: {value: `+value+"}\n")
-				testutil.WriteFile(t, fixture.Repo, siblingValue, `apiVersion: v1
-kind: ConfigMap
-metadata: {name: outside, namespace: media}
-data: {value: `+value+"}\n")
+				root := newPlexCheckout(t, files)
 				trees[i] = Tree{
-					RepoRoot: fixture.Repo,
-					Path:     filepath.Join(fixture.Repo, entry),
-					Input:    source,
+					RepoRoot: root,
+					Path:     filepath.Join(root, entry),
+					Input:    testDirectoryInput(t, root),
 					SelfURLs: []string{self},
 				}
 			}
@@ -440,104 +482,88 @@ func TestRenderTrees_GeneratedRootIdentityScope(t *testing.T) {
 	t.Parallel()
 	const apps = "kubernetes/apps"
 	const media = apps + "/media"
-	fixture := testfixture.Materialize(t, "flux-instance-scoped-workloads", "workloads")
+	repo := scopedInstance(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\ndata: {from: remote}\n"))
+		_, _ = w.Write(
+			[]byte(manifesttest.YAML(manifesttest.ConfigMap("", "remote", map[string]string{"from": "remote"}))),
+		)
 	}))
 	t.Cleanup(remote.Close)
-	testutil.WriteFile(t, fixture.Repo, apps+"/kustomization.yaml", `resources: [media, sibling]
-configMapGenerator:
-- name: hashed
-  behavior: merge
-  literals: [FROM=root]
-patches:
-- target: {kind: ConfigMap, name: relocated}
-  patch: |-
-    - op: replace
-      path: /metadata/namespace
-      value: relocated-by-root
-- target: {kind: ConfigMap, name: renamed}
-  patch: |-
-    - op: replace
-      path: /metadata/name
-      value: renamed-by-root
-- target: {kind: ConfigMap, name: collision}
-  patch: |-
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: collision}
-    $patch: delete
-- target: {kind: ConfigMap, name: sibling-collision}
-  patch: |-
-    - op: replace
-      path: /metadata/name
-      value: collision
-    - op: copy
-      from: /metadata/annotations
-      path: /data
-- target:
-    kind: ConfigMap
-    name: shared
-    annotationSelector: '!config.kubernetes.io/origin'
-  patch: |-
-    - op: replace
-      path: /data/from
-      value: patched-by-root
-- target: {kind: ConfigMap, name: sibling}
-  patch: |-
-    apiVersion: v1
-    kind: ConfigMap
-    metadata:
-      name: sibling
-      annotations:
-        config.kubernetes.io/origin: 'path: media/local.yaml'
-`)
-	testutil.WriteFile(t, fixture.Repo, media+"/kustomization.yaml", `resources:
-- flux-instance.yaml
-- local.yaml
-- ../shared.yaml
-- `+remote.URL+`/remote.yaml
-configMapGenerator:
-- name: hashed
-  literals: [FROM=media]
-`)
-	testutil.WriteFile(t, fixture.Repo, media+"/local.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: collision}
-data: {from: media}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: renamed}
-data: {from: media}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: relocated, namespace: media}
-data: {from: media}
-`)
-	testutil.WriteFile(t, fixture.Repo, apps+"/shared.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: shared}
-data: {from: shared}
-`)
-	testutil.WriteFile(t, fixture.Repo, apps+"/sibling/kustomization.yaml", "resources: [config.yaml]\n")
-	testutil.WriteFile(t, fixture.Repo, apps+"/sibling/config.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: sibling-collision
-  annotations: {from: sibling}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: sibling}
-data: {from: sibling}
-`)
+	target := func(name string) *types.Selector { return &types.Selector{Kind: manifest.KindConfigMap, Name: name} }
+	remove := manifesttest.Document(manifesttest.ConfigMap("", "collision", nil))
+	remove["$patch"] = "delete"
+	shared := target("shared")
+	shared.AnnotationSelector = "!config.kubernetes.io/origin"
+	sibling := manifesttest.ConfigMap("", "sibling", nil)
+	sibling.Annotations = map[string]string{"config.kubernetes.io/origin": "path: media/local.yaml"}
+	testutil.WriteFile(t, repo, apps+"/kustomization.yaml", manifesttest.YAML(types.Kustomization{
+		Resources: []string{"media", "sibling"},
+		ConfigMapGenerator: []types.ConfigMapArgs{
+			{Name: "hashed", Behavior: "merge", LiteralSources: []string{"FROM=root"}},
+		},
+		Patches: []types.Patch{
+			{
+				Target: target("relocated"),
+				Patch:  manifesttest.JSONPatch("replace", "/metadata/namespace", "relocated-by-root"),
+			},
+			{Target: target("renamed"), Patch: manifesttest.JSONPatch("replace", "/metadata/name", "renamed-by-root")},
+			{Target: target("collision"), Patch: manifesttest.YAML(remove)},
+			{
+				Target: target("sibling-collision"),
+				Patch: manifesttest.YAML(
+					[]fluxpatch.JSON6902{
+						{Op: "replace", Path: "/metadata/name", Value: manifesttest.JSON("collision")},
+						{Op: "copy", From: "/metadata/annotations", Path: "/data"},
+					},
+				),
+			},
+			{Target: shared, Patch: manifesttest.JSONPatch("replace", "/data/from", "patched-by-root")},
+			{Target: target("sibling"), Patch: manifesttest.YAML(sibling)},
+		},
+	}))
+	testutil.WriteFile(
+		t,
+		repo,
+		media+"/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{
+					"flux-instance.yaml",
+					"local.yaml",
+					"../shared.yaml",
+					remote.URL + "/remote.yaml",
+				},
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "hashed", LiteralSources: []string{"FROM=media"}}},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		repo,
+		media+"/local.yaml",
+		manifesttest.ConfigMap("", "collision", map[string]string{"from": "media"}),
+		manifesttest.ConfigMap("", "renamed", map[string]string{"from": "media"}),
+		manifesttest.ConfigMap("media", "relocated", map[string]string{"from": "media"}),
+	)
+	testutil.WriteManifests(
+		t,
+		repo,
+		apps+"/shared.yaml",
+		manifesttest.ConfigMap("", "shared", map[string]string{"from": "shared"}),
+	)
+	testutil.WriteFile(t, repo, apps+"/sibling/kustomization.yaml", manifesttest.Resources("config.yaml"))
+	testutil.WriteManifests(
+		t,
+		repo,
+		apps+"/sibling/config.yaml",
+		&corev1.ConfigMap{Name: "sibling-collision", Annotations: map[string]string{"from": "sibling"}},
+		manifesttest.ConfigMap("", "sibling", map[string]string{"from": "sibling"}),
+	)
 	input := Tree{
 		ID:       manifest.TreeID{Cluster: "."},
-		RepoRoot: fixture.Repo,
-		Path:     filepath.Join(fixture.Repo, media),
-		Input:    testDirectoryInput(t, fixture.Repo),
+		RepoRoot: repo,
+		Path:     filepath.Join(repo, media),
+		Input:    testDirectoryInput(t, repo),
 		SelfURLs: []string{"https://github.com/example/fleet.git"},
 	}
 	runs, err := renderTreesForTest(t.Context(), t, []Tree{input}, Config{Concurrency: 2})
@@ -563,7 +589,7 @@ data: {from: sibling}
 		"shared": map[string]any{"from": "patched-by-root"},
 		"remote": map[string]any{"from": "remote"},
 	})
-	input.Path = filepath.Join(fixture.Repo, apps)
+	input.Path = filepath.Join(repo, apps)
 	full, err := renderTreesForTest(t.Context(), t, []Tree{input}, Config{Concurrency: 2})
 	assert.NoError(t, err)
 	assert.FatalIf(t, len(full) != 1 || full[0].Result == nil, "missing equal-path result: %v", full)
@@ -581,203 +607,4 @@ data: {from: sibling}
 		"namespace": "relocated-by-root",
 		"generated": map[string]any{"FROM": "root"},
 	})
-}
-
-func TestReview_GeneratedRootRepairsStandaloneDocument(t *testing.T) {
-	t.Parallel()
-	const apps = "kubernetes/apps"
-	const media = apps + "/media"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: repaired, namespace: media}
-spec: placeholder
-`))
-	}))
-	t.Cleanup(server.Close)
-	for _, tc := range []struct {
-		name, path, resources string
-		literal               bool
-	}{
-		{name: "equal", path: apps, resources: "flux-instance.yaml, "},
-		{name: "descendant", path: media, resources: "flux-instance.yaml, "},
-		{name: "literal", path: media, literal: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fixture := testfixture.Materialize(t, "flux-instance-scoped-workloads", "workloads")
-			testutil.WriteFile(t, fixture.Repo, media+"/kustomization.yaml",
-				"resources: ["+tc.resources+server.URL+"/release.yaml]\n",
-			)
-			testutil.WriteFile(t, fixture.Repo, apps+"/kustomization.yaml", `resources: [media]
-patches:
-- target: {kind: HelmRelease, name: repaired}
-  patch: |-
-    - op: replace
-      path: /spec
-      value:
-        suspend: true
-        chartRef: {kind: OCIRepository, name: unused}
-`)
-			runs, err := renderTreesForTest(t.Context(), t, []Tree{{
-				ID:       manifest.TreeID{Cluster: "."},
-				RepoRoot: fixture.Repo,
-				Path:     filepath.Join(fixture.Repo, tc.path),
-				Input:    testDirectoryInput(t, fixture.Repo),
-				SelfURLs: []string{"https://github.com/example/fleet.git"},
-			}}, Config{Concurrency: 2})
-			if tc.literal {
-				assert.FatalIf(t, err == nil || !strings.Contains(err.Error(), "HelmRelease decode:"),
-					"literal package lost its document error: %v", err)
-				return
-			}
-			assert.NoError(t, err)
-			assert.FatalIf(t, len(runs) != 1 || runs[0].Result == nil, "missing render result: %v", runs)
-			root := testutil.KustomizationID("flux-system", "flux-system")
-			assert.Equal(t, runs[0].entryBinding.Producer, root)
-			for _, doc := range outputByParent(runs[0].Result.Manifests)[root] {
-				if manifest.DocIdentity(doc) == testutil.HelmReleaseID("media", "repaired") {
-					assert.Diff(t, doc["spec"], map[string]any{
-						"suspend":  true,
-						"chartRef": map[string]any{"kind": "OCIRepository", "name": "unused"},
-					})
-					return
-				}
-			}
-			t.Fatal("accepted root output omitted the repaired HelmRelease")
-		})
-	}
-}
-
-func testGeneratedRootOverlapDiff(t *testing.T, order [2]int, self string) {
-	t.Helper()
-	const syncPath = "clusters/main"
-	var pair [2]Tree
-	for side, version := range order {
-		fixture := testfixture.Materialize(t, "flux-instance-authored-parent", "sync-overlap")
-		fixture.Edit(t, fixture.Plan.Steps[0])
-		if version == 1 {
-			testutil.WriteFile(t, fixture.Repo, syncPath+"/kustomization.yaml",
-				`apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - apps.yaml
-  - cluster-info.yaml
-  - flux-instance.yaml
-  - instance-release.yaml
-`,
-			)
-		}
-		pair[side] = Tree{
-			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
-			RepoRoot: fixture.Repo,
-			Path:     filepath.Join(fixture.Repo, syncPath),
-			Input:    testDirectoryInput(t, fixture.Repo),
-			SelfURLs: []string{self},
-		}
-	}
-	pair[0].BaseInput, pair[1].BaseInput = pair[1].Input, pair[0].Input
-	runs, err := renderTreesForTest(t.Context(), t, pair[:], Config{Concurrency: 2})
-	assert.NoError(t, err)
-	assert.FatalIf(t, len(runs) != 2, "missing overlap comparison: %v", runs)
-	projected, errs := Select(runs, err, []manifest.NamedResource{
-		{Group: manifest.FluxKustomizeDomain, Kind: manifest.KindKustomization, Namespace: "flux-system"},
-	}, nil)
-	assert.NoError(t, errs.Selected)
-	assert.NoError(t, errs.Remaining)
-	assert.FatalIf(t, len(projected) != 2, "missing projected overlap comparison: %v", projected)
-	for side, version := range order {
-		assertGeneratedRootOverlap(t, runs[side].Result, projected[side], version)
-	}
-}
-
-func assertGeneratedRootOverlap(t *testing.T, run *Result, result *selection.Result, version int) {
-	t.Helper()
-	id := manifest.NamedResource{
-		Group: "monitoring.coreos.com", Kind: "PrometheusRule", Namespace: "flux-system", Name: "flux-instance-rules",
-	}
-	winner := [2]string{"sync", "flux-instance"}[version]
-	for _, batches := range [][]manifest.DocumentBatch{run.Manifests, result.Manifests} {
-		var parents, labels []string
-		for _, batch := range batches {
-			for _, doc := range batch.Documents {
-				if manifest.DocIdentity(doc) != id {
-					continue
-				}
-				meta, _ := doc["metadata"].(map[string]any)
-				stamp, _ := meta["labels"].(map[string]any)
-				label, _ := stamp[manifest.FluxKustomizeDomain+"/name"].(string)
-				parents = append(parents, batch.Parent.Named().Name)
-				labels = append(labels, label)
-			}
-		}
-		assert.Diff(t, parents, []string{winner})
-		assert.Diff(t, labels, []string{winner})
-	}
-	warnings := 0
-	for i := range run.Warnings {
-		warning := &run.Warnings[i]
-		if warning.Resource == id && warning.Category == manifest.WarnConflictingProducers {
-			warnings += warning.Count
-		}
-	}
-	assert.Equal(t, warnings, 1-version)
-}
-
-func TestRenderTrees_GeneratedRootCoversBareDescendant(t *testing.T) {
-	t.Parallel()
-	const apps = "kubernetes/apps"
-	const media = apps + "/media"
-	for _, path := range []string{apps, media, media + "/plain"} {
-		t.Run(path, func(t *testing.T) {
-			t.Parallel()
-			fixture := testfixture.Materialize(t, "flux-instance-scoped-workloads", "workloads")
-			testutil.WriteFile(t, fixture.Repo, media+"/kustomization.yaml",
-				"resources: [flux-instance.yaml, plain/deploy.yaml]\n",
-			)
-			testutil.WriteFile(t, fixture.Repo, apps+"/kustomization.yaml", `resources: [media, sibling]
-patches:
-- target: {kind: Deployment, name: plain}
-  patch: |-
-    - op: add
-      path: /metadata/annotations
-      value: {review: accepted-root}
-`)
-
-			var probes atomic.Int32
-			if path != media+"/plain" {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					probes.Add(1)
-					_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sentinel}\n"))
-				}))
-				t.Cleanup(server.Close)
-				testutil.WriteFile(t, fixture.Repo, "kustomization.yaml",
-					"resources: [kubernetes/apps, "+server.URL+"/sentinel.yaml]\n")
-			}
-			runs, err := renderTreesForTest(t.Context(), t, []Tree{{
-				ID:       manifest.TreeID{Cluster: "."},
-				RepoRoot: fixture.Repo,
-				Path:     filepath.Join(fixture.Repo, path),
-				Input:    testDirectoryInput(t, fixture.Repo),
-				SelfURLs: []string{"https://github.com/example/fleet.git"},
-			}}, Config{Concurrency: 2})
-			assert.NoError(t, err)
-			assert.FatalIf(t, len(runs) != 1 || runs[0].Result == nil, "missing result: %v", runs)
-			root := testutil.KustomizationID("flux-system", "flux-system")
-			assert.Equal(t, runs[0].entryBinding.Producer, root)
-			assert.Equal(t, probes.Load(), int32(0))
-			for _, batch := range runs[0].Result.Manifests {
-				for _, doc := range batch.Documents {
-					id := manifest.DocIdentity(doc)
-					if id.Kind == "Deployment" && id.Name == "plain" {
-						metadata := doc["metadata"].(map[string]any)
-						annotations, _ := metadata["annotations"].(map[string]any)
-						assert.Equal(t, annotations["review"], any("accepted-root"))
-						return
-					}
-				}
-			}
-			t.Fatal("plain Deployment absent")
-		})
-	}
 }

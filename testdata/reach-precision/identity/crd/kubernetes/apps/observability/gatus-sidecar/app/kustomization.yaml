@@ -1,3 +1,0 @@
-namespace: observability
-resources:
-- application.yaml

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -15,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -58,7 +61,11 @@ func TestFinishLookup_ChangedExploratorySupport(t *testing.T) {
 	input := &store.SourceArtifact{
 		LocalPath: root, Provider: store.ProviderInput,
 		FS: fstest.MapFS{
-			"candidate/kustomization.yaml": {Data: []byte("namespace: other\nresources: [missing.yaml]\n")},
+			"candidate/kustomization.yaml": {
+				Data: []byte(
+					manifesttest.YAML(types.Kustomization{Namespace: "other", Resources: []string{"missing.yaml"}}),
+				),
+			},
 		},
 	}
 	st := store.New()
@@ -84,7 +91,9 @@ func TestFinishLookup_ChangedExploratorySupport(t *testing.T) {
 	replacement := &store.SourceArtifact{
 		LocalPath: root, Provider: store.ProviderInput,
 		FS: fstest.MapFS{
-			"candidate/kustomization.yaml": {Data: []byte("namespace: other\nresources: []\n")},
+			"candidate/kustomization.yaml": {
+				Data: []byte(manifesttest.Resources() + manifesttest.YAML(types.Kustomization{Namespace: "other"})),
+			},
 		},
 	}
 	st.SetArtifact(id, replacement)
@@ -121,21 +130,33 @@ func TestPrepareLookupPackage_ChangedReadSupport(t *testing.T) {
 	t.Parallel()
 	const control = "package/kustomization.yaml"
 	const outside = "package/outside.yaml"
-	for _, tc := range []struct{ name, file, sort string }{
-		{name: "preflight support", file: control, sort: "sortOptions: {order: fifo}\n"},
+	for _, tc := range []struct {
+		name, file string
+		sort       *types.SortOptions
+	}{
+		{name: "preflight support", file: control, sort: &types.SortOptions{Order: types.FIFOSortOrder}},
 		{name: "observation support", file: outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := &lookupReadChange{MapFS: fstest.MapFS{
-				control: {Data: []byte("resources: [outside.yaml, leaf/inside.yaml]\n" + tc.sort)},
-				outside: {
-					Data: []byte(testutil.KustomizationYAML("outside", "apps", "  path: ./outside\n")),
+				control: {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources:   []string{"outside.yaml", "leaf/inside.yaml"},
+								SortOptions: tc.sort,
+							},
+						),
+					),
 				},
-				"package/leaf/inside.yaml": {
-					Data: []byte(testutil.KustomizationYAML("inside", "apps", "  path: ./inside\n")),
-				},
+				outside: manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "outside", "./outside"),
+				),
+				"package/leaf/inside.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "inside", "./inside"),
+				),
 			}}
 			entry := filepath.Join(root, "package", "leaf")
 			input := &store.SourceArtifact{LocalPath: root, FS: files, Provider: store.ProviderInput}
@@ -178,37 +199,45 @@ func TestAdvance_UnreadablePreparationDefers(t *testing.T) {
 	unreadable := map[string]any{"TOKEN": "ENC[AES256_GCM,data:secret,iv:x,tag:y,type:str]"}
 	malformed := map[string]any{"TOKEN": "!!!"}
 	for _, tc := range []struct {
-		name, earlierInput string
-		data, stringData   map[string]any
+		name             string
+		earlierInput     bool
+		data, stringData map[string]any
 	}{
 		{name: "unreadable", stringData: unreadable},
 		{name: "readable failure", stringData: map[string]any{"TOKEN": "["}},
 		{name: "malformed readable", data: malformed},
-		{name: "malformed after absent", data: malformed, earlierInput: "{kind: ConfigMap, name: absent}, "},
+		{name: "malformed after absent", data: malformed, earlierInput: true},
 		{name: "canceled", stringData: unreadable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			inputs := tc.earlierInput + "{kind: Secret, name: settings}"
-			testutil.WriteFile(t, root, "flux/parent.yaml", testutil.KustomizationYAML(
-				"parent",
+			var refs []kustomizev1.SubstituteReference
+			if tc.earlierInput {
+				refs = append(refs, kustomizev1.SubstituteReference{Kind: manifest.KindConfigMap, Name: "absent"})
+			}
+			refs = append(refs, kustomizev1.SubstituteReference{Kind: manifest.KindSecret, Name: "settings"})
+			parentInput := manifesttest.KustomizationFrom(
 				"apps",
-				"  path: ./parent\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"+
-					"  postBuild: {substituteFrom: ["+inputs+"]}\n",
-			))
-			testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [healthy.yaml, child.yaml]\n")
+				"parent",
+				"./parent",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			)
+			parentInput.Spec.PostBuild = &kustomizev1.PostBuild{SubstituteFrom: refs}
+			testutil.WriteFile(t, root, "flux/parent.yaml", manifesttest.YAML(parentInput))
+
 			testutil.WriteFile(
 				t,
 				root,
-				"parent/healthy.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: healthy}\n",
+				"parent/kustomization.yaml",
+				manifesttest.Resources("healthy.yaml", "child.yaml"),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(t, root, "parent/healthy.yaml", manifesttest.ConfigMap("", "healthy", nil))
+			testutil.WriteManifests(
 				t,
 				root,
 				"parent/child.yaml",
-				testutil.KustomizationYAML("child", "apps", "  path: ${TOKEN}\n"),
+				manifesttest.Kustomization("apps", "child", "${TOKEN}"),
 			)
 			st := store.New()
 			st.AddObject(
@@ -259,17 +288,9 @@ func TestAdvance_UnreadablePreparationDefers(t *testing.T) {
 				assert.NoError(t, preparationErr)
 				assert.Equal(t, frame.publication == loader.BuiltRegistered, false)
 			case "readable failure", "malformed readable", "malformed after absent":
-				if err == nil {
-					_, err = session.prepareProducer(
-						ctx,
-						owner,
-						session.cfg.Input,
-						nil,
-					)
-				}
-				assert.FatalIf(t, err == nil, "readable render failure disappeared")
-				if tc.name == "malformed after absent" {
-					assert.Equal(t, errors.Is(err, manifest.ErrInput), true)
+				failure := preparationFailure(t, session, owner, err)
+				if tc.earlierInput {
+					assert.Equal(t, errors.Is(failure, manifest.ErrInput), true)
 				}
 			case "canceled":
 				assert.Equal(t, errors.Is(err, context.Canceled), true)
@@ -285,16 +306,38 @@ func TestAdvance_UnreadablePreparationDefers(t *testing.T) {
 	}
 }
 
+func preparationFailure(t *testing.T, session *Session, owner *manifest.Kustomization, err error) error {
+	t.Helper()
+	if err == nil {
+		_, err = session.prepareProducer(
+			t.Context(),
+			owner,
+			session.cfg.Input,
+			nil,
+		)
+	}
+	assert.FatalIf(t, err == nil, "readable render failure disappeared")
+	return err
+}
+
 func TestAdvance_RestrictedLookupWaitsForSubstitution(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	entry := filepath.Join(root, "package", "leaf", "selected")
 	testutil.WriteFile(t, root, "package/kustomization.yaml",
-		"resources: [leaf/selected/inside.yaml, leaf/outside.yaml]\n")
-	testutil.WriteFile(t, root, "package/leaf/selected/inside.yaml", testutil.KustomizationYAML(
-		"${CHILD}", "apps", "  path: ./inside\n"))
-	testutil.WriteFile(t, root, "package/leaf/outside.yaml", testutil.KustomizationYAML(
-		"outside", "apps", "  path: ./outside\n"))
+		manifesttest.Resources("leaf/selected/inside.yaml", "leaf/outside.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"package/leaf/selected/inside.yaml",
+		manifesttest.Kustomization("apps", "${CHILD}", "./inside"),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"package/leaf/outside.yaml",
+		manifesttest.Kustomization("apps", "outside", "./outside"),
+	)
 	st := store.New()
 	l := loader.New(st)
 	child := testutil.KustomizationID("apps", "rendered")

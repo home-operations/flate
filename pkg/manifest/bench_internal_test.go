@@ -3,8 +3,26 @@ package manifest
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // BenchmarkDecodeDocs_LargeFile measures DecodeDocs against a 50-doc
@@ -18,16 +36,20 @@ func BenchmarkDecodeDocs_LargeFile(b *testing.B) {
 		if i > 0 {
 			buf.WriteString("---\n")
 		}
-		fmt.Fprintf(&buf, `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cm-%d
-  namespace: ns
-data:
-  key-%d: value-%d
-  count: "%d"
-  enabled: "true"
-`, i, i, i, i)
+		fmt.Fprint(
+			&buf,
+			manifesttest.YAML(
+				manifesttest.ConfigMap(
+					"ns",
+					"cm-"+strconv.Itoa(i),
+					map[string]string{
+						"key-" + strconv.Itoa(i): "value-" + strconv.Itoa(i),
+						"count":                  strconv.Itoa(i),
+						"enabled":                "true",
+					},
+				),
+			),
+		)
 	}
 	data := buf.Bytes()
 
@@ -55,30 +77,34 @@ func renderDocsBlob() []byte {
 		if i > 0 {
 			buf.WriteString("---\n")
 		}
-		fmt.Fprintf(&buf, `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: app-%d
-  namespace: ns
-  labels:
-    app.kubernetes.io/name: app-%d
-spec:
-  replicas: %d
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: app-%d
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: app-%d
-    spec:
-      containers:
-        - name: main
-          image: registry.example.com/app:%d
-          env:
-            - name: FOO
-              value: bar-%d
-`, i, i, i, i, i, i, i)
+		deployment := manifesttest.Document(&appsv1.Deployment{
+			Name:      "app-" + strconv.Itoa(i),
+			Namespace: "ns",
+			Labels:    map[string]string{"app.kubernetes.io/name": "app-" + strconv.Itoa(i)},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: new(int32(i)),
+				Selector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"app.kubernetes.io/name": "app-" + strconv.Itoa(i)},
+				},
+				Template: corev1.PodTemplateSpec{
+					Labels: map[string]string{"app.kubernetes.io/name": "app-" + strconv.Itoa(i)},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{
+								Name:  "main",
+								Image: "registry.example.com/app:" + strconv.Itoa(i),
+								Env:   []corev1.EnvVar{{Name: "FOO", Value: "bar-" + strconv.Itoa(i)}},
+							},
+						},
+					},
+				},
+			},
+		})
+		delete(deployment, "status")
+		unstructured.RemoveNestedField(deployment, "spec", "strategy")
+		containers, _, _ := unstructured.NestedFieldNoCopy(deployment, "spec", "template", "spec", "containers")
+		delete(containers.([]any)[0].(map[string]any), "resources")
+		buf.WriteString(manifesttest.YAML(deployment))
 	}
 	return buf.Bytes()
 }
@@ -129,29 +155,21 @@ func BenchmarkArtifactRetain_DeepCopyRelease(b *testing.B) {
 // BenchmarkParseDoc_Kustomization measures ParseDoc dispatch + the
 // kustomize-controller typed decode for a Flux Kustomization document.
 func BenchmarkParseDoc_Kustomization(b *testing.B) {
-	doc := mustDecodeSingle(b, `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: apps
-  namespace: flux-system
-spec:
-  interval: 10m
-  path: ./apps
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-  postBuild:
-    substitute:
-      CLUSTER_NAME: home
-    substituteFrom:
-    - kind: ConfigMap
-      name: cluster-settings
-  dependsOn:
-  - name: cluster-config
-    namespace: flux-system
-`)
+	apps := manifesttest.KustomizationFrom(
+		"flux-system",
+		"apps",
+		"./apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	apps.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: "cluster-config", Namespace: "flux-system"}}
+	apps.Spec.Interval.Duration = 10 * time.Minute
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute:     map[string]string{"CLUSTER_NAME": "home"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "cluster-settings"}},
+	}
+	apps.Spec.Prune = true
+	doc := manifesttest.Document(apps)
+	delete(doc, "status")
 	opts := defaultParseDocOptions()
 
 	b.ReportAllocs()
@@ -166,48 +184,59 @@ spec:
 // BenchmarkParseDoc_HelmRelease measures the HelmRelease typed-decode
 // path. Includes spec.chart, spec.install, spec.upgrade, and spec.values.
 func BenchmarkParseDoc_HelmRelease(b *testing.B) {
-	doc := mustDecodeSingle(b, `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: app-template
-  namespace: default
-spec:
-  interval: 15m
-  chart:
-    spec:
-      chart: app-template
-      version: "3.5.1"
-      sourceRef:
-        kind: HelmRepository
-        name: bjw-s
-        namespace: flux-system
-  install:
-    crds: CreateReplace
-    remediation:
-      retries: 3
-  upgrade:
-    cleanupOnFail: true
-    remediation:
-      strategy: rollback
-      retries: 3
-  values:
-    controllers:
-      main:
-        replicas: 2
-        containers:
-          main:
-            image:
-              repository: nginx
-              tag: latest
-            env:
-              TZ: UTC
-            resources:
-              requests:
-                cpu: 10m
-                memory: 64Mi
-              limits:
-                memory: 256Mi
-`)
+	doc := mustDecodeSingle(
+		b,
+		manifesttest.YAML(
+			&helmv2.HelmRelease{
+				Name:      "app-template",
+				Namespace: "default",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: 15 * time.Minute},
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart:   "app-template",
+							Version: "3.5.1",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind:      sourcev1.HelmRepositoryKind,
+								Name:      "bjw-s",
+								Namespace: "flux-system",
+							},
+						},
+					},
+					Install: &helmv2.Install{
+						CRDs:        "CreateReplace",
+						Remediation: &helmv2.InstallRemediation{Retries: 3},
+					},
+					Upgrade: &helmv2.Upgrade{
+						CleanupOnFail: true,
+						Remediation: &helmv2.UpgradeRemediation{
+							Strategy: new(helmv2.RollbackRemediationStrategy),
+							Retries:  3,
+						},
+					},
+					Values: manifesttest.JSON(
+						map[string]any{
+							"controllers": map[string]any{
+								"main": map[string]any{
+									"replicas": 2,
+									"containers": map[string]any{
+										"main": map[string]any{
+											"image": map[string]any{"repository": "nginx", "tag": "latest"},
+											"env":   map[string]any{"TZ": "UTC"},
+											"resources": map[string]any{
+												"requests": map[string]any{"cpu": "10m", "memory": "64Mi"},
+												"limits":   map[string]any{"memory": "256Mi"},
+											},
+										},
+									},
+								},
+							},
+						},
+					),
+				},
+			},
+		),
+	)
 	opts := defaultParseDocOptions()
 
 	b.ReportAllocs()
@@ -222,23 +251,18 @@ spec:
 // BenchmarkParseDoc_GitRepository measures the source-controller
 // typed-decode path for a GitRepository CR.
 func BenchmarkParseDoc_GitRepository(b *testing.B) {
-	doc := mustDecodeSingle(b, `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: flux-system
-  namespace: flux-system
-spec:
-  interval: 10m
-  url: https://github.com/example/k8s-gitops
-  ref:
-    branch: main
-  ignore: |
-    /*
-    !/apps
-    !/clusters
-  secretRef:
-    name: flux-system
-`)
+	doc := manifesttest.Document(&sourcev1.GitRepository{
+		Name:      "flux-system",
+		Namespace: "flux-system",
+		Spec: sourcev1.GitRepositorySpec{
+			Interval:  metav1.Duration{Duration: 10 * time.Minute},
+			URL:       "https://github.com/example/k8s-gitops",
+			Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+			Ignore:    new("/*\n!/apps\n!/clusters\n"),
+			SecretRef: &fluxmeta.LocalObjectReference{Name: "flux-system"},
+		},
+	})
+	delete(doc, "status")
 	opts := defaultParseDocOptions()
 
 	b.ReportAllocs()
@@ -253,17 +277,11 @@ spec:
 // BenchmarkParseDoc_ConfigMap measures the core/v1 ConfigMap fast path.
 // The bag of `data` entries dominates the parse cost.
 func BenchmarkParseDoc_ConfigMap(b *testing.B) {
-	var data strings.Builder
+	data := map[string]string{}
 	for i := range 20 {
-		fmt.Fprintf(&data, "  key-%d: \"value-%d\"\n", i, i)
+		data[fmt.Sprintf("key-%d", i)] = fmt.Sprintf("value-%d", i)
 	}
-	doc := mustDecodeSingle(b, `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cluster-settings
-  namespace: flux-system
-data:
-`+data.String())
+	doc := manifesttest.Document(manifesttest.ConfigMap("flux-system", "cluster-settings", data))
 	opts := defaultParseDocOptions()
 
 	b.ReportAllocs()
@@ -279,18 +297,13 @@ data:
 // `data` + `stringData` walk plus the wipe-cleartext placeholder
 // pass.
 func BenchmarkParseDoc_Secret(b *testing.B) {
-	var data strings.Builder
+	data := map[string][]byte{}
 	for i := range 8 {
-		fmt.Fprintf(&data, "  key-%d: %s\n", i, "dGVzdA==")
+		data[fmt.Sprintf("key-%d", i)] = []byte("test")
 	}
-	doc := mustDecodeSingle(b, `apiVersion: v1
-kind: Secret
-metadata:
-  name: app-secrets
-  namespace: default
-type: Opaque
-data:
-`+data.String())
+	doc := manifesttest.Document(
+		&corev1.Secret{Name: "app-secrets", Namespace: "default", Type: corev1.SecretTypeOpaque, Data: data},
+	)
 	opts := defaultParseDocOptions()
 
 	b.ReportAllocs()
@@ -305,23 +318,21 @@ data:
 func BenchmarkParseDoc_ConfigMapAndStringData(b *testing.B) {
 	for _, kind := range []string{KindConfigMap, KindSecret} {
 		b.Run(kind, func(b *testing.B) {
-			field := "data"
+			values := map[string]string{
+				"HOST": "service.cluster.example.com",
+				"URL":  "https://service.cluster.example.com/path?key=value",
+				"HEX":  strings.Repeat("0123456789abcdef", 4),
+				"TEXT": strings.Repeat("line of text\n", 30),
+				"PEM": "-----BEGIN CERTIFICATE-----\n" + strings.Repeat(
+					"abcdefgh",
+					200,
+				) + "\n-----END CERTIFICATE-----",
+			}
+			var object runtime.Object = manifesttest.ConfigMap("ns", "vars", values)
 			if kind == KindSecret {
-				field = "stringData"
+				object = &corev1.Secret{Namespace: "ns", Name: "vars", StringData: values}
 			}
-			doc := map[string]any{
-				"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"name": "vars", "namespace": "ns"},
-				field: map[string]any{
-					"HOST": "service.cluster.example.com",
-					"URL":  "https://service.cluster.example.com/path?key=value",
-					"HEX":  strings.Repeat("0123456789abcdef", 4),
-					"TEXT": strings.Repeat("line of text\n", 30),
-					"PEM": "-----BEGIN CERTIFICATE-----\n" + strings.Repeat(
-						"abcdefgh",
-						200,
-					) + "\n-----END CERTIFICATE-----",
-				},
-			}
+			doc := manifesttest.Document(object)
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: ""}); err != nil {

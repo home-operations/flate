@@ -11,6 +11,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -22,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,99 +45,6 @@ func TestRun_EntryOwnerEligibility(t *testing.T) {
 	}
 }
 
-func TestEntryCandidateReady_SourcePublication(t *testing.T) {
-	t.Parallel()
-	const root = "/virtual/pending-entry-owner"
-	owner := &manifest.Kustomization{
-		Name: "owner", Namespace: "apps", Path: "./entry",
-		SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "pending"},
-	}
-	encoded, err := json.Marshal(testutil.ObjectDocument(owner))
-	assert.NoError(t, err)
-	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [owner.yaml, cm.yaml]\n")},
-		"entry/owner.yaml":         {Data: encoded},
-		"entry/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {source: published}\n",
-			),
-		},
-	}}
-	st := store.New()
-	st.AddObject(owner)
-	d := newDiscoverer(new(testConfig(t, Config{Store: st, Input: input, Path: root + "/entry"})))
-	t.Cleanup(d.Close)
-	_, err = d.resolveTestSources(t.Context(), false)
-	assert.NoError(t, err)
-	d.loader.SourceRoot = root
-	_, err = d.loader.Load(t.Context(), root+"/entry", manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	_, err = d.resolveEntrySources(t.Context(), true)
-	assert.Equal(t, errors.Is(err, errPendingSources), true)
-	sourceID := owner.EffectiveSourceID()
-	published := d.resolvedSources.snapshot()[sourceID].artifact
-	assert.FatalIf(t, published == nil, "missing selected local source")
-	assert.Equal(t, st.GetArtifact(sourceID, store.ArtifactContent) == nil, true)
-	var reads store.ReadSet
-	reads.Init(st, owner.Named(), nil)
-	t.Cleanup(reads.ReleaseCapture)
-	t.Cleanup(reads.Retire)
-	assert.Equal(t, d.entryCandidateReady(t.Context(), &reads, owner), true)
-	assert.Equal(t, reads.Valid(), true)
-	assert.Equal(t, bindEntryForTest(t, d, root), owner)
-	assessment := d.admission().assessment
-	assert.FatalIf(t, assessment == nil || !assessment.Valid(), "missing accepted entry assessment")
-	assert.Equal(t, d.prepared[owner.Named()] == nil, true)
-	_, _, emission := st.GetEmission(owner.Named())
-	assert.Equal(t, emission.Complete, false)
-	assert.Equal(t, len(emission.Manifests), 0)
-	emission.Finish()
-
-	st.SetArtifact(sourceID, published)
-	st.UpdateStatus(sourceID, store.StatusInfo{Status: store.StatusReady, Reason: store.ReasonSucceeded})
-	assert.Equal(t, reads.Valid(), false)
-	assert.Equal(t, assessment.Valid(), false)
-	prepared, err := d.prepareStandaloneEntry(t.Context(), root, d.loader, false)
-	assert.NoError(t, err)
-	assert.Equal(t, prepared, true)
-	assert.Equal(t, d.binding.Producer, owner.Named())
-	assert.Equal(t, d.binding.Source, sourceID)
-	assert.Equal(t, st.GetDeclaration(owner.Named()), manifest.BaseManifest(owner))
-	assert.Equal(t, d.admission().assessment != assessment, true)
-	assert.Equal(t, d.admission().assessment.Valid(), true)
-	frame := d.prepared[owner.Named()]
-	assert.FatalIf(
-		t,
-		frame == nil || !frame.complete || frame.publication != loader.BuiltRegistered,
-		"published source did not prepare retained owner",
-	)
-	assert.Equal(t, frame.source, published)
-	children := make([]manifest.NamedResource, 0, len(frame.children))
-	for _, child := range frame.children {
-		children = append(children, child.Obj.Named())
-	}
-	output := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "output"}
-	want := []manifest.NamedResource{output}
-	slices.SortFunc(children, manifest.NamedResource.Compare)
-	slices.SortFunc(want, manifest.NamedResource.Compare)
-	assert.Diff(t, children, want)
-	record, ok := d.loader.Index.Lookup(output)
-	assert.Equal(t, ok, true)
-	assert.Equal(t, record.Parent, owner.Named())
-	assert.Diff(
-		t,
-		record.Productions,
-		[]manifest.Production{{Owner: owner.Named(), Authored: output, Source: sourceID, File: "entry/cm.yaml"}},
-	)
-	body, err := fs.ReadFile(frame.source.FS, "entry/cm.yaml")
-	assert.NoError(t, err)
-	assert.Equal(
-		t,
-		string(body),
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {source: published}\n",
-	)
-}
-
 func TestRun_BuiltEntryDoesNotRebindTransformedOwner(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
@@ -137,10 +52,20 @@ func TestRun_BuiltEntryDoesNotRebindTransformedOwner(t *testing.T) {
 	input := fstest.MapFS{
 		"app/kustomization.yaml": {
 			Data: []byte(
-				"resources: [owner.yaml]\npatches:\n- target: {kind: Kustomization, name: owner}\n  patch: '[{\"op\":\"replace\",\"path\":\"/spec/path\",\"value\":\"./app\"}]'\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"owner.yaml"},
+						Patches: []types.Patch{
+							{
+								Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "owner"},
+								Patch:  manifesttest.JSONPatch("replace", "/spec/path", "./app"),
+							},
+						},
+					},
+				),
 			),
 		},
-		"app/owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./other\n"))},
+		"app/owner.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./other")),
 	}
 	st := store.New()
 	cacheDir := t.TempDir()
@@ -165,7 +90,7 @@ func TestRun_BuiltEntryDoesNotRebindTransformedOwner(t *testing.T) {
 	producer := st.GetObject(result.Binding.Producer).(*manifest.Kustomization)
 	req := preparedRequest(t, &cfg, producer, source)
 	want := map[manifest.NamedResource]manifest.DiscoveryRecord{owner: {
-		Application:  `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"owner","namespace":"apps"},"spec":{"path":"./app"}}`,
+		Application:  string(manifesttest.JSON(manifesttest.Kustomization("apps", "owner", "./app")).Raw),
 		Productions:  []manifest.Production{{Owner: producer.Named(), Source: result.Binding.Source}},
 		ContentRoots: map[manifest.NamedResource][]string{manifest.BootstrapSourceID: {"app"}},
 	}}
@@ -195,20 +120,29 @@ func TestPrepareEntry_BuildFailurePreservesRawErrors(t *testing.T) {
 			root := t.TempDir()
 			input := fstest.MapFS{
 				"app/kustomization.yaml": {
-					Data: []byte("resources: [selected.yaml]\npatches: [{path: missing.yaml}]\n"),
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources: []string{"selected.yaml"},
+								Patches:   []types.Patch{{Path: "missing.yaml"}},
+							},
+						),
+					),
 				},
-				"app/selected.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: selected}
-spec:
-  dependsOn: [{apiVersion: bad/group/version, kind: ConfigMap, name: dependency}]
-`)},
+				"app/selected.yaml": manifesttest.ManifestFile(
+					&fluxopv1.ResourceSet{
+						Name: "selected",
+						Spec: fluxopv1.ResourceSetSpec{
+							DependsOn: []fluxopv1.Dependency{
+								{APIVersion: "bad/group/version", Kind: "ConfigMap", Name: "dependency"},
+							},
+						},
+					},
+				),
 			}
 			if failure == "document" {
-				input["app/kustomization.yaml"].Data = []byte("resources: [good.yaml, selected.yaml]\n")
-				input["app/good.yaml"] = &fstest.MapFile{
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n"),
-				}
+				input["app/kustomization.yaml"].Data = []byte(manifesttest.Resources("good.yaml", "selected.yaml"))
+				input["app/good.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "first", nil))
 			}
 			for name, file := range input {
 				testutil.WriteFile(t, root, name, string(file.Data))
@@ -294,7 +228,7 @@ spec:
 				"%v",
 				"failed package persisted a partial accepted batch",
 			)
-			testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [selected.yaml]\n")
+			testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("selected.yaml"))
 			const selectedFile = "app/selected.yaml"
 			testutil.WriteFile(
 				t,
@@ -336,8 +270,8 @@ func TestPrepareEntry_PublicationFailure(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "app/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: accepted}\n")
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "app/cm.yaml", manifesttest.ConfigMap("", "accepted", nil))
 	cacheDir := t.TempDir()
 	testReceiptTreesResult5 := testReceiptTrees(t, cacheDir, persistent)
 	cacheOwner, trees, closeCache := testReceiptTreesResult5.owner, testReceiptTreesResult5.trees, testReceiptTreesResult5.close
@@ -393,8 +327,14 @@ func TestAdmitEntry_BuildFailurePreservesRawErrors(t *testing.T) {
 	t.Parallel()
 	const root = "/virtual/failed-entry"
 	input := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [cm.yaml]\npatches: [{path: missing.yaml}]\n")},
-		"cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n")},
+		"kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Resources: []string{"cm.yaml"}, Patches: []types.Patch{{Path: "missing.yaml"}}},
+				),
+			),
+		},
+		"cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "first", nil)),
 	}
 	st := store.New()
 	result, err := Run(
@@ -434,21 +374,26 @@ func TestAdmitEntry_BuildFailurePreservesRawErrors(t *testing.T) {
 func TestRun_UnappliedPackage(t *testing.T) {
 	t.Parallel()
 	const root = "/virtual/unapplied-package"
+	generator := testutil.HelmRelease(
+		"generator",
+		"apps",
+		"charts/bootstrap",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "self"},
+	)
+	generator.Spec.Interval.Duration = 0
 	input := fstest.MapFS{
-		"entry/source.yaml": {
+		"entry/source.yaml": manifesttest.ManifestFile(
+			manifesttest.GitRepository("apps", "self", "https://fixture.invalid/self"),
+		),
+		"entry/generator.yaml": manifesttest.ManifestFile(generator),
+		"entry/unapplied/kustomization.yaml": {
 			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: self, namespace: apps}\nspec: {url: https://fixture.invalid/self}\n",
+				manifesttest.YAML(
+					types.Kustomization{Resources: []string{"cm.yaml"}, Patches: []types.Patch{{Path: "missing.yaml"}}},
+				),
 			),
 		},
-		"entry/generator.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: generator, namespace: apps}\nspec:\n  chart:\n    spec:\n      chart: charts/bootstrap\n      sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		},
-		"entry/unapplied/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\npatches: [{path: missing.yaml}]\n")},
-		"entry/unapplied/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unused}\n"),
-		},
+		"entry/unapplied/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "unused", nil)),
 	}
 	st := store.New()
 	result, err := Run(t.Context(), testConfig(t, Config{
@@ -486,7 +431,7 @@ func TestRun_EmptyEntryHistory(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	const root = "/virtual/empty-entry"
-	input := fstest.MapFS{"kustomization.yaml": {Data: []byte("resources: []\n")}}
+	input := fstest.MapFS{"kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 	cacheDir := t.TempDir()
 	testReceiptTreesResult7 := testReceiptTrees(t, cacheDir, persistent)
 	cacheOwner, trees, closeCache := testReceiptTreesResult7.owner, testReceiptTreesResult7.trees, testReceiptTreesResult7.close
@@ -515,17 +460,13 @@ func testRunEntryOwnerEligibilityIndependent(t *testing.T) {
 	t.Helper()
 
 	const root = "/virtual/independent-entry-owner"
+	owner := manifesttest.Kustomization("apps", "owner", "./entry")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
 	input := fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [owner.yaml, cm.yaml]\n")},
-		"entry/owner.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML("owner", "apps", "  path: ./entry\n  dependsOn: [{name: ready}]\n"),
-			),
-		},
-		"entry/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n"),
-		},
-		"ready/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "cm.yaml"))},
+		"entry/owner.yaml":         manifesttest.ManifestFile(owner),
+		"entry/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "output", nil)),
+		"ready/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}
 	st := store.New()
 	st.AddObject(&manifest.Kustomization{Name: "ready", Namespace: "apps", Path: "./ready"})
@@ -546,17 +487,13 @@ func testRunEntryOwnerEligibilityCase(t *testing.T, testCaseInput *string,
 	t.Helper()
 
 	const root = "/virtual/entry-eligibility"
+	ownerOwner := manifesttest.Kustomization("apps", "owner", "./entry")
+	ownerOwner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
 	input := fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [owner.yaml, sibling.yaml]\n")},
-		"entry/owner.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML("owner", "apps", "  path: ./entry\n  dependsOn: [{name: ready}]\n"),
-			),
-		},
-		"entry/sibling.yaml": {
-			Data: []byte(testutil.KustomizationYAML("sibling", "apps", "  path: ./leaf\n")),
-		},
-		"leaf/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "sibling.yaml"))},
+		"entry/owner.yaml":         manifesttest.ManifestFile(ownerOwner),
+		"entry/sibling.yaml":       manifesttest.ManifestFile(manifesttest.Kustomization("apps", "sibling", "./leaf")),
+		"leaf/kustomization.yaml":  {Data: []byte(manifesttest.Resources())},
 	}
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./entry"}
 	owner.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
@@ -564,10 +501,21 @@ func testRunEntryOwnerEligibilityCase(t *testing.T, testCaseInput *string,
 	ready.DependsOn = []kustomizev1.DependencyReference{{Name: "sibling"}}
 	if (*testCaseInput) == "effective_batch" {
 		input["entry/sibling.yaml"].Data = []byte(
-			testutil.KustomizationYAML("before", "other", "  path: ./leaf\n"),
+			manifesttest.YAML(manifesttest.Kustomization("other", "before", "./leaf")),
 		)
 		input["entry/kustomization.yaml"].Data = []byte(
-			"namespace: apps\nresources: [sibling.yaml]\npatches:\n- target: {kind: Kustomization, name: before}\n  patch: '[{\"op\":\"replace\",\"path\":\"/metadata/name\",\"value\":\"sibling\"}]'\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Namespace: "apps",
+					Resources: []string{"sibling.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "before"},
+							Patch:  manifesttest.JSONPatch("replace", "/metadata/name", "sibling"),
+						},
+					},
+				},
+			),
 		)
 	}
 	if (*testCaseInput) == "generated_target" {
@@ -576,12 +524,16 @@ func testRunEntryOwnerEligibilityCase(t *testing.T, testCaseInput *string,
 			Kind: manifest.KindExternalArtifact,
 			Name: "generated",
 		}
-		input["entry/kustomization.yaml"].Data = []byte("resources: [generator.yaml]\n")
-		input["entry/generator.yaml"] = &fstest.MapFile{
-			Data: []byte(
-				"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: apps}\nspec:\n  artifacts: [{name: generated}]\n",
-			),
-		}
+		input["entry/kustomization.yaml"].Data = []byte(manifesttest.Resources("generator.yaml"))
+		input["entry/generator.yaml"] = manifesttest.ManifestFile(
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					OutputArtifacts: []watcherv1.OutputArtifact{{Name: "generated"}},
+				},
+			},
+		)
 	}
 	if (*testCaseInput) == "cycle" {
 		ready.DependsOn[0].Name = "loop"

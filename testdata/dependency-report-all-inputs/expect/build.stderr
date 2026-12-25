@@ -1,7 +1,0 @@
-
-  ✗  ConfigMap  flux-system/first-vars  not found
-         required by flux-system/apps
-  ✗  ConfigMap  flux-system/second-vars  not found
-         required by flux-system/apps
-
-  ✗ 2 failed · 1 blocked

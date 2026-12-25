@@ -13,6 +13,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -116,8 +117,8 @@ func testLoadFSChartAutomaticInputErrorsCase(
 	t.Helper()
 
 	files := fstest.MapFS{
-		"a/Chart.yaml": {Data: []byte("apiVersion: v2\nname: first\nversion: 1.0.0\n")},
-		"z/Chart.yaml": {Data: []byte("apiVersion: v2\nname: alternate\nversion: 1.0.0\n")},
+		"a/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("first", "1.0.0"))},
+		"z/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("alternate", "1.0.0"))},
 	}
 	broken := true
 	closeErr := errors.New("close failed")

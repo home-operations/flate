@@ -20,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -71,7 +72,7 @@ func testRenderRemoteRetryPoliciesCase(t *testing.T, testCaseInput *testRenderRe
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			body := fmt.Sprintf("resources:\n  - %s/%d\n", srv.URL, retry.Attempts)
+			body := manifesttest.Resources(srv.URL + "/" + strconv.Itoa(retry.Attempts))
 			return &store.SourceArtifact{
 				Key:      "family",
 				Content:  strconv.Itoa(retry.Attempts),
@@ -101,7 +102,7 @@ func testRenderRemoteRetryPoliciesCase(t *testing.T, testCaseInput *testRenderRe
 				Key: "root",
 				FS: fstest.MapFS{
 					"kustomization.yaml": {
-						Data: []byte("resources:\n  - https://example.invalid/owner/repo?ref=main\n"),
+						Data: []byte(manifesttest.Resources("https://example.invalid/owner/repo?ref=main")),
 					},
 				},
 			}
@@ -175,6 +176,6 @@ func retryPolicyHandler(httpCalls *[4]atomic.Int32) http.HandlerFunc {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = io.WriteString(w, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: retried}\n")
+		_, _ = io.WriteString(w, manifesttest.YAML(manifesttest.ConfigMap("", "retried", nil)))
 	}
 }

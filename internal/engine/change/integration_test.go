@@ -3,113 +3,123 @@ package change_test
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/orchestrator"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestIntegration_KeepCascadeIsBlockedByAncestorOnlyEmitter(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", "resources: [media/ks.yaml, db/ks.yaml]\n")
-	testutil.WriteFile(t, dir, "kubernetes/apps/media/kustomization.yaml", "resources: [plex/ks.yaml]\n")
-	testutil.WriteFile(t, dir, "kubernetes/apps/db/kustomization.yaml", "resources: [postgres/ks.yaml]\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/apps/kustomization.yaml",
+		manifesttest.Resources("media/ks.yaml", "db/ks.yaml"),
+	)
+	testutil.WriteFile(t, dir, "kubernetes/apps/media/kustomization.yaml", manifesttest.Resources("plex/ks.yaml"))
+	testutil.WriteFile(t, dir, "kubernetes/apps/db/kustomization.yaml", manifesttest.Resources("postgres/ks.yaml"))
 
-	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "flux", "cluster.yaml"), "---\n"+
-		`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: flux-system
-  namespace: flux-system
-spec:
-  url: https://example.test/cluster.git
-`+"---\n"+
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`))
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
+	owner.Spec.Prune = true
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "kubernetes", "flux", "cluster.yaml"),
+		"---\n"+manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+			owner,
+		),
+	)
 
+	ownerOwner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"media-apps",
+		"./kubernetes/apps/media",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	ownerOwner.Spec.Interval.Duration = 10 * time.Minute
+	ownerOwner.Spec.Prune = true
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "media", "ks.yaml"),
-		testutil.KustomizationYAML("media-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps/media
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`),
+		manifesttest.YAML(ownerOwner),
 	)
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "db", "ks.yaml"),
-		testutil.KustomizationYAML("db-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps/db
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`),
+		manifesttest.YAML(
+			&kustomizev1.Kustomization{
+				Name:      "db-apps",
+				Namespace: "flux-system",
+				Spec: kustomizev1.KustomizationSpec{
+					Interval:  metav1.Duration{Duration: 10 * time.Minute},
+					Path:      "./kubernetes/apps/db",
+					Prune:     true,
+					SourceRef: manifesttest.GitSource("flux-system", "flux-system"),
+				},
+			},
+		),
 	)
 
+	plexOwner := manifesttest.KustomizationFrom(
+		"media",
+		"plex",
+		"./kubernetes/apps/media/plex/app",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	plexOwner.Spec.Interval.Duration = 10 * time.Minute
+	plexOwner.Spec.Prune = true
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "media", "plex", "ks.yaml"),
-		testutil.KustomizationYAML("plex", "media", `  interval: 10m
-  path: ./kubernetes/apps/media/plex/app
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`),
+		manifesttest.YAML(plexOwner),
 	)
+	postgresOwner := manifesttest.KustomizationFrom(
+		"db",
+		"postgres",
+		"./kubernetes/apps/db/postgres/app",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	postgresOwner.Spec.Interval.Duration = 10 * time.Minute
+	postgresOwner.Spec.Prune = true
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "db", "postgres", "ks.yaml"),
-		testutil.KustomizationYAML("postgres", "db", `  interval: 10m
-  path: ./kubernetes/apps/db/postgres/app
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`),
+		manifesttest.YAML(postgresOwner),
 	)
 
 	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "apps", "media", "plex", "app", "kustomization.yaml"),
-		"resources: [./cm.yaml]\n")
+		manifesttest.Resources("./cm.yaml"))
 	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "apps", "db", "postgres", "app", "kustomization.yaml"),
-		"resources: [./cm.yaml]\n")
+		manifesttest.Resources("./cm.yaml"))
 
-	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "apps", "media", "plex", "app", "cm.yaml"), `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: plex-config
-  namespace: media
-data:
-  changed: "yes"
-`)
-	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "apps", "db", "postgres", "app", "cm.yaml"), `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: postgres-config
-  namespace: db
-data:
-  unchanged: "true"
-`)
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "kubernetes", "apps", "media", "plex", "app", "cm.yaml"),
+		"---\n"+manifesttest.YAML(manifesttest.ConfigMap("media", "plex-config", map[string]string{"changed": "yes"})),
+	)
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "kubernetes", "apps", "db", "postgres", "app", "cm.yaml"),
+		"---\n"+manifesttest.YAML(
+			manifesttest.ConfigMap("db", "postgres-config", map[string]string{"unchanged": "true"}),
+		),
+	)
 
 	invocation, err := orchestrator.RenderTrees(t.Context(), []orchestrator.Tree{
 		{

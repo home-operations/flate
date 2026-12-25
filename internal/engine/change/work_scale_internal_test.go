@@ -12,6 +12,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,12 +31,7 @@ func TestDetect_PhysicalScaleWork(t *testing.T) {
 			for i := range count {
 				file := fmt.Sprintf("file-%04d.yaml", i)
 				paths[i] = file
-				testutil.WriteFile(
-					t,
-					roots[1],
-					file,
-					fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm-%d}\n", i),
-				)
+				testutil.WriteManifests(t, roots[1], file, manifesttest.ConfigMap("", "cm-"+strconv.Itoa(i), nil))
 				for _, suffix := range []string{"direct", "shared-reader"} {
 					id := testutil.KustomizationID("apps", fmt.Sprintf("owner-%04d-%s", i, suffix))
 					index.Readers[file] = append(
@@ -46,12 +42,7 @@ func TestDetect_PhysicalScaleWork(t *testing.T) {
 				}
 			}
 			for side, root := range roots {
-				testutil.WriteFile(
-					t,
-					root,
-					"unchanged.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unchanged}\n",
-				)
+				testutil.WriteManifests(t, root, "unchanged.yaml", manifesttest.ConfigMap("", "unchanged", nil))
 				inputs[side] = &store.SourceArtifact{
 					Provider:  store.ProviderInput,
 					Key:       fmt.Sprintf("side-%d", side),

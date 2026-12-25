@@ -8,30 +8,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/home-operations/flate/internal/testutil/fluxgen"
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 	"github.com/home-operations/flate/test/e2e/internal/harness"
 )
 
-const (
-	packageTimeout = 10 * time.Minute
-	cleanupTime    = 4 * time.Minute
-)
-
-//nolint:gochecknoglobals // Both generated test groups share the package's start time.
-var packageDeadline = time.Now().Add(packageTimeout)
-
-func generatedCutoff(t *testing.T) time.Time {
-	t.Helper()
-	deadline := packageDeadline
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Before(deadline) {
-		deadline = testDeadline
-	}
-	return deadline.Add(-cleanupTime)
-}
-
 //nolint:paralleltest // CLI fixtures change process-wide state.
 func TestE2E_Generated(t *testing.T) {
-	cutoff := generatedCutoff(t)
+	cutoff := harness.GeneratedCutoff(t)
 	for _, catalog := range harness.GeneratedCatalog() {
 		t.Run(catalog.Name, func(t *testing.T) {
 			for _, seed := range catalog.Seeds {

@@ -1,9 +1,0 @@
-apiVersion: postgresql.cnpg.io/v1
-kind: Database
-metadata:
-  name: dashbrr
-spec:
-  cluster:
-    name: pg18vc
-  name: dashbrr
-  owner: dashbrr

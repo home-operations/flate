@@ -3,7 +3,6 @@ package loader
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -19,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -49,7 +51,11 @@ func TestFinalizeIndex_RemoteCancellation(t *testing.T) {
 		t,
 		root,
 		"kustomization.yaml",
-		fmt.Sprintf("configMapGenerator:\n- name: remote\n  envs: [%s]\n", server.URL),
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "remote", EnvSources: []string{server.URL}}},
+			},
+		),
 	)
 	st := store.New()
 	l := loaderFixture(st, nil)
@@ -96,21 +102,29 @@ func testFinalizeIndexRemoteInputsCase(t *testing.T, testCaseInput *string,
 	)
 	defer server.Close()
 	root := t.TempDir()
-	input := fmt.Sprintf("envs: [%s]", server.URL)
-	if (*testCaseInput) == "local-without-owner" || (*testCaseInput) == "local-closed-owner" {
-		input = "envs: [../input.env]"
-	}
-	if strings.HasPrefix((*testCaseInput), "local-file-") {
-		input = "files: [VALUE=../input.txt]"
-	}
-	if strings.HasPrefix((*testCaseInput), "literal-") {
-		input = "literals: [VALUE=local]"
+	args := types.ConfigMapArgs{Name: "input", Namespace: "apps"}
+	switch {
+	case *testCaseInput == "local-without-owner" || *testCaseInput == "local-closed-owner":
+		args.EnvSources = []string{"../input.env"}
+	case strings.HasPrefix(*testCaseInput, "local-file-"):
+		args.FileSources = []string{"VALUE=../input.txt"}
+	case strings.HasPrefix(*testCaseInput, "literal-"):
+		args.LiteralSources = []string{"VALUE=local"}
+	default:
+		args.EnvSources = []string{server.URL}
 	}
 	testutil.WriteFile(t, root, "apps/input.env", "VALUE=local\n")
 	testutil.WriteFile(t, root, "apps/input.txt", "local\n")
-	control := "configMapGenerator:\n- name: input\n  namespace: apps\n  " + input + "\n- name: sibling\n  namespace: apps\n  literals: [VALUE=sibling]\n"
+	control := manifesttest.YAML(
+		types.Kustomization{
+			ConfigMapGenerator: []types.ConfigMapArgs{
+				args,
+				{Name: "sibling", Namespace: "apps", LiteralSources: []string{"VALUE=sibling"}},
+			},
+		},
+	)
 	if strings.HasSuffix((*testCaseInput), "-empty") {
-		control = "resources: []\n"
+		control = manifesttest.Resources()
 	}
 	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", control)
 	st := store.New()

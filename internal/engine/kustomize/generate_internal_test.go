@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/home-operations/flate/internal/testutil"
-
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
 	"github.com/go-git/go-git/v6/plumbing"
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
 
 	kustomizestate "github.com/home-operations/flate/internal/engine/kustomize/krusty"
 	"github.com/home-operations/flate/internal/engine/source"
@@ -23,7 +25,9 @@ import (
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/tree"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -70,20 +74,28 @@ func testIgnoreTreeFS(t *testing.T, root string) *treeFS {
 // cmYAML is a minimal manifest that kustomize's resource factory accepts, used
 // wherever scanManifests must see a valid Kubernetes YAML.
 func cmYAML(name string) string {
-	return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\ndata:\n  k: v\n"
+	return manifesttest.YAML(manifesttest.ConfigMap("", name, map[string]string{"k": "v"}))
 }
 
-// existingKustomization is a user-authored kustomization.yaml referencing the
-// given resource files.
 func existingKustomization(resources ...string) string {
-	lines := []string{"apiVersion: kustomize.config.k8s.io/v1beta1", "kind: Kustomization"}
-	if len(resources) > 0 {
-		lines = append(lines, "resources:")
-		for _, r := range resources {
-			lines = append(lines, "- "+r)
-		}
-	}
-	return strings.Join(lines, "\n") + "\n"
+	return manifesttest.YAML(
+		types.Kustomization{
+			APIVersion: types.KustomizationVersion,
+			Kind:       types.KustomizationKind,
+			Resources:  resources,
+		},
+	)
+}
+
+func imageKustomization(images ...types.Image) string {
+	return manifesttest.YAML(
+		types.Kustomization{
+			APIVersion: types.KustomizationVersion,
+			Kind:       types.KustomizationKind,
+			Resources:  []string{"deploy.yaml"},
+			Images:     images,
+		},
+	)
 }
 
 // ksDoc wraps an inner spec in a full Flux Kustomization document.
@@ -91,12 +103,9 @@ func ksDoc(spec map[string]any) map[string]any {
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	return map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "app", "namespace": "flux-system"},
-		"spec":       spec,
-	}
+	doc := manifesttest.Document(&kustomizev1.Kustomization{Name: "app", Namespace: "flux-system"})
+	doc["spec"] = spec
+	return doc
 }
 
 func parsedKS(tb testing.TB, doc map[string]any) *manifest.Kustomization {
@@ -139,7 +148,7 @@ type generateManifestCase struct {
 
 func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 	t.Parallel()
-	patch := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  replicas: 3\n"
+	patch := manifesttest.YAML(&appsv1.Deployment{Name: "app", Spec: appsv1.DeploymentSpec{Replicas: new(int32(3))}})
 
 	cases := []generateManifestCase{
 		{
@@ -224,12 +233,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 			},
 			subPath: ".",
 			spec: map[string]any{"patchesStrategicMerge": []any{
-				map[string]any{
-					"apiVersion": "apps/v1",
-					"kind":       "Deployment",
-					"metadata":   map[string]any{"name": "app"},
-					"spec":       map[string]any{"replicas": int64(2)},
-				},
+				manifesttest.Document(
+					&appsv1.Deployment{Name: "app", Spec: appsv1.DeploymentSpec{Replicas: new(int32(2))}},
+				),
 			}},
 		},
 		{
@@ -244,14 +250,19 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 					"patch": []any{
 						map[string]any{"op": "replace", "path": "/spec/replicas", "value": int64(9007199254740993)},
 					},
-					"target": map[string]any{"group": "apps", "version": "v1", "kind": "Deployment", "name": "app"},
+					"target": map[string]any{
+						"group":   appsv1.GroupName,
+						"version": "v1",
+						"kind":    "Deployment",
+						"name":    "app",
+					},
 				},
 			}},
 		},
 		{
 			name: "images with in-place dedup and append",
 			files: map[string]string{
-				"kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- deploy.yaml\nimages:\n- name: nginx\n  newTag: \"1.0\"\n",
+				"kustomization.yaml": imageKustomization(types.Image{Name: "nginx", NewTag: "1.0"}),
 				"deploy.yaml":        cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -263,9 +274,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "image tag override preserves registry",
 			files: map[string]string{
-				"kustomization.yaml": existingKustomization(
-					"deploy.yaml",
-				) + "images:\n- name: nginx\n  newName: mirror/nginx\n  newTag: \"1.0\"\n",
+				"kustomization.yaml": imageKustomization(
+					types.Image{Name: "nginx", NewName: "mirror/nginx", NewTag: "1.0"},
+				),
 				"deploy.yaml": cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -274,9 +285,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "image registry override preserves version",
 			files: map[string]string{
-				"kustomization.yaml": existingKustomization(
-					"deploy.yaml",
-				) + "images:\n- name: nginx\n  newName: mirror/nginx\n  digest: sha256:old\n",
+				"kustomization.yaml": imageKustomization(
+					types.Image{Name: "nginx", NewName: "mirror/nginx", Digest: "sha256:old"},
+				),
 				"deploy.yaml": cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -285,9 +296,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "image digest override clears tag",
 			files: map[string]string{
-				"kustomization.yaml": existingKustomization(
-					"deploy.yaml",
-				) + "images:\n- name: nginx\n  newTag: \"1.0\"\n",
+				"kustomization.yaml": imageKustomization(
+					types.Image{Name: "nginx", NewTag: "1.0"},
+				),
 				"deploy.yaml": cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -296,9 +307,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "image tag override clears digest",
 			files: map[string]string{
-				"kustomization.yaml": existingKustomization(
-					"deploy.yaml",
-				) + "images:\n- name: nginx\n  digest: sha256:old\n",
+				"kustomization.yaml": imageKustomization(
+					types.Image{Name: "nginx", Digest: "sha256:old"},
+				),
 				"deploy.yaml": cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -307,9 +318,9 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "repeated spec image merges fields",
 			files: map[string]string{
-				"kustomization.yaml": existingKustomization(
-					"deploy.yaml",
-				) + "images:\n- name: nginx\n  newTag: \"1.0\"\n",
+				"kustomization.yaml": imageKustomization(
+					types.Image{Name: "nginx", NewTag: "1.0"},
+				),
 				"deploy.yaml": cmYAML("deploy"),
 			},
 			subPath: ".",
@@ -323,9 +334,11 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 		{
 			name: "components with ignoreMissing",
 			files: map[string]string{
-				"kustomization.yaml":      existingKustomization("deploy.yaml"),
-				"deploy.yaml":             cmYAML("deploy"),
-				"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n",
+				"kustomization.yaml": existingKustomization("deploy.yaml"),
+				"deploy.yaml":        cmYAML("deploy"),
+				"comp/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind},
+				),
 			},
 			subPath: ".",
 			spec:    map[string]any{"components": []any{"./comp", "./missing"}, "ignoreMissingComponents": true},
@@ -367,10 +380,14 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 			cases = append(cases, generateManifestCase{
 				name: field + "/" + shape,
 				files: map[string]string{
-					"kustomization.yaml": existingKustomization(
-						"cm.yaml",
-					) + "namespace: original\nnamePrefix: before-\nnameSuffix: -after\n",
-					"cm.yaml": cmYAML("config"),
+					"kustomization.yaml": manifesttest.YAML(types.Kustomization{
+						APIVersion: types.KustomizationVersion,
+						Kind:       types.KustomizationKind,
+						Resources:  []string{"cm.yaml"},
+						Namespace:  "original",
+						NamePrefix: "before-",
+						NameSuffix: "-after",
+					}), "cm.yaml": cmYAML("config"),
 				},
 				subPath: ".",
 				spec:    spec,
@@ -409,9 +426,15 @@ func TestGenerateManifest_ByteEquivalentToFlux(t *testing.T) {
 			name: "namespace identity/" + namespace,
 			files: map[string]string{
 				"kustomization.yaml": existingKustomization("deployment.yaml", "role.yaml", "gateway.yaml"),
-				"deployment.yaml":    "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: deployment}\n",
-				"role.yaml":          "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: role}\n",
-				"gateway.yaml":       "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata: {name: gateway}\n",
+				"deployment.yaml":    manifesttest.YAML(&appsv1.Deployment{Name: "deployment"}),
+				"role.yaml":          manifesttest.YAML(&rbacv1.ClusterRole{Name: "role"}),
+				"gateway.yaml": manifesttest.Manifests(
+					&metav1.PartialObjectMetadata{
+						APIVersion: "gateway.networking.k8s.io/v1",
+						Kind:       "GatewayClass",
+						Name:       "gateway",
+					},
+				),
 			},
 			subPath: ".", spec: map[string]any{"targetNamespace": namespace},
 		})
@@ -433,8 +456,8 @@ func TestGenerateManifest_TypedOverrides(t *testing.T) {
 	}{
 		{name: "scalar nulls", authored: map[string]any{"targetNamespace": nil, "namePrefix": nil, "nameSuffix": nil}, effective: map[string]any{"targetNamespace": "apps", "namePrefix": "pre-", "nameSuffix": "-post"}},
 		{name: "scalar empties", authored: map[string]any{"targetNamespace": "", "namePrefix": "", "nameSuffix": ""}, effective: map[string]any{"targetNamespace": "apps", "namePrefix": "pre-", "nameSuffix": "-post"}},
-		{name: "patches null", authored: map[string]any{"patches": nil}, effective: map[string]any{"patches": []any{map[string]any{"patch": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: config}\ndata: {value: typed}\n"}}}},
-		{name: "patch element null", authored: map[string]any{"patches": []any{nil}}, effective: map[string]any{"patches": []any{map[string]any{"patch": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: config}\ndata: {value: typed}\n"}}}},
+		{name: "patches null", authored: map[string]any{"patches": nil}, effective: map[string]any{"patches": []any{map[string]any{"patch": manifesttest.YAML(manifesttest.ConfigMap("", "config", map[string]string{"value": "typed"}))}}}},
+		{name: "patch element null", authored: map[string]any{"patches": []any{nil}}, effective: map[string]any{"patches": []any{map[string]any{"patch": manifesttest.YAML(manifesttest.ConfigMap("", "config", map[string]string{"value": "typed"}))}}}},
 		{name: "images null", authored: map[string]any{"images": nil}, effective: map[string]any{"images": []any{map[string]any{"name": "nginx", "newTag": "typed"}}}},
 		{name: "image element null", authored: map[string]any{"images": []any{nil}}, effective: map[string]any{"images": []any{map[string]any{"name": "nginx", "newTag": "typed"}}}},
 		{name: "components null", authored: map[string]any{"components": nil}, effective: map[string]any{"components": []any{"./component"}}},
@@ -489,9 +512,15 @@ func TestRender_NamespaceIdentity(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
 				"kustomization.yaml": existingKustomization("deployment.yaml", "role.yaml", "gateway.yaml"),
-				"deployment.yaml":    "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: deployment}\n",
-				"role.yaml":          "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: role}\n",
-				"gateway.yaml":       "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata: {name: gateway}\n",
+				"deployment.yaml":    manifesttest.YAML(&appsv1.Deployment{Name: "deployment"}),
+				"role.yaml":          manifesttest.YAML(&rbacv1.ClusterRole{Name: "role"}),
+				"gateway.yaml": manifesttest.Manifests(
+					&metav1.PartialObjectMetadata{
+						APIVersion: "gateway.networking.k8s.io/v1",
+						Kind:       "GatewayClass",
+						Name:       "gateway",
+					},
+				),
 			})
 			ks := parsedKS(t, ksDoc(map[string]any{"targetNamespace": tc.authored})).Clone()
 			ks.TargetNamespace = tc.namespace
@@ -523,8 +552,10 @@ func TestRender_NamespaceIdentity(t *testing.T) {
 func TestGenerateManifest_SourceIgnoreFiltersScan(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		".sops.yaml": "creation_rules:\n  - path_regex: .*\n    age: age1example\n",
-		"cm.yaml":    cmYAML("config"),
+		".sops.yaml": manifesttest.YAML(
+			map[string][]map[string]string{"creation_rules": {{"path_regex": ".*", "age": "age1example"}}},
+		),
+		"cm.yaml": cmYAML("config"),
 	})
 
 	// Behind the ignore filesystem, scanManifests never sees .sops.yaml so a

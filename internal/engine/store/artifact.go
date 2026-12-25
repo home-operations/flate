@@ -159,6 +159,21 @@ func (a *SourceArtifact) sameMaterial(other *SourceArtifact, read ArtifactRead) 
 	return read&ArtifactContent == 0 || a.mutableMaterial() == other.mutableMaterial()
 }
 
+// MaterialKey retains the identity of unversioned mutable filesystems across read registrations.
+type MaterialKey struct {
+	input      ArtifactInput
+	generation *SourceArtifact
+}
+
+// MaterialKey distinguishes mutable views even when their declared source facts agree.
+func (a *SourceArtifact) MaterialKey(read ArtifactRead) MaterialKey {
+	key := MaterialKey{input: a.Input(read)}
+	if read&ArtifactContent != 0 {
+		key.generation = a.mutableMaterial()
+	}
+	return key
+}
+
 func (a *SourceArtifact) mutableMaterial() *SourceArtifact {
 	if a == nil || a.Content != "" || a.FS == nil {
 		return nil

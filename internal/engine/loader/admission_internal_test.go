@@ -6,12 +6,23 @@ import (
 	"strconv"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -19,41 +30,62 @@ func TestAdmission_NamedDeclarationAndInputs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := fstest.MapFS{
-		"objects.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: app, namespace: apps}
-spec:
-  interval: 1m
-  chart: {spec: {chart: ./demo, sourceRef: {kind: GitRepository, name: charts}, valuesFiles: [demo/values.yaml]}}
-  valuesFrom: [{kind: ConfigMap, name: values}]
-  values:
-    sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./inline}
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: unrelated, namespace: apps}
-spec:
-  interval: 1m
-  chart: {spec: {chart: other, sourceRef: {kind: HelmRepository, name: unrelated}}}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: charts, namespace: apps}
-spec: {url: https://fixture.invalid/charts}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: values, namespace: apps}
-data: {values.yaml: '{}'}
-`)},
-		"demo/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-		"demo/values.yaml": {Data: []byte("enabled: true\n")},
-		"demo/templates/sync.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: apps}
-spec:
-  sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./external}
-`)},
+		"objects.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "app",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Minute},
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart: "./demo",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind: sourcev1.GitRepositoryKind,
+								Name: "charts",
+							},
+							ValuesFiles: []string{"demo/values.yaml"},
+						},
+					},
+					ValuesFrom: []fluxmeta.ValuesReference{{Kind: "ConfigMap", Name: "values"}},
+					Values: manifesttest.JSON(
+						map[string]any{
+							"sync": map[string]any{
+								"name": "self",
+								"kind": "GitRepository",
+								"url":  "https://fixture.invalid/repo",
+								"ref":  "refs/heads/main",
+								"path": "./inline",
+							},
+						},
+					),
+				},
+			},
+			testutil.HelmRelease(
+				"unrelated",
+				"apps",
+				"other",
+				manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "unrelated"},
+			),
+			manifesttest.GitRepository("apps", "charts", "https://fixture.invalid/charts"),
+			manifesttest.ConfigMap("apps", "values", map[string]string{"values.yaml": "{}"}),
+		),
+		"demo/Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
+		"demo/values.yaml": {Data: []byte(manifesttest.YAML(map[string]bool{"enabled": true}))},
+		"demo/templates/sync.yaml": manifesttest.ManifestFile(
+			&fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://fixture.invalid/repo",
+						Ref:  "refs/heads/main",
+						Path: "./external",
+					},
+				},
+			},
+		),
 	}
 	st := store.New()
 	artifact := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: input}
@@ -139,7 +171,7 @@ func TestAdmission_EmptyDelta(t *testing.T) {
 			Provider:  store.ProviderInput,
 			LocalPath: root,
 			FS: fstest.MapFS{
-				"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data}\n")},
+				"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "data", nil)),
 			},
 		},
 	)
@@ -169,25 +201,47 @@ func TestAdmission_UncertainProducerKeepsExactOwner(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"app.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: app, namespace: apps}\n" +
-				"spec:\n" +
-				"  interval: 1m\n" +
-				"  path: ./consumer\n" +
-				"  postBuild:\n" +
-				"    substituteFrom: [{kind: Secret, name: vars}]\n")},
-			"owner.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: owner, namespace: apps}\n" +
-				"spec: {interval: 1m, path: ./producer, targetNamespace: apps}\n")},
-			"unrelated.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: unrelated, namespace: apps}\n" +
-				"spec: {interval: 1m, path: ./other, targetNamespace: apps}\n")},
-			"producer/kustomization.yaml": {Data: []byte("resources: [external.yaml]\n")},
-			"producer/external.yaml": {Data: []byte("apiVersion: external-secrets.io/v1\n" + "kind: ExternalSecret\n" +
-				"metadata: {name: '${CLUSTER_NAME:=biohazard}-vars', namespace: apps}\n" +
-				"spec: {target: {name: vars}}\n")},
-			"consumer/kustomization.yaml": {Data: []byte("resources: []\n")},
-			"other/kustomization.yaml":    {Data: []byte("resources: []\n")},
+			"app.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "app",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Path:     "./consumer",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "vars"}},
+						},
+					},
+				},
+			),
+			"owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "owner",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval:        metav1.Duration{Duration: time.Minute},
+						Path:            "./producer",
+						TargetNamespace: "apps",
+					},
+				},
+			),
+			"unrelated.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "unrelated",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval:        metav1.Duration{Duration: time.Minute},
+						Path:            "./other",
+						TargetNamespace: "apps",
+					},
+				},
+			),
+			"producer/kustomization.yaml": {Data: []byte(manifesttest.Resources("external.yaml"))},
+			"producer/external.yaml": manifesttest.ManifestFile(
+				manifesttest.ExternalSecret("apps", "${CLUSTER_NAME:=biohazard}-vars", "vars"),
+			),
+			"consumer/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+			"other/kustomization.yaml":    {Data: []byte(manifesttest.Resources())},
 		}},
 	)
 	l := New(st)
@@ -231,19 +285,31 @@ func TestAdmission_AncestorRetainsSupportRole(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"parent.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: parent, namespace: apps}\n" +
-				"spec: {interval: 1m, path: ./apps}\n")},
-			"apps/kustomization.yaml": {Data: []byte("resources: [app.yaml]\n")},
-			"apps/app.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: app, namespace: apps}\n" +
-				"spec: {interval: 1m, path: ./apps/child}\n")},
-			"apps/child/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-			"apps/child/cm.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {key: changed}\n",
-				),
-			},
+			"parent.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "parent",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Path:     "./apps",
+					},
+				},
+			),
+			"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("app.yaml"))},
+			"apps/app.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "app",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Path:     "./apps/child",
+					},
+				},
+			),
+			"apps/child/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+			"apps/child/cm.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "output", map[string]string{"key": "changed"}),
+			),
 		}},
 	)
 	l := New(st)
@@ -365,17 +431,21 @@ func TestAdmission_UnchangedInputDoesNotCaptureConsumers(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"input.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: {VALUE: stable}\n",
-				),
-			},
-			"consumer.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: consumer, namespace: apps}\n" +
-				"spec:\n" +
-				"  path: ./app\n" +
-				"  postBuild:\n" +
-				"    substituteFrom: [{kind: ConfigMap, name: input}]\n")},
+			"input.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "input", map[string]string{"VALUE": "stable"}),
+			),
+			"consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./app",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "input"}},
+						},
+					},
+				},
+			),
 		}},
 	)
 	l := New(st)

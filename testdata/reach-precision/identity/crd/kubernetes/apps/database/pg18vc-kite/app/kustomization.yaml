@@ -1,3 +1,0 @@
-namespace: database
-resources:
-- application.yaml

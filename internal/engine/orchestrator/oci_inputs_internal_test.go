@@ -5,14 +5,34 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	"github.com/fluxcd/pkg/apis/meta"
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func registryInputProvider(host string) *fluxopv1.ResourceSetInputProvider {
+	return &fluxopv1.ResourceSetInputProvider{
+		Name: "images", Namespace: "apps",
+		Spec: fluxopv1.ResourceSetInputProviderSpec{
+			Type:     fluxopv1.InputProviderOCIArtifactTag,
+			URL:      (&url.URL{Scheme: helmregistry.OCIScheme, Host: host, Path: "images"}).String(),
+			Insecure: true,
+		},
+	}
+}
 
 func TestRenderTrees_OCIInputs(t *testing.T) {
 	t.Parallel()
@@ -23,7 +43,7 @@ func TestRenderTrees_OCIInputs(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/tags/list"):
 			listings.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"name":"images","tags":["release-a","skip","release-b"]}`)
+			fmt.Fprint(w, manifesttest.RegistryTags("images", "release-a", "skip", "release-b"))
 		case strings.Contains(r.URL.Path, "/manifests/"):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 			w.Header().Set("Docker-Content-Digest", digest)
@@ -35,28 +55,40 @@ func TestRenderTrees_OCIInputs(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [provider.yaml, set.yaml]\n")
-	testutil.WriteFile(t, root, "provider.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: images, namespace: apps}
-spec:
-  type: OCIArtifactTag
-  url: oci://%s/images
-  insecure: true
-  filter: {includeTag: '^release-', limit: 1}
-  defaultValues: {color: blue, tag: wrong, digest: wrong, id: wrong}
-`, strings.TrimPrefix(server.URL, "https://")))
-	testutil.WriteFile(t, root, "set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: matrix, namespace: apps}
-spec:
-  inputsFrom: [{name: images}]
-  resourcesTemplate: |
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: '<< inputs.tag >>'}
-    data: {tag: '<< inputs.tag >>', digest: '<< inputs.digest >>', id: '<< inputs.id >>', color: '<< inputs.color >>'}
-`)
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("provider.yaml", "set.yaml"))
+	provider := registryInputProvider(server.Listener.Addr().String())
+	provider.Spec.Filter = &fluxopv1.ResourceSetInputFilter{IncludeTag: "^release-", Limit: 1}
+	provider.Spec.DefaultValues = fluxopv1.ResourceSetInput{
+		"color":  manifesttest.JSON("blue"),
+		"tag":    manifesttest.JSON("wrong"),
+		"digest": manifesttest.JSON("wrong"),
+		"id":     manifesttest.JSON("wrong"),
+	}
+	testutil.WriteFile(t, root, "provider.yaml", manifesttest.YAML(provider))
+	testutil.WriteManifests(
+		t,
+		root,
+		"set.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "matrix",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				InputsFrom: []fluxopv1.InputProviderReference{{Name: "images"}},
+				ResourcesTemplate: manifesttest.Manifests(
+					manifesttest.ConfigMap(
+						"",
+						"<< inputs.tag >>",
+						map[string]string{
+							"tag":    "<< inputs.tag >>",
+							"digest": "<< inputs.digest >>",
+							"id":     "<< inputs.id >>",
+							"color":  "<< inputs.color >>",
+						},
+					),
+				),
+			},
+		},
+	)
 	var previous string
 	for run := range 2 {
 		rendered, err := renderTreesForTest(t.Context(), t,
@@ -105,7 +137,7 @@ func TestRenderTrees_ChangedOnlyAndDiff_OCIInputs(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/tags/list"):
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"name":"images","tags":["selected"]}`)
+			fmt.Fprint(w, manifesttest.RegistryTags("images", "selected"))
 		case strings.Contains(r.URL.Path, "/manifests/"):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 			w.Header().Set("Docker-Content-Digest", "sha256:"+strings.Repeat("a", 64))
@@ -232,80 +264,63 @@ func testRenderTreesChangedOnlyAndDiffOCIInputsCaseCaseSegment(
 			t,
 			root,
 			"kustomization.yaml",
-			"resources: [flux/producer.yaml, flux/consumer.yaml, flux/sibling.yaml]\n",
+			manifesttest.Resources("flux/producer.yaml", "flux/consumer.yaml", "flux/sibling.yaml"),
 		)
 		for _, name := range []string{"producer", "consumer", "sibling"} {
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"flux/"+name+".yaml",
-				testutil.KustomizationYAML(
-					name,
-					"apps",
-					"  path: ./"+name+"\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-				),
+				manifesttest.KustomizationFrom("apps", name, "./"+name, manifesttest.GitSource("", "flux-system")),
 			)
 		}
 		target, password := "registry-auth", "before"
-		ref := "  secretRef: {name: registry-auth}\n"
+		host := (*testCaseInput.testCaseInput.server).Listener.Addr().String()
+		provider := registryInputProvider(host)
+		provider.Labels = map[string]string{"role": provider.Name}
+		provider.Spec.SecretRef = &meta.LocalObjectReference{Name: target}
 		if side == 1 {
 			switch *testCaseInput.scenario {
 			case "edit":
 				password = "after"
 			case "delete":
-				ref = ""
+				provider.Spec.SecretRef = nil
 			case "retarget":
 				target = "new-auth"
-				ref = "  secretRef: {name: new-auth}\n"
+				provider.Spec.SecretRef.Name = target
 			}
 		}
-		auth := fmt.Sprintf(
-			`{"auths":{%q:{"username":"user","password":%q}}}`,
-			strings.TrimPrefix((*testCaseInput.testCaseInput.server).URL, "https://"),
-			password,
-		)
-		testutil.WriteFile(t, root, "producer/docker.json", auth)
-		testutil.WriteFile(
-			t,
-			root,
-			"producer/kustomization.yaml",
-			fmt.Sprintf(
-				"namespace: apps\ngeneratorOptions: {disableNameSuffixHash: true}\nsecretGenerator:\n- name: %s\n  type: kubernetes.io/dockerconfigjson\n  files: [.dockerconfigjson=docker.json]\n",
-				target,
-			),
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"consumer/kustomization.yaml",
-			"resources: [provider.yaml, set.yaml]\n",
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"consumer/provider.yaml",
-			fmt.Sprintf(
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: images, namespace: apps, labels: {role: images}}\nspec:\n  type: OCIArtifactTag\n  url: oci://%s/images\n  insecure: true\n%s",
-				strings.TrimPrefix((*testCaseInput.testCaseInput.server).URL, "https://"),
-				ref,
-			),
-		)
-		inputRef := "{name: images}"
-		if (*testCaseInput.testCaseInput.route) == "selector" {
-			inputRef = "{selector: {matchLabels: {role: images}}}"
+		auth := manifesttest.JSON(map[string]map[string]map[string]string{
+			"auths": {host: {"username": "user", "password": password}},
+		})
+		testutil.WriteFile(t, root, "producer/docker.json", string(auth.Raw))
+		testutil.WriteFile(t, root, "producer/kustomization.yaml", manifesttest.YAML(types.Kustomization{
+			Namespace: "apps", GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+			SecretGenerator: []types.SecretArgs{{
+				Name: target, Type: string(corev1.SecretTypeDockerConfigJson),
+				FileSources: []string{corev1.DockerConfigJsonKey + "=docker.json"},
+			}},
+		}))
+		testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("provider.yaml", "set.yaml"))
+		testutil.WriteFile(t, root, "consumer/provider.yaml", manifesttest.YAML(provider))
+		inputRef := fluxopv1.InputProviderReference{Name: provider.Name}
+		if *testCaseInput.testCaseInput.route == "selector" {
+			inputRef = fluxopv1.InputProviderReference{Selector: &metav1.LabelSelector{MatchLabels: provider.Labels}}
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"consumer/set.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: matrix, namespace: apps}\nspec:\n  inputsFrom: ["+inputRef+"]\n  resourcesTemplate: |\n    apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: '<< inputs.tag >>', namespace: apps}\n",
+			&fluxopv1.ResourceSet{
+				Name:      "matrix",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					InputsFrom:        []fluxopv1.InputProviderReference{inputRef},
+					ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("apps", "<< inputs.tag >>", nil)),
+				},
+			},
 		)
-		testutil.WriteFile(t, root, "sibling/kustomization.yaml", "resources: [result.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"sibling/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: untouched}\n",
-		)
+		testutil.WriteFile(t, root, "sibling/kustomization.yaml", manifesttest.Resources("result.yaml"))
+		testutil.WriteManifests(t, root, "sibling/result.yaml", manifesttest.ConfigMap("", "untouched", nil))
 	}
 }

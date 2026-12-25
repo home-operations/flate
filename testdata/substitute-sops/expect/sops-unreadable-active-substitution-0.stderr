@@ -1,3 +1,0 @@
-
-  ⚠ warnings (1)
-    [UnresolvedSubstitution] substituteFrom Secret/flux-system/cluster-secrets has unreadable variables: MY_SECRET; supply a readable document

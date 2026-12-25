@@ -7,6 +7,13 @@ import (
 	"sync"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
@@ -17,25 +24,34 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestTemplate_LocalChart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", `apiVersion: v2
-name: mychart
-version: 0.1.0
-description: test
-`)
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "greeting: hi\n")
-	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-data:
-  greeting: {{ .Values.greeting }}
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{APIVersion: chart.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "test"},
+		),
+	)
+	testutil.WriteFile(t, dir, "mychart/values.yaml", manifesttest.YAML(map[string]string{"greeting": "hi"}))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{"greeting": "{{ .Values.greeting }}"},
+			),
+		),
+	)
 
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	cliSources := localChartResolver(t, "chart-repo", "flux-system", dir)
@@ -70,21 +86,51 @@ data:
 func TestTemplate_DoesNotMutateInputValues(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml",
-		"apiVersion: v2\nname: mychart\nversion: 0.1.0\ndescription: t\n")
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "image:\n  tag: default\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{APIVersion: chart.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "t"},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/values.yaml",
+		manifesttest.YAML(common.Values{"image": map[string]string{"tag": "default"}}),
+	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/first.yaml",
-		"image:\n  tag: first\n  repository: file-repo\n  pullPolicy: Always\n",
+		manifesttest.YAML(
+			common.Values{
+				"image": map[string]string{"tag": "first", "repository": "file-repo", "pullPolicy": "Always"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "mychart/second.yaml", "image:\n  tag: second\n  repository: nginx-file\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/second.yaml",
+		manifesttest.YAML(common.Values{"image": map[string]string{"tag": "second", "repository": "nginx-file"}}),
+	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  tag: {{ .Values.image.tag }}\n  repository: {{ .Values.image.repository }}\n  pullPolicy: {{ .Values.image.pullPolicy }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{
+					"tag":        "{{ .Values.image.tag }}",
+					"repository": "{{ .Values.image.repository }}",
+					"pullPolicy": "{{ .Values.image.pullPolicy }}",
+				},
+			),
+		),
 	)
 
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
@@ -167,21 +213,39 @@ func helmChartFixture(t *testing.T) (*Client, Sources) {
 func helmChartDirectory(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml",
-		"apiVersion: v2\nname: mychart\nversion: 0.1.0\ndescription: t\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{APIVersion: chart.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "t"},
+		),
+	)
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  k: v\n")
+		manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Release.Name }}-cm", map[string]string{"k": "v"})))
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/pre-install-hook.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-pre\n  annotations:\n    \"helm.sh/hook\": pre-install\ndata:\n  k: v\n",
+		manifesttest.YAML(
+			&corev1.ConfigMap{
+				Name:        "{{ .Release.Name }}-pre",
+				Annotations: map[string]string{"helm.sh/hook": "pre-install"},
+				Data:        map[string]string{"k": "v"},
+			},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/test-hook.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-test\n  annotations:\n    \"helm.sh/hook\": test\ndata:\n  k: v\n",
+		manifesttest.YAML(
+			&corev1.ConfigMap{
+				Name:        "{{ .Release.Name }}-test",
+				Annotations: map[string]string{"helm.sh/hook": "test"},
+				Data:        map[string]string{"k": "v"},
+			},
+		),
 	)
 
 	return dir
@@ -305,180 +369,87 @@ func TestTemplate_ActionHookPolicy(t *testing.T) {
 
 func TestReleaseManifest_HookSeparators(t *testing.T) {
 	t.Parallel()
-	rel := &release.Release{
-		Manifest: "kind: ConfigMap",
-		Hooks: []*release.Hook{
-			{Path: "hooks/a.yaml", Manifest: "kind: Job", Events: []release.HookEvent{release.HookPreInstall}},
-			{Path: "hooks/b.yaml", Manifest: "kind: Secret\n", Events: []release.HookEvent{release.HookPreInstall}},
-		},
-	}
-
+	main := strings.TrimSuffix(manifesttest.YAML(manifesttest.ConfigMap("", "body", nil)), "\n")
+	job := strings.TrimSuffix(manifesttest.YAML(&batchv1.Job{Name: "setup"}), "\n")
+	secret := manifesttest.YAML(&corev1.Secret{Name: "hook"})
+	rel := &release.Release{Manifest: main, Hooks: []*release.Hook{
+		{Path: "hooks/a.yaml", Manifest: job, Events: []release.HookEvent{release.HookPreInstall}},
+		{Path: "hooks/b.yaml", Manifest: secret, Events: []release.HookEvent{release.HookPreInstall}},
+	}}
 	got := releaseManifest(rel, false, false)
-	want := "kind: ConfigMap\n" +
-		"---\n# Source: hooks/a.yaml\nkind: Job\n" +
-		"---\n# Source: hooks/b.yaml\nkind: Secret\n"
+	want := main + "\n---\n# Source: hooks/a.yaml\n" + job + "\n---\n# Source: hooks/b.yaml\n" + secret
 	assert.ErrorIf(t, got != want, "releaseManifest hook separators mismatch\nwant:\n%q\ngot:\n%q", want, got)
 }
 
 func TestStamp_HelmMetadata(t *testing.T) {
 	t.Parallel()
+	label := helmv2.GroupVersion.Group + "/name"
+	namespace := helmv2.GroupVersion.Group + "/namespace"
+	owner := map[string]string{label: "demo", namespace: "default"}
+	platform := &helmv2.CommonMetadata{
+		Labels:      map[string]string{"team": "platform"},
+		Annotations: map[string]string{"owner": "platform"},
+	}
+	hook := map[string]string{release.HookAnnotation: release.HookPreInstall.String()}
+	crd := &apix.CustomResourceDefinition{Name: "things.example.com"}
+	job := &batchv1.Job{Name: "hook-job", Annotations: hook}
+	hookConfig := &corev1.ConfigMap{Name: "hook-cm", Annotations: hook}
+	deploy := &appsv1.Deployment{Name: "real"}
+	labeled := deploy.DeepCopy()
+	labeled.Labels = map[string]string{"app": "retained"}
+	expected := &appsv1.Deployment{
+		Name:        deploy.Name,
+		Labels:      map[string]string{"app": "retained", "team": "platform", label: "demo", namespace: "default"},
+		Annotations: platform.Annotations,
+	}
+	owned := crd.DeepCopy()
+	owned.Labels = owner
+	docs := func(objects ...runtime.Object) []map[string]any {
+		result := make([]map[string]any, len(objects))
+		for i, obj := range objects {
+			result[i] = manifesttest.Document(obj)
+		}
+		return result
+	}
+	missing := docs(&appsv1.Deployment{})
+	delete(missing[0], "metadata")
+	x := manifesttest.ConfigMap("", "x", nil)
+	labelOnly := &helmv2.CommonMetadata{Labels: map[string]string{"team": "flate"}}
 	for _, tc := range []struct {
-		name          string
-		docs          string
-		common        *helmv2.CommonMetadata
-		origin        bool
-		renderedChart bool
-		want          string
+		name   string
+		input  []map[string]any
+		common *helmv2.CommonMetadata
+		origin bool
+		want   []map[string]any
 	}{
-		{
-			name:          "RenderedChart",
-			renderedChart: true,
-			common: &helmv2.CommonMetadata{
-				Labels: map[string]string{
-					"team": "flate", "managed-by": "override",
-					"helm.toolkit.fluxcd.io/name":      "user-override-should-lose",
-					"helm.toolkit.fluxcd.io/namespace": "user-override-should-lose",
-				},
-				Annotations: map[string]string{"owner": "platform"},
-			},
-			origin: true,
-			want: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: demo-cm
-  labels:
-    team: flate
-    managed-by: override
-    helm.toolkit.fluxcd.io/name: demo
-    helm.toolkit.fluxcd.io/namespace: default
-  annotations: {owner: platform}
-data: {k: v}
-`,
-		},
-		{
-			name:   "LabelsOnly",
-			docs:   "metadata: {name: x}\n",
-			common: &helmv2.CommonMetadata{Labels: map[string]string{"team": "flate"}},
-			want:   "metadata: {name: x, labels: {team: flate}}\n",
-		},
-		{
-			name:   "AnnotationsOnly",
-			docs:   "metadata: {name: x}\n",
-			common: &helmv2.CommonMetadata{Annotations: map[string]string{"owner": "platform"}},
-			want:   "metadata: {name: x, annotations: {owner: platform}}\n",
-		},
-		{
-			name: "NilMetadata",
-			docs: "metadata: {name: x}\n",
-			want: "metadata: {name: x}\n",
-		},
-		{
-			name:   "EmptyMetadata",
-			docs:   "metadata: {name: x}\n",
-			common: &helmv2.CommonMetadata{},
-			want:   "metadata: {name: x}\n",
-		},
-		{
-			name:   "CreatesMetadataWhenMissing",
-			docs:   "kind: Deployment\n",
-			common: &helmv2.CommonMetadata{Labels: map[string]string{"team": "flate"}},
-			want:   "kind: Deployment\nmetadata: {labels: {team: flate}}\n",
-		},
-		{
-			name: "CommonMetadataSkipsHooksAndCRDs",
-			docs: `kind: Deployment
-metadata: {name: real}
----
-kind: ConfigMap
-metadata: {name: hook-cm, annotations: {helm.sh/hook: pre-install}}
----
-kind: CustomResourceDefinition
-metadata: {name: things.example.com}
-`,
-			common: &helmv2.CommonMetadata{
-				Labels:      map[string]string{"team": "platform"},
-				Annotations: map[string]string{"owner": "platform"},
-			},
-			want: `kind: Deployment
-metadata: {name: real, labels: {team: platform}, annotations: {owner: platform}}
----
-kind: ConfigMap
-metadata: {name: hook-cm, annotations: {helm.sh/hook: pre-install}}
----
-kind: CustomResourceDefinition
-metadata: {name: things.example.com}
-`,
-		},
-		{
-			name: "OriginLabelsSkipHooks",
-			docs: `kind: Deployment
-metadata: {name: real}
----
-kind: Job
-metadata: {name: hook-job, annotations: {helm.sh/hook: pre-install}}
-`,
-			origin: true,
-			want: `kind: Deployment
-metadata:
-  name: real
-  labels: {helm.toolkit.fluxcd.io/name: demo, helm.toolkit.fluxcd.io/namespace: default}
----
-kind: Job
-metadata: {name: hook-job, annotations: {helm.sh/hook: pre-install}}
-`,
-		},
-		{
-			name: "CommonThenOrigin",
-			docs: `kind: Deployment
-metadata: {name: real, labels: {app: retained}}
----
-kind: Job
-metadata: {name: hook-job, annotations: {helm.sh/hook: pre-install}}
----
-kind: CustomResourceDefinition
-metadata: {name: things.example.com}
-`,
-			common: &helmv2.CommonMetadata{
-				Labels:      map[string]string{"team": "platform"},
-				Annotations: map[string]string{"owner": "platform"},
-			},
-			origin: true,
-			want: `kind: Deployment
-metadata:
-  name: real
-  labels: {app: retained, team: platform, helm.toolkit.fluxcd.io/name: demo, helm.toolkit.fluxcd.io/namespace: default}
-  annotations: {owner: platform}
----
-kind: Job
-metadata: {name: hook-job, annotations: {helm.sh/hook: pre-install}}
----
-kind: CustomResourceDefinition
-metadata:
-  name: things.example.com
-  labels: {helm.toolkit.fluxcd.io/name: demo, helm.toolkit.fluxcd.io/namespace: default}
-`,
-		},
+		{"RenderedChart", nil, &helmv2.CommonMetadata{Labels: map[string]string{"team": "flate", "managed-by": "override", label: "user-override-should-lose", namespace: "user-override-should-lose"}, Annotations: platform.Annotations}, true, docs(&corev1.ConfigMap{Name: "demo-cm", Data: map[string]string{"k": "v"}, Labels: map[string]string{"team": "flate", "managed-by": "override", label: "demo", namespace: "default"}, Annotations: platform.Annotations})},
+		{"LabelsOnly", docs(x), labelOnly, false, docs(&corev1.ConfigMap{Name: x.Name, Labels: labelOnly.Labels})},
+		{"AnnotationsOnly", docs(x), &helmv2.CommonMetadata{Annotations: platform.Annotations}, false, docs(&corev1.ConfigMap{Name: x.Name, Annotations: platform.Annotations})},
+		{"NilMetadata", docs(x), nil, false, docs(x)},
+		{"EmptyMetadata", docs(x), &helmv2.CommonMetadata{}, false, docs(x)},
+		{"CreatesMetadataWhenMissing", missing, labelOnly, false, docs(&appsv1.Deployment{Labels: labelOnly.Labels})},
+		{"CommonMetadataSkipsHooksAndCRDs", docs(deploy, hookConfig, crd), platform, false, docs(&appsv1.Deployment{Name: deploy.Name, Labels: platform.Labels, Annotations: platform.Annotations}, hookConfig, crd)},
+		{"OriginLabelsSkipHooks", docs(deploy, job), nil, true, docs(&appsv1.Deployment{Name: deploy.Name, Labels: owner}, job)},
+		{"CommonThenOrigin", docs(labeled, job, crd), platform, true, docs(expected, job, owned)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			hr := newHR()
 			hr.CommonMetadata = tc.common
-			docs, err := testutil.SplitDocs([]byte(tc.docs))
-			assert.NoError(t, err)
-			if tc.renderedChart {
+			got := tc.input
+			if got == nil {
+				var err error
 				cli, cliSources := helmChartFixture(t)
 				hr.Install = &helmv2.Install{DisableHooks: true}
-				docs, _, err = testutil.RenderMaps(
+				got, _, err = testutil.RenderMaps(
 					cli.Template(t.Context(), hr, nil, RenderOptions{Sources: cliSources}),
 				)
 				assert.NoError(t, err)
 			}
-			want, err := testutil.SplitDocs([]byte(tc.want))
-			assert.NoError(t, err)
 			policy := hr.EmissionPolicy()
 			policy.Owner = tc.origin
-			policy.Stamp(testutil.DocumentOccurrences(docs))
-			assert.Diff(t, docs, want)
+			policy.Stamp(testutil.DocumentOccurrences(got))
+			assert.Diff(t, got, tc.want)
 		})
 	}
 }
@@ -497,8 +468,8 @@ func TestMergeChartValuesFiles(t *testing.T) {
 	t.Run("LayersInOrderOverridesEarlier", func(t *testing.T) {
 		t.Parallel()
 		c := chartWith(map[string]string{
-			"first.yaml":  "a: first-only\nb: from-first\n",
-			"second.yaml": "b: from-second\nc: second-only\n",
+			"first.yaml":  manifesttest.YAML(map[string]string{"a": "first-only", "b": "from-first"}),
+			"second.yaml": manifesttest.YAML(map[string]string{"b": "from-second", "c": "second-only"}),
 		})
 		got, err := cli.mergeChartValuesFiles(
 			t.Context(), &chartDescription{chart: c}, []string{"first.yaml", "second.yaml"},
@@ -515,7 +486,7 @@ func TestMergeChartValuesFiles(t *testing.T) {
 
 	t.Run("MissingFileIgnored", func(t *testing.T) {
 		t.Parallel()
-		c := chartWith(map[string]string{"a.yaml": "k: v\n"})
+		c := chartWith(map[string]string{"a.yaml": manifesttest.YAML(map[string]string{"k": "v"})})
 		got, err := cli.mergeChartValuesFiles(
 			t.Context(), &chartDescription{chart: c}, []string{"a.yaml", "missing.yaml"},
 			true,
@@ -526,7 +497,7 @@ func TestMergeChartValuesFiles(t *testing.T) {
 
 	t.Run("MissingFileErrorsWhenStrict", func(t *testing.T) {
 		t.Parallel()
-		c := chartWith(map[string]string{"a.yaml": "k: v\n"})
+		c := chartWith(map[string]string{"a.yaml": manifesttest.YAML(map[string]string{"k": "v"})})
 		_, err := cli.mergeChartValuesFiles(t.Context(), &chartDescription{chart: c}, []string{"missing.yaml"}, false)
 		assert.FatalIf(t, err == nil, "%s", "expected error for missing file when ignoreMissing=false")
 		assert.ErrorIf(
@@ -547,7 +518,7 @@ func TestMergeChartValuesFiles(t *testing.T) {
 
 	t.Run("EmptyNamesReturnsEmpty", func(t *testing.T) {
 		t.Parallel()
-		c := chartWith(map[string]string{"a.yaml": "k: v\n"})
+		c := chartWith(map[string]string{"a.yaml": manifesttest.YAML(map[string]string{"k": "v"})})
 		got, err := cli.mergeChartValuesFiles(t.Context(), &chartDescription{chart: c}, nil, false)
 		assert.FatalIf(t, err != nil, "merge: %v", err)
 		assert.ErrorIf(t, len(got) != 0, "expected empty result for nil names: %v", got)

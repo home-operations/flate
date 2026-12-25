@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -18,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -92,7 +95,13 @@ func TestPackagePreparation_SubstitutesGeneratedData(t *testing.T) {
 	fixture := newPreparedConstructionFixture(t, false)
 	input := fixture.cfg.Input
 	input.FS.(fstest.MapFS)["parent/kustomization.yaml"].Data = []byte(
-		"configMapGenerator:\n  - name: generated\n    literals: ['team=${TEAM}']\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated", LiteralSources: []string{"team=${TEAM}"}},
+				},
+			},
+		),
 	)
 	policy := fixture.cfg.packagePreparation()
 	frame := declarationRender{owner: fixture.parent, source: input}
@@ -124,13 +133,12 @@ func testAggregatePreparationTransfer(t *testing.T, value string, builds uint64)
 	t.Helper()
 	var recorder manifest.WorkRecorder
 	root := t.TempDir()
-	const plain = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\ndata: {value: "
 	inputFS := fstest.MapFS{
-		"package/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"package/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n"),
-		},
-		"plain.yaml": {Data: []byte(plain + "before}\n")},
+		"package/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"package/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "package", nil)),
+		"plain.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "plain", map[string]string{"value": "before"}),
+		),
 	}
 	cfg := testConfig(t, Config{
 		Path: root, Work: recorder.Scope(),
@@ -163,7 +171,9 @@ func testAggregatePreparationTransfer(t *testing.T, value string, builds uint64)
 		},
 	)
 	result.Close()
-	inputFS["plain.yaml"] = &fstest.MapFile{Data: []byte(plain + value + "}\n")}
+	inputFS["plain.yaml"] = manifesttest.ManifestFile(
+		manifesttest.ConfigMap("", "plain", map[string]string{"value": value}),
+	)
 	docs, _, err := kustomize.Render(t.Context(), cfg.Trees, request, cfg.RemoteRetry)
 	assert.NoError(t, err)
 	assert.Equal(t, len(docs), 2)
@@ -206,18 +216,26 @@ func TestResult_PlannedBootstrapPreparationTransfer(t *testing.T) {
 			if tc.register {
 				kind, patchPath, value = manifest.KindKustomization, "/spec/prune", "true"
 			}
-			patch := "resources: [cluster.yaml, cm.yaml]\npatches:\n- target: {kind: " + kind +
-				"}\n  patch: |-\n    - op: replace\n      path: " + patchPath + "\n      value: " + value + "\n"
+			patch := manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"cluster.yaml", "cm.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: kind},
+							Patch:  manifesttest.JSONPatch("replace", patchPath, value),
+						},
+					},
+				},
+			)
+			cluster := manifesttest.Kustomization("apps", "cluster", tc.target)
+			cluster.Spec.Prune = false
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 				"entry/kustomization.yaml": {Data: []byte(patch)},
-				"entry/cluster.yaml": {Data: []byte(testutil.KustomizationYAML("cluster", "apps",
-					"  path: "+tc.target+"\n  prune: false\n"))},
-				"entry/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\ndata: {value: old}\n"),
-				},
-				"workload/input.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload}\n"),
-				},
+				"entry/cluster.yaml":       manifesttest.ManifestFile(cluster),
+				"entry/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "package", map[string]string{"value": "old"}),
+				),
+				"workload/input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "workload", nil)),
 			}}
 			cfg := testConfig(t, Config{
 				Input: input, Path: filepath.Join(root, "entry"), Work: recorder.Scope(),
@@ -283,39 +301,48 @@ func TestResult_PlannedBootstrapPreparationTransfer(t *testing.T) {
 func testTransformedBootstrapPreparationTransfer(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	const jsonPatch = "- op: add\n  path: /data/key\n  value: value\n"
+	jsonPatch := manifesttest.JSONPatch("add", "/data/key", "value")
 	const sourceURL = "https://fixture.invalid/repo"
+	target := &types.Selector{Kind: manifest.KindConfigMap, Name: "absent"}
+	sync := manifesttest.Document(&kustomizev1.Kustomization{Name: "demo", Namespace: "flux-system"})
+	// Required zero-valued fields would clear the SourceRef during strategic merge.
+	spec := sync["spec"].(map[string]any)
+	delete(spec, "sourceRef")
+	delete(spec, "interval")
 	for _, tc := range []struct {
-		name, patches string
+		name  string
+		patch types.Patch
 	}{
-		{
-			name: "inline JSON",
-			patches: "patches:\n- target: {kind: ConfigMap, name: absent}\n  patch: |\n" +
-				"    - op: add\n      path: /data/key\n      value: value\n",
-		},
-		{
-			name:    "file JSON",
-			patches: "patches:\n- target: {kind: ConfigMap, name: absent}\n  path: patch.yaml\n",
-		},
-		{
-			name: "strategic merge without target",
-			patches: "patches:\n- patch: |\n    apiVersion: kustomize.toolkit.fluxcd.io/v1\n" +
-				"    kind: Kustomization\n    metadata: {name: demo, namespace: flux-system}\n" +
-				"    spec: {prune: false}\n",
-		},
+		{"inline JSON", types.Patch{Target: target, Patch: jsonPatch}},
+		{"file JSON", types.Patch{Target: target, Path: "patch.yaml"}},
+		{"strategic merge without target", types.Patch{Patch: manifesttest.YAML(sync)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
+			demo := manifesttest.KustomizationFrom("", "demo", "./entry", manifesttest.GitSource("", "repo"))
+			demo.Spec.Prune = false
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"entry/kustomization.yaml":      {Data: []byte("resources: [sync]\n" + tc.patches)},
-				"entry/patch.yaml":              {Data: []byte(jsonPatch)},
-				"entry/sync/kustomization.yaml": {Data: []byte("namespace: flux-system\nresources: [sync.yaml]\n")},
+				"entry/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{Resources: []string{"sync"}, Patches: []types.Patch{tc.patch}},
+						),
+					),
+				},
+				"entry/patch.yaml": {Data: []byte(jsonPatch)},
+				"entry/sync/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{Namespace: "flux-system", Resources: []string{"sync.yaml"}},
+						),
+					),
+				},
 				"entry/sync/sync.yaml": {Data: []byte(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-						"metadata: {name: repo}\nspec: {url: " + sourceURL + "}\n---\n" +
-						testutil.KustomizationYAML("demo", "",
-							"  path: ./entry\n  prune: false\n  sourceRef: {kind: GitRepository, name: repo}\n"),
+					manifesttest.Manifests(
+						manifesttest.GitRepository("", "repo", "https://fixture.invalid/repo"),
+						demo,
+					),
 				)},
 			}}
 			cfg := testConfig(t, Config{
@@ -378,10 +405,12 @@ func TestResult_BootstrapRecipeTransfer(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			const bootstrap = "entry/bootstrap"
-			const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: inventory}\n"
+
 			files := fstest.MapFS{
-				bootstrap + "/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				bootstrap + "/cm.yaml":            {Data: []byte(configMap + "data: {version: old}\n")},
+				bootstrap + "/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				bootstrap + "/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "inventory", map[string]string{"version": "old"}),
+				),
 			}
 			original := &store.SourceArtifact{
 				LocalPath: root, FS: files, Provider: store.ProviderInput, Content: "old",
@@ -406,7 +435,9 @@ func TestResult_BootstrapRecipeTransfer(t *testing.T) {
 				current.Content = "new"
 				current.FS = fstest.MapFS{
 					bootstrap + "/kustomization.yaml": files[bootstrap+"/kustomization.yaml"],
-					bootstrap + "/cm.yaml":            {Data: []byte(configMap + "data: {version: new}\n")},
+					bootstrap + "/cm.yaml": manifesttest.ManifestFile(
+						manifesttest.ConfigMap("", "inventory", map[string]string{"version": "new"}),
+					),
 				}
 			}
 			cfg.Input, cfg.Entry, cfg.Store = &current, entry, store.New()

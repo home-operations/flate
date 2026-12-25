@@ -3,6 +3,14 @@ package loader
 import (
 	"testing"
 	"testing/fstest"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -17,15 +25,34 @@ func TestAdmission_OwnUnreadableInput(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"owner.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: app, namespace: apps}\nspec:\n  interval: 1m\n  path: ./app\n  postBuild:\n    substituteFrom: [{kind: Secret, name: vars}]\n",
-				),
-			},
-			"app/kustomization.yaml": {Data: []byte("resources: [secret.yaml]\n")},
+			"owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "app",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Path:     "./app",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "vars"}},
+						},
+					},
+				},
+			),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("secret.yaml"))},
 			"app/secret.yaml": {
 				Data: []byte(
-					"apiVersion: v1\nkind: Secret\nmetadata: {name: vars, namespace: apps}\nstringData: {KEY: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
+					manifesttest.YAML(
+						manifesttest.WithSOPS(
+							&corev1.Secret{
+								Name:      "vars",
+								Namespace: "apps",
+								StringData: map[string]string{
+									"KEY": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]",
+								},
+							},
+							map[string]any{"mac": "encrypted"},
+						),
+					),
 				),
 			},
 		}},

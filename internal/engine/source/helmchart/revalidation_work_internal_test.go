@@ -1,15 +1,15 @@
 package helmchart
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	repov1 "helm.sh/helm/v4/pkg/repo/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -23,19 +23,19 @@ func testHelmRevalidationWork(t *testing.T) {
 	t.Parallel()
 	charts := map[string][]byte{}
 	endpoints := map[string]*revalidationEndpoint{}
-	var index strings.Builder
-	index.WriteString("apiVersion: v1\nentries:\n")
-	for _, name := range []string{"app-template", "other"} {
+	names := [...]string{"app-template", "other"}
+	versions := make([]*repov1.ChartVersion, 0, len(names))
+	for _, name := range names {
 		charts[name] = buildChartTarGz(t, name, "1.0.0")
 		endpoint := new(revalidationEndpoint)
 		endpoint.reply.Store(&revalidationReply{body: charts[name], etag: `"` + name + `"`})
 		endpoints["/"+name+"-1.0.0.tgz"] = endpoint
-		fmt.Fprintf(&index, "  %s:\n  - name: %s\n    version: 1.0.0\n    digest: %s\n    urls: [%s-1.0.0.tgz]\n",
-			name, name, chartDigest(charts[name]), name)
+		versions = append(versions, testutil.IndexedChart(name, "1.0.0", "", chartDigest(charts[name])))
 	}
+	index := testutil.HelmIndex(versions...)
 	indexEndpoint := new(revalidationEndpoint)
-	indexEndpoint.reply.Store(&revalidationReply{body: []byte(index.String()), etag: `"index"`})
-	endpoints["/index.yaml"] = indexEndpoint
+	indexEndpoint.reply.Store(&revalidationReply{body: []byte(index), etag: `"index"`})
+	endpoints[testutil.HelmIndexPath()] = indexEndpoint
 	synctest.Test(t, func(t *testing.T) {
 		owner := cachetest.New(t, "", sourcecache.New)
 		f := New(nil, Config{Cache: owner})
@@ -43,7 +43,7 @@ func testHelmRevalidationWork(t *testing.T) {
 		var hold atomic.Bool
 		r := &httpRepository{HelmRepository: httpRepo("https://charts.test")}
 		r.client = &http.Client{Transport: chartTransport(func(req *http.Request) (*http.Response, error) {
-			if hold.Load() && req.URL.Path != "/index.yaml" {
+			if hold.Load() && req.URL.Path != testutil.HelmIndexPath() {
 				select {
 				case <-gate:
 				case <-req.Context().Done():

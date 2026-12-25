@@ -3,6 +3,13 @@ package orchestrator
 import (
 	"context"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
 
@@ -10,6 +17,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -24,29 +32,34 @@ func TestOrchestrator_ForeignBucketKindNotFetched(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps",
+			"./apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- bucket.yaml\n")
-	testutil.WriteFile(t, dir, "apps/bucket.yaml", `apiVersion: seaweed.seaweedfs.com/v1
-kind: Bucket
-metadata:
-  name: greptimedb
-  namespace: observability
-spec:
-  name: greptimedb
-  reclaimPolicy: Retain
-  clusterRef:
-    name: example
-    namespace: seaweedfs
-`)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("bucket.yaml"))
+	foreignBucket := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "seaweed.seaweedfs.com/v1",
+				Kind:       "Bucket",
+				Name:       "greptimedb",
+				Namespace:  "observability",
+			},
+		),
+	}
+	foreignBucket.Object["spec"] = map[string]any{
+		"name":          "greptimedb",
+		"reclaimPolicy": "Retain",
+		"clusterRef":    map[string]any{"name": "example", "namespace": "seaweedfs"},
+	}
+	testutil.WriteFile(t, dir, "apps/bucket.yaml", manifesttest.YAML(foreignBucket))
 
 	renderedSingleton1, err := renderTreesForTest(context.Background(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -118,18 +131,22 @@ spec:
 func TestOrchestrator_FluxBucketStillScheduled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "bucket.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: Bucket
-metadata:
-  name: minio
-  namespace: flux-system
-spec:
-  interval: 5m
-  provider: generic
-  bucketName: podinfo
-  endpoint: 127.0.0.1:1
-  insecure: true
-`)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"bucket.yaml",
+		&sourcev1.Bucket{
+			Name:      "minio",
+			Namespace: "flux-system",
+			Spec: sourcev1.BucketSpec{
+				Interval:   metav1.Duration{Duration: 5 * time.Minute},
+				Provider:   "generic",
+				BucketName: "podinfo",
+				Endpoint:   "127.0.0.1:1",
+				Insecure:   true,
+			},
+		},
+	)
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -138,7 +155,7 @@ spec:
 		assert.FatalIf(t, err == nil, "%v", "expected the unreachable Flux Bucket's fetch to fail")
 	}
 	id := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindBucket,
 		Namespace: "flux-system",
 		Name:      "minio",

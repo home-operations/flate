@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/home-operations/flate/internal/core/kustpath"
@@ -12,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestLoader_DotDotPaths(t *testing.T) {
@@ -42,7 +45,7 @@ func TestTraversal_RootCoordinates(t *testing.T) {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, filepath.Join(root, dir), "kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, filepath.Join(root, dir), "kustomization.yaml", manifesttest.Resources())
 			w := traversal{documents: readerForTest(root), visited: map[graphContext]struct{}{}}
 			context := graphContext{root: root, dir: dir}
 			count := 0
@@ -74,7 +77,11 @@ func testLoaderDotDotPathsCase(t *testing.T, testCaseInput *struct {
 		t,
 		dir,
 		"kustomization.yaml",
-		"configMapGenerator:\n- name: settings\n  literals: [key=value]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "settings", LiteralSources: []string{"key=value"}}},
+			},
+		),
 	)
 	documents := readerForTest(root)
 	documents.read(dir)

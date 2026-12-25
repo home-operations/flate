@@ -49,7 +49,7 @@ func (w *qualificationWalk) applicationContinuation(object manifest.BaseManifest
 }
 
 func (w *qualificationWalk) entryFrontier(ctx context.Context, input *store.SourceArtifact, path string) (bool, error) {
-	return w.q.loader.EntryFrontier(ctx, input, path, w.applicationProjection)
+	return w.q.loader.EntryFrontier(ctx, input, path, &selection.EntryFilter{Projected: w.applicationProjection})
 }
 
 func (a *Admission) applicationReach(evidence *applicationEvidence, inventory string) bool {

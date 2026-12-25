@@ -3,7 +3,6 @@ package discovery
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	"sigs.k8s.io/kustomize/api/types"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -83,11 +86,16 @@ func TestEntryFrontier_ParentDependencyNamespace(t *testing.T) {
 			parent.PostBuild = tc.postBuild
 			f.parent = parent
 			f.cfg.Store.AddObject(parent)
-			body := testutil.KustomizationYAML("applier", "apps", fmt.Sprintf(
-				"  path: ./unpatched\n  dependsOn: [{name: %q, namespace: %q, readyExpr: 'true'}]\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-				tc.dependency,
-				tc.namespace,
-			))
+			applier := manifesttest.KustomizationFrom(
+				"apps",
+				"applier",
+				"./unpatched",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			)
+			applier.Spec.DependsOn = []kustomizev1.DependencyReference{
+				{Name: tc.dependency, Namespace: tc.namespace, ReadyExpr: "true"},
+			}
+			body := manifesttest.YAML(applier)
 			if tc.disabled != "" {
 				body = strings.Replace(
 					body,
@@ -138,52 +146,62 @@ type preparedConstructionFixture struct {
 func newPreparedConstructionFixture(t *testing.T, inputs bool) *preparedConstructionFixture {
 	t.Helper()
 	root := t.TempDir()
-	resources := "applier.yaml"
-	patch := ""
-	dependency := ""
+	resources := []string{"applier.yaml"}
+	ownerInput := manifesttest.KustomizationFrom(
+		"apps",
+		"applier",
+		"./unpatched",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	operations := []fluxpatch.JSON6902{{Op: "replace", Path: "/spec/path", Value: manifesttest.JSON("./entry")}}
 	if inputs {
-		resources += ", config.yaml, follow.yaml"
-		patch = "      - op: replace\n        path: /spec/dependsOn/0/name\n        value: prod-config\n"
-		dependency = "  dependsOn: [{name: unpatched, namespace: '${TEAM}'}]\n"
+		resources = append(resources, "config.yaml", "follow.yaml")
+		ownerInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "unpatched", Namespace: "${TEAM}"}}
+		operations = append(
+			operations,
+			fluxpatch.JSON6902{Op: "replace", Path: "/spec/dependsOn/0/name", Value: manifesttest.JSON("prod-config")},
+		)
 	}
+	parentSpec := types.Kustomization{
+		Resources: resources,
+		Patches:   []types.Patch{{Target: &types.Selector{}, Patch: manifesttest.YAML(operations)}},
+	}
+	parentSpec.Patches[0].Target.Kind = kustomizev1.KustomizationKind
+	parentSpec.Patches[0].Target.Name = ownerInput.Name
 	source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"parent/kustomization.yaml": {
-			Data: []byte(
-				"resources: [" + resources + "]\npatches:\n  - target: {kind: Kustomization, name: applier}\n    patch: |-\n      - op: replace\n        path: /spec/path\n        value: ./entry\n" + patch,
-			),
-		},
-		"parent/applier.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"applier",
-					"apps",
-					"  path: ./unpatched\n"+dependency+"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-				),
-			),
-		},
-		"entry/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"parent/kustomization.yaml": {Data: []byte(manifesttest.YAML(parentSpec))},
+		"parent/applier.yaml":       manifesttest.ManifestFile(ownerInput),
+
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	if inputs {
 		files := source.FS.(fstest.MapFS)
-		files["parent/config.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML("prod-config", "shared", "  path: ./config\n")),
-		}
-		files["parent/follow.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML("follow", "apps", "  path: ./followed\n")),
-		}
-		files["followed/supplier.yaml"] = &fstest.MapFile{
-			Data: []byte(
-				testutil.KustomizationYAML("supplier", "apps", "  postBuild: {substitute: {PREFIX: prod-}}\n"),
-			),
-		}
+		files["parent/config.yaml"] = manifesttest.ManifestFile(
+			manifesttest.Kustomization("shared", "prod-config", "./config"),
+		)
+		files["parent/follow.yaml"] = manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "follow", "./followed"),
+		)
+		files["followed/supplier.yaml"] = manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      "supplier",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-"}},
+				},
+			},
+		)
 	}
+	owner := manifesttest.KustomizationFrom(
+		"apps",
+		"parent",
+		"./parent",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"TEAM": "shared"}}
 	documents, err := manifest.DecodeDocs(
 		strings.NewReader(
-			testutil.KustomizationYAML(
-				"parent",
-				"apps",
-				"  path: ./parent\n  postBuild: {substitute: {TEAM: shared}}\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-			),
+			manifesttest.YAML(owner),
 		),
 		manifest.RequiredDocuments,
 	)

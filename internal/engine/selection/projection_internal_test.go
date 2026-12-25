@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -31,11 +35,7 @@ func TestProject_BatchIdentities(t *testing.T) {
 				"clusters/test",
 				manifest.NamedResource{},
 			)
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "kept", "namespace": "apps"},
-			}
+			doc := manifesttest.Document(manifesttest.ConfigMap("apps", "kept", nil))
 			st := store.New()
 			st.AddObject(entry)
 			key := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{}).Named()
@@ -95,7 +95,7 @@ func TestProject_BatchIdentityValidation(t *testing.T) {
 			batch := manifest.DocumentBatch{Parent: parent, Identities: []manifest.NamedResource{{}, {}}}
 			if !tc.empty {
 				batch.Documents = []map[string]any{
-					{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "config"}},
+					manifesttest.Document(manifesttest.ConfigMap("", "config", nil)),
 				}
 			}
 			st := store.New()
@@ -123,7 +123,7 @@ func TestProject_IncompleteBatchIdentityValidation(t *testing.T) {
 	batch := manifest.DocumentBatch{
 		Parent: parent, Identities: []manifest.NamedResource{{}, {}},
 		Documents: []map[string]any{
-			{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "config"}},
+			manifesttest.Document(manifesttest.ConfigMap("", "config", nil)),
 		},
 	}
 	st := store.New()
@@ -166,7 +166,7 @@ func TestProject_AbsentBatchIdentityValidation(t *testing.T) {
 	batch := manifest.DocumentBatch{
 		Parent: parent, Identities: []manifest.NamedResource{{}, {}},
 		Documents: []map[string]any{
-			{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "config"}},
+			manifesttest.Document(manifesttest.ConfigMap("", "config", nil)),
 		},
 	}
 	st := store.New()
@@ -271,10 +271,7 @@ func TestProject_UnresolvedLookupDoesNotPairDocuments(t *testing.T) {
 	t.Parallel()
 	target := &manifest.HelmRelease{Name: "target", Namespace: "apps"}
 	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "candidate", manifest.NamedResource{})
-	doc := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "paired", "namespace": "apps"},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", "paired", nil))
 	id := manifest.DocIdentity(doc)
 	st := store.New()
 	st.AddObject(target)
@@ -431,18 +428,9 @@ func TestCollectManifests_SupportDeclarations(t *testing.T) {
 	owner := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	st.AddObject(owner)
 	documents := []map[string]any{
-		{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": "selected", "namespace": "apps"},
-		},
-		{
-			"apiVersion": "source.toolkit.fluxcd.io/v1",
-			"kind":       "GitRepository",
-			"metadata":   map[string]any{"name": "support", "namespace": "apps"},
-			"spec":       map[string]any{"url": "https://fixture.invalid/repo"},
-		},
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "sibling", "namespace": "apps"}},
+		manifesttest.Document(&kustomizev1.Kustomization{Name: "selected", Namespace: "apps"}),
+		manifesttest.Document(manifesttest.GitRepository("apps", "support", "https://fixture.invalid/repo")),
+		manifesttest.Document(manifesttest.ConfigMap("apps", "sibling", nil)),
 	}
 	children := make([]store.Child, 0, len(documents))
 	for i, doc := range documents {

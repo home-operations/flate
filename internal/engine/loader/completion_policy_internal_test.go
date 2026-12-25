@@ -1,11 +1,12 @@
 package loader
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/go-git/go-git/v6/plumbing"
 
@@ -30,9 +31,8 @@ func testCompleteDeclarationsIgnorePoliciesCase(
 ) {
 	t.Helper()
 
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s, namespace: apps}\n"
-	before := fstest.MapFS{"input.yaml": {Data: fmt.Appendf(nil, body, "before")}}
-	after := fstest.MapFS{"input.yaml": {Data: fmt.Appendf(nil, body, "after")}}
+	before := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "before", nil))}
+	after := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "after", nil))}
 	if (*testCaseInput) != "after" {
 		before[".sourceignore"] = &fstest.MapFile{Data: []byte("input.yaml\n")}
 	}

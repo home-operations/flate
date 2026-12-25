@@ -9,6 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -17,9 +26,66 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func componentProducerRoot(t *testing.T, ordered, inherited bool) string {
+	t.Helper()
+	source := manifest.BootstrapSourceID
+	ref := manifesttest.GitSource(source.Namespace, source.Name)
+	parent := manifesttest.KustomizationFrom(source.Namespace, "cluster-apps", "./apps", ref)
+	name, ns := "material", "team"
+	if inherited {
+		parent.Spec.TargetNamespace = ns
+		parent.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"APP": name}}
+		name, ns = "${APP}", ""
+	}
+	publisher := manifesttest.KustomizationFrom(ns, "writer", "./apps/shared/bucket", ref)
+	publisher.Spec.TargetNamespace = "team"
+	publisher.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"BUCKET": name}}
+	unused := publisher.DeepCopy()
+	unused.Name = "other-target"
+	unused.Spec.PostBuild.Substitute["BUCKET"] = "unused"
+	reader := manifesttest.KustomizationFrom("team", "reader", "./apps/shared/app", ref)
+	reader.Spec.TargetNamespace = reader.Namespace
+	reader.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindSecret, name)
+	if ordered {
+		reader.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: publisher.Name}}
+	}
+	sibling := manifesttest.KustomizationFrom(reader.Namespace, "unrelated", "./unrelated", ref)
+	component := types.Kustomization{
+		APIVersion: types.ComponentVersion,
+		Kind:       types.ComponentKind,
+		Resources:  []string{"external.yaml"},
+	}
+	secret := manifesttest.ExternalSecret("", "${BUCKET}", "${BUCKET}")
+	release := testutil.HelmRelease("material", reader.Namespace, "./chart", source)
+	release.Spec.Values = manifesttest.JSON(map[string]string{"key": reader.Name})
+	return testutil.WriteTree(t, map[string]string{
+		"entry/kustomization.yaml": manifesttest.Resources("apps.yaml"),
+		"entry/apps.yaml":          manifesttest.YAML(parent),
+		"apps/kustomization.yaml":  manifesttest.Resources("shared/ks.yaml", "sibling.yaml"),
+		"apps/sibling.yaml":        manifesttest.YAML(sibling),
+		"apps/shared/ks.yaml":      manifesttest.Manifests(publisher, unused, reader),
+		"apps/shared/bucket/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Components: []string{"../../../components/shared"}},
+		),
+		"components/shared/kustomization.yaml": manifesttest.YAML(component),
+		"components/shared/external.yaml":      manifesttest.YAML(secret),
+		"apps/shared/app/kustomization.yaml":   manifesttest.Resources("helmrelease.yaml"),
+		"apps/shared/app/helmrelease.yaml":     manifesttest.YAML(release),
+		"unrelated/kustomization.yaml":         manifesttest.Resources("output.yaml"),
+		"unrelated/output.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap(sibling.Namespace, sibling.Name, nil),
+		),
+		"chart/Chart.yaml": manifesttest.ChartMetadata(release.Name, "1.0.0"),
+		"chart/templates/key.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap(reader.Namespace, reader.Name, map[string]string{"key": "{{ .Values.key }}"}),
+		),
+	})
+}
 
 func TestRender_ComponentSecretProducerSelection(t *testing.T) {
 	t.Parallel()
@@ -29,29 +95,31 @@ func TestRender_ComponentSecretProducerSelection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "component-secret-producer", name)
-			testutil.WriteFile(t, fixture.Repo, "kubernetes/apps/kustomization.yaml",
-				"resources: [paperwork/paperless/ks.yaml, sibling.yaml, namespace-owner.yaml]\n")
-			testutil.WriteFile(t, fixture.Repo, "kubernetes/apps/namespace-owner.yaml",
-				testutil.KustomizationYAML("namespace-bucket", "paperwork",
-					"  path: ./kubernetes/apps/paperwork/paperless/bucket\n"+
-						"  targetNamespace: other\n"+
-						"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"+
-						"  postBuild: {substitute: {BUCKET: paperless}}\n"))
+			ordered := strings.HasSuffix(name, "-ordered")
+			root := componentProducerRoot(t, ordered, strings.HasPrefix(name, "parent-"))
+			testutil.WriteFile(t, root, "apps/kustomization.yaml",
+				manifesttest.Resources("shared/ks.yaml", "sibling.yaml", "namespace-owner.yaml"))
+			owner := manifesttest.KustomizationFrom(
+				"team",
+				"namespace-bucket",
+				"./apps/shared/bucket",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			)
+			owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"BUCKET": "material"}}
+			owner.Spec.TargetNamespace = "other"
+			testutil.WriteManifests(t, root, "apps/namespace-owner.yaml", owner)
 			for _, mode := range []string{"narrow", "changed"} {
 				t.Run(mode, func(t *testing.T) {
-					root := fixture.Repo
-					consumer := testutil.KustomizationID("paperwork", "paperwork-paperless")
-					producer := testutil.KustomizationID("paperwork", "paperwork-paperless-bucket")
-					sibling := testutil.KustomizationID("paperwork", "unrelated")
-					other := testutil.KustomizationID("paperwork", "paperwork-paperless-unused-bucket")
-					otherNamespace := testutil.KustomizationID("paperwork", "namespace-bucket")
+					consumer := testutil.KustomizationID("team", "reader")
+					producer := testutil.KustomizationID("team", "writer")
+					sibling := testutil.KustomizationID("team", "unrelated")
+					other := testutil.KustomizationID("team", "other-target")
+					otherNamespace := testutil.KustomizationID("team", "namespace-bucket")
 					target := manifest.NamedResource{
-						Kind: manifest.KindSecret, Namespace: "paperwork", Name: "paperless",
+						Kind: manifest.KindSecret, Namespace: "team", Name: "material",
 					}
 					tree := Tree{
-						Path: filepath.Join(root, "kubernetes", "flux", "cluster"), RepoRoot: root,
-						SelfURLs: []string{"https://example.invalid/cluster.git"},
+						Path: filepath.Join(root, "entry"), RepoRoot: root,
 					}
 					cfg := Config{RecordWork: true, Concurrency: 2, AllowMissingKinds: []string{manifest.KindSecret}}
 					cfg.Selection = selection.Request{Roots: []manifest.NamedResource{consumer}}
@@ -59,8 +127,8 @@ func TestRender_ComponentSecretProducerSelection(t *testing.T) {
 						cfg.Selection = selection.Request{Changed: true}
 						tree.ExternalChanges = detectChanges(
 							t,
-							[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
-							[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
+							[]string{"apps/shared/app/helmrelease.yaml"},
+							[]string{"apps/shared/app/helmrelease.yaml"},
 						)
 					}
 					o, err := newTestOrchestrator(t, tree, cfg)
@@ -71,7 +139,6 @@ func TestRender_ComponentSecretProducerSelection(t *testing.T) {
 					assert.NoError(t, err)
 					t.Cleanup(result.Close)
 					decision := o.selection.Snapshot()
-					ordered := strings.HasSuffix(name, "-ordered")
 					rendersPrerequisite := ordered && mode != "changed"
 					assert.Equal(t, decision.Reconcile(producer), rendersPrerequisite)
 					assert.Equal(t, decision.ReadinessDemand(producer), ordered)
@@ -108,17 +175,18 @@ func TestRender_ComponentSecretProducerSelection(t *testing.T) {
 func TestRender_InheritedProducerIdentities(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, postBuild, target string
+		name, target string
+		postBuild    *kustomizev1.PostBuild
 	}{
 		{
 			name:      "reference name",
-			postBuild: "  postBuild: {substituteFrom: [{kind: ConfigMap, name: '${SETTINGS}'}]}\n",
+			postBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "${SETTINGS}"}}},
 			target:    "${BUCKET}",
 		},
 		{
 			name:      "declaration name",
-			postBuild: "  postBuild: {substitute: {BUCKET: '${APP}'}}\n",
-			target:    "paperless",
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"BUCKET": "${APP}"}},
+			target:    "material",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,36 +194,64 @@ func TestRender_InheritedProducerIdentities(t *testing.T) {
 			for _, changed := range []bool{false, true} {
 				t.Run(fmt.Sprintf("changed_%t", changed), func(t *testing.T) {
 					t.Parallel()
-					fixture := testfixture.Materialize(t, "component-secret-producer", "shared-file-unordered")
-					testutil.WriteFile(t, fixture.Repo, "kubernetes/flux/cluster/apps.yaml",
-						testutil.KustomizationYAML("cluster-apps", "flux-system",
-							"  path: ./kubernetes/apps\n"+
-								"  sourceRef: {kind: GitRepository, name: flux-system}\n"+
-								"  postBuild: {substitute: {SETTINGS: settings, APP: paperless}}\n"))
-					testutil.WriteFile(t, fixture.Repo, "kubernetes/apps/paperwork/paperless/ks.yaml",
-						testutil.KustomizationYAML("paperwork-paperless-bucket", "paperwork",
-							"  path: ./kubernetes/apps/paperwork/paperless/bucket\n"+
-								"  targetNamespace: paperwork\n"+
-								"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"+
-								tc.postBuild)+"---\n"+
-							testutil.KustomizationYAML("paperwork-paperless", "paperwork",
-								"  path: ./kubernetes/apps/paperwork/paperless/app\n"+
-									"  targetNamespace: paperwork\n"+
-									"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"+
-									"  postBuild: {substituteFrom: [{kind: Secret, name: paperless}]}\n"))
-					testutil.WriteFile(t, fixture.Repo, "kubernetes/flux/cluster/settings.yaml",
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: paperwork}\n"+
-							"data: {BUCKET: paperless}\n")
-					testutil.WriteFile(t, fixture.Repo, "kubernetes/flux/cluster/kustomization.yaml",
-						"resources: [apps.yaml, settings.yaml]\n")
-					testutil.WriteFile(t, fixture.Repo, "kubernetes/components/bucket/external.yaml",
-						"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: '${BUCKET}'}\n"+
-							"spec: {target: {name: '"+tc.target+"'}}\n")
-					consumer := testutil.KustomizationID("paperwork", "paperwork-paperless")
-					producer := testutil.KustomizationID("paperwork", "paperwork-paperless-bucket")
+					root := componentProducerRoot(t, false, false)
+					owner := manifesttest.KustomizationFrom(
+						"flux-system",
+						"cluster-apps",
+						"./apps",
+						manifesttest.GitSource("", "flux-system"),
+					)
+					owner.Spec.PostBuild = &kustomizev1.PostBuild{
+						Substitute: map[string]string{"SETTINGS": "settings", "APP": "material"},
+					}
+					testutil.WriteManifests(t, root, "entry/apps.yaml", owner)
+					sourceRef := manifesttest.GitSource("flux-system", "flux-system")
+					producerInput := manifesttest.KustomizationFrom(
+						"team",
+						"writer",
+						"./apps/shared/bucket",
+						sourceRef,
+					)
+					producerInput.Spec.TargetNamespace = "team"
+					producerInput.Spec.PostBuild = tc.postBuild
+					consumerInput := manifesttest.KustomizationFrom(
+						"team",
+						"reader",
+						"./apps/shared/app",
+						sourceRef,
+					)
+					consumerInput.Spec.TargetNamespace = "team"
+					consumerInput.Spec.PostBuild = &kustomizev1.PostBuild{
+						SubstituteFrom: []kustomizev1.SubstituteReference{
+							{Kind: manifest.KindSecret, Name: "material"},
+						},
+					}
+					testutil.WriteManifests(
+						t,
+						root,
+						"apps/shared/ks.yaml",
+						producerInput,
+						consumerInput,
+					)
+
+					testutil.WriteManifests(
+						t,
+						root,
+						"entry/settings.yaml",
+						manifesttest.ConfigMap("team", "settings", map[string]string{"BUCKET": "material"}),
+					)
+					testutil.WriteFile(t, root, "entry/kustomization.yaml",
+						manifesttest.Resources("apps.yaml", "settings.yaml"))
+					testutil.WriteManifests(
+						t,
+						root,
+						"components/shared/external.yaml",
+						manifesttest.ExternalSecret("", "${BUCKET}", tc.target),
+					)
+					consumer := testutil.KustomizationID("team", "reader")
+					producer := testutil.KustomizationID("team", "writer")
 					tree := Tree{
-						Path: filepath.Join(fixture.Repo, "kubernetes", "flux", "cluster"), RepoRoot: fixture.Repo,
-						SelfURLs: []string{"https://example.invalid/cluster.git"},
+						Path: filepath.Join(root, "entry"), RepoRoot: root,
 					}
 					cfg := Config{RecordWork: true, Concurrency: 2, Selection: selection.Request{
 						Roots: []manifest.NamedResource{consumer},
@@ -164,8 +260,8 @@ func TestRender_InheritedProducerIdentities(t *testing.T) {
 						cfg.Selection = selection.Request{Changed: true}
 						tree.ExternalChanges = detectChanges(
 							t,
-							[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
-							[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
+							[]string{"apps/shared/app/helmrelease.yaml"},
+							[]string{"apps/shared/app/helmrelease.yaml"},
 						)
 					}
 					o, err := newTestOrchestrator(t, tree, cfg)
@@ -179,11 +275,11 @@ func TestRender_InheritedProducerIdentities(t *testing.T) {
 					assert.Equal(t, o.store.GetArtifact(producer, store.ArtifactContent), nil)
 					assert.Equal(t, len(outputByParent(result.Manifests)[consumer]) != 0, true)
 					target := manifest.NamedResource{
-						Kind: manifest.KindSecret, Namespace: "paperwork", Name: "paperless",
+						Kind: manifest.KindSecret, Namespace: "team", Name: "material",
 					}
 					assert.Equal(t, slices.ContainsFunc(o.store.Productions(target, o.loader.Index),
 						func(p manifest.Production) bool {
-							return p.Owner == producer && p.Declaration.Name == "paperless"
+							return p.Owner == producer && p.Declaration.Name == "material"
 						}), true)
 				})
 			}
@@ -194,7 +290,7 @@ func TestRender_InheritedProducerIdentities(t *testing.T) {
 //nolint:paralleltest,tparallel // Cases edit a shared repository.
 func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "component-secret-producer", "shared-file-unordered")
+	root := componentProducerRoot(t, false, false)
 	for _, tc := range []struct {
 		name, field string
 		changed     bool
@@ -208,20 +304,33 @@ func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 		{name: "label changed", field: "labels", changed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := "metadata:\n  name: '${BUCKET}'\n"
+			secret := manifesttest.ExternalSecret("", "${BUCKET}", "${BUCKET}")
 			if tc.field != "" {
-				metadata += "  " + tc.field + ": {kustomize.toolkit.fluxcd.io/substitute: disabled}\n"
+				assert.NoError(
+					t,
+					unstructured.SetNestedStringMap(
+						secret.Object,
+						map[string]string{kustomizev1.GroupVersion.Group + "/substitute": "disabled"},
+						"metadata",
+						tc.field,
+					),
+				)
 			}
-			testutil.WriteFile(t, fixture.Repo, "kubernetes/components/bucket/external.yaml",
-				"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\n"+metadata+
-					"spec:\n  target: {name: '${BUCKET}'}\n  data:\n"+
-					"  - secretKey: VALUE\n    remoteRef: {key: bucket}\n")
-			consumer := testutil.KustomizationID("paperwork", "paperwork-paperless")
-			producer := testutil.KustomizationID("paperwork", "paperwork-paperless-bucket")
-			target := manifest.NamedResource{Kind: manifest.KindSecret, Namespace: "paperwork", Name: "paperless"}
+			assert.NoError(
+				t,
+				unstructured.SetNestedSlice(
+					secret.Object,
+					[]any{map[string]any{"secretKey": "VALUE", "remoteRef": map[string]any{"key": "bucket"}}},
+					"spec",
+					"data",
+				),
+			)
+			testutil.WriteManifests(t, root, "components/shared/external.yaml", secret)
+			consumer := testutil.KustomizationID("team", "reader")
+			producer := testutil.KustomizationID("team", "writer")
+			target := manifest.NamedResource{Kind: manifest.KindSecret, Namespace: "team", Name: "material"}
 			tree := Tree{
-				Path: filepath.Join(fixture.Repo, "kubernetes", "flux", "cluster"), RepoRoot: fixture.Repo,
-				SelfURLs: []string{"https://example.invalid/cluster.git"},
+				Path: filepath.Join(root, "entry"), RepoRoot: root,
 			}
 			cfg := Config{RecordWork: true, Concurrency: 2, Selection: selection.Request{
 				Roots: []manifest.NamedResource{consumer},
@@ -230,8 +339,8 @@ func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 				cfg.Selection = selection.Request{Changed: true}
 				tree.ExternalChanges = detectChanges(
 					t,
-					[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
-					[]string{"kubernetes/apps/paperwork/paperless/app/helmrelease.yaml"},
+					[]string{"apps/shared/app/helmrelease.yaml"},
+					[]string{"apps/shared/app/helmrelease.yaml"},
 				)
 			}
 			o, err := newTestOrchestrator(t, tree, cfg)
@@ -241,7 +350,7 @@ func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 			assert.Equal(t, uint64(len(o.store.Productions(target, o.loader.Index))), tc.attempts)
 			declaration := manifest.NamedResource{
 				Group: "external-secrets.io", Kind: "ExternalSecret",
-				Namespace: "paperwork", Name: "paperless",
+				Namespace: "team", Name: "material",
 			}
 			assert.Equal(t, uint64(len(o.store.Productions(declaration, o.loader.Index))), tc.attempts)
 			result, err := o.collectResult(t.Context(), o.run(t.Context()))
@@ -250,7 +359,7 @@ func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 			} else {
 				assert.FatalIf(t, err == nil, "disabled declaration supplied the required Secret")
 				assert.Equal(t, result.Failed[consumer].Message,
-					"dependencies failed: Secret/paperwork/paperless: not found; supply a readable document")
+					"dependencies failed: Secret/team/material: not found; supply a readable document")
 				assert.Diff(t, result.Blocked[consumer], []manifest.NamedResource{target})
 			}
 			t.Cleanup(result.Close)
@@ -260,8 +369,8 @@ func TestRender_ProducerSubstitutionExclusions(t *testing.T) {
 			assert.Equal(t, decision.Output(consumer), true)
 			assert.Equal(t, workCounts(result.Work, producer, manifest.WorkKustomize).Attempts, uint64(0))
 			assert.Equal(t, o.store.GetArtifact(producer, store.ArtifactContent), nil)
-			for _, name := range []string{"unrelated", "paperwork-paperless-unused-bucket"} {
-				id := testutil.KustomizationID("paperwork", name)
+			for _, name := range []string{"unrelated", "other-target"} {
+				id := testutil.KustomizationID("team", name)
 				assert.Equal(t, decision.Reconcile(id), false)
 				assert.Equal(t, decision.Output(id), false)
 				assert.Equal(t, workCounts(result.Work, id, manifest.WorkKustomize).Attempts, uint64(0))
@@ -300,14 +409,8 @@ func TestRender_SubstitutionProducerFailureRejectsPredictions(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteSubstitutionProducerCluster(t, root, kind)
+			testutil.WriteSubstitutionProducerCluster(t, root, kind, "missing.yaml")
 			testutil.WriteFile(t, root, "data/version.env", "VERSION=4.6.2\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"data/kustomization.yaml",
-				"namespace: flux-system\nresources: [missing.yaml]\ngeneratorOptions: {disableNameSuffixHash: true}\n"+map[string]string{manifest.KindConfigMap: "configMapGenerator", manifest.KindSecret: "secretGenerator"}[kind]+":\n- name: settings\n  envs: [version.env]\n",
-			)
 			o := newSubstitutionOrchestrator(t, treeConfig{Config: Config{}, Path: root})
 			res, err := o.render(t.Context(), t)
 			consumer, producer := testutil.KustomizationID(
@@ -458,57 +561,53 @@ func testRenderResourceSetConflictingDataConsumersCase(
 			t,
 			root,
 			"kustomization.yaml",
-			"resources: [flux/parent.yaml, flux/consumer.yaml]\n",
+			manifesttest.Resources("flux/parent.yaml", "flux/consumer.yaml"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/parent.yaml",
-			testutil.KustomizationYAML(
+			manifesttest.KustomizationFrom(
+				"apps",
 				"parent",
-				"apps",
-				"  path: ./producers\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+				"./producers",
+				manifesttest.GitSource("flux-system", "flux-system"),
 			),
 		)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/consumer.yaml",
-			testutil.KustomizationYAML(
-				"consumer",
-				"apps",
-				"  path: ./consumer\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n  postBuild: {substituteFrom: [{kind: "+(*testCaseInput.kind)+", name: shared}]}\n",
-			),
+		consumer := manifesttest.KustomizationFrom(
+			"apps",
+			"consumer",
+			"./consumer",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		)
-		testutil.WriteFile(t, root, "producers/kustomization.yaml", "resources: [a.yaml, z.yaml]\n")
+		consumer.Spec.PostBuild = manifesttest.SubstituteFrom(*testCaseInput.kind, "shared")
+		testutil.WriteManifests(t, root, "flux/consumer.yaml", consumer)
+		testutil.WriteFile(t, root, "producers/kustomization.yaml", manifesttest.Resources("a.yaml", "z.yaml"))
 		for _, producer := range []struct{ name, value string }{{"a", "alpha"}, {"z", "zulu"}} {
-			value := producer.value
-			if (*testCaseInput.kind) == manifest.KindSecret {
-				value = base64.StdEncoding.EncodeToString([]byte(value))
+			var input runtime.Object = manifesttest.ConfigMap("apps", "shared", map[string]string{"VALUE": producer.value})
+			if *testCaseInput.kind == manifest.KindSecret {
+				input = &corev1.Secret{
+					Name:      "shared",
+					Namespace: "apps",
+					Data:      map[string][]byte{"VALUE": []byte(producer.value)},
+				}
 			}
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"producers/"+producer.name+".yaml",
-				fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: %s, namespace: apps}
-spec:
-  inputs: [{name: one}]
-  resources:
-    - apiVersion: v1
-      kind: %s
-      metadata: {name: shared, namespace: apps}
-      data: {VALUE: %s}
-`, producer.name, (*testCaseInput.kind), value),
+				&fluxopv1.ResourceSet{Name: producer.name, Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{
+					Inputs:    []fluxopv1.ResourceSetInput{manifesttest.SetInput(map[string]any{"name": "one"})},
+					Resources: []*apix.JSON{manifesttest.JSON(input)},
+				}},
 			)
 		}
-		testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [output.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("output.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"consumer/output.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumer-output, namespace: apps}\ndata: {value: '${VALUE}'}\n",
+			manifesttest.ConfigMap("apps", "consumer-output", map[string]string{"value": "${VALUE}"}),
 		)
 		cfg := treeConfig{CacheDir: t.TempDir(), Concurrency: 2, Path: root, RepoRoot: root}
 		if *testCaseInput.skip {

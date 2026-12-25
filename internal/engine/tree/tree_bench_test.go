@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/tree"
 )
 
@@ -97,7 +99,7 @@ func BenchmarkOverlay_GeneratedFile(b *testing.B) {
 	for _, count := range []int{476, 12000} {
 		b.Run(fmt.Sprintf("files=%d", count), func(b *testing.B) {
 			lower, _ := benchmarkTrees(b, count)
-			data := []byte("resources:\n- dir-0000/file-0000.yaml\n")
+			data := []byte(manifesttest.Resources("dir-0000/file-0000.yaml"))
 			b.ReportAllocs()
 			for b.Loop() {
 				upper := tree.NewBuilder(lower)

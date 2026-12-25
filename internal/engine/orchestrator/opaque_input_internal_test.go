@@ -10,9 +10,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	repov1 "helm.sh/helm/v4/pkg/repo/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/helm"
@@ -21,6 +35,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,29 +55,27 @@ func testRenderTreesRequiredOpaqueInputCase(t *testing.T, testCaseInput *string,
 	tier1 := strings.HasPrefix((*testCaseInput), "tier_1")
 	charts := map[string][]byte{}
 	var downloads [3]atomic.Int64
-	var index strings.Builder
-	index.WriteString("apiVersion: v1\nentries:\n")
-	for i := range 3 {
+	versions := make([]*repov1.ChartVersion, 0, len(downloads))
+	for i := range downloads {
 		name := fmt.Sprintf("demo-%d", i)
 		object := "required-settings"
 		if i != 0 {
 			object = fmt.Sprintf("unrelated-%d", i)
 		}
 		charts["/"+name+".tgz"] = testutil.TarGz(t, map[string]string{
-			name + "/Chart.yaml":        "apiVersion: v2\nname: " + name + "\nversion: 1.0.0\n",
-			name + "/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + object + ", namespace: apps}\ndata: {VALUE: supplied}\n",
+			name + "/Chart.yaml": manifesttest.ChartMetadata(name, "1.0.0"),
+			name + "/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("apps", object, map[string]string{"VALUE": "supplied"}),
+			),
 		}, 0o644, gzip.DefaultCompression)
-		fmt.Fprintf(
-			&index,
-			"  %s:\n  - apiVersion: v2\n    name: %s\n    version: 1.0.0\n    urls: [%s.tgz]\n",
-			name,
-			name,
-			name,
-		)
+		entry := testutil.IndexedChart(name, "1.0.0", name+".tgz", "")
+		entry.APIVersion = chartv2.APIVersionV2
+		versions = append(versions, entry)
 	}
+	index := testutil.HelmIndex(versions...)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/index.yaml" {
-			_, _ = fmt.Fprint(w, index.String())
+		if r.URL.Path == testutil.HelmIndexPath() {
+			_, _ = fmt.Fprint(w, index)
 			return
 		}
 		if body, ok := charts[r.URL.Path]; ok {
@@ -234,64 +247,90 @@ func testRenderTreesRequiredOpaqueInputCaseSegment(
 	t.Helper()
 	for side := range *statementInput.trees {
 		root := t.TempDir()
-		resources := "resources: [consumer.yaml, repository.yaml, releases.yaml"
-		dependencies := ""
+		resources := []string{"consumer.yaml", "repository.yaml", "releases.yaml"}
+		var dependencies []kustomizev1.DependencyReference
 		if *statementInput.tier1 {
-			resources += ", generator.yaml"
-			dependencies = "  dependsOn: [{name: generator}]\n"
-			testutil.WriteFile(t, root, "flux/generator.yaml", substitutionKS("generator", "producer", ""))
-			testutil.WriteFile(t, root, "producer/kustomization.yaml", "resources: [release.yaml]\n")
-		}
-		testutil.WriteFile(t, root, "flux/kustomization.yaml", resources+"]\n")
-		consumer := substitutionKS(
-			"consumer",
-			"app",
-			dependencies+"  postBuild: {substituteFrom: [{kind: ConfigMap, name: required-settings}]}\n",
-		)
-		if (*(*statementInput.testCaseInput)) == "tier_1_builder" {
-			consumer = substitutionKS(
-				"consumer",
-				"app",
-				"  postBuild: {substituteFrom: [{kind: ConfigMap, name: required-settings}]}\n",
+			resources = append(resources, "generator.yaml")
+			dependencies = []kustomizev1.DependencyReference{{Name: "generator"}}
+			testutil.WriteFile(
+				t,
+				root,
+				"flux/generator.yaml",
+				manifesttest.YAML(substitutionOwner("generator", "producer")),
 			)
-			testutil.WriteFile(t, root, "consumer-parent/kustomization.yaml", "resources: [consumer.yaml]\n")
-			testutil.WriteFile(t, root, "consumer-parent/consumer.yaml", consumer)
-			consumer = substitutionKS("consumer-parent", "consumer-parent", dependencies)
+			testutil.WriteFile(t, root, "producer/kustomization.yaml", manifesttest.Resources("release.yaml"))
 		}
-		if (*(*statementInput.testCaseInput)) == "generated" {
-			consumer = strings.ReplaceAll(
-				consumer,
-				"kind: ConfigMap, name: required-settings",
-				"kind: Secret, name: required-settings",
+		testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources(resources...))
+		consumerInput := substitutionReader("consumer", "app", "ConfigMap", "required-settings")
+		if *(*statementInput.testCaseInput) == "tier_1_builder" {
+			testutil.WriteFile(t, root, "consumer-parent/kustomization.yaml", manifesttest.Resources("consumer.yaml"))
+			testutil.WriteFile(t, root, "consumer-parent/consumer.yaml", manifesttest.YAML(consumerInput))
+			consumerInput = substitutionOwner("consumer-parent", "consumer-parent")
+		}
+		consumerInput.Spec.DependsOn = dependencies
+		if *(*statementInput.testCaseInput) == "generated" {
+			consumerInput.Spec.PostBuild.SubstituteFrom[0].Kind = manifest.KindSecret
+			producer2 := manifesttest.ExternalSecret("apps", "required-settings", "")
+			assert.NoError(
+				t,
+				unstructured.SetNestedSlice(
+					producer2.Object,
+					[]any{map[string]any{"extract": map[string]any{"key": "remote"}}},
+					"spec",
+					"dataFrom",
+				),
 			)
 			testutil.WriteFile(
 				t,
 				root,
 				"flux/external.yaml",
-				"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: required-settings, namespace: apps}\nspec: {dataFrom: [{extract: {key: remote}}]}\n",
+				manifesttest.YAML(producer2),
 			)
 			testutil.WriteFile(
 				t,
 				root,
 				"flux/kustomization.yaml",
-				"resources: [consumer.yaml, repository.yaml, releases.yaml, external.yaml]\n",
+				manifesttest.Resources("consumer.yaml", "repository.yaml", "releases.yaml", "external.yaml"),
 			)
 		}
-		testutil.WriteFile(t, root, "flux/consumer.yaml", consumer)
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "flux/consumer.yaml", manifesttest.YAML(consumerInput))
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/repository.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: {name: charts, namespace: apps}\nspec: {interval: 1h, url: '"+(*statementInput.server).URL+"'}\n",
+			&sourcev1.HelmRepository{
+				Name:      "charts",
+				Namespace: "apps",
+				Spec: sourcev1.HelmRepositorySpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					URL:      (*statementInput.server).URL,
+				},
+			},
 		)
 		var releases strings.Builder
 		for i := range 3 {
 			var declaration strings.Builder
-			fmt.Fprintf(
+			fmt.Fprint(
 				&declaration,
-				"---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: producer-%d, namespace: apps}\nspec:\n  interval: 1h\n  chart: {spec: {chart: demo-%d, version: 1.0.0, sourceRef: {kind: HelmRepository, name: charts}}}\n",
-				i,
-				i,
+				"---\n"+manifesttest.Manifests(
+					&helmv2.HelmRelease{
+						Name:      "producer-" + strconv.Itoa(i),
+						Namespace: "apps",
+						Spec: helmv2.HelmReleaseSpec{
+							Interval: metav1.Duration{Duration: time.Hour},
+							Chart: &helmv2.HelmChartTemplate{
+								Spec: helmv2.HelmChartTemplateSpec{
+									Chart:   "demo-" + strconv.Itoa(i),
+									Version: "1.0.0",
+									SourceRef: &helmv2.CrossNamespaceObjectReference{
+										Kind: sourcev1.HelmRepositoryKind,
+										Name: "charts",
+									},
+								},
+							},
+						},
+					},
+				),
 			)
 			if (*statementInput.tier1) && i == 0 {
 				testutil.WriteFile(t, root, "producer/release.yaml", declaration.String())
@@ -300,15 +339,12 @@ func testRenderTreesRequiredOpaqueInputCaseSegment(
 			}
 		}
 		testutil.WriteFile(t, root, "flux/releases.yaml", releases.String())
-		testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"app/cm.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result, namespace: apps}\ndata: {value: '${VALUE}-side-%d'}\n",
-				side,
-			),
+			manifesttest.ConfigMap("apps", "result", map[string]string{"value": "${VALUE}-side-" + strconv.Itoa(side)}),
 		)
 		(*statementInput.trees)[side] = Tree{
 			Path:     filepath.Join(root, "flux"),

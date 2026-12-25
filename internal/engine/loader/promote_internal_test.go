@@ -9,6 +9,17 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -19,6 +30,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -43,58 +55,14 @@ func builtObjectsForTest(t *testing.T, data string) []store.Child {
 func TestRegisterBuilt_TransformedEvidence(t *testing.T) {
 	root := t.TempDir()
 	for file, data := range map[string]string{
-		"entry/kustomization.yaml": `resources: [bundle.yaml, selected.yaml]
-namespace: apps
-nameSuffix: -dev
-patches:
-- path: version.yaml
-- target: {kind: ResourceSet, name: selected}
-  patch: '[{"op":"replace","path":"/spec/dependsOn/0/apiVersion","value":"v1"}]'
-configMapGenerator: [{name: generated, files: [value.txt]}]
-`,
-		"entry/bundle.yaml": `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: podinfo, uid: built-release}
-spec:
-  interval: 1h
-  chart: {spec: {chart: podinfo, version: 1.0.0, sourceRef: {kind: HelmRepository, name: charts}}}
-  dependsOn: [{name: dependency}]
-  valuesFrom: [{kind: ConfigMap, name: values}, {kind: Secret, name: credentials, optional: true}]
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: settings}
-data: {mode: base}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: source}
-spec: {url: https://example.test/source.git}
----
-apiVersion: example.test/v1
-kind: Widget
-metadata: {name: foreign}
-`,
-		"entry/version.yaml": `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: podinfo}
-spec: {chart: {spec: {version: 2.0.0}}}
-`,
-		"entry/selected.yaml": `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: selected}
-spec:
-  dependsOn: [{apiVersion: bad/group/version, kind: ConfigMap, name: settings-dev, namespace: apps}]
-`,
-		"entry/independent/invalid.yaml": `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: independent}
-spec:
-  dependsOn: [{apiVersion: bad/group/version, kind: ConfigMap, name: missing}]
-`,
+		"entry/kustomization.yaml":             manifesttest.YAML(types.Kustomization{Resources: []string{"bundle.yaml", "selected.yaml"}, Namespace: "apps", NameSuffix: "-dev", Patches: []types.Patch{{Path: "version.yaml"}, {Target: &types.Selector{Kind: fluxopv1.ResourceSetKind, Name: "selected"}, Patch: manifesttest.JSONPatch("replace", "/spec/dependsOn/0/apiVersion", "v1")}}, ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", FileSources: []string{"value.txt"}}}}),
+		"entry/bundle.yaml":                    manifesttest.Manifests(&helmv2.HelmRelease{Name: "podinfo", UID: "built-release", Spec: helmv2.HelmReleaseSpec{Interval: metav1.Duration{Duration: time.Hour}, Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Chart: "podinfo", Version: "1.0.0", SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "charts"}}}, DependsOn: []fluxmeta.DependencyReference{{Name: "dependency"}}, ValuesFrom: []fluxmeta.ValuesReference{{Kind: "ConfigMap", Name: "values"}, {Kind: "Secret", Name: "credentials", Optional: true}}}}, manifesttest.ConfigMap("", "settings", map[string]string{"mode": "base"}), manifesttest.GitRepository("", "source", "https://example.test/source.git"), &metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Widget", Name: "foreign"}),
+		"entry/version.yaml":                   manifesttest.YAML(&helmv2.HelmRelease{Name: "podinfo", Spec: helmv2.HelmReleaseSpec{Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Version: "2.0.0"}}}}),
+		"entry/selected.yaml":                  manifesttest.YAML(&fluxopv1.ResourceSet{Name: "selected", Spec: fluxopv1.ResourceSetSpec{DependsOn: []fluxopv1.Dependency{{APIVersion: "bad/group/version", Kind: "ConfigMap", Name: "settings-dev", Namespace: "apps"}}}}),
+		"entry/independent/invalid.yaml":       manifesttest.YAML(&fluxopv1.ResourceSet{Name: "independent", Spec: fluxopv1.ResourceSetSpec{DependsOn: []fluxopv1.Dependency{{APIVersion: "bad/group/version", Kind: "ConfigMap", Name: "missing"}}}}),
 		"entry/value.txt":                      "fixture",
-		"entry/independent/kustomization.yaml": "resources: [separate.yaml, invalid.yaml]\n",
-		"entry/independent/separate.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: separate, namespace: apps}\n",
+		"entry/independent/kustomization.yaml": manifesttest.Resources("separate.yaml", "invalid.yaml"),
+		"entry/independent/separate.yaml":      manifesttest.YAML(manifesttest.ConfigMap("apps", "separate", nil)),
 	} {
 		testutil.WriteFile(t, root, file, data)
 	}
@@ -192,12 +160,26 @@ spec:
 	st.AddObject(extra)
 	view := filepath.Join(root, "source-view")
 	st.SetArtifact(extra.Named(), &store.SourceArtifact{LocalPath: view, FS: fstest.MapFS{
-		"extra.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: extra, namespace: apps}\n")},
-		"collision.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: podinfo-dev, namespace: apps}\nspec:\n  interval: 1h\n  chart: {spec: {chart: podinfo, version: 0.0.0, sourceRef: {kind: HelmRepository, name: charts}}}\n",
-			),
-		},
+		"extra.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "extra", nil)),
+		"collision.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "podinfo-dev",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart:   "podinfo",
+							Version: "0.0.0",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind: sourcev1.HelmRepositoryKind,
+								Name: "charts",
+							},
+						},
+					},
+				},
+			},
+		),
 	}})
 	{
 		_, err := l.Load(t.Context(), view, manifest.NamedResource{}, nil)
@@ -262,14 +244,21 @@ func TestRegisterBuilt_SharedInputs(t *testing.T) {
 			t,
 			root,
 			"kustomization.yaml",
-			"resources: [release.yaml]\nconfigMapGenerator: [{name: generated, files: [value.txt]}]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources:          []string{"release.yaml"},
+					ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", FileSources: []string{"value.txt"}}},
+				},
+			),
 		)
-		release := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: retained, namespace: apps}
-spec:
-  chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: charts}}}
-`
+		retained := testutil.HelmRelease(
+			"retained",
+			"apps",
+			"demo",
+			manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "charts"},
+		)
+		retained.Spec.Interval.Duration = 0
+		release := manifesttest.YAML(retained)
 		testutil.WriteFile(t, root, "release.yaml", release)
 		testutil.WriteFile(t, root, "value.txt", "input")
 		st := store.New()
@@ -282,7 +271,9 @@ spec:
 		}
 		docs := builtObjectsForTest(
 			t,
-			release+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: generated-hash, namespace: apps}\ndata: {value.txt: input}\n",
+			release+"---\n"+manifesttest.YAML(
+				manifesttest.ConfigMap("apps", "generated-hash", map[string]string{"value.txt": "input"}),
+			),
 		)
 		_, _, registrationErr := l.RegisterBuilt(t.Context(),
 			supportedBuiltInputForTest(l, &BuiltInput{
@@ -334,15 +325,21 @@ spec:
 				t,
 				root,
 				"kustomization.yaml",
-				"resources: [generator.yaml]\nconfigMapGenerator: [{name: generated, files: [value.txt]}]\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"generator.yaml"},
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "generated", FileSources: []string{"value.txt"}},
+						},
+					},
+				),
 			)
-			generator := `apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: generator, namespace: apps}
-spec:
-  artifacts: [{name: app}]
-`
-			testutil.WriteFile(t, root, "generator.yaml", generator)
+			generator := &watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec:      watcherv1.ArtifactGeneratorSpec{OutputArtifacts: []watcherv1.OutputArtifact{{Name: "app"}}},
+			}
+			testutil.WriteFile(t, root, "generator.yaml", manifesttest.YAML(generator))
 			testutil.WriteFile(t, root, "value.txt", "input")
 			st := store.New()
 			admitForTest(st, root)
@@ -352,10 +349,8 @@ spec:
 				_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 				assert.NoError(t, err)
 			}
-			docs := builtObjectsForTest(
-				t,
-				strings.Replace(generator, "artifacts: [{name: app}]", "artifacts: [{name: "+tc.value+"}]", 1),
-			)
+			generator.Spec.OutputArtifacts[0].Name = tc.value
+			docs := builtObjectsForTest(t, manifesttest.YAML(generator))
 			raw := docs[0].Obj.(*manifest.RawObject)
 			_, _, registrationErr3 := l.RegisterBuilt(t.Context(),
 				supportedBuiltInputForTest(l, &BuiltInput{
@@ -376,19 +371,18 @@ spec:
 		t.Run(fmt.Sprintf("mapping_failed=%t", failed), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			generator := `apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: generator, namespace: apps}
-spec:
-  artifacts: [{name: app}]
-`
+			generator := &watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec:      watcherv1.ArtifactGeneratorSpec{OutputArtifacts: []watcherv1.OutputArtifact{{Name: "app"}}},
+			}
 			st := store.New()
 			input := &store.SourceArtifact{
 				Provider:  store.ProviderInput,
 				LocalPath: root,
 				LocalRoot: root,
 				FS: fstest.MapFS{
-					"generator.yaml": {Data: []byte(generator)},
+					"generator.yaml": manifesttest.ManifestFile(generator),
 					"value.txt":      {Data: []byte("unchanged")},
 				},
 			}
@@ -406,7 +400,8 @@ spec:
 			st.SetArtifact(manifest.BootstrapSourceID, &current)
 			l.documents.compact = true
 			assert.Equal(t, l.SourceFacts(manifest.BootstrapSourceID, nil).Paired, true)
-			docs := builtObjectsForTest(t, strings.Replace(generator, "name: app", "name: other", 1))
+			generator.Spec.OutputArtifacts[0].Name = "other"
+			docs := builtObjectsForTest(t, manifesttest.YAML(generator))
 			record, _ := l.builtRecord(
 				&BuiltInput{Root: root, Source: manifest.BootstrapSourceID},
 				docs[0].Obj,
@@ -431,10 +426,18 @@ spec:
 func TestRegisterBuilt_RemoteGenerator(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", `configMapGenerator:
-- name: remote
-  envs: [https://example.test/input.env]
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "remote", EnvSources: []string{"https://example.test/input.env"}},
+				},
+			},
+		),
+	)
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -475,22 +478,12 @@ func TestRegisterBuilt_RemoteGenerator(t *testing.T) {
 //nolint:paralleltest // Kustomize builds write process-global OpenAPI data.
 func TestRegisterBuilt_DeletedInvalidResource(t *testing.T) {
 	root := t.TempDir()
+	remove := manifesttest.Document(&fluxopv1.ResourceSet{Name: "selected"})
+	remove["$patch"] = "delete"
 	for file, data := range map[string]string{
-		"kustomization.yaml": `resources: [selected.yaml, retained.yaml]
-patches:
-- patch: |
-    apiVersion: fluxcd.controlplane.io/v1
-    kind: ResourceSet
-    metadata: {name: selected}
-    $patch: delete
-`,
-		"selected.yaml": `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: selected}
-spec:
-  dependsOn: [{apiVersion: bad/group/version, kind: ConfigMap, name: retained}]
-`,
-		"retained.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: retained}\n",
+		"kustomization.yaml": manifesttest.YAML(types.Kustomization{Resources: []string{"selected.yaml", "retained.yaml"}, Patches: []types.Patch{{Patch: manifesttest.YAML(remove)}}}),
+		"selected.yaml":      manifesttest.YAML(&fluxopv1.ResourceSet{Name: "selected", Spec: fluxopv1.ResourceSetSpec{DependsOn: []fluxopv1.Dependency{{APIVersion: "bad/group/version", Kind: "ConfigMap", Name: "retained"}}}}),
+		"retained.yaml":      manifesttest.YAML(manifesttest.ConfigMap("", "retained", nil)),
 	} {
 		testutil.WriteFile(t, root, file, data)
 	}
@@ -572,13 +565,13 @@ func TestRegisterBuilt_StandaloneRoots(t *testing.T) {
 
 	root := t.TempDir()
 	for file, body := range map[string]string{
-		"kustomization.yaml":                   "resources: [entry]\n",
-		"entry/kustomization.yaml":             "resources: [../shared]\ngenerators: [../configuration]\n",
-		"entry/independent/kustomization.yaml": "resources: []\n",
-		"shared/kustomization.yaml":            "resources: [cm.yaml]\n",
-		"shared/cm.yaml":                       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\n",
-		"configuration/kustomization.yaml":     "resources: []\n",
-		"component/kustomization.yaml":         "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n",
+		"kustomization.yaml":                   manifesttest.Resources("entry"),
+		"entry/kustomization.yaml":             manifesttest.YAML(types.Kustomization{Resources: []string{"../shared"}, Generators: []string{"../configuration"}}),
+		"entry/independent/kustomization.yaml": manifesttest.Resources(),
+		"shared/kustomization.yaml":            manifesttest.Resources("cm.yaml"),
+		"shared/cm.yaml":                       manifesttest.YAML(manifesttest.ConfigMap("", "shared", nil)),
+		"configuration/kustomization.yaml":     manifesttest.Resources(),
+		"component/kustomization.yaml":         manifesttest.YAML(types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind}),
 	} {
 		testutil.WriteFile(t, root, file, body)
 	}
@@ -665,11 +658,9 @@ func TestPromote_ContentOnlyBinding(t *testing.T) {
 		Content:   "generation",
 		LocalPath: "/input",
 		FS: fstest.MapFS{
-			"settings.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {value: selected}\n",
-				),
-			},
+			"settings.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "selected"}),
+			),
 		},
 	}
 	st.SetArtifact(source, artifact)

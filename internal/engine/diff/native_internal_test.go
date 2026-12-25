@@ -7,6 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -14,12 +19,7 @@ import (
 // ncm builds a fully-formed (apiVersion-bearing) ConfigMap so dyff's
 // Kubernetes entity detection can derive its native identity label.
 func ncm(name, key, val string) Doc {
-	return Doc{Manifest: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": name, "namespace": "apps"},
-		"data":       map[string]any{key: val},
-	}}
+	return Doc{Manifest: manifesttest.Document(manifesttest.ConfigMap("apps", name, map[string]string{key: val}))}
 }
 
 // TestComparison_NativeLabels pins that the dyff text styles render the
@@ -129,18 +129,23 @@ func TestComparison_UnsupportedFormat(t *testing.T) {
 // list entries by container name.
 func ndeploy(order ...string) []Doc {
 	img := map[string]string{"nginx": "nginx:1.20", "sidecar": "envoy:1.30", "init": "busybox:1.36"}
-	containers := make([]any, 0, len(order))
+	containers := make([]corev1.Container, 0, len(order))
 	for _, n := range order {
-		containers = append(containers, map[string]any{"name": n, "image": img[n]})
+		containers = append(containers, corev1.Container{Name: n, Image: img[n]})
 	}
-	return []Doc{{Manifest: map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
-		"metadata":   map[string]any{"name": "x", "namespace": "ns"},
-		"spec": map[string]any{
-			"template": map[string]any{"spec": map[string]any{"containers": containers}},
+	return []Doc{
+		{
+			Manifest: manifesttest.Document(
+				&appsv1.Deployment{
+					Name:      "x",
+					Namespace: "ns",
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: containers}},
+					},
+				},
+			),
 		},
-	}}}
+	}
 }
 
 // TestComparison_ContainerReorder locks the K8s-aware payoff: reordering
@@ -167,15 +172,26 @@ func TestComparison_ContainerReorder(t *testing.T) {
 func TestComparison_ContainerByNameImageChange(t *testing.T) {
 	t.Parallel()
 	mk := func(image string) []Doc {
-		return []Doc{{Manifest: map[string]any{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata":   map[string]any{"name": "x", "namespace": "ns"},
-			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
-				map[string]any{"name": "nginx", "image": image},
-				map[string]any{"name": "sidecar", "image": "envoy:1.30"},
-			}}}},
-		}}}
+		return []Doc{
+			{
+				Manifest: manifesttest.Document(
+					&appsv1.Deployment{
+						Name:      "x",
+						Namespace: "ns",
+						Spec: appsv1.DeploymentSpec{
+							Template: corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{Image: image, Name: "nginx"},
+										{Image: "envoy:1.30", Name: "sidecar"},
+									},
+								},
+							},
+						},
+					},
+				),
+			},
+		}
 	}
 	out, _, err := renderDocuments(mk("nginx:1.20"), mk("nginx:1.21"), new(Options{Format: FormatGitHub}))
 	assert.NoError(t, err)

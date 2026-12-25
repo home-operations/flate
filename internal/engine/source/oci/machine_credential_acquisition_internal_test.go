@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -239,7 +241,7 @@ func testFetcherMachineCredentialsAcquisitionCase(
 		return
 	}
 	assert.NoError(t, err)
-	assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), "kind: ConfigMap\n")
+	assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)))
 	assert.FatalIf(t, accepted.Load() == 0, "%s", "acquisition did not reach registry")
 
 	if (*name) == "helper rotation" {

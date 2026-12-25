@@ -8,6 +8,15 @@ import (
 	"testing"
 	"weak"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -35,16 +44,14 @@ func TestEmit_MetadataRefreshFingerprintReuse(t *testing.T) {
 	childID := testutil.KustomizationID("apps", "child")
 	publish := func(label, path string) {
 		t.Helper()
-		doc := map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-			"kind":       manifest.KindKustomization,
-			"metadata": map[string]any{
-				"name":      "child",
-				"namespace": "apps",
-				"labels":    map[string]any{"kustomize.toolkit.fluxcd.io/name": label},
+		doc := manifesttest.Document(
+			&kustomizev1.Kustomization{
+				Labels:    map[string]string{"kustomize.toolkit.fluxcd.io/name": label},
+				Name:      "child",
+				Namespace: "apps",
+				Spec:      kustomizev1.KustomizationSpec{Path: path},
 			},
-			"spec": map[string]any{"path": path},
-		}
+		)
 		parseChildrenForTestResult1 := parseChildrenForTest(
 			parent.Named(),
 			[]map[string]any{doc},
@@ -186,18 +193,14 @@ func TestEmit_PartialRetainsUnvisitedDocuments(t *testing.T) {
 	c := New(s, nil)
 	root := &manifest.Kustomization{Name: "root", Namespace: "apps"}
 	s.AddObject(root)
-	invalid := map[string]any{
-		"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-		"kind":       manifest.KindKustomization,
-		"metadata":   map[string]any{"name": "unvisited", "namespace": "apps"},
-		"spec":       map[string]any{"path": "unvisited"},
-	}
-	secret := map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindSecret,
-		"metadata":   map[string]any{"name": "secret", "namespace": "apps"},
-		"stringData": map[string]any{"X": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
-	}
+	invalid := manifesttest.Document(manifesttest.Kustomization("apps", "unvisited", "unvisited"))
+	secret := manifesttest.Document(
+		&corev1.Secret{
+			Name:       "secret",
+			Namespace:  "apps",
+			StringData: map[string]string{"X": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
+		},
+	)
 	valid := manifest.DeepCopyMap(invalid)
 	valid["metadata"].(map[string]any)["name"] = "updated"
 	valid["spec"] = map[string]any{"path": "original"}
@@ -221,12 +224,7 @@ func TestEmit_PartialRetainsUnvisitedDocuments(t *testing.T) {
 		assert.FatalIf(t, diff != "", "inherited partial changed order or bytes (-want +got): %s", diff)
 	}
 	inherited.Finish()
-	fresh := map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindConfigMap,
-		"metadata":   map[string]any{"name": "fresh", "namespace": "apps"},
-		"data":       map[string]any{"value": "first"},
-	}
+	fresh := manifesttest.Document(manifesttest.ConfigMap("apps", "fresh", map[string]string{"value": "first"}))
 	parseChildrenForTestResult6 := parseChildrenForTest(
 		root.Named(),
 		[]map[string]any{fresh},
@@ -478,12 +476,7 @@ func TestEmit_ChangedCompletePayloadDoesNotInheritKey(t *testing.T) {
 	first := newExecution(c, parent.Named())
 	defer first.Close()
 	_, _, initial := first.Reads.GetEmission(parent.Named())
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindConfigMap,
-		"metadata":   map[string]any{"name": "output", "namespace": "apps"},
-		"data":       map[string]any{"value": "one"},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", "output", map[string]string{"value": "one"}))
 	parseChildrenForTestResult9 := parseChildrenForTest(
 		parent.Named(),
 		[]map[string]any{doc},
@@ -571,28 +564,15 @@ func testEmitDefaultsNamespaceCase(t *testing.T, testCaseInput testEmitDefaultsN
 		Name:      "infra",
 	}
 	docs := []map[string]any{
-		{
-			"apiVersion": "source.toolkit.fluxcd.io/v1",
-			"kind":       "OCIRepository",
-			"metadata":   map[string]any{"name": "chart"},
-			"spec":       map[string]any{"url": "oci://example.test/chart"},
-		},
-		{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "cm", "namespace": "release"},
-		},
-		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "app"}},
-		{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "ClusterRole",
-			"metadata":   map[string]any{"name": "role"},
-		},
-		{
-			"apiVersion": "foreign.example/v1",
-			"kind":       "ClusterRole",
-			"metadata":   map[string]any{"name": "foreign"},
-		},
+		manifesttest.Document(
+			&sourcev1.OCIRepository{Name: "chart", Spec: sourcev1.OCIRepositorySpec{URL: "oci://example.test/chart"}},
+		),
+		manifesttest.Document(manifesttest.ConfigMap("release", "cm", nil)),
+		manifesttest.Document(&appsv1.Deployment{Name: "app"}),
+		manifesttest.Document(&rbacv1.ClusterRole{Name: "role"}),
+		manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v1", Kind: "ClusterRole", Name: "foreign"},
+		),
 	}
 	before := make([]map[string]any, len(docs))
 	for i, doc := range docs {

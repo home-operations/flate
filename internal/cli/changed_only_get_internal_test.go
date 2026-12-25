@@ -1,128 +1,173 @@
 package cli
 
 import (
-	"slices"
-	"strings"
+	"path/filepath"
 	"testing"
 
-	"github.com/home-operations/flate/internal/cli/output"
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	gitconfig "github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/pkg/manifest"
+
+	"github.com/home-operations/flate/internal/engine/orchestrator"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
-//nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
-func TestRun_GetAll_ChangedOnly(t *testing.T) {
-	base := writeClusterGroupsFixture(t, map[string]string{"alpha": "same", "omega": "same"})
-	head := writeClusterGroupsFixture(t, map[string]string{"alpha": "same", "omega": "same"})
+func TestCollectSelected_ChangedOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit bool
+	}{
+		{name: "sibling only"},
+		{name: "release edited", edit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testCollectChangedCluster(t, tc.edit)
+		})
+	}
+}
+
+func testCollectChangedCluster(t *testing.T, edit bool) {
+	t.Helper()
+	base, head := t.TempDir(), t.TempDir()
+	clusters := [...]string{"alpha", "omega"}
 	for _, root := range []string{base, head} {
-		writeGetRelease(t, root, "alpha")
-		writeGetRelease(t, root, "omega")
+		testutil.WriteFile(t, root, "charts/app/Chart.yaml", manifesttest.ChartMetadata("app", "0.1.0"))
+		testutil.WriteFile(
+			t,
+			root,
+			"charts/app/templates/cm.yaml",
+			manifesttest.YAML(manifesttest.ConfigMap("workloads", "installed", map[string]string{"value": "rendered"})),
+		)
+
+		hr := testutil.HelmRelease("shared", "apps", "./charts/app", manifest.BootstrapSourceID)
+		hr.Spec.Chart.Spec.Version = "0.1.0"
+		hr.Spec.TargetNamespace = "workloads"
+		hr.Spec.ReleaseName = "installed"
+		const selfURL = "https://fixture.invalid/cluster-groups"
+		repo := testutil.GitInit(t, root)
+		_, err := repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{selfURL}})
+		assert.NoError(t, err)
+		for _, dir := range clusters {
+			testutil.WriteFile(t, root, dir+"/kustomization.yaml", manifesttest.Resources("flux.yaml"))
+			sharedKS := manifesttest.Kustomization("flux-system", "shared", "./"+dir+"/app")
+			sharedKS.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"CLUSTER": "same"}}
+			instance := &fluxopv1.FluxInstance{Name: "cluster", Namespace: sharedKS.Namespace}
+			instance.Spec.Sync = &fluxopv1.Sync{
+				Kind: sourcev1.GitRepositoryKind,
+				Name: instance.Name,
+				URL:  selfURL,
+				Ref:  plumbing.Main.String(),
+				Path: "./" + dir,
+			}
+			testutil.WriteFile(t, root, dir+"/flux.yaml", manifesttest.Manifests(instance, sharedKS))
+			testutil.WriteFile(
+				t,
+				root,
+				dir+"/app/kustomization.yaml",
+				manifesttest.Resources("pod.yaml", "release.yaml"),
+			)
+			pod := &corev1.Pod{Name: sharedKS.Name, Namespace: "apps"}
+			pod.Spec.Containers = []corev1.Container{{Name: "app", Image: "example.test/app:${CLUSTER}"}}
+			testutil.WriteFile(t, root, dir+"/app/pod.yaml", manifesttest.Manifests(pod))
+			release := hr
+			if edit && root == head && dir == "alpha" {
+				release = hr.DeepCopy()
+				release.Spec.Interval.Duration *= 2
+			}
+			testutil.WriteFile(t, root, dir+"/app/release.yaml", manifesttest.Manifests(release))
+		}
 		testutil.WriteFile(
 			t,
 			root,
 			"alpha/app/private.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: private, namespace: apps}\ndata: {value: original}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("apps", "private", map[string]string{"value": "original"})),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"alpha/app/kustomization.yaml",
-			"resources: [pod.yaml, release.yaml, private.yaml]\n",
+			manifesttest.Resources("pod.yaml", "release.yaml", "private.yaml"),
 		)
 	}
 	testutil.WriteFile(
 		t,
 		head,
 		"alpha/app/private.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: private, namespace: apps}\ndata: {value: changed}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("apps", "private", map[string]string{"value": "changed"})),
 	)
 	testutil.WriteFile(
 		t,
 		base,
 		"alpha/removed.yaml",
-		testutil.KustomizationYAML("removed", "flux-system", "  path: ./alpha/removed\n"),
+		manifesttest.Manifests(manifesttest.Kustomization("flux-system", "removed", "./alpha/removed")),
 	)
-	testutil.WriteFile(t, base, "alpha/kustomization.yaml", "resources: [flux.yaml, removed.yaml]\n")
-	testutil.WriteFile(t, base, "alpha/removed/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, base, "alpha/removed/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: removed}\n")
-	flags := []string{"--path", head, "--path-orig", base, "--cache-dir", t.TempDir(), "--concurrency", "2"}
-	var selected [][]output.DocumentGroup
-	runGetAllChangedOnlyLoop(t, struct {
-		flags    *[]string
-		selected *[][]output.DocumentGroup
-	}{flags: &flags, selected: &selected})
-	for _, command := range []string{"get all", "get"} {
-		t.Run(command, func(t *testing.T) { runGetAllChangedOnlyBody(t, &command, &flags, &selected) })
-	}
-}
+	testutil.WriteFile(t, base, "alpha/kustomization.yaml", manifesttest.Resources("flux.yaml", "removed.yaml"))
+	testutil.WriteFile(t, base, "alpha/removed/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteFile(t, base, "alpha/removed/cm.yaml", manifesttest.YAML(manifesttest.ConfigMap("", "removed", nil)))
 
-func runGetAllChangedOnlyBody(t *testing.T, command *string, flags *[]string, selected *[][]output.DocumentGroup) {
-	t.Helper()
-
-	cluster := runClusterInputs(t, append(append(strings.Fields((*command)), "-o", "json"), (*flags)...)...)
-	out, stderr, code := cluster.stdout, cluster.stderr, cluster.code
-	assert.FatalIf(t, code != 0, "exit=%d stdout=%s stderr=%s", code, out, stderr)
-	groups := decodeGetDocuments(t, out, "json", []string{"alpha", "omega"})
-	for i, group := range groups {
-		want := append(slices.Clone((*selected)[0][i].Documents), (*selected)[1][i].Documents...)
-		assert.Diff(t, group.Documents, want)
-		var identities []string
-		for _, doc := range group.Documents {
-			identities = append(identities, doc["kind"].(string)+"/"+doc["name"].(string))
+	trees := make([]orchestrator.Tree, 0, 2*len(clusters))
+	for _, cluster := range clusters {
+		for _, rev := range []struct {
+			root string
+			side manifest.TreeSide
+		}{{base, manifest.TreeBase}, {head, manifest.TreeHead}} {
+			trees = append(
+				trees,
+				orchestrator.Tree{
+					ID:       manifest.TreeID{Cluster: manifest.ClusterID(cluster), Side: rev.side},
+					Path:     filepath.Join(rev.root, cluster),
+					RepoRoot: rev.root,
+				},
+			)
 		}
-		if i == 0 {
-			assert.Diff(t, identities, []string{"Kustomization/cluster", "Kustomization/shared", "HelmRelease/shared"})
-			assert.Equal(t, group.Documents[0]["path"], any("./alpha"))
-			assert.Equal(t, group.Documents[2]["version"], any("0.1.0"))
+	}
+	runs, err := renderTreesForTest(
+		t.Context(),
+		t,
+		trees,
+		orchestrator.Config{HeadOnly: true, Concurrency: 2, CacheDir: t.TempDir()},
+	)
+	assert.NoError(t, err)
+	for _, scope := range []string{"", "apps"} {
+		flags := commonFlags{namespace: scope}
+		req := selectedRequest{roots: flags.roots("", renderKinds...)}
+		inv := &selectedInvocation{}
+		inv.collectRuns(&req, runs)
+		assert.NoError(t, inv.err)
+		ks, hr := collectSelected(inv, ksView()), collectSelected(inv, hrView())
+		assert.Equal(t, len(ks.documents), 2)
+		assert.Equal(t, len(hr.documents), 2)
+		for i, cluster := range clusters {
+			assert.Equal(t, ks.documents[i].Cluster, cluster)
+			assert.Equal(t, hr.documents[i].Cluster, cluster)
+			if scope != "" {
+				assert.Diff(t, ks.documents[i].Documents, []map[string]any{})
+				continue
+			}
+			docs := ks.documents[i].Documents
+			assert.Equal(t, len(docs), 2)
+			assert.Equal(t, docs[0][nameKey], any("cluster"))
+			assert.Equal(t, docs[0][pathKey], any("./"+cluster))
+			assert.Equal(t, docs[1][nameKey], any("shared"))
+		}
+		docs := hr.documents[0].Documents
+		if edit {
+			assert.FatalIf(t, len(docs) != 1, "expected edited release, got %v", docs)
+			assert.Equal(t, docs[0][nameKey], any("shared"))
+			assert.Equal(t, docs[0][namespaceKey], any("apps"))
+			assert.Equal(t, docs[0][versionFlag], any("0.1.0"))
 		} else {
-			assert.Diff(t, identities, []string{"Kustomization/cluster", "Kustomization/shared"})
-			assert.Equal(t, group.Documents[0]["path"], any("./omega"))
+			assert.Diff(t, docs, []map[string]any{})
 		}
-	}
-	cluster2 := runClusterInputs(t, append(strings.Fields((*command)), (*flags)...)...)
-	out, stderr, code = cluster2.stdout, cluster2.stderr, cluster2.code
-	assert.FatalIf(t, code != 0 || strings.Count(out, "CLUSTER") != 2 || !strings.Contains(out, "omega") ||
-		strings.Contains(out, "removed") ||
-		!strings.Contains(out, "alpha") ||
-		!strings.Contains(
-			out,
-			"HelmRelease/shared",
-		), "changed table: exit=%d stdout=%s stderr=%s", code, out, stderr)
-	for _, format := range []string{"json", "yaml"} {
-		args := append(append(strings.Fields((*command)), "-o", format, "-n", "apps"), (*flags)...)
-		cluster3 := runClusterInputs(t, args...)
-		out, stderr, code := cluster3.stdout, cluster3.stderr, cluster3.code
-		assert.FatalIf(t, code != 0, "namespace selection: exit=%d stdout=%s stderr=%s", code, out, stderr)
-		groups := decodeGetDocuments(t, out, format, []string{"alpha", "omega"})
-		assert.Equal(t, len(groups[0].Documents), 1)
-		assert.Equal(t, groups[0].Documents[0]["kind"], any("HelmRelease"))
-		assert.Equal(t, len(groups[1].Documents), 0)
-		assert.FatalIf(
-			t,
-			format == "json" && groups[1].Documents == nil,
-			"%v",
-			"empty retained cluster documents must be []",
-		)
-	}
-}
-
-func runGetAllChangedOnlyLoop(t *testing.T, loopInputs struct {
-	flags    *[]string
-	selected *[][]output.DocumentGroup
-},
-) {
-	t.Helper()
-
-	for _, kind := range []string{"ks", "hr"} {
-		cluster := runClusterInputs(t, append([]string{"get", kind, "-o", "json"}, (*loopInputs.flags)...)...)
-		out, stderr, code := cluster.stdout, cluster.stderr, cluster.code
-		assert.FatalIf(t, code != 0, "get %s: exit=%d stdout=%s stderr=%s", kind, code, out, stderr)
-		if (*loopInputs.selected) == nil {
-			(*loopInputs.selected) = make([][]output.DocumentGroup, 0, 2)
-		}
-		(*loopInputs.selected) = append(
-			(*loopInputs.selected),
-			decodeGetDocuments(t, out, "json", []string{"alpha", "omega"}),
-		)
+		assert.Diff(t, hr.documents[1].Documents, []map[string]any{})
 	}
 }

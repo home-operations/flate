@@ -3,9 +3,13 @@ package orchestrator
 import (
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -34,102 +38,66 @@ func TestOrchestrator_CrossTreeBaseSubstitution(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [cluster/flux-system.yaml]\n")
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("cluster/flux-system.yaml"))
 
-	// Entry KSes: cluster-settings (provides the substitution ConfigMap) and
-	// cluster-apps (fans out ./apps/test with postBuild substitution + a patch
-	// injecting substituteFrom into every emitted child Kustomization).
-	testutil.WriteFile(
+	source := manifesttest.GitSource("", "flux-system")
+	settings := manifesttest.KustomizationFrom("flux-system", "cluster-settings", "./settings", source)
+	apps := manifesttest.KustomizationFrom(settings.Namespace, "cluster-apps", "./apps/test", source)
+	apps.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: settings.Name}}
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: settings.Name}},
+	}
+	child := &kustomizev1.Kustomization{
+		Name: "not-used",
+		Spec: kustomizev1.KustomizationSpec{PostBuild: apps.Spec.PostBuild},
+	}
+	apps.Spec.Patches = []fluxpatch.Patch{{
+		Target: &fluxpatch.Selector{Group: kustomizev1.GroupVersion.Group, Kind: kustomizev1.KustomizationKind},
+		Patch:  manifesttest.MergePatch(child),
+	}}
+	testutil.WriteManifests(t, dir, "cluster/flux-system.yaml", settings, apps)
+	testutil.WriteFile(t, dir, "settings/kustomization.yaml", manifesttest.Resources("./cluster-settings.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
-		"cluster/flux-system.yaml",
-		testutil.KustomizationYAML("cluster-settings", "flux-system", `  path: ./settings
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-`)+"---\n"+
-			testutil.KustomizationYAML("cluster-apps", "flux-system", `  path: ./apps/test
-  dependsOn:
-    - name: cluster-settings
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  postBuild:
-    substituteFrom:
-      - kind: ConfigMap
-        name: cluster-settings
-  patches:
-    - patch: |-
-        apiVersion: kustomize.toolkit.fluxcd.io/v1
-        kind: Kustomization
-        metadata:
-          name: not-used
-        spec:
-          postBuild:
-            substituteFrom:
-              - kind: ConfigMap
-                name: cluster-settings
-      target:
-        group: kustomize.toolkit.fluxcd.io
-        kind: Kustomization
-`),
+		"settings/cluster-settings.yaml",
+		manifesttest.ConfigMap("flux-system", "cluster-settings", map[string]string{"CLUSTER_ENV": "test"}),
 	)
-
-	testutil.WriteFile(t, dir, "settings/kustomization.yaml", "resources:\n  - ./cluster-settings.yaml\n")
-	testutil.WriteFile(t, dir, "settings/cluster-settings.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cluster-settings
-  namespace: flux-system
-data:
-  CLUSTER_ENV: "test"
-`)
 
 	// Overlay: each app pulls its cross-tree base. The base's kustomization
 	// references ks.yaml (the Flux KS) AND cm.yaml (the workload), so
 	// cluster-apps's render emits the app KSes and app-X's own render
 	// re-includes its base (the self-reference that drove the flip-flop).
-	testutil.WriteFile(t, dir, "apps/test/kustomization.yaml", "resources:\n  - ./app-a\n  - ./app-b\n")
-	testutil.WriteFile(t, dir, "apps/test/app-a/kustomization.yaml", "resources:\n  - ../../base/app-a\n")
-	testutil.WriteFile(t, dir, "apps/test/app-b/kustomization.yaml", "resources:\n  - ../../base/app-b\n")
+	testutil.WriteFile(t, dir, "apps/test/kustomization.yaml", manifesttest.Resources("./app-a", "./app-b"))
+	testutil.WriteFile(t, dir, "apps/test/app-a/kustomization.yaml", manifesttest.Resources("../../base/app-a"))
+	testutil.WriteFile(t, dir, "apps/test/app-b/kustomization.yaml", manifesttest.Resources("../../base/app-b"))
 
-	testutil.WriteFile(t, dir, "apps/base/app-a/kustomization.yaml", "resources:\n  - ks.yaml\n  - cm.yaml\n")
+	testutil.WriteFile(t, dir, "apps/base/app-a/kustomization.yaml", manifesttest.Resources("ks.yaml", "cm.yaml"))
 	// app-a is a ROOT — no dependsOn — so it fires as soon as its source is
 	// ready, the case that consistently lost the race pre-fix.
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"apps/base/app-a/ks.yaml",
-		testutil.KustomizationYAML(
+		manifesttest.KustomizationFrom(
+			"flux-system",
 			"app-a",
-			"flux-system",
-			"  path: ./apps/${CLUSTER_ENV}/app-a\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
+			"./apps/${CLUSTER_ENV}/app-a",
+			manifesttest.GitSource("", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/base/app-a/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: app-a-cm
-  namespace: flux-system
-`)
+	testutil.WriteManifests(t, dir, "apps/base/app-a/cm.yaml", manifesttest.ConfigMap("flux-system", "app-a-cm", nil))
 
-	testutil.WriteFile(t, dir, "apps/base/app-b/kustomization.yaml", "resources:\n  - ks.yaml\n  - cm.yaml\n")
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/base/app-b/ks.yaml",
-		testutil.KustomizationYAML(
-			"app-b",
-			"flux-system",
-			"  path: ./apps/${CLUSTER_ENV}/app-b\n  dependsOn:\n    - name: app-a\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
-		),
+	testutil.WriteFile(t, dir, "apps/base/app-b/kustomization.yaml", manifesttest.Resources("ks.yaml", "cm.yaml"))
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"app-b",
+		"./apps/${CLUSTER_ENV}/app-b",
+		manifesttest.GitSource("", "flux-system"),
 	)
-	testutil.WriteFile(t, dir, "apps/base/app-b/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: app-b-cm
-  namespace: flux-system
-`)
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "app-a"}}
+	testutil.WriteManifests(t, dir, "apps/base/app-b/ks.yaml", owner)
+	testutil.WriteManifests(t, dir, "apps/base/app-b/cm.yaml", manifesttest.ConfigMap("flux-system", "app-b-cm", nil))
 
 	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},

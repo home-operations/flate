@@ -9,10 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -21,45 +24,45 @@ import (
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestOrchestratorExistence_PromotionDoesNotAdmitControllerSiblings(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "bundle.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: selected, namespace: apps}
-data: {value: selected}
-`+"---\n"+
-		`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: raw-hr, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: source, namespace: apps}
-`+"---\n"+
-		testutil.KustomizationYAML(
-			"raw-ks",
+	dir := testutil.TempDir(t)
+	release := testutil.HelmRelease(
+		"raw-hr",
+		"apps",
+		"charts/demo",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "source", Namespace: "apps"},
+	)
+	release.Spec.Interval.Duration = 0
+	testutil.WriteManifests(
+		t,
+		dir,
+		"bundle.yaml",
+		manifesttest.ConfigMap("apps", "selected", map[string]string{"value": "selected"}),
+		release,
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  {path: ./apps, sourceRef: {kind: GitRepository, name: source}}\n",
-		)+"---\n"+
-		`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: raw-rs, namespace: apps}
-spec: {}
-`+"---\n"+
-		`apiVersion: seaweed.seaweedfs.com/v1
-kind: Bucket
-metadata: {name: foreign-source, namespace: apps}
-spec: {}
-`)
+			"raw-ks",
+			"./apps",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "source"},
+		),
+		&fluxopv1.ResourceSet{Name: "raw-rs", Namespace: "apps"},
+		&metav1.PartialObjectMetadata{
+			APIVersion: "seaweed.seaweedfs.com/v1",
+			Kind:       manifest.KindBucket,
+			Name:       "foreign-source",
+			Namespace:  "apps",
+		},
+	)
 	id := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "selected"}
 	idx := loader.New(store.New())
 	idx.Index.Records[id] = manifest.DiscoveryRecord{
@@ -86,8 +89,8 @@ spec: {}
 		for _, excluded := range []manifest.NamedResource{
 			testutil.HelmReleaseID("apps", "raw-hr"),
 			testutil.KustomizationID("apps", "raw-ks"),
-			{Group: "fluxcd.controlplane.io", Kind: manifest.KindResourceSet, Namespace: "apps", Name: "raw-rs"},
-			{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindBucket, Namespace: "apps", Name: "foreign-source"},
+			{Group: fluxopv1.GroupVersion.Group, Kind: manifest.KindResourceSet, Namespace: "apps", Name: "raw-rs"},
+			{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindBucket, Namespace: "apps", Name: "foreign-source"},
 		} {
 			assert.ErrorIf(t, st.GetObject(excluded) != nil, "runtime promotion admitted %s", excluded)
 		}
@@ -96,27 +99,14 @@ spec: {}
 
 func TestOrchestratorExistence_PromotionPreservesSelectedContent(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "bundle.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: selected, namespace: authored}
-data: {values.yaml: "greeting: selected"}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: excluded, namespace: apps}
-data: {value: excluded}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: chart, namespace: apps}
-spec: {url: https://example.test/chart.git}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: excluded-source, namespace: apps}
-spec: {url: https://example.test/excluded.git}
-`)
+	dir := testutil.TempDir(t)
+	values := manifesttest.YAML(map[string]string{"greeting": "selected"})
+	testutil.WriteFile(t, dir, "bundle.yaml", manifesttest.Manifests(
+		manifesttest.ConfigMap("authored", "selected", map[string]string{"values.yaml": values}),
+		manifesttest.ConfigMap("apps", "excluded", map[string]string{"value": "excluded"}),
+		manifesttest.GitRepository("apps", "chart", "https://example.test/chart.git"),
+		manifesttest.GitRepository("apps", "excluded-source", "https://example.test/excluded.git"),
+	))
 	st := store.New()
 	hr := &manifest.HelmRelease{
 		Name:      "consumer",
@@ -149,13 +139,13 @@ spec: {url: https://example.test/excluded.git}
 	selected := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "selected"}
 	excluded := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "excluded"}
 	chart := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "apps",
 		Name:      "chart",
 	}
 	excludedSource := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "apps",
 		Name:      "excluded-source",
@@ -179,7 +169,12 @@ spec: {url: https://example.test/excluded.git}
 	input, _, err := baseline.AdmitDirectory(t.Context(), dir, dir, manifest.WorkScope{})
 	assert.NoError(t, err)
 	st.SetArtifact(manifest.BootstrapSourceID, input)
-	testutil.WriteFile(t, dir, "kustomization.yaml", "namespace: apps\nresources: [bundle.yaml]\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"bundle.yaml"}}),
+	)
 	idx.SourceRoot = dir
 	idx.Options.Session = session
 	_, err = idx.Load(t.Context(), dir, manifest.NamedResource{}, nil)
@@ -212,7 +207,7 @@ spec: {url: https://example.test/excluded.git}
 	}
 	{
 		got := st.GetObject(selected).(*manifest.ConfigMap).Data["values.yaml"]
-		assert.ErrorIf(t, got != "greeting: selected", "selected values = %v", got)
+		assert.ErrorIf(t, got != values, "selected values = %v", got)
 	}
 	for _, id := range []manifest.NamedResource{excluded, excludedSource} {
 		{
@@ -240,13 +235,13 @@ spec: {url: https://example.test/excluded.git}
 
 func TestOrchestratorExistence_ExistingDataUsesNewSourceEvidence(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	file := "settings.yaml"
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		file,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {value: selected}\n",
+		manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "selected"}),
 	)
 	st := store.New()
 	source := &manifest.GitRepository{Name: "source", Namespace: "apps"}
@@ -348,7 +343,7 @@ func TestOrchestratorExistence_MissingBootstrapSources(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			testutil.WriteFile(t, root, "apps/decoy", "working tree")
 			st := store.New()
 			result, err := runDiscovery(t.Context(), discovery.Config{Path: root, Store: st})
@@ -422,7 +417,7 @@ func TestOrchestratorExistence_MissingBootstrapSources(t *testing.T) {
 
 func testOrchestratorExistenceFinalAliasWarnings(t *testing.T) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "apps/decoy", "working tree")
 	aliases := []manifest.NamedResource{
 		{Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "sources", Name: "zeta"},
@@ -529,22 +524,27 @@ func TestRender_BootstrapAliasConsumerOrder(t *testing.T) {
 
 func bootstrapAliasFixture(t *testing.T, valid bool) string {
 	t.Helper()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/empty.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: entry}\n")
-	testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: [hello.yaml]\n")
+	root := testutil.TempDir(t)
+	testutil.WriteManifests(t, root, "flux/empty.yaml", manifesttest.ConfigMap("", "entry", nil))
 	testutil.WriteFile(
 		t,
 		root,
-		"payload/hello.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: apps}\n",
+		"payload/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Resources: []string{"hello.yaml"}}),
 	)
+	testutil.WriteManifests(t, root, "payload/hello.yaml", manifesttest.ConfigMap("apps", "hello", nil))
 	if valid {
-		testutil.WriteFile(t, root, "shared/Chart.yaml", "apiVersion: v2\nname: shared\nversion: 1.0.0\n")
 		testutil.WriteFile(
 			t,
 			root,
+			"shared/Chart.yaml",
+			manifesttest.YAML(chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "shared", Version: "1.0.0"}),
+		)
+		testutil.WriteManifests(
+			t,
+			root,
 			"shared/templates/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: chart-result, namespace: apps}\n",
+			manifesttest.ConfigMap("apps", "chart-result", nil),
 		)
 	}
 	return root
@@ -623,7 +623,7 @@ func renderBootstrapAliasOrder(t *testing.T, root, order string, valid bool) *Re
 		input := artifact.(*store.SourceArtifact)
 		content, readErr := fs.ReadFile(input.FS, "payload/hello.yaml")
 		assert.NoError(t, readErr)
-		assert.Equal(t, string(content), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: apps}\n")
+		assert.Equal(t, string(content), manifesttest.Manifests(manifesttest.ConfigMap("apps", "hello", nil)))
 		object := o.store.GetObject(id)
 		assert.Equal(t, promote(chart), true)
 		assert.Equal(t, o.store.GetArtifact(id, store.ArtifactContent) == artifact, true)
@@ -725,11 +725,13 @@ func TestOrchestratorExistence_BootstrapRoutes(t *testing.T) {
 
 func TestOrchestratorExistence_PromotionRejectsIndexedController(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	file := "kubernetes/components/cluster-settings/cluster-settings.yaml"
-	testutil.WriteFile(t, root, file, testutil.KustomizationYAML(
-		"materializer", "apps", "  path: ./payload\n",
-	)+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling, namespace: apps}\ndata: {value: retained}\n")
+	bundle := manifesttest.Manifests(
+		manifesttest.Kustomization("apps", "materializer", "./payload"),
+		manifesttest.ConfigMap("apps", "sibling", map[string]string{"value": "retained"}),
+	)
+	testutil.WriteFile(t, root, file, bundle)
 	input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	counted := &countedProducerFS{FS: input.FS}
@@ -753,5 +755,5 @@ func TestOrchestratorExistence_PromotionRejectsIndexedController(t *testing.T) {
 	assert.Equal(t, st.GetObject(sibling), manifest.BaseManifest(nil))
 	data, err := fs.ReadFile(input.FS, file)
 	assert.NoError(t, err)
-	assert.Equal(t, strings.Contains(string(data), "value: retained"), true)
+	assert.Equal(t, string(data), bundle)
 }

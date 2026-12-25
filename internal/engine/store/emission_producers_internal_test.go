@@ -8,6 +8,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -214,7 +220,10 @@ func testGeneratedSyncConflict(t *testing.T, reverse bool) {
 	t.Helper()
 	s := New()
 	generator := &manifest.RawObject{
-		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance", Name: "instance", Namespace: "apps",
+		APIVersion: manifest.FluxOperatorDomain + "/v1",
+		Kind:       fluxopv1.FluxInstanceKind,
+		Name:       "instance",
+		Namespace:  "apps",
 	}
 	authored := &manifest.Kustomization{Name: "authored", Namespace: "apps"}
 	syncRoot := &manifest.Kustomization{Name: "sync", Namespace: "apps"}
@@ -234,11 +243,18 @@ func testGeneratedSyncConflict(t *testing.T, reverse bool) {
 	children := make(map[manifest.NamedResource]Child)
 	for _, producer := range producers {
 		id := producer.Named()
-		docs := testutil.DocumentOccurrences([]map[string]any{{
-			"apiVersion": generator.APIVersion,
-			"kind":       generator.Kind,
-			"metadata":   map[string]any{"namespace": generator.Namespace, "name": generator.Name},
-		}})
+		docs := testutil.DocumentOccurrences(
+			[]map[string]any{
+				manifesttest.Document(
+					&metav1.PartialObjectMetadata{
+						APIVersion: generator.APIVersion,
+						Kind:       generator.Kind,
+						Name:       generator.Name,
+						Namespace:  generator.Namespace,
+					},
+				),
+			},
+		)
 		producer.EmissionPolicy().Stamp(docs)
 		parsed, err := manifest.ParseDoc(docs[0].Document, manifest.ParseDocOptions{})
 		assert.NoError(t, err)

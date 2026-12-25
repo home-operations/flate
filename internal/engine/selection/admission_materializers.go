@@ -82,12 +82,8 @@ func (c *admissionClosure) materializers(
 	var opaque []OccurrenceFacts
 	//nolint:gocritic // The iterator supplies immutable value snapshots.
 	for id, occurrence := range candidates {
-		facts := c.candidateMaterializerFacts(&demand, consumer, id, &occurrence)
-		if facts == nil {
-			continue
-		}
-		match := c.materializerTargetsMatch(id, facts, &demand)
-		if !match && pending {
+		candidate := c.materializerCandidate(&demand, id, &occurrence)
+		if !candidate.eligible || !candidate.match && pending {
 			continue
 		}
 		if consumer != (manifest.NamedResource{}) &&
@@ -96,9 +92,9 @@ func (c *admissionClosure) materializers(
 			}) {
 			continue
 		}
-		if match {
+		if candidate.match {
 			pending = c.admitMatchedMaterializer(id, &demand) || pending
-		} else if c.opaqueMaterializerPending(&demand, id, facts, target) {
+		} else if c.opaqueMaterializerPending(&demand, id, &occurrence, target) {
 			opaque = append(opaque, occurrence)
 		}
 	}
@@ -576,15 +572,19 @@ func (c *admissionClosure) selectorInputMatches(
 	} else if manifest.KindOf(object).TypedLabels {
 		matched = matcher.Matches(id, object.GetLabels())
 	}
-	if !matched && reverse && c.context.SideKnown {
-		if _, _, paired := c.delta(source); paired {
-			opposite := c.proposal.Request.Changes.OppositeDeclaration(c.context.Side, source, id, object)
-			if manifest.KindOf(opposite).TypedLabels {
-				matched = matcher.Matches(id, opposite.GetLabels())
-			}
-		}
+	if matched || !reverse || !c.context.SideKnown {
+		return matched
 	}
-	return matched
+	if _, _, paired := c.delta(source); !paired {
+		return false
+	}
+	changes := c.proposal.Request.Changes
+	opposite := changes.OppositeDeclaration(c.context.Side, source, id, object)
+	// A reader can arrive after publication. Authored labels qualify reverse lookup only.
+	if opposite == nil && object != nil && !id.KindInfo().Runnable {
+		opposite = changes.OppositeDeclaration(c.context.Side, source, id, nil)
+	}
+	return manifest.KindOf(opposite).TypedLabels && matcher.Matches(id, opposite.GetLabels())
 }
 
 func (c *admissionClosure) indexedSelectorCandidates(scope manifest.NamedResource) iter.Seq[manifest.NamedResource] {
@@ -720,32 +720,31 @@ func matchesMaterializerIdentity(target, id manifest.NamedResource) bool {
 		(target.Name == "" || id.Name == target.Name)
 }
 
-func (c *admissionClosure) candidateMaterializerFacts(
-	demandValue *materializerDemand,
-	consumer manifest.NamedResource,
+type materializerMatch struct{ match, eligible bool }
+
+func (c *admissionClosure) materializerCandidate(
+	demand *materializerDemand,
 	id manifest.NamedResource,
-	occurrence *OccurrenceFacts,
-) *OccurrenceFacts {
-	demand := *demandValue
-	target := demand.target
-	otherSource := !demand.lookup && demand.source != "" && demand.source != occurrence.Declaration.Source
-	if id == consumer || id == target || otherSource {
-		return nil
+	facts *OccurrenceFacts,
+) materializerMatch {
+	target, consumer := demand.target, demand.consumer
+	otherSource := !demand.lookup && demand.source != "" && demand.source != facts.Declaration.Source
+	if id == consumer || id == target || otherSource || facts.Witness == nil && facts.Catalog == nil {
+		return materializerMatch{}
 	}
-	facts := occurrence
-	if facts.Witness == nil && facts.Catalog == nil {
-		return nil
+	if !c.materializerSourceMatches(demand, consumer, id, facts) {
+		// A generated package can publish required inputs without sharing the reader's checkout.
+		if !demand.ordering && demand.required && c.lookupPackageSource(id, target, facts) {
+			return materializerMatch{match: true, eligible: true}
+		}
+		return materializerMatch{}
 	}
-	if !c.materializerSourceMatches(&demand, consumer, id, occurrence) {
-		return nil
-	}
-	unconstrained := target.Kind == ""
 	fixedPath := facts.HasPath && !slices.ContainsFunc(facts.Roots, manifest.HasEnvsubstReference)
-	if unconstrained && fixedPath &&
+	if target.Kind == "" && fixedPath &&
 		!c.coversDeclaration(new(rootOwnerFact(c.object(id), c.rootReader())), consumer, targetedClaimScope) {
-		return nil
+		return materializerMatch{}
 	}
-	return facts
+	return materializerMatch{match: c.materializerTargetsMatch(id, facts, demand), eligible: true}
 }
 
 type materializerOutput struct{ complete, include bool }

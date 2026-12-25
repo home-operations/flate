@@ -11,11 +11,18 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -98,12 +105,14 @@ func TestPlan_LocalWorkloadTracing(t *testing.T) {
 			root := t.TempDir()
 			var reads atomic.Int64
 			files := fstest.MapFS{
-				"entry/sync/kustomization.yaml": {Data: []byte("resources: [sync.yaml]\n")},
-				"entry/sync/sync.yaml": {Data: []byte(testutil.KustomizationYAML("entry", "apps",
-					"  path: ./entry\n"))},
-				"entry/apps/workload.yaml": {Data: []byte(testutil.KustomizationYAML("workload", "apps",
-					"  path: ./workload\n"))},
-				"workload/object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+				"entry/sync/kustomization.yaml": {Data: []byte(manifesttest.Resources("sync.yaml"))},
+				"entry/sync/sync.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "entry", "./entry"),
+				),
+				"entry/apps/workload.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "workload", "./workload"),
+				),
+				"workload/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 			}
 			input := &store.SourceArtifact{
 				Provider:  store.ProviderInput,
@@ -129,17 +138,17 @@ func TestPlan_TracksDisjointWorkloadsForMultipleRoots(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"workload/object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+		"workload/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 	}
 	for _, name := range []string{"first", "second"} {
 		entry := "entry/" + name
-		files[entry+"/sync/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [sync.yaml]\n")}
+		files[entry+"/sync/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("sync.yaml"))}
 		files[entry+"/sync/sync.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML(name, "apps", "  path: ./"+entry+"\n")),
+			Data: []byte(manifesttest.YAML(manifesttest.Kustomization("apps", name, "./"+entry))),
 		}
-		files[entry+"/apps/workload.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML(name+"-workload", "apps", "  path: ./workload\n")),
-		}
+		files[entry+"/apps/workload.yaml"] = manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", name+"-workload", "./workload"),
+		)
 	}
 	var reads atomic.Int64
 	session, err := Begin(t.Context(), testConfig(t, Config{
@@ -205,24 +214,27 @@ func testIndirectAnchorSeedOrder(t *testing.T, reverse bool, side manifest.TreeS
 	t.Helper()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"outside/a.yaml": {Data: []byte(testutil.KustomizationYAML("a", "apps",
-			"  path: ./shared\n"))},
-		"entry/bootstrap/b.yaml": {Data: []byte(testutil.KustomizationYAML("b", "apps",
-			"  path: ./shared\n"))},
-		"entry/kustomization.yaml": {Data: []byte("resources: [bootstrap/b.yaml, marker.yaml]\n")},
-		"entry/marker.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\ndata: {side: base}\n"),
-		},
-		"shared/return.yaml": {Data: []byte(testutil.KustomizationYAML("return", "apps",
-			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"))},
-		"orphan/root.yaml": {Data: []byte(testutil.KustomizationYAML("orphan", "apps",
-			"  path: ./workload\n"))},
-		"workload/object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload}\n")},
+		"outside/a.yaml":           manifesttest.ManifestFile(manifesttest.Kustomization("apps", "a", "./shared")),
+		"entry/bootstrap/b.yaml":   manifesttest.ManifestFile(manifesttest.Kustomization("apps", "b", "./shared")),
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("bootstrap/b.yaml", "marker.yaml"))},
+		"entry/marker.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "marker", map[string]string{"side": "base"}),
+		),
+		"shared/return.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"return",
+				"./entry",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			),
+		),
+		"orphan/root.yaml":     manifesttest.ManifestFile(manifesttest.Kustomization("apps", "orphan", "./workload")),
+		"workload/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "workload", nil)),
 	}
 	current := maps.Clone(files)
-	current["entry/marker.yaml"] = &fstest.MapFile{Data: []byte(
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\ndata: {side: current}\n",
-	)}
+	current["entry/marker.yaml"] = manifesttest.ManifestFile(
+		manifesttest.ConfigMap("", "marker", map[string]string{"side": "current"}),
+	)
 	inputs := [2]*store.SourceArtifact{
 		{Provider: store.ProviderInput, LocalPath: root, FS: files},
 		{Provider: store.ProviderInput, LocalPath: root, FS: current},
@@ -449,8 +461,10 @@ func TestPlan_CatalogScopeWithoutMount(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"apps/sync.yaml":          {Data: []byte(testutil.KustomizationYAML("sync", "apps", "  path: ./apps\n"))},
-		"apps-sibling/other.yaml": {Data: []byte(testutil.KustomizationYAML("other", "apps", "  path: ./elsewhere\n"))},
+		"apps/sync.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "sync", "./apps")),
+		"apps-sibling/other.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "other", "./elsewhere"),
+		),
 	}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 	st := store.New()
@@ -522,8 +536,10 @@ func TestPlan_CatalogNamespaceProjection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("namespace: apps\nresources: [owner.yaml]\n")},
-		"owner.yaml":         {Data: []byte(testutil.KustomizationYAML("owner", "", "  path: ./leaf\n"))},
+		"kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"owner.yaml"}})),
+		},
+		"owner.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("", "owner", "./leaf")),
 	}}
 	d := newDiscoverer(&Config{Path: root, Input: input, Store: store.New()})
 	t.Cleanup(d.Close)
@@ -555,25 +571,30 @@ func TestPlan_ProjectedGeneratedApplication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			var syncName string
-			if tc.syncName != "" {
-				syncName = "    name: " + tc.syncName + "\n"
-			}
-			var syncPath string
-			if tc.syncPath != "" {
-				syncPath = "    path: " + tc.syncPath + "\n"
-			}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"kustomization.yaml": {Data: []byte("namespace: apps\nresources: [instance.yaml]\n")},
-				"instance.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance}
-spec:
-  sync:
-    kind: GitRepository
-    url: https://fixture.invalid/checkout.git
-    ref: refs/heads/main
-` + syncPath + syncName)},
+				"kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"instance.yaml"}}),
+					),
+				},
+				"instance.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							&fluxopv1.FluxInstance{
+								Name: "instance",
+								Spec: fluxopv1.FluxInstanceSpec{
+									Sync: &fluxopv1.Sync{
+										Name: tc.syncName,
+										Path: tc.syncPath,
+										Kind: sourcev1.GitRepositoryKind,
+										URL:  "https://fixture.invalid/checkout.git",
+										Ref:  "refs/heads/main",
+									},
+								},
+							},
+						),
+					),
+				},
 			}}
 			st := store.New()
 			st.SetArtifact(manifest.BootstrapSourceID, input)
@@ -624,11 +645,11 @@ func TestPlan_ProducerEvidenceReuse(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	var reads atomic.Int64
-	files := fstest.MapFS{"producer.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec: {}
-`)}}
+	files := fstest.MapFS{
+		"producer.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{Name: "producer", Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{}},
+		),
+	}
 	input := &store.SourceArtifact{
 		Provider:  store.ProviderInput,
 		LocalPath: root,
@@ -679,16 +700,22 @@ spec: {}
 	replaced := &store.SourceArtifact{
 		Provider:  store.ProviderInput,
 		LocalPath: root,
-		FS: fstest.MapFS{"producer.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: added}
-    spec: {url: oci://registry.invalid/added}
-`)}},
+		FS: fstest.MapFS{
+			"producer.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "producer",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						ResourcesTemplate: manifesttest.Manifests(
+							&sourcev1.OCIRepository{
+								Name: "added",
+								Spec: sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/added"},
+							},
+						),
+					},
+				},
+			),
+		},
 	}
 	planner.inputs[root] = replaced
 	replacement := scope.occurrences[0]
@@ -718,111 +745,4 @@ type countedCheckoutPolicy struct {
 func (c *countedCheckoutPolicy) EmissionPolicy() manifest.EmissionPolicy {
 	c.calls++
 	return c.BaseManifest.EmissionPolicy()
-}
-
-func TestPlan_ResolvedEntryDeclarations(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps", `  path: ./entry
-  postBuild:
-    substitute: {SYNC_PATH: ./entry, SYNC_NAME: content}
-`))},
-		"entry/kustomization.yaml": {Data: []byte("resources: [instance.yaml, child.yaml]\n")},
-		"entry/instance.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: apps}
-spec:
-  sync:
-    kind: GitRepository
-    url: https://fixture.invalid/checkout.git
-    ref: refs/heads/main
-    path: ${SYNC_PATH}
-    name: ${SYNC_NAME}
-`)},
-		"entry/child.yaml": {Data: []byte(testutil.KustomizationYAML("child", "apps", `  path: ${SYNC_PATH}
-  sourceRef: {kind: GitRepository, name: "${SYNC_NAME}"}
-`))},
-	}}
-	st := store.New()
-	st.SetArtifact(manifest.BootstrapSourceID, input)
-	d := newDiscoverer(&Config{Path: root, Input: input, Store: st, Trees: testTrees(t)})
-	t.Cleanup(d.Close)
-	configureSelection(t, d.loader, selection.Request{Changed: true})
-	d.loader.SourceRoot = root
-	_, err := d.loader.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, d.loader.FinalizeIndex(t.Context(), root, false))
-
-	source := &manifest.GitRepository{Name: "content", Namespace: "apps"}
-	want := manifest.EntryApplication{Source: source.Named(), Path: "./entry"}
-	child, known := d.loader.Occurrence(testutil.KustomizationID("apps", "child"))
-	assert.Equal(t, known, true)
-	assert.Equal(t, child.Declaration.File, "entry/child.yaml")
-	authored, _ := manifest.ApplicationFor(child.EffectiveObject())
-	assert.FatalIf(t, authored == want, "checkout fixture did not distinguish authored and resolved application")
-
-	planner := entryPlanner{session: d, inputs: map[string]*store.SourceArtifact{root: input}}
-	instance, known := d.loader.Occurrence(manifest.NamedResource{
-		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: "instance",
-	})
-	assert.Equal(t, known, true)
-	generated, err := planner.scopeGeneration(&instance, instance.EffectiveObject())
-	assert.NoError(t, err)
-	assert.FatalIf(t, len(generated) != 2, "generated %d declarations, want 2", len(generated))
-	assert.Equal(t, generated[0].Identity, want.Source)
-	application, applies := generated[1].EntryApplication()
-	assert.Equal(t, applies, true)
-	assert.Equal(t, application, want)
-
-	policy := &countedCheckoutPolicy{BaseManifest: child.EffectiveObject()}
-	child.Object = policy
-	invalidNamespace := child
-	mismatch := *policy.BaseManifest.(*manifest.Kustomization)
-	mismatch.TargetNamespace = "elsewhere"
-	invalidNamespace.Object = &mismatch
-	outside := child
-	outside.Declaration.File = "outside/child.yaml"
-	scope := rootScope{occurrences: []selection.OccurrenceFacts{instance, child, invalidNamespace, outside}}
-	entry, err := planner.scopedEntry(t.Context(), source.Named(), source, &scope)
-	assert.NoError(t, err)
-	assert.Equal(t, entry, entryAccepted)
-	calls := policy.calls
-	assert.ErrorIf(t, calls == 0, "checkout did not read the Kustomization emission policy")
-	admission := d.admission()
-	targets := scope.targets
-	assert.FatalIf(t, len(targets) != 2, "checkout yielded %d candidates, want two Kustomizations", len(targets))
-
-	selected := scopedSource{object: source}
-	for i, path := range []string{filepath.Join(root, "entry"), ""} {
-		target := &targets[i]
-		assert.Equal(t, target.application, want)
-		assert.Equal(t, admission.checkoutTarget(
-			&target.application, target.occurrence, target.occurrence.EffectiveObject(), &selected,
-		), path)
-	}
-	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the same input")
-
-	replacement := *input
-	replacement.LocalRoot = t.TempDir()
-	admission.input = &replacement
-	entry, err = planner.scopedEntry(t.Context(), source.Named(), source, &scope)
-	assert.NoError(t, err)
-	assert.Equal(t, entry, entryAccepted)
-	assert.FatalIf(t, len(scope.targets) != 2, "replacement yielded %d candidates, want two", len(scope.targets))
-	assert.Equal(t, scope.targets[0].checkoutPath, filepath.Join(replacement.LocalRoot, "entry"))
-	target := &scope.targets[0]
-	assert.Equal(t, admission.checkoutTarget(
-		&target.application, target.occurrence, target.occurrence.EffectiveObject(), &selected,
-	), filepath.Join(replacement.LocalRoot, "entry"))
-	assert.ErrorIf(t, policy.calls != calls, "checkout reread the emission policy for the replacement input")
-
-	unrelated := replacement
-	unrelated.LocalPath = t.TempDir()
-	unrelated.LocalRoot = ""
-	admission.input = &unrelated
-	entry, err = planner.scopedEntry(t.Context(), source.Named(), source, &scope)
-	assert.NoError(t, err)
-	assert.Equal(t, entry, entryUnscoped)
-	assert.Equal(t, scope.targets[0].checkoutPath, "")
 }

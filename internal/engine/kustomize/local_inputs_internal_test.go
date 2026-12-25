@@ -13,10 +13,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,20 +58,29 @@ func TestCaptureInputs_RemoteFilesAndLocalPlugins(t *testing.T) {
 	t.Parallel()
 	req := RenderRequest{
 		Source: &store.SourceArtifact{Content: "source", FS: fstest.MapFS{
-			"app/kustomization.yaml": {Data: []byte(`
-resources: [../shared/local.yaml, "https://example.invalid/org/repo.git//base"]
-generators: [../plugins]
-patches:
-  - path: https://example.invalid/patch.yaml
-    target: {kind: ConfigMap}
-`)},
-			"plugins/kustomization.yaml": {Data: []byte("resources: [generator.yaml]")},
-			"plugins/generator.yaml": {Data: []byte(`
-apiVersion: builtin
-kind: ConfigMapGenerator
-metadata: {name: generated}
-files: [../shared/value.txt]
-`)},
+			"app/kustomization.yaml": {
+				Data: []byte(
+					manifesttest.YAML(
+						types.Kustomization{
+							Resources:  []string{"../shared/local.yaml", "https://example.invalid/org/repo.git//base"},
+							Generators: []string{"../plugins"},
+							Patches: []types.Patch{
+								{
+									Path:   "https://example.invalid/patch.yaml",
+									Target: &types.Selector{Kind: "ConfigMap"},
+								},
+							},
+						},
+					),
+				),
+			},
+			"plugins/kustomization.yaml": {Data: []byte(manifesttest.Resources("generator.yaml"))},
+			"plugins/generator.yaml": manifesttest.ManifestFile(
+				manifesttest.Builtin(
+					"generated",
+					&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"../shared/value.txt"}},
+				),
+			),
 			"shared/local.yaml":       {Data: []byte(cmYAML("local"))},
 			"shared/value.txt":        {Data: []byte("read")},
 			"shared/unread-value.txt": {Data: []byte("unread")},
@@ -253,14 +267,27 @@ func TestRender_ReusesLocalInputsAcrossRemoteRewrites(t *testing.T) {
 	t.Cleanup(server.Close)
 	req := RenderRequest{
 		Source: &store.SourceArtifact{Content: "source", FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte(existingKustomization(server.URL+"/resource.yaml") + `
-generators:
-  - |
-    apiVersion: builtin
-    kind: ConfigMapGenerator
-    metadata: {name: generated}
-    files: [value=` + server.URL + `/value]
-`)},
+			"kustomization.yaml": {
+				Data: []byte(
+					manifesttest.YAML(
+						types.Kustomization{
+							APIVersion: types.KustomizationVersion,
+							Kind:       types.KustomizationKind,
+							Resources:  []string{server.URL + "/resource.yaml"},
+							Generators: []string{
+								manifesttest.YAML(
+									manifesttest.Builtin(
+										"generated",
+										&builtins.ConfigMapGeneratorPlugin{
+											FileSources: []string{"value=" + server.URL + "/value"},
+										},
+									),
+								),
+							},
+						},
+					),
+				),
+			},
 		}},
 		SubPath: ".",
 	}

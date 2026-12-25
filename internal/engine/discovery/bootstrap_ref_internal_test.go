@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -26,6 +30,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -47,26 +52,31 @@ func TestPlan_PinnedRootKeepsEntrySource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	repo := testutil.GitInit(t, root)
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [cm.yaml, flux/entry.yaml, flux/repo.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/entry.yaml",
-		testutil.KustomizationYAML(
-			"root",
-			"control",
-			"  path: ./\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+		"kustomization.yaml",
+		manifesttest.Resources("cm.yaml", "flux/entry.yaml", "flux/repo.yaml"),
 	)
-	source := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: control}\nspec: {url: 'git://fixture.invalid/cluster', ref: {tag: v1}}\n"
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/entry.yaml",
+		manifesttest.KustomizationFrom("control", "root", "./", manifesttest.GitSource("", "cluster")),
+	)
+	source := manifesttest.YAML(
+		&sourcev1.GitRepository{
+			Name:      "cluster",
+			Namespace: "control",
+			Spec: sourcev1.GitRepositorySpec{
+				URL:       "git://fixture.invalid/cluster",
+				Reference: &sourcev1.GitRepositoryRef{Tag: "v1"},
+			},
+		},
+	)
 	testutil.WriteFile(t, root, "flux/repo.yaml", source)
 	for i, tag := range []string{"v1", "v2"} {
-		testutil.WriteFile(
-			t,
-			root,
-			"cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: same}\ndata: {value: "+tag+"}\n",
-		)
+		testutil.WriteManifests(t, root, "cm.yaml", manifesttest.ConfigMap("", "same", map[string]string{"value": tag}))
 		hash := testutil.GitCommitAll(
 			t,
 			repo,
@@ -90,28 +100,33 @@ func TestPlan_PinnedPathExcludesWorkingTreePackages(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	repo := testutil.GitInit(t, root)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/entry.yaml",
-		testutil.KustomizationYAML(
-			"root",
-			"control",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+		manifesttest.KustomizationFrom("control", "root", "./apps", manifesttest.GitSource("", "cluster")),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/repo.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: control}\nspec: {url: 'git://fixture.invalid/cluster', ref: {tag: pinned}}\n",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "control",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "git://fixture.invalid/cluster",
+					Reference: &sourcev1.GitRepositoryRef{Tag: "pinned"},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: same}\ndata: {value: pinned}\n",
+		manifesttest.ConfigMap("", "same", map[string]string{"value": "pinned"}),
 	)
 	hash := testutil.GitCommitAll(
 		t,
@@ -120,25 +135,24 @@ func TestPlan_PinnedPathExcludesWorkingTreePackages(t *testing.T) {
 		&git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e", When: time.Unix(0, 0)}},
 	)
 	assert.NoError(t, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewTagReferenceName("pinned"), hash)))
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: same}\ndata: {value: dirty}\n",
+		manifesttest.ConfigMap("", "same", map[string]string{"value": "dirty"}),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml, added.yaml]\n")
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml", "added.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/added.yaml",
-		testutil.KustomizationYAML(
-			"phantom",
-			"control",
-			"  path: ./phantom\n  sourceRef: {kind: GitRepository, name: working}\n",
-		)+"---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: working, namespace: control}\nspec: {url: 'git://fixture.invalid/cluster'}\n",
+		manifesttest.Manifests(
+			manifesttest.KustomizationFrom("control", "phantom", "./phantom", manifesttest.GitSource("", "working")),
+			manifesttest.GitRepository("control", "working", "git://fixture.invalid/cluster"),
+		),
 	)
-	testutil.WriteFile(t, root, "phantom/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "phantom/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: phantom}\n")
+	testutil.WriteFile(t, root, "phantom/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "phantom/cm.yaml", manifesttest.ConfigMap("", "phantom", nil))
 	testutil.GitCommitAll(
 		t,
 		repo,
@@ -264,51 +278,79 @@ func testRunPinnedArtifactDiscoveryCase(t *testing.T, testCaseInput *struct {
 	entry := "flux"
 	if testCaseInput.revealed {
 		entry = "sources"
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/entry.yaml",
-			testutil.KustomizationYAML(
-				"entry",
+			manifesttest.KustomizationFrom(
 				"flux-system",
-				"  {path: ./sources, sourceRef: {kind: GitRepository, name: flux-system}}\n",
+				"entry",
+				"./sources",
+				manifesttest.GitSource("", "flux-system"),
 			),
 		)
 	}
-	testutil.WriteFile(t, root, entry+"/pinned.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec: {url: 'git://fixture.invalid/cluster', ref: {tag: pinned}}
-`+"---\n"+
-		testutil.KustomizationYAML(
-			"parent",
+	testutil.WriteFile(
+		t,
+		root,
+		entry+"/pinned.yaml",
+		manifesttest.Manifests(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "git://fixture.invalid/cluster",
+					Reference: &sourcev1.GitRepositoryRef{Tag: "pinned"},
+				},
+			},
+			manifesttest.KustomizationFrom("flux-system", "parent", "./apps", manifesttest.GitSource("", "cluster")),
+		),
+	)
+	child := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  {path: ./apps, sourceRef: {kind: GitRepository, name: cluster}}\n",
-		))
-	child := testutil.KustomizationYAML(
-		"child",
-		"flux-system",
-		"  {path: ./leaf, sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}}\n",
+			"child",
+			"./leaf",
+			manifesttest.GitSource("flux-system", "cluster"),
+		),
 	)
 	testutil.WriteFile(t, root, "apps/child.yaml", child)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		"resources: [child.yaml, cm.yaml, generator.yaml]\nconfigMapGenerator:\n- name: generated\n  literals: [value=pinned]\n- name: file-generated\n  files: [value=input.txt]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{"child.yaml", "cm.yaml", "generator.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated", LiteralSources: []string{"value=pinned"}},
+					{Name: "file-generated", FileSources: []string{"value=input.txt"}},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/generator.yaml",
-		"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: apps, uid: pinned}\nspec:\n  sources: [{alias: repo, kind: GitRepository, name: cluster, namespace: flux-system}]\n  artifacts: [{name: pinned-output}]\n",
+		&watcherv1.ArtifactGenerator{
+			Name:      "generator",
+			Namespace: "apps",
+			UID:       "pinned",
+			Spec: watcherv1.ArtifactGeneratorSpec{
+				Sources: []watcherv1.SourceReference{
+					{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "cluster", Namespace: "flux-system"},
+				},
+				OutputArtifacts: []watcherv1.OutputArtifact{{Name: "pinned-output"}},
+			},
+		},
 	)
 	testutil.WriteFile(t, root, "apps/input.txt", "pinned")
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: flux-system}\ndata: {value: pinned}\n",
+		manifesttest.ConfigMap("flux-system", "settings", map[string]string{"value": "pinned"}),
 	)
 	hash := testutil.GitCommitAll(
 		t,
@@ -346,7 +388,15 @@ spec: {url: 'git://fixture.invalid/cluster', ref: {tag: pinned}}
 		t,
 		root,
 		"apps/kustomization.yaml",
-		"resources: [phantom.yaml, child.yaml]\nconfigMapGenerator:\n- name: generated\n  literals: [value=dirty]\n- name: phantom-generated\n  literals: [value=dirty]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{"phantom.yaml", "child.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated", LiteralSources: []string{"value=dirty"}},
+					{Name: "phantom-generated", LiteralSources: []string{"value=dirty"}},
+				},
+			},
+		),
 	)
 	testutil.GitCommitAll(
 		t,
@@ -393,7 +443,7 @@ spec: {url: 'git://fixture.invalid/cluster', ref: {tag: pinned}}
 	childID := testutil.KustomizationID("flux-system", "child")
 	phantom := testutil.KustomizationID("flux-system", "phantom")
 	cm := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "flux-system", Name: "settings"}
-	artifact, available := st.GetArtifact(manifest.NamedResource{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "cluster"}, store.ArtifactContent).(*store.SourceArtifact)
+	artifact, available := st.GetArtifact(manifest.NamedResource{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "cluster"}, store.ArtifactContent).(*store.SourceArtifact)
 	assert.FatalIf(t, !available,
 
 		"pinned artifact missing: records=%+v objects=%v",
@@ -401,8 +451,8 @@ spec: {url: 'git://fixture.invalid/cluster', ref: {tag: pinned}}
 		st.ListObjects(manifest.FluxKustomizeDomain, manifest.KindKustomization))
 
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}

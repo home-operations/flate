@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/home-operations/flate/internal/core/artifactsyntax"
@@ -50,11 +52,30 @@ func TestArtifactGenerator_ManagedPublication(t *testing.T) {
 				}
 				input := fs.FS(fstest.MapFS{
 					"one-meta": {
-						Data: []byte("metadata: {labels: {team: first}, annotations: {notes: \"one\\ntwo\"}}"),
+						Data: []byte(
+							manifesttest.YAML(
+								sourcewatcherv1.NamespaceMetadata{
+									Metadata: sourcewatcherv1.NamespaceMetadataMetadata{
+										Labels:      map[string]string{"team": "first"},
+										Annotations: map[string]string{"notes": "one\ntwo"},
+									},
+								},
+							),
+						),
 					},
-					"two-meta":  {Data: []byte("metadata: {labels: {team: second}}")},
-					"one-bytes": {Data: []byte("side: first")},
-					"two-bytes": {Data: []byte("side: second")},
+					"two-meta": {
+						Data: []byte(
+							manifesttest.YAML(
+								sourcewatcherv1.NamespaceMetadata{
+									Metadata: sourcewatcherv1.NamespaceMetadataMetadata{
+										Labels: map[string]string{"team": "second"},
+									},
+								},
+							),
+						),
+					},
+					"one-bytes": {Data: []byte(manifesttest.YAML(map[string]string{"side": "first"}))},
+					"two-bytes": {Data: []byte(manifesttest.YAML(map[string]string{"side": "second"}))},
 				})
 				if run != 0 {
 					input = &observedFS{FS: input, failPath: "one-meta"}
@@ -238,7 +259,7 @@ func testManagedPublication(t *testing.T, owner *cache.Cache, input fs.FS, skip 
 		assert.Equal(t, payload.Key, id.NamespacedName())
 		data, err := fs.ReadFile(payload.FS, "workload.yaml")
 		assert.NoError(t, err)
-		assert.Equal(t, string(data), "side: "+side)
+		assert.Equal(t, string(data), manifesttest.YAML(map[string]string{"side": side}))
 		for _, ignored := range []string{"cloudbuild.yaml", "appveyor.yml"} {
 			_, err := fs.Stat(payload.FS, ignored)
 			assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
@@ -356,8 +377,16 @@ func TestArtifactGenerator_InvalidNamespaceMetadataStrategy(t *testing.T) {
 			defer func() { assert.NoError(t, owner.Close()) }()
 			c := New(st, task.NewBounded(2), owner)
 			input := &observedFS{FS: fstest.MapFS{
-				"file":          {Data: []byte("bytes")},
-				"metadata.yaml": {Data: []byte("kind: NamespaceMetadata\n")},
+				"file": {Data: []byte("bytes")},
+				"metadata.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							sourcewatcherv1.NamespaceMetadata{
+								Kind: sourcewatcherv1.NamespaceMetadataKind,
+							},
+						),
+					),
+				},
 			}}
 			setManagedGeneratorSource(st, input)
 			id := addManagedGenerator(t, st, managedGeneratorFixture{
@@ -453,7 +482,10 @@ func TestCaptureNamespaceMetadata_RetriesRead(t *testing.T) {
 	t.Parallel()
 	const path = "cloudbuild.yaml"
 	cause := errors.New("staged read failed")
-	files := fstest.MapFS{path: {Data: []byte("{}")}, "workload.yaml": {Data: []byte("kind: ConfigMap")}}
+	files := fstest.MapFS{
+		path:            {Data: []byte("{}")},
+		"workload.yaml": {Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", "workload", nil)))},
+	}
 	fail := true
 	base := stagedReadFS{MapFS: files, open: func(name string) error {
 		if name == path && fail {

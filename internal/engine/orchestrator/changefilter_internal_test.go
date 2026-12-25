@@ -5,10 +5,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -43,52 +47,43 @@ func TestIntegration_DiffWidensToRepoRootForSiblingCheckouts(t *testing.T) {
 	// Identical Flux bootstrap on both sides — the cluster subdir
 	// content is byte-identical, so a literal subdir-vs-subdir diff
 	// would return zero.
-	bootstrap := "---\n" +
-		`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: flux-system
-  namespace: flux-system
-spec:
-  url: https://example.test/cluster.git
-` + "---\n" +
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps/foo
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps/foo",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
+	owner.Spec.Prune = true
+	bootstrap := "---\n" + manifesttest.Manifests(
+		manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+		owner,
+	)
 	testutil.WriteFile(t, origRoot, "kubernetes/flux/cluster.yaml", bootstrap)
 	testutil.WriteFile(t, currRoot, "kubernetes/flux/cluster.yaml", bootstrap)
 
 	// The Kustomization spec.path tree lives under apps/foo — outside
 	// the flux/ subdir, exactly where real-world repos put their app
 	// manifests. The change is in this tree.
-	appKust := `resources:
-  - ./cm.yaml
-`
+	appKust := manifesttest.Resources("./cm.yaml")
 	testutil.WriteFile(t, origRoot, "kubernetes/apps/foo/kustomization.yaml", appKust)
 	testutil.WriteFile(t, currRoot, "kubernetes/apps/foo/kustomization.yaml", appKust)
-	testutil.WriteFile(t, origRoot, "kubernetes/apps/foo/cm.yaml", `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: foo-config
-  namespace: flux-system
-data:
-  value: original
-`)
-	testutil.WriteFile(t, currRoot, "kubernetes/apps/foo/cm.yaml", `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: foo-config
-  namespace: flux-system
-data:
-  value: changed
-`)
+	testutil.WriteFile(
+		t,
+		origRoot,
+		"kubernetes/apps/foo/cm.yaml",
+		"---\n"+manifesttest.YAML(
+			manifesttest.ConfigMap("flux-system", "foo-config", map[string]string{"value": "original"}),
+		),
+	)
+	testutil.WriteFile(
+		t,
+		currRoot,
+		"kubernetes/apps/foo/cm.yaml",
+		"---\n"+manifesttest.YAML(
+			manifesttest.ConfigMap("flux-system", "foo-config", map[string]string{"value": "changed"}),
+		),
+	)
 
 	// Point --path / --path-orig at the cluster subdir, NOT the repo
 	// root — this is the user-facing convention and the case the fix
@@ -141,14 +136,23 @@ func TestBuildChangeFilter_HistoryWorkOwners(t *testing.T) {
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	root := t.TempDir()
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(t, root, "flux/"+name+".yaml", testutil.KustomizationYAML(name, "apps",
-			"  path: ./producers/"+name+"\n  postBuild: {substitute: {ROOT: apps/"+name+"}}\n"))
-		testutil.WriteFile(t, root, "producers/"+name+"/kustomization.yaml", "resources: [child.yaml]\n")
-		testutil.WriteFile(t, root, "producers/"+name+"/child.yaml", testutil.KustomizationYAML("child-"+name, "apps",
-			"  path: ./${ROOT}\n"))
-		testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t, root, "apps/"+name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: before}\n")
+		nameOwner := manifesttest.Kustomization("apps", name, "./producers/"+name)
+		nameOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"ROOT": "apps/" + name}}
+		testutil.WriteManifests(t, root, "flux/"+name+".yaml", nameOwner)
+		testutil.WriteFile(t, root, "producers/"+name+"/kustomization.yaml", manifesttest.Resources("child.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"producers/"+name+"/child.yaml",
+			manifesttest.Kustomization("apps", "child-"+name, "./${ROOT}"),
+		)
+		testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/"+name+"/cm.yaml",
+			manifesttest.ConfigMap("apps", name, map[string]string{"value": "before"}),
+		)
 	}
 	tree := Tree{
 		ID:       manifest.TreeID{Cluster: "history", Side: manifest.TreeHead},
@@ -162,8 +166,12 @@ func TestBuildChangeFilter_HistoryWorkOwners(t *testing.T) {
 	assert.NoError(t, warm.run(t.Context()))
 	warm.stop()
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(t, root, "apps/"+name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: after}\n")
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/"+name+"/cm.yaml",
+			manifesttest.ConfigMap("apps", name, map[string]string{"value": "after"}),
+		)
 	}
 	tree.ExternalChanges = detectChanges(
 		t,

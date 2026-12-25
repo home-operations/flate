@@ -15,6 +15,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/source/gittree"
@@ -24,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -136,7 +141,7 @@ func TestCompleteDeclarations_CancelAfterOpen(t *testing.T) {
 
 func TestCompleteDeclarations_ReadResults(t *testing.T) {
 	t.Parallel()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: apps}\n"
+	body := manifesttest.YAML(manifesttest.ConfigMap("apps", "optional", nil))
 	cause := errors.New("input read failed")
 	wrappedEOF := fmt.Errorf("unexpected EOF: %w", io.EOF)
 	for _, tc := range []struct {
@@ -338,8 +343,8 @@ func testCompleteDeclarationsParseFailureDrainCase(t *testing.T, testCaseInput *
 
 func TestCompleteDeclarations_FileEvidence(t *testing.T) {
 	t.Parallel()
-	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: apps}\n"
-	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: credentials, namespace: apps}\n"
+	cm := manifesttest.YAML(manifesttest.ConfigMap("apps", "optional", nil))
+	secret := manifesttest.YAML(&corev1.Secret{Name: "credentials", Namespace: "apps"})
 	cmID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "optional"}
 	secretID := manifest.NamedResource{Kind: manifest.KindSecret, Namespace: "apps", Name: "credentials"}
 	for _, tc := range []struct {
@@ -350,18 +355,18 @@ func TestCompleteDeclarations_FileEvidence(t *testing.T) {
 		{"before", "input.yaml", cm, false, []manifest.NamedResource{cmID}},
 		{"after", "input.yaml", cm, true, []manifest.NamedResource{cmID}},
 		{"multiple documents", "input.YML", cm + "---\n- noise\n---\n" + secret, false, []manifest.NamedResource{cmID, secretID}},
-		{"json", "input.JSON", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"optional","namespace":"apps"}}`, false, []manifest.NamedResource{cmID}},
+		{"json", "input.JSON", string(manifesttest.JSON(manifesttest.ConfigMap("apps", "optional", nil)).Raw), false, []manifest.NamedResource{cmID}},
 		{"wrong suffix", "input.txt", cm, false, nil},
 		{"foreign group", "input.yaml", strings.Replace(cm, "apiVersion: v1", "apiVersion: foreign.test/v1", 1), false, []manifest.NamedResource{{Group: "foreign.test", Kind: manifest.KindConfigMap, Namespace: "apps", Name: "optional"}}},
 		{"noncanonical core", "input.yaml", strings.Replace(cm, "apiVersion: v1", "apiVersion: v2", 1), false, []manifest.NamedResource{cmID}},
-		{"nondata", "input.yaml", strings.Replace(cm, "kind: ConfigMap", "kind: Pod", 1), false, []manifest.NamedResource{{Kind: "Pod", Namespace: "apps", Name: "optional"}}},
+		{"nondata", "input.yaml", manifesttest.YAML(&corev1.Pod{Name: "optional", Namespace: "apps"}), false, []manifest.NamedResource{{Kind: "Pod", Namespace: "apps", Name: "optional"}}},
 		{"empty name", "input.yaml", strings.Replace(cm, "name: optional", "name: ''", 1), false, nil},
-		{"template name", "input.yaml", strings.Replace(cm, "name: optional", "name: '${NAME}'", 1), false, nil},
-		{"template namespace", "input.yaml", strings.Replace(cm, "namespace: apps", "namespace: '${NAMESPACE}'", 1), false, nil},
+		{"template name", "input.yaml", manifesttest.YAML(manifesttest.ConfigMap("apps", "${NAME}", nil)), false, nil},
+		{"template namespace", "input.yaml", manifesttest.YAML(manifesttest.ConfigMap("${NAMESPACE}", "optional", nil)), false, nil},
 		{"empty namespace exact", "input.yaml", strings.Replace(cm, "namespace: apps", "namespace: ''", 1), false, []manifest.NamedResource{{Kind: manifest.KindConfigMap, Name: "optional"}}},
 		{"malformed", "input.yaml", cm + "---\nmalformed: [", false, nil},
 		{"empty", "input.yaml", "", false, nil},
-		{"incomplete", "input.yaml", "hello: world\n", false, nil},
+		{"incomplete", "input.yaml", manifesttest.YAML(map[string]string{"hello": "world"}), false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -410,10 +415,10 @@ func TestCompleteDeclarations_FileEvidence(t *testing.T) {
 
 func TestCompleteDeclarations_SnapshotAuthority(t *testing.T) {
 	t.Parallel()
-	body := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: app}\nspec: {replicas: 1}\n"
+	body := manifesttest.YAML(&appsv1.Deployment{Name: "app", Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}})
 	input := &declarationReadFS{FS: fstest.MapFS{"input.yaml": {Data: []byte(body)}}}
 	l, changes := completionFixture(t, input)
-	id := manifest.NamedResource{Group: "apps", Kind: "Deployment", Name: "app"}
+	id := manifest.NamedResource{Group: appsv1.GroupName, Kind: "Deployment", Name: "app"}
 	production := manifest.Production{Source: manifest.BootstrapSourceID, File: "construction.yaml"}
 	l.Index.Records[id] = manifest.DiscoveryRecord{Productions: []manifest.Production{production}}
 	before := l.Index
@@ -480,7 +485,7 @@ func TestCompleteDeclarations_SnapshotAuthority(t *testing.T) {
 
 func TestCompleteDeclarations_FailedReplacement(t *testing.T) {
 	t.Parallel()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n"
+	body := manifesttest.YAML(manifesttest.ConfigMap("", "original", nil))
 	l, changes := completionFixture(t, fstest.MapFS{"input.yaml": {Data: []byte(body)}})
 	index, err := l.CompleteDeclarations(t.Context(), selection.DemandDeclarations(manifest.TreeHead, changes, l.Index))
 	assert.NoError(t, err)
@@ -673,11 +678,10 @@ func TestCompleteDeclarations_Coverage(t *testing.T) {
 	for _, limited := range []string{"application", "coordinate"} {
 		t.Run(limited, func(t *testing.T) {
 			t.Parallel()
-			body := testutil.KustomizationYAML(
-				"app",
-				"apps",
-				"  path: ./work\n",
-			) + "---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: work}\n"
+			body := manifesttest.Manifests(
+				manifesttest.Kustomization("apps", "app", "./work"),
+				&appsv1.Deployment{Name: "work"},
+			)
 			input := &declarationReadFS{FS: fstest.MapFS{"input.yaml": {Data: []byte(body)}}}
 			l, changes := completionFixture(t, input)
 			producer := testutil.KustomizationID("apps", "app")
@@ -727,7 +731,7 @@ func TestCompleteDeclarations_PreparesRetainedDocuments(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			input := &declarationReadFS{
 				FS: fstest.MapFS{
-					"input.yaml": {Data: []byte(testutil.KustomizationYAML("app", "apps", "  path: ./work\n"))},
+					"input.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "app", "./work")),
 				},
 			}
 			l, changes := completionFixture(t, input)

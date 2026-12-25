@@ -10,6 +10,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,13 +29,13 @@ func TestRenderTrees_ConcurrencyWork(t *testing.T) {
 			t,
 			root,
 			"charts/"+group+"/Chart.yaml",
-			fmt.Sprintf("apiVersion: v2\nname: %s\nversion: 1.0.0\n", group),
+			manifesttest.ChartMetadata(group, "1.0.0"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"charts/"+group+"/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}'}\n",
+			manifesttest.ConfigMap("", "{{ .Release.Name }}", nil),
 		)
 		want[testutil.HelmReleaseID("flux-system", name)] = 1
 	}
@@ -117,4 +118,52 @@ func assertChartDecodes(t *testing.T, result *Result, workers int) {
 		t.Fatalf("actual chart decoder high-water=%d exceeds concurrency=%d", peak, workers)
 	}
 	t.Logf("chart keys=%d decodes=%d high-water=%d", 4, decodes, peak)
+}
+
+func TestRenderTrees_ThreeClusterSharedInput(t *testing.T) {
+	t.Parallel()
+	app := testutil.KustomizationID("apps", "app")
+	trees := sharedClusterTrees(t)
+	full := make(map[manifest.TreeID]*Result)
+	for _, tree := range trees {
+		isolated, err := renderTreesForTest(t.Context(), t, []Tree{tree}, Config{RecordWork: true, Concurrency: 2})
+		assert.NoError(t, err)
+		assert.Equal(t, len(isolated), 1)
+		full[tree.ID] = isolated[0].Result
+	}
+	var first []byte
+	for repeat := range 2 {
+		runs, err := renderTreesForTest(t.Context(), t, trees, Config{RecordWork: true, Concurrency: 2})
+		assert.NoError(t, err)
+		assert.Equal(t, len(runs), 6)
+		raw := map[string]manifest.WorkCounts{}
+		outputs := make([]map[string][]map[string]any, 0, len(runs))
+		for _, run := range runs {
+			assert.Equal(t, run.cfg.missing == runs[0].cfg.missing, true)
+			assert.Equal(t, run.loader.Options.Missing == run.cfg.missing, true)
+			owners := []manifest.NamedResource{app}
+			if run.ID.Cluster == "third" {
+				owners = nil
+			}
+			got := visibleWitnessOutput(run.Result)
+			assert.Diff(t, got, witnessOutput(full[run.ID], owners))
+			assertSharedClusterWork(t, run, raw)
+			encoded := make(map[string][]map[string]any, len(got))
+			for id, documents := range got {
+				encoded[id.String()] = documents
+			}
+			outputs = append(outputs, encoded)
+		}
+		assert.Equal(t, len(raw), 2)
+		for _, counts := range raw {
+			assert.Equal(t, counts, manifest.WorkCounts{Attempts: 1, Completed: 1})
+		}
+		body, err := json.Marshal(outputs)
+		assert.NoError(t, err)
+		if repeat == 0 {
+			first = body
+		} else {
+			assert.Equal(t, string(body), string(first))
+		}
+	}
 }

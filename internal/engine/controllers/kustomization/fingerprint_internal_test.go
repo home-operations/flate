@@ -7,6 +7,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 
@@ -55,11 +56,14 @@ func TestKustomizationFingerprint_StableAcrossLabelStamping(t *testing.T) {
 // post-patch values.
 func TestKustomizationFingerprint_DifferentOnSpecChange(t *testing.T) {
 	t.Parallel()
-	docs, err := testutil.SplitDocs([]byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps, namespace: flux-system}
-spec: {path: ./apps, targetNamespace: apps, postBuild: {substitute: {VALUE: initial}}}
-`))
+	apps := manifesttest.Kustomization("flux-system", "apps", "./apps")
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"VALUE": "initial"}}
+	apps.Spec.TargetNamespace = "apps"
+	docs, err := testutil.SplitDocs(
+		[]byte(
+			manifesttest.YAML(apps),
+		),
+	)
 	assert.FatalIf(t, err != nil, "%v", err)
 	parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
 	obj := parsed.Object

@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
@@ -41,6 +44,9 @@ func compressedForTest(t *testing.T, files fstest.MapFS) []byte {
 
 func TestEvaluate(t *testing.T) {
 	t.Parallel()
+	merged := manifesttest.YAML(map[string]any{
+		"array": []string{"new"}, "folded": "kept", "map": "scalar", "nullable": nil, "retained": true,
+	})
 	archive := compressedForTest(
 		t,
 		fstest.MapFS{"member.yaml": {Data: []byte("inside"), Mode: 0o755}, "empty": {Mode: fs.ModeDir | 0o755}},
@@ -73,7 +79,7 @@ func TestEvaluate(t *testing.T) {
 		{"copy_rejects_link", []Copy{{From: "link", To: "link"}}, nil, nil, true},
 		{"merge_new_destination_plain_copy", []Copy{{From: "invalid.yaml", To: "values.yaml", Mode: MergeYAML}}, map[string]string{"values.yaml": "[invalid"}, nil, false},
 		{"merge_directory_plain_copy", []Copy{{From: "base.yaml", To: "merge/invalid.yaml"}, {From: "merge", To: ".", Mode: MergeYAML}}, map[string]string{"merge/invalid.yaml": "[invalid"}, nil, false},
-		{"merge_selected_file", []Copy{{From: "base.yaml", To: "values.yaml"}, {From: "overlay.yaml", To: "values.yaml", Mode: MergeYAML}}, map[string]string{"values.yaml": "array:\n- new\nfolded: kept\nmap: scalar\nnullable: null\nretained: true\n"}, map[string]fs.FileMode{"values.yaml": 0o755}, false},
+		{"merge_selected_file", []Copy{{From: "base.yaml", To: "values.yaml"}, {From: "overlay.yaml", To: "values.yaml", Mode: MergeYAML}}, map[string]string{"values.yaml": merged}, map[string]fs.FileMode{"values.yaml": 0o755}, false},
 		{"merge_invalid_existing", []Copy{{From: "invalid.yaml", To: "values.yaml"}, {From: "overlay.yaml", To: "values.yaml", Mode: MergeYAML}}, nil, nil, true},
 		{"extract_recursive_and_case", []Copy{{From: "**/*.TGZ", To: "out", Mode: ExtractArchive}}, map[string]string{"out/member.yaml": "inside"}, map[string]fs.FileMode{"out/member.yaml": 0o755, "out/empty": fs.ModeDir | 0o755}, false},
 		{"extract_tar_gz", []Copy{{From: "archive.tar.gz", To: "out", Mode: ExtractArchive}}, map[string]string{"out/member.yaml": "inside"}, nil, false},
@@ -116,10 +122,18 @@ func TestCopyFile_Canceled(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	input := &compositionObservedFS{FS: fstest.MapFS{"file": {Data: []byte("a: 1\n---\na: 2\n")}}}
+	input := &compositionObservedFS{
+		FS: fstest.MapFS{
+			"file": {
+				Data: []byte(
+					manifesttest.YAML(map[string]int{"a": 1}) + "---\n" + manifesttest.YAML(map[string]int{"a": 2}),
+				),
+			},
+		},
+	}
 	builder := tree.NewBuilder(nil)
 	{
-		err := builder.AddFile("existing", []byte("a: 0\n"), 0o600)
+		err := builder.AddFile("existing", []byte(manifesttest.YAML(map[string]int{"a": 0})), 0o600)
 		assert.FatalIf(t, err != nil, "%v", err)
 	}
 	{
@@ -139,7 +153,7 @@ func TestCopyFile_Canceled(t *testing.T) {
 		data, err := fs.ReadFile(builder, "existing")
 		assert.FatalIf(
 			t,
-			err != nil || string(data) != "a: 0\n",
+			err != nil || string(data) != manifesttest.YAML(map[string]int{"a": 0}),
 			"canceled merge changed destination: %q, %v",
 			data,
 			err,
@@ -166,6 +180,13 @@ type testEvaluateCaseInputs struct {
 func testEvaluateCase(t *testing.T, testCaseInput testEvaluateCaseInputs) {
 	t.Helper()
 
+	base := manifesttest.YAML(map[string]any{
+		"array": []string{"old"}, "map": map[string]string{"key": "value"}, "nullable": "present", "retained": true,
+	})
+	// Exercise YAML boolean coercion when merging a raw value with a typed stream.
+	base = strings.Replace(base, "true", "yes", 1)
+	overlay := manifesttest.YAML(map[string]any{"array": []string{"discarded"}, "folded": "kept"}) + "---\n" +
+		manifesttest.YAML(map[string]any{"array": []string{"new"}, "map": "scalar", "nullable": nil})
 	owner := cachetest.New(t, "", New)
 	e := composition{
 		owner:  owner,
@@ -178,12 +199,12 @@ func testEvaluateCase(t *testing.T, testCaseInput testEvaluateCaseInputs) {
 			"empty":           {Mode: fs.ModeDir | 0o755},
 			"plain":           {Data: []byte("plain"), Mode: 0o600},
 			"base.yaml": {
-				Data: []byte("array: [old]\nmap: {key: value}\nnullable: present\nretained: yes\n"),
+				Data: []byte(base),
 				Mode: 0o755,
 			},
 			"overlay.yaml": {
 				Data: []byte(
-					"array: [discarded]\nfolded: kept\n---\narray: [new]\nmap: scalar\nnullable: null\n",
+					overlay,
 				),
 			},
 			"invalid.yaml":       {Data: []byte("[invalid")},

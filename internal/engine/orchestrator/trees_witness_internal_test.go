@@ -7,11 +7,23 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -141,23 +153,38 @@ func testRemovedRequiredInputWork(t *testing.T, name string) {
 	phase := manifest.WorkKustomize
 	var removed []string
 	if name == "component" {
-		before["apps/a/kustomization.yaml"] = "resources: [cm.yaml]\ncomponents: [../../private]\n"
-		before["private/kustomization.yaml"] = "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonAnno" +
-			"tations: {private: 'yes'}\n"
+		before["apps/a/kustomization.yaml"] = manifesttest.YAML(
+			types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../../private"}},
+		)
+		before["private/kustomization.yaml"] = manifesttest.YAML(
+			types.Kustomization{
+				APIVersion:        types.ComponentVersion,
+				Kind:              types.ComponentKind,
+				CommonAnnotations: map[string]string{"private": "yes"},
+			},
+		)
 		removed = []string{"private/kustomization.yaml"}
 	} else {
 		owner, phase = testutil.HelmReleaseID("apps", "release"), manifest.WorkHelm
-		before["charts/demo/Chart.yaml"] += "dependencies: [{name: child, version: 1.0.0}]\n"
-		before["charts/demo/charts/child/Chart.yaml"] = "apiVersion: v2\nname: child\nversion: 1.0.0\n"
-		before["charts/demo/charts/child/templates/cm.yaml"] = "apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: child-output, namespace: apps}\n"
+		before["charts/demo/Chart.yaml"] = manifesttest.YAML(
+			chartv2.Metadata{
+				APIVersion:   chartv2.APIVersionV2,
+				Name:         "demo",
+				Version:      "1.0.0",
+				Dependencies: []*chartv2.Dependency{{Name: "child", Version: "1.0.0"}},
+			},
+		)
+		before["charts/demo/charts/child/Chart.yaml"] = manifesttest.ChartMetadata("child", "1.0.0")
+		before["charts/demo/charts/child/templates/cm.yaml"] = manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "child-output", nil),
+		)
 		removed = []string{"charts/demo/charts/child/Chart.yaml", "charts/demo/charts/child/templates/cm.yaml"}
 	}
 	after := maps.Clone(before)
 	for _, file := range removed {
 		delete(after, file)
 	}
-	roots := [2]string{writeWitness(t, before), writeWitness(t, after)}
+	roots := [2]string{testutil.WriteTree(t, before), testutil.WriteTree(t, after)}
 	var full [2]*Result
 	for side, root := range roots {
 		runs, err := renderTreesForTest(t.Context(), t,
@@ -261,62 +288,97 @@ func witnessPhaseCounts(
 	return out
 }
 
-func workWitnessFiles() map[string]string {
-	return map[string]string{
-		"flux/kustomization.yaml": "resources: [a.yaml, b.yaml, release.yaml, set.yaml, vars.yaml]\n",
+func witnessApp() *kustomizev1.Kustomization {
+	owner := manifesttest.KustomizationFrom("apps", "a", "./apps/a", manifesttest.GitSource("", "cluster"))
+	owner.Spec.Interval.Duration = time.Hour
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "vars"}},
+	}
+	return owner
+}
 
-		"flux/a.yaml": testutil.KustomizationYAML(
-			"a",
-			"apps",
-			"  interval: 1h\n  path: ./apps/a\n  sourceRef: {kind: GitRepository, name"+
-				": cluster}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: va"+
-				"rs}]\n",
-		),
-
-		"flux/b.yaml": testutil.KustomizationYAML(
-			"b",
-			"apps",
-			"  path: ./apps/b\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
-
-		"flux/vars.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: apps}\ndata: {VALUE: old}\n",
-
-		"flux/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name" +
-			": release, namespace: apps}\nspec:\n  interval: 1h\n  chart:\n    spec:\n" +
-			"      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: cl" +
-			"uster}\n  values: {value: old}\n",
-
-		"flux/set.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name" +
-			": set, namespace: apps}\nspec:\n  inputs: [{name: one, value: old}]\n  re" +
-			"sources:\n    - apiVersion: v1\n      kind: ConfigMap\n      metadata: {n" +
-			"ame: set-<< inputs.name >>, namespace: apps}\n      data: {value: '<< inp" +
-			"uts.value >>'}\n",
-
-		"apps/a/kustomization.yaml": "resources: [cm.yaml]\ncomponents: [../../shared]\n",
-
-		"apps/a/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a-output, namespace: ap" +
-			"ps}\ndata: {value: '${VALUE}', image: 'busybox:1'}\n",
-
-		"apps/b/kustomization.yaml": "resources: [cm.yaml]\ncomponents: [../../shared]\n",
-
-		"apps/b/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b-output, namespace: ap" + "ps}\ndata: {value: stable}\n",
-
-		"shared/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonAnnotations: {shared: old}\n",
-
-		"charts/demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-
-		"charts/demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: release-output, namespa" +
-			"ce: apps}\ndata: {value: {{ .Values.value | quote }}}\n",
+func witnessRelease() *helmv2.HelmRelease {
+	return &helmv2.HelmRelease{
+		Name:      "release",
+		Namespace: "apps",
+		Spec: helmv2.HelmReleaseSpec{
+			Interval: metav1.Duration{Duration: time.Hour},
+			Chart: &helmv2.HelmChartTemplate{
+				Spec: helmv2.HelmChartTemplateSpec{
+					Chart:     "charts/demo",
+					SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.GitRepositoryKind, Name: "cluster"},
+				},
+			},
+			Values: manifesttest.JSON(map[string]any{"value": "old"}),
+		},
 	}
 }
 
-func writeWitness(t *testing.T, files map[string]string) string {
-	t.Helper()
-	root := t.TempDir()
-	for name, body := range files {
-		testutil.WriteFile(t, root, name, body)
+func workWitnessFiles() map[string]string {
+	return map[string]string{
+		"flux/kustomization.yaml": manifesttest.Resources("a.yaml", "b.yaml", "release.yaml", "set.yaml", "vars.yaml"),
+
+		"flux/a.yaml": manifesttest.YAML(witnessApp()),
+
+		"flux/b.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("apps", "b", "./apps/b", manifesttest.GitSource("", "cluster")),
+		),
+
+		"flux/vars.yaml": manifesttest.YAML(manifesttest.ConfigMap("apps", "vars", map[string]string{"VALUE": "old"})),
+
+		"flux/release.yaml": manifesttest.YAML(witnessRelease()),
+
+		"flux/set.yaml": manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "set",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{
+						{"name": manifesttest.JSON("one"), "value": manifesttest.JSON("old")},
+					},
+					Resources: []*apix.JSON{
+						manifesttest.JSON(
+							manifesttest.ConfigMap(
+								"apps",
+								"set-<< inputs.name >>",
+								map[string]string{"value": "<< inputs.value >>"},
+							),
+						),
+					},
+				},
+			},
+		),
+
+		"apps/a/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../../shared"}},
+		),
+
+		"apps/a/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "a-output", map[string]string{"value": "${VALUE}", "image": "busybox:1"}),
+		),
+
+		"apps/b/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../../shared"}},
+		),
+
+		"apps/b/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "b-output", map[string]string{"value": "stable"}),
+		),
+
+		"shared/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{
+				APIVersion:        types.ComponentVersion,
+				Kind:              types.ComponentKind,
+				CommonAnnotations: map[string]string{"shared": "old"},
+			},
+		),
+
+		"charts/demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+
+		"charts/demo/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "release-output", map[string]string{"value": "{{ .Values.value }}"}),
+		),
 	}
-	return root
 }
 
 func visibleWitnessOutput(result *Result) map[manifest.NamedResource][]map[string]any {
@@ -332,8 +394,8 @@ func visibleWitnessOutput(result *Result) map[manifest.NamedResource][]map[strin
 func TestRenderTrees_SelectedFailureWork(t *testing.T) {
 	t.Parallel()
 	files := maps.Clone(workWitnessFiles())
-	files["apps/b/kustomization.yaml"] = "resources: [missing.yaml]\n"
-	root := writeWitness(t, files)
+	files["apps/b/kustomization.yaml"] = manifesttest.Resources("missing.yaml")
+	root := testutil.WriteTree(t, files)
 	a, b := testutil.KustomizationID("apps", "a"), testutil.KustomizationID("apps", "b")
 	full, err := renderTreesForTest(t.Context(), t,
 		[]Tree{witnessTree(root, manifest.TreeHead)},

@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -69,9 +70,9 @@ func TestDAGDispatcher_RecoveredAndPrimaryFailures(t *testing.T) {
 func TestDAG_RedispatchErrorPropagates(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "flux/app.yaml", ksYAML("app", "app", ""))
-	testutil.WriteFile(t, dir, "app/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "app/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app}\ndata: {k: v}\n")
+	testutil.WriteFile(t, dir, "flux/app.yaml", manifesttest.YAML(dagOwner("app", "app", "")))
+	testutil.WriteFile(t, dir, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "app/cm.yaml", manifesttest.ConfigMap("", "app", map[string]string{"k": "v"}))
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: dir, RepoRoot: dir},
@@ -106,13 +107,13 @@ func testDAGDispatcherRecoveredAndPrimaryFailuresCase(
 	t.Helper()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "flux/consumer.yaml", ksYAML("consumer", "consumer", "ghost"))
-	testutil.WriteFile(t, dir, "consumer/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "flux/consumer.yaml", manifesttest.YAML(dagOwner("consumer", "consumer", "ghost")))
+	testutil.WriteFile(t, dir, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"consumer/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumer}\ndata: {k: v}\n",
+		manifesttest.ConfigMap("", "consumer", map[string]string{"k": "v"}),
 	)
 	o, err := newTestOrchestrator(
 		t,

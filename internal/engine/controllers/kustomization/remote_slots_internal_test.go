@@ -16,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,13 +31,13 @@ func TestController_RemoteValidationSlots(t *testing.T) {
 		requests.Add(1)
 		entered <- struct{}{}
 		<-release
-		_, _ = fmt.Fprintf(w, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote-%s}\n", r.URL.Path[1:])
+		_, _ = fmt.Fprint(w, manifesttest.YAML(manifesttest.ConfigMap("", "remote-"+r.URL.Path[1:], nil)))
 	}))
 	t.Cleanup(srv.Close)
 	ready, begin := make(chan struct{}, 2), make(chan struct{})
 	ids := make([]manifest.NamedResource, 0, 2)
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(t, root, name+"/kustomization.yaml", "resources: ['"+srv.URL+"/"+name+"']\n")
+		testutil.WriteFile(t, root, name+"/kustomization.yaml", manifesttest.Resources(srv.URL+"/"+name))
 		ks := &manifest.Kustomization{
 			Name: name, Namespace: "flux-system", Path: name,
 			SourceRef: kustomizev1.CrossNamespaceSourceReference{

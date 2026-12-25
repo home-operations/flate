@@ -8,15 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	yaml "go.yaml.in/yaml/v4"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
-//nolint:paralleltest // testing.AllocsPerRun measures process-wide allocation counters for ReleaseDoc.
+func kindMapping(kind string) string {
+	return manifesttest.YAML(metav1.TypeMeta{Kind: kind})
+}
+
 //nolint:paralleltest // testing.AllocsPerRun measures process-wide allocation counters for ReleaseDoc.
 func TestReleaseDoc_WithoutAllocations(t *testing.T) {
-	docs, err := decodeDocMaps(strings.NewReader(strings.Repeat("kind: ConfigMap\n---\n", 101)))
+	docs, err := decodeDocMaps(strings.NewReader(strings.Repeat(kindMapping(KindConfigMap)+"---\n", 101)))
 	assert.NoError(t, err)
 	next := 0
 	{
@@ -91,8 +97,13 @@ func TestDecodeDocs_SkipsNonMappingDocs(t *testing.T) {
 		{"top-level scalar number", "42\n", 0, false},
 		{"null doc", "null\n", 0, false},
 		{"empty input", "", 0, false},
-		{"single mapping", "apiVersion: v1\nkind: ConfigMap\n", 1, false},
-		{"mappings interleaved with non-mappings", "- a\n---\nkind: A\n---\nfoo\n---\nkind: B\n", 2, false},
+		{"single mapping", manifesttest.YAML(manifesttest.ConfigMap("", "", nil)), 1, false},
+		{
+			"mappings interleaved with non-mappings",
+			"- a\n---\n" + kindMapping("A") + "---\nfoo\n---\n" + kindMapping("B"),
+			2,
+			false,
+		},
 		{"malformed YAML aborts", "{ unterminated\n", 0, true},
 	}
 	for _, tc := range cases {
@@ -111,7 +122,7 @@ func TestDecodeDocs_SkipsNonMappingDocs(t *testing.T) {
 
 func TestDecodeDocs_AdvancesPastSkippedSeq(t *testing.T) {
 	t.Parallel()
-	in := "kind: First\n---\n- not\n- a\n- manifest\n---\nkind: Second\n"
+	in := kindMapping("First") + "---\n- not\n- a\n- manifest\n---\n" + kindMapping("Second")
 	docs, err := splitDocMaps([]byte(in))
 	assert.FatalIf(t, err != nil, "unexpected error: %v", err)
 	assert.FatalIf(t, len(docs) != 2, "got %d docs, want 2: %v", len(docs), docs)
@@ -213,15 +224,16 @@ func TestRenderCodec_OutcomeOrdinals(t *testing.T) {
 func TestDecodeDocs_ReadFailures(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("reader failed")
+	prefix := kindMapping("Prefix")
 	for _, tc := range []struct {
 		name, input     string
 		together        bool
 		ordinal, prefix int
 	}{
 		{name: "empty"},
-		{name: "skipped and empty prefix", input: "kind: Prefix\n---\nnull\n---\ntext\n---\n\n---\npartial: [" + strings.Repeat(" ", 1024), ordinal: 4, prefix: 1},
-		{name: "bytes with error", input: "kind: Prefix\n", together: true},
-		{name: "trailing bytes with error", input: "kind: Prefix\n---\npartial: [" + strings.Repeat(" ", 32768), together: true, ordinal: 1, prefix: 1},
+		{name: "skipped and empty prefix", input: prefix + "---\nnull\n---\ntext\n---\n\n---\npartial: [" + strings.Repeat(" ", 1024), ordinal: 4, prefix: 1},
+		{name: "bytes with error", input: prefix, together: true},
+		{name: "trailing bytes with error", input: prefix + "---\npartial: [" + strings.Repeat(" ", 32768), together: true, ordinal: 1, prefix: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -279,7 +291,10 @@ func (r *failingDocReader) Read(p []byte) (int, error) {
 func testDecodeDocsRetainedOutcomesCase(t *testing.T, testCaseInput *DocumentRole,
 ) {
 	t.Helper()
-	const input = "null\n---\ntext\n---\nkey: first\nkey: duplicate\n---\nkind: Sibling\n---\nbroken: [\n---\nkind: Unreachable\n"
+	input := strings.Join([]string{
+		"null\n", "text\n", "key: first\nkey: duplicate\n",
+		kindMapping("Sibling"), "broken: [\n", kindMapping("Unreachable"),
+	}, "---\n")
 
 	docs, err := DecodeDocs(strings.NewReader(input), (*testCaseInput))
 	assert.NoError(t, err)
@@ -330,7 +345,7 @@ func testDecodeDocsRetainedOutcomesCase2(t *testing.T, testCaseInput *struct {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			input := "null\n---\n" + testCaseInput.input + "---\nkind: Sibling\n"
+			input := "null\n---\n" + testCaseInput.input + "---\n" + kindMapping("Sibling")
 			docs, err := DecodeDocs(strings.NewReader(input), role)
 			assert.NoError(t, err)
 			var ordinals []int

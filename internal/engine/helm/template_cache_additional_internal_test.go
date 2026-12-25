@@ -1,9 +1,17 @@
 package helm
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
+
+	"oras.land/oras-go/v2/errdef"
+
+	"github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	manifest "github.com/home-operations/flate/pkg/manifest"
 
@@ -310,4 +318,62 @@ func computeTemplateKeyDifferingFieldsDivergeValues(
 		) == (*base),
 		false,
 	)
+}
+
+func testTemplateCacheTemplateIntegrationEmptyStream(t *testing.T) {
+	t.Helper()
+	persistent := cache.RenderPersistenceDisabledReason() == ""
+
+	dir, root := t.TempDir(), t.TempDir()
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	for range 2 {
+		cli := NewClient(cachetest.New(t, root, cache.New), nil)
+		cliSources := localChartResolver(t, "chart-repo", "flux-system", dir)
+		docs, receipt12, err := testutil.RenderMaps(
+			cli.Template(t.Context(), newHR(), nil, RenderOptions{Sources: cliSources}),
+		)
+		if err == nil {
+			{
+				recordErr := cli.cache.RecordRender(
+					t.Context(),
+					cache.RenderAcceptance{
+						Owner:   newHR().Named(),
+						Receipt: receipt12,
+						Records: emptyRenderInventory,
+						Sources: []manifest.SourceEvidence{},
+					},
+				)
+				assert.NoError(t, recordErr)
+			}
+		}
+
+		assert.NoError(t, err)
+		assert.Equal(t, len(docs), 0)
+		{
+			loaded, err := cli.describeChart(t.Context(), newHR(), cliSources.chartInput(newHR()))
+			assert.NoError(t, err)
+			loaded.values, loaded.valuesErr = cli.observeValuesFiles(
+				t.Context(), &loaded, newHR().ChartValuesFiles,
+				newHR().IgnoreMissingValuesFiles,
+			)
+			assert.NoError(t, loaded.valuesErr)
+			key := cache.BlobKey{
+				Content: computeTemplateKey(&loaded, map[string]any{}, Options{}, newHR()),
+				Render:  cache.RenderAccepted,
+			}
+			r, _, _, err := cli.cache.Blob(t.Context(), key, &cache.Policy{MaxAge: cache.Forever}, nil)
+			if !persistent {
+				assert.Equal(t, errors.Is(err, errdef.ErrNotFound), true)
+				assert.Equal(t, r == nil, true)
+				continue
+			}
+			assert.NoError(t, err)
+			var record renderRecord
+			assert.NoError(t, readTestRecord(t.Context(), r, &record))
+
+			decoded, err := testutil.DecodeRender(record.Output)
+			assert.NoError(t, err)
+			assert.Equal(t, len(decoded), 0)
+		}
+	}
 }

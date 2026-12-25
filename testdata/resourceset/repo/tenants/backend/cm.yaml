@@ -1,6 +1,0 @@
-apiVersion: v1
-data:
-  greeting: hello-from-backend
-kind: ConfigMap
-metadata:
-  name: backend-config

@@ -3,6 +3,8 @@ package kustomize
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -20,12 +22,9 @@ func BenchmarkSubstituteDoc(b *testing.B) {
 		{"value_reference", "script", "${VAR}"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "example", "namespace": "default"},
-				"data":       map[string]any{tc.key: tc.value},
-			}
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("default", "example", map[string]string{tc.key: tc.value}),
+			)
 			vars := map[string]string{"VAR": "example"}
 			b.ReportAllocs()
 			for b.Loop() {

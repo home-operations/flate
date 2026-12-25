@@ -11,16 +11,14 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoader_RespectsCanceledContext(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "a.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: a, namespace: ns}
-`)
+	testutil.WriteManifests(t, dir, "a.yaml", manifesttest.ConfigMap("ns", "a", nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -92,17 +90,12 @@ func testLoaderRespectsCanceledContextCase(t *testing.T, testCaseInput *string,
 	base := ""
 	if (*testCaseInput) == "siblings" {
 		base = "package/"
-		testutil.WriteFile(t, root, base+"kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, base+"kustomization.yaml", manifesttest.Resources())
 	} else {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [first.yaml, second.yaml]\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("first.yaml", "second.yaml"))
 	}
 	for _, name := range []string{"first", "second"} {
-		testutil.WriteFile(
-			t,
-			root,
-			base+name+".yaml",
-			testutil.KustomizationYAML(name, "apps", "  path: ./workload\n"),
-		)
+		testutil.WriteManifests(t, root, base+name+".yaml", manifesttest.Kustomization("apps", name, "./workload"))
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

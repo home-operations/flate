@@ -8,13 +8,14 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPreparation_Matches(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+		"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 	})
 	client := NewClient(cachetest.New(t, "", cache.New), nil)
 	hr := newHR()

@@ -1,469 +1,200 @@
 package reach
 
-func reachFixtureCases() []reachCase {
-	return []reachCase{
-		{
-			name: "plex-timeout",
+import (
+	"fmt"
+	"slices"
 
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/govcon-runner",
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/home-ops-runner",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"HelmRelease.helm.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"HelmRelease.helm.toolkit.fluxcd.io/default/atuin",
-				"HelmRelease.helm.toolkit.fluxcd.io/default/home-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager-issuers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets-stores",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur-repository",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kritika-system/kritika",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kritika-system/kritika-database",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/coredns",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/drm-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/irqbalance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/k8s-gpu-dra-driver",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/metrics-server",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/snapshot-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/spegel",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/agregarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/autobrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/brrpolice",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/tautulli",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/cloudflared",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/envoy-gateway-proxy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/external-dns-cloudflare",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/external-dns-unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/multus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/multus-networks",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/smtp-relay",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/blackbox-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/blackbox-exporter-probes",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/gatus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/karma",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kube-prometheus-stack",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/prometheus-adapter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator-silences",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/smartctl-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/snmp-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/unpoller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-logs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-logs-collector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/openebs-system/openebs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/ceph-csi-drivers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph-cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/system-upgrade/tuppr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/system-upgrade/tuppr-upgrades",
-			},
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
-			prerequisiteParents: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-			},
+	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/pkg/manifest"
+)
 
-			fixture: "plex",
+const (
+	sharedInput     = "shared-component"
+	scheduledInput  = "schedule-component"
+	fileEdit        = "generator"
+	fileRename      = "rename"
+	crdEdit         = "crd"
+	intervalEdit    = "interval"
+	timeoutEdit     = "timeout"
+	globalEdit      = "global-configmap"
+	applicationRoot = "packages"
+	system          = fluxopv1.DefaultNamespace
+	cluster         = "cluster"
+	variables       = "settings"
+	workload        = "workload"
+	chartSource     = "charts"
+	globalUsers     = 7
+	unavailable     = 4
+	independent     = 58
+	globalReleases  = 60
+	individual      = 34
+	connectionSets  = 7
+	registryOwners  = 9
+	installer       = 7
+	changed         = 8
+	twoChildren     = 1
+	groupWidth      = 8
+	scheduledWidth  = 17
+	untouched       = 62
+	unrelated       = 184
+)
 
-			entry: "kubernetes/apps",
+func appName(index int) string { return fmt.Sprintf("app-%03d", index) }
 
-			selfURL: "https://github.com/buroa/home-ops",
-
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-			},
-
-			templates: map[string]uint64{
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller": 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/govcon-runner":             1,
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/home-ops-runner":           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cnpg-system/cloudnative-pg":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/default/atuin":                                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/default/home-assistant":                          1,
-				"HelmRelease.helm.toolkit.fluxcd.io/external-secrets/external-secrets":               1,
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex":                                      1,
-			},
-
-			outputOwners: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-			},
-		},
-
-		{
-			name: "kopiur-component",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/default/atuin",
-				"HelmRelease.helm.toolkit.fluxcd.io/default/home-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/agregarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/autobrr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/bazarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/brrpolice",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/prowlarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/qbittorrent",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/qui",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/radarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/recyclarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/sabnzbd",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/seerr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/sonarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/tautulli",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/upbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/agregarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/autobrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/brrpolice",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/tautulli",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-			fixture: "kopiur",
-			entry:   "kubernetes/apps",
-			selfURL: "https://github.com/buroa/home-ops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/agregarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/autobrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/brrpolice",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/tautulli",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-			templates: map[string]uint64{},
-			outputOwners: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/agregarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/autobrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/brrpolice",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/tautulli",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-		},
-
-		{
-			name: "shared-component",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/media/bazarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/qbittorrent",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/qui",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/radarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/sabnzbd",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/sonarr",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/upbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-			fixture: "shared",
-			entry:   "kubernetes/apps",
-			selfURL: "https://github.com/buroa/home-ops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-			templates: map[string]uint64{},
-			outputOwners: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-			},
-		},
-
-		{
-			name: "generator",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-			fixture: "generator",
-			entry:   "kubernetes/apps",
-			selfURL: "https://github.com/buroa/home-ops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-			templates: map[string]uint64{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo": 1,
-			},
-			outputOwners: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-		},
-
-		{
-			name: "interval",
-
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/govcon-runner",
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/home-ops-runner",
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"HelmRelease.helm.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"HelmRelease.helm.toolkit.fluxcd.io/default/atuin",
-				"HelmRelease.helm.toolkit.fluxcd.io/default/home-assistant",
-				"HelmRelease.helm.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager-issuers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets-stores",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kopiur-system/kopiur-repository",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kritika-system/kritika",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kritika-system/kritika-database",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/cilium-config",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/coredns",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/descheduler",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/drm-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/irqbalance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/k8s-gpu-dra-driver",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/metrics-server",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/reloader",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/snapshot-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/kube-system/spegel",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/agregarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/autobrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/bazarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/brrpolice",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/prowlarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qbittorrent",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/qui",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/radarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/recyclarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sabnzbd",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/seerr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/sonarr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/tautulli",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/upbrr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/cloudflared",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/envoy-gateway",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/envoy-gateway-proxy",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/external-dns-cloudflare",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/external-dns-unifi",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/multus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/multus-networks",
-				"Kustomization.kustomize.toolkit.fluxcd.io/networking/smtp-relay",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/blackbox-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/blackbox-exporter-probes",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/gatus",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/grafana-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/karma",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kube-prometheus-stack",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/prometheus-adapter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/silence-operator-silences",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/smartctl-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/snmp-exporter",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/unpoller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-logs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/victoria-logs-collector",
-				"Kustomization.kustomize.toolkit.fluxcd.io/openebs-system/openebs",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/ceph-csi-drivers",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph",
-				"Kustomization.kustomize.toolkit.fluxcd.io/rook-ceph/rook-ceph-cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/system-upgrade/tuppr",
-				"Kustomization.kustomize.toolkit.fluxcd.io/system-upgrade/tuppr-upgrades",
-			},
-
-			prerequisiteParents: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-			},
-
-			fixture: "plex",
-
-			entry: "kubernetes/apps",
-
-			selfURL: "https://github.com/buroa/home-ops",
-
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-			},
-
-			templates: map[string]uint64{
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller": 1,
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/govcon-runner":             1,
-				"HelmRelease.helm.toolkit.fluxcd.io/actions-runner-system/home-ops-runner":           1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cert-manager/cert-manager":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/cnpg-system/cloudnative-pg":                      1,
-				"HelmRelease.helm.toolkit.fluxcd.io/default/atuin":                                   1,
-				"HelmRelease.helm.toolkit.fluxcd.io/default/home-assistant":                          1,
-				"HelmRelease.helm.toolkit.fluxcd.io/external-secrets/external-secrets":               1,
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance":                       1,
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex":                                      1,
-			},
-
-			outputOwners: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/flux-system/flux-instance",
-				"HelmRelease.helm.toolkit.fluxcd.io/media/plex",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller",
-				"Kustomization.kustomize.toolkit.fluxcd.io/actions-runner-system/actions-runner-controller-runners",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cert-manager/cert-manager",
-				"Kustomization.kustomize.toolkit.fluxcd.io/cnpg-system/cloudnative-pg",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/atuin",
-				"Kustomization.kustomize.toolkit.fluxcd.io/default/home-assistant",
-				"Kustomization.kustomize.toolkit.fluxcd.io/external-secrets/external-secrets",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-instance",
-				"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/cluster",
-				"Kustomization.kustomize.toolkit.fluxcd.io/media/plex",
-			},
-		},
-
-		{
-			name: "rename",
-			admissions: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-			fixture: "generator",
-			entry:   "kubernetes/apps",
-			selfURL: "https://github.com/buroa/home-ops",
-			builders: []string{
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-			templates: map[string]uint64{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo": 1,
-			},
-			outputOwners: []string{
-				"HelmRelease.helm.toolkit.fluxcd.io/observability/kromgo",
-				"Kustomization.kustomize.toolkit.fluxcd.io/observability/kromgo",
-			},
-		},
+func componentOwner(index int) manifest.NamedResource {
+	namespace := workload
+	const additionalNamespaces = 2
+	if index >= scheduledWidth-additionalNamespaces {
+		namespace = system
 	}
+	return testutil.KustomizationID(namespace, appName(index))
+}
+
+func registryOwner(index int) manifest.NamedResource {
+	namespace := fmt.Sprintf("ancestor-%d", index)
+	switch index {
+	case installer:
+		namespace = system
+	case changed:
+		namespace = workload
+	}
+	return testutil.KustomizationID(namespace, appName(index))
+}
+
+func appRelease(owner manifest.NamedResource) manifest.NamedResource {
+	return testutil.HelmReleaseID(owner.Namespace, owner.Name)
+}
+
+func appSetting(index int) manifest.NamedResource {
+	return testutil.KustomizationID(system, appName(index))
+}
+
+func settingRelease(index int) manifest.NamedResource {
+	namespace := appName(index)
+	if index >= individual {
+		namespace = workload
+	}
+	return testutil.HelmReleaseID(namespace, appName(index))
+}
+
+func connection(index int) manifest.NamedResource {
+	return manifest.NamedResource{
+		Group:     fluxopv1.GroupVersion.Group,
+		Kind:      fluxopv1.ResourceSetKind,
+		Namespace: appName(index),
+		Name:      appName(index),
+	}
+}
+
+func (c *reachCase) build(id manifest.NamedResource) {
+	c.admissions = append(c.admissions, id.String())
+	c.builders = append(c.builders, id.String())
+	c.outputOwners = append(c.outputOwners, id.String())
+}
+
+func (c *reachCase) release(id manifest.NamedResource, n uint64) {
+	c.admissions = append(c.admissions, id.String())
+	c.templates[id.String()] = n
+}
+
+func reachCases() []reachCase {
+	edits := []string{timeoutEdit, scheduledInput, sharedInput, fileEdit, intervalEdit, fileRename, globalEdit, crdEdit}
+	cases := make([]reachCase, len(edits))
+	for i, edit := range edits {
+		c := &cases[i]
+		c.name, c.entry, c.templates = edit, applicationRoot, make(map[string]uint64)
+		switch edit {
+		case timeoutEdit, intervalEdit:
+			c.registryWork()
+		case globalEdit:
+			c.entry = cluster
+			c.globalWork()
+		case crdEdit:
+			c.entry = cluster
+			c.build(testutil.KustomizationID(system, applicationRoot))
+			c.build(componentOwner(0))
+			c.admissions = append(c.admissions, appRelease(componentOwner(0)).String())
+			c.siblings(unrelated)
+		case scheduledInput, sharedInput:
+			width := groupWidth
+			if edit == scheduledInput {
+				width = scheduledWidth
+			}
+			for j := range width {
+				owner := componentOwner(j)
+				c.build(owner)
+				c.admissions = append(c.admissions, appRelease(owner).String())
+			}
+		case fileEdit, fileRename:
+			owner := componentOwner(0)
+			c.build(owner)
+			c.release(appRelease(owner), 1)
+			c.outputOwners = append(c.outputOwners, appRelease(owner).String())
+		}
+	}
+	return cases
+}
+
+func (c *reachCase) siblings(n int) {
+	for i := range n {
+		c.admissions = append(c.admissions, testutil.KustomizationID("unrelated", appName(i)).String())
+	}
+}
+
+func (c *reachCase) registryWork() {
+	c.build(testutil.KustomizationID(system, cluster))
+	c.siblings(untouched)
+	for i := range registryOwners {
+		owner := registryOwner(i)
+		c.build(owner)
+		c.release(appRelease(owner), 1)
+		if i != changed {
+			c.prerequisiteParents = append(c.prerequisiteParents, owner.String())
+		}
+		if i == installer || i == changed {
+			c.outputOwners = append(c.outputOwners, appRelease(owner).String())
+		}
+	}
+	pair := registryOwner(twoChildren)
+	c.release(testutil.HelmReleaseID(pair.Namespace, pair.Name+"-second"), 1)
+}
+
+func (c *reachCase) globalWork() {
+	for _, name := range []string{variables, applicationRoot, chartSource, workload} {
+		c.build(testutil.KustomizationID(system, name))
+	}
+	for i := range independent {
+		c.build(appSetting(i))
+	}
+	// One active Kustomization produces only a filtered Secret.
+	c.outputOwners = c.outputOwners[:len(c.outputOwners)-1]
+	c.admissions = append(c.admissions, appSetting(independent).String())
+	for i := range globalReleases {
+		id := settingRelease(i)
+		switch {
+		case i < globalUsers:
+			c.release(id, 2)
+		case i < globalUsers+unavailable:
+			c.admissions = append(c.admissions, id.String())
+			c.failures = append(c.failures, id.String())
+			continue
+		default:
+			c.release(id, 1)
+		}
+		c.outputOwners = append(c.outputOwners, id.String())
+	}
+	slices.Sort(c.failures)
+	for i := range connectionSets {
+		c.admissions = append(c.admissions, connection(i).String())
+	}
+}
+
+func globalVariableUsers() []string {
+	users := make([]string, globalUsers)
+	for i := range users {
+		users[i] = appSetting(i).String()
+	}
+	return users
 }

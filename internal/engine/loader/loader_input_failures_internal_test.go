@@ -9,59 +9,104 @@ import (
 	"strings"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoader_MalformedManifestFails(t *testing.T) {
 	t.Parallel()
-	const broken = `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: blackbox-exporter
-  namespace: flux-system
-spec:
-  path: ./apps/blackbox-exporter
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-brokenPointer: [ unclosed
-`
+	broken := manifesttest.Truncated(
+		manifesttest.Kustomization("flux-system", "blackbox-exporter", "./apps/blackbox-exporter"),
+	)
+	dependency := func(version string) string {
+		set := &fluxopv1.ResourceSet{Name: "invalid"}
+		set.Spec.DependsOn = []fluxopv1.Dependency{
+			{APIVersion: version, Kind: kustomizev1.KustomizationKind, Name: "target"},
+		}
+		doc := manifesttest.Document(set)
+		if version == "" {
+			delete(doc["spec"].(map[string]any)["dependsOn"].([]any)[0].(map[string]any), "apiVersion")
+		}
+		return manifesttest.YAML(doc)
+	}
+	provider := func(version string) string {
+		set := &fluxopv1.ResourceSet{Name: "invalid"}
+		set.Spec.InputsFrom = []fluxopv1.InputProviderReference{{Name: "target"}}
+		doc := manifesttest.Document(set)
+		doc["spec"].(map[string]any)["inputsFrom"].([]any)[0].(map[string]any)["apiVersion"] = version
+		return manifesttest.YAML(doc)
+	}
 	cases := []struct {
 		name, body string
 		tolerated  bool
 	}{
 		{name: "invalid YAML", body: broken},
-		{name: "missing required version", body: "dependsOn: [{kind: Kustomization, name: target}]"},
-		{name: "slash", body: "dependsOn: [{apiVersion: '/', kind: Kustomization, name: target}]"},
-		{name: "empty version", body: "dependsOn: [{apiVersion: 'example.test/', kind: Kustomization, name: target}]"},
-		{
-			name: "multi slash",
-			body: "dependsOn: [{apiVersion: 'example.test/v1/extra', kind: Kustomization, name: target}]",
-		},
-		{name: "optional empty version", body: "inputsFrom: [{apiVersion: '', name: target}]"},
-		{name: "optional multi slash", body: "inputsFrom: [{apiVersion: 'example.test/v1/extra', name: target}]"},
+		{name: "missing required version", body: dependency("")},
+		{name: "slash", body: dependency("/")},
+		{name: "empty version", body: dependency("example.test/")},
+		{name: "multi slash", body: dependency("example.test/v1/extra")},
+		{name: "optional empty version", body: provider("")},
+		{name: "optional multi slash", body: provider("example.test/v1/extra")},
 		{
 			name: "typed empty version",
-			body: "apiVersion: helm.toolkit.fluxcd.io/\nkind: HelmRelease\nmetadata: {name: invalid}\n",
+			body: manifesttest.YAML(
+				&helmv2.HelmRelease{
+					Kind:       helmv2.HelmReleaseKind,
+					APIVersion: helmv2.GroupVersion.Group + "/",
+					Name:       "invalid",
+				},
+			),
 		},
-		{name: "raw empty version", body: "apiVersion: example.test/\nkind: Foreign\nmetadata: {name: invalid}\n"},
+		{
+			name: "raw empty version",
+			body: manifesttest.Manifests(
+				&metav1.PartialObjectMetadata{APIVersion: "example.test/", Kind: "Foreign", Name: "invalid"},
+			),
+		},
 		{
 			name: "raw parse error",
-			body: "apiVersion: example.test/v1/extra\nkind: Foreign\nmetadata: {name: invalid}\n",
+			body: manifesttest.Manifests(
+				&metav1.PartialObjectMetadata{APIVersion: "example.test/v1/extra", Kind: "Foreign", Name: "invalid"},
+			),
 		},
-		{name: "unrelated configuration", body: "kind: Configuration\nsettings: {enabled: true}\n", tolerated: true},
 		{
-			name:      "unrelated HelmRelease",
-			body:      "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: invalid}\nspec: {chart: {spec: {}}}\n",
+			name: "unrelated configuration",
+			body: manifesttest.YAML(
+				map[string]any{"kind": "Configuration", "settings": map[string]bool{"enabled": true}},
+			),
+			tolerated: true,
+		},
+		{
+			name: "unrelated HelmRelease",
+			body: manifesttest.YAML(
+				&helmv2.HelmRelease{
+					Name: "invalid",
+					Spec: helmv2.HelmReleaseSpec{
+						Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{}},
+					},
+				},
+			),
 			tolerated: true,
 		},
 		{
 			name:      "unrelated ResourceSet",
-			body:      "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {}\nspec: {}\n",
+			body:      manifesttest.YAML(&fluxopv1.ResourceSet{Spec: fluxopv1.ResourceSetSpec{}}),
 			tolerated: true,
 		},
 	}
@@ -102,6 +147,33 @@ func (unreadableListingFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrPermission}
 }
 
+func TestLoader_FixturePermissionError(t *testing.T) {
+	t.Parallel()
+	const resource = "second/extra.yaml"
+	root := testutil.WriteTree(t, map[string]string{
+		resource:                    manifesttest.YAML(manifesttest.ConfigMap("", "extra", nil)),
+		"second/kustomization.yaml": manifesttest.Resources("extra.yaml"),
+	})
+	input := unreadableInputFS{FS: os.DirFS(root), denied: resource}
+	st := store.New()
+	obj := &manifest.GitRepository{Name: "second", Namespace: "flux-system"}
+	st.AddObject(obj)
+	st.SetArtifact(obj.Named(), &store.SourceArtifact{LocalPath: root, FS: input})
+	l := New(st)
+	l.SourceRoot = root
+	_, err := l.Load(t.Context(), filepath.Join(root, "second"), manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	err = l.EntryFailure(t.Context(), root)
+	pathErr, ok := errors.AsType[*fs.PathError](err)
+	assert.FatalIf(
+		t,
+		!ok || pathErr.Path != resource || !errors.Is(err, fs.ErrPermission) || !errors.Is(err, manifest.ErrInput),
+		"expected retained permission failure for %s, got %v",
+		resource,
+		err,
+	)
+}
+
 func TestLoader_ComponentParseFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -119,13 +191,19 @@ func TestLoader_ComponentParseFailure(t *testing.T) {
 				t,
 				root,
 				"component/kustomization.yaml",
-				"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [bad.yaml]\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						Resources:  []string{"bad.yaml"},
+					},
+				),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"component/bad.yaml",
-				"apiVersion: v1\nkind: ConfigMap\ndata: {value: invalid}\n",
+				manifesttest.ConfigMap("", "", map[string]string{"value": "invalid"}),
 			)
 			st := store.New()
 			admitForTest(st, root)
@@ -178,15 +256,10 @@ func TestLoader_InvalidBuilderStopsRawDescent(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			if entry == "graph" {
-				testutil.WriteFile(t, root, "kustomization.yaml", "resources: [invalid]\n")
+				testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("invalid"))
 			}
 			testutil.WriteFile(t, root, "invalid/kustomization.yaml", "resources: [\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"invalid/ks.yaml",
-				testutil.KustomizationYAML("raw", "apps", "  path: ./leaf\n"),
-			)
+			testutil.WriteManifests(t, root, "invalid/ks.yaml", manifesttest.Kustomization("apps", "raw", "./leaf"))
 			l := New(store.New())
 			_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
@@ -213,15 +286,12 @@ func testLoaderMalformedManifestFailsCase(t *testing.T, testCaseInput *testLoade
 
 	dir := filepath.Join(t.TempDir(), "app")
 	body := testCaseInput.tc.body
-	if strings.HasPrefix(body, "dependsOn:") || strings.HasPrefix(body, "inputsFrom:") {
-		body = "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: invalid}\nspec:\n  " + body + "\n"
-	}
 	if testCaseInput.tc.tolerated {
-		body += "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: healthy}\n"
+		body += "---\n" + manifesttest.YAML(manifesttest.ConfigMap("", "healthy", nil))
 	}
 	testutil.WriteFile(t, dir, "blackbox-exporter.yaml", body)
 	if *testCaseInput.graph {
-		testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [blackbox-exporter.yaml]\n")
+		testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("blackbox-exporter.yaml"))
 	}
 	l := New(store.New())
 	l.SourceRoot = filepath.Dir(dir)
@@ -266,8 +336,8 @@ func testLoaderWarningConditionsCase(t *testing.T, testCaseInput *string,
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
-	bad := "apiVersion: v1\nkind: ConfigMap\nbroken: [ unclosed\n"
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
+	bad := manifesttest.Truncated(&corev1.ConfigMap{})
 	switch *testCaseInput {
 	case "sibling":
 		testutil.WriteFile(t, root, "bad.yaml", bad)
@@ -276,7 +346,13 @@ func testLoaderWarningConditionsCase(t *testing.T, testCaseInput *string,
 			t,
 			root,
 			"kustomization.yaml",
-			"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [bad.yaml]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.ComponentVersion,
+					Kind:       types.ComponentKind,
+					Resources:  []string{"bad.yaml"},
+				},
+			),
 		)
 		testutil.WriteFile(t, root, "bad.yaml", bad)
 	}
@@ -329,20 +405,10 @@ func testLoaderWarningConditionsFailedNestedResourcePreservesParentCount(t *test
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [nested]\n")
-	testutil.WriteFile(t, root, "nested/kustomization.yaml", "resources: [first.yaml, blocked.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"nested/first.yaml",
-		testutil.KustomizationYAML("first", "apps", "  path: ./workload\n"),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"nested/blocked.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: blocked}\n",
-	)
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("nested"))
+	testutil.WriteFile(t, root, "nested/kustomization.yaml", manifesttest.Resources("first.yaml", "blocked.yaml"))
+	testutil.WriteManifests(t, root, "nested/first.yaml", manifesttest.Kustomization("apps", "first", "./workload"))
+	testutil.WriteManifests(t, root, "nested/blocked.yaml", manifesttest.ConfigMap("", "blocked", nil))
 	l := New(store.New())
 	l.SourceRoot = root
 	l.documents = readerForTest(root)

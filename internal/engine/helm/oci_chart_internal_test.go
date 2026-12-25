@@ -20,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -169,7 +170,7 @@ func TestTemplate_TrackedRevisionErrors(t *testing.T) {
 func writeChartFiles(tb testing.TB, root, name, version string) {
 	tb.Helper()
 	testutil.WriteFile(tb, root, "Chart.yaml",
-		"apiVersion: v2\nname: "+name+"\nversion: "+version+"\n")
+		manifesttest.ChartMetadata(name, version))
 	testutil.WriteFile(tb, root, "templates/_helpers.tpl", "")
 }
 

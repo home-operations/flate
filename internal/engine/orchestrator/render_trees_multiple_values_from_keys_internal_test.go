@@ -8,23 +8,25 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing/object"
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
-	"github.com/home-operations/flate/internal/engine/baseline"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/source"
-	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/cachetest"
-	"github.com/home-operations/flate/internal/testutil/networktest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -52,32 +54,27 @@ func TestRenderTrees_ParentIntervalExternalChart(t *testing.T) {
 	roots := [2]string{t.TempDir(), t.TempDir()}
 	trees := make([]Tree, 2)
 	for side, root := range roots {
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/parent.yaml",
-			testutil.KustomizationYAML(
-				"parent",
-				"apps",
-				fmt.Sprintf(
-					"  interval: %dm\n  path: ./apps/child\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-					side+1,
-				),
-			),
+		owner := manifesttest.KustomizationFrom(
+			"apps",
+			"parent",
+			"./apps/child",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		)
-		testutil.WriteFile(t, root, "apps/child/kustomization.yaml", "resources: [release.yaml]\n")
-		testutil.WriteFile(
+		owner.Spec.Interval.Duration = time.Duration(side+1) * time.Minute
+		testutil.WriteManifests(t, root, "flux/parent.yaml", owner)
+		testutil.WriteFile(t, root, "apps/child/kustomization.yaml", manifesttest.Resources("release.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/child/release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: child, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}\n",
+			testutil.HelmRelease("child", "apps", "charts/demo", manifest.BootstrapSourceID),
 		)
-		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"charts/demo/templates/cm.yaml",
-			fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: v%d}\n", side+1),
+			manifesttest.ConfigMap("", "output", map[string]string{"value": "v" + strconv.Itoa(side+1)}),
 		)
 		trees[side] = Tree{
 			RepoRoot: root,
@@ -200,53 +197,63 @@ func TestRenderTrees_ParentIntervalExternalChart(t *testing.T) {
 	}
 }
 
-func TestRenderTrees_OptionalInputRoutes(t *testing.T) {
-	t.Parallel()
-	for _, route := range []string{"directory_0300", "committed_0301"} {
-		t.Run(route, func(t *testing.T) {
-			t.Parallel()
-			testRenderTreesOptionalInputRoutesCase(t, &route)
-		},
-		)
-	}
-}
-
 func TestRenderTrees_ResourceSetGeneratedData(t *testing.T) {
 	t.Parallel()
 
 	baseDir, headDir := t.TempDir(), t.TempDir()
 	for i, dir := range []string{baseDir, headDir} {
 		writeCluster(t, dir, "unused", "same")
-		testutil.WriteFile(t, dir, "apps/app-a/cm.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: z, namespace: flux-system}
-spec:
-  inputs: [{name: one}]
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: cm-<< inputs.name >>, namespace: flux-system}
-      data: {key: v%d}
-    - apiVersion: v1
-      kind: Secret
-      metadata: {name: secret-<< inputs.name >>, namespace: default}
-      stringData: {key: same}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: a, namespace: flux-system}
-spec:
-  inputs: [{name: one}]
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: cm-<< inputs.name >>, namespace: flux-system}
-      data: {key: losing-explicit}
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: cm-<< inputs.name >>}
-      data: {key: losing-omitted}
-`, i+1))
+		testutil.WriteManifests(
+			t,
+			dir,
+			"apps/app-a/cm.yaml",
+			&fluxopv1.ResourceSet{
+				Name:      "z",
+				Namespace: "flux-system",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("one")}},
+					Resources: []*apix.JSON{
+						manifesttest.JSON(
+							manifesttest.ConfigMap(
+								"flux-system",
+								"cm-<< inputs.name >>",
+								map[string]string{"key": "v" + strconv.Itoa(i+1)},
+							),
+						),
+						manifesttest.JSON(
+							&corev1.Secret{
+								Name:       "secret-<< inputs.name >>",
+								Namespace:  "default",
+								StringData: map[string]string{"key": "same"},
+							},
+						),
+					},
+				},
+			},
+			&fluxopv1.ResourceSet{
+				Name:      "a",
+				Namespace: "flux-system",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("one")}},
+					Resources: []*apix.JSON{
+						manifesttest.JSON(
+							manifesttest.ConfigMap(
+								"flux-system",
+								"cm-<< inputs.name >>",
+								map[string]string{"key": "losing-explicit"},
+							),
+						),
+						manifesttest.JSON(
+							manifesttest.ConfigMap(
+								"",
+								"cm-<< inputs.name >>",
+								map[string]string{"key": "losing-omitted"},
+							),
+						),
+					},
+				},
+			},
+		)
 	}
 	renderedTrees3, err := renderTreesForTest(t.Context(), t,
 		[]Tree{
@@ -365,19 +372,24 @@ spec:
 // caller renders it via Tree{RepoRoot: dir, Path: dir/kubernetes/flux/cluster}.
 func writeHomeOpsCluster(t *testing.T, dir, val string) {
 	t.Helper()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/flux/cluster/ks.yaml",
-		testutil.KustomizationYAML(
-			"cluster-apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./kubernetes/apps\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"cluster-apps",
+			"./kubernetes/apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "kubernetes/apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo, namespace: default}\ndata: {k: "+val+"}\n")
+	testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/apps/cm.yaml",
+		manifesttest.ConfigMap("default", "demo", map[string]string{"k": val}),
+	)
 }
 
 // TestRenderTrees_RepoRootRelativeNoGit is the konflate clusterPath
@@ -480,29 +492,54 @@ func testRenderTreesMultipleValuesFromKeysCase(
 		if side == 1 && testCaseInput.changed {
 			value = "new"
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/values.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata:\n  stable.yaml: 'stable: same'\n  changed.yaml: 'changed: %s'\n  unused: '%d'\n",
-				value,
-				side,
+			manifesttest.ConfigMap(
+				"apps",
+				"values",
+				map[string]string{
+					"stable.yaml":  manifesttest.YAML(map[string]string{"stable": "same"}),
+					"changed.yaml": manifesttest.YAML(map[string]string{"changed": value}),
+					"unused":       strconv.Itoa(side),
+				},
 			),
 		)
-		release := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: app, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}\n  valuesFrom:\n"
-		var releaseSb714 strings.Builder
-		for _, key := range testCaseInput.keys {
-			releaseSb714.WriteString("  - {kind: ConfigMap, name: values, valuesKey: " + key + "}\n")
+		release := &helmv2.HelmRelease{
+			Name:      "app",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: time.Minute},
+				Chart: &helmv2.HelmChartTemplate{
+					Spec: helmv2.HelmChartTemplateSpec{
+						Chart: "charts/demo",
+						SourceRef: &helmv2.CrossNamespaceObjectReference{
+							Kind:      sourcev1.GitRepositoryKind,
+							Name:      "flux-system",
+							Namespace: "flux-system",
+						},
+					},
+				},
+			},
 		}
-		release += releaseSb714.String()
-		testutil.WriteFile(t, root, "flux/release.yaml", release)
-		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-		testutil.WriteFile(
+		for _, key := range testCaseInput.keys {
+			release.Spec.ValuesFrom = append(
+				release.Spec.ValuesFrom,
+				helmv2.ValuesReference{Kind: "ConfigMap", Name: "values", ValuesKey: key},
+			)
+		}
+		testutil.WriteFile(t, root, "flux/release.yaml", manifesttest.YAML(release))
+		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"charts/demo/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata:\n  changed: {{ .Values.changed | quote }}\n  stable: {{ .Values.stable | quote }}\n",
+			manifesttest.ConfigMap(
+				"",
+				"output",
+				map[string]string{"changed": "{{ .Values.changed }}", "stable": "{{ .Values.stable }}"},
+			),
 		)
 		trees[side] = Tree{
 			RepoRoot:        root,
@@ -538,242 +575,4 @@ func testRenderTreesMultipleValuesFromKeysCase(
 			assert.Diff(t, docs[0]["data"], map[string]any{"changed": value, "stable": "same"})
 		}
 	}
-}
-
-func testRenderTreesOptionalInputRoutesCase(t *testing.T, testCaseInput *string,
-) {
-	t.Helper()
-
-	before, after := t.TempDir(), t.TempDir()
-	for _, root := range []string{before, after} {
-		testutil.WriteFile(t, root, "flux/cluster.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec: {url: https://example.test/cluster.git}
-`)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/app.yaml",
-			testutil.KustomizationYAML(
-				"app",
-				"flux-system",
-				"  path: ./apps/app\n  sourceRef: {kind: GitRepository, name: cluster}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n",
-			),
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/stable.yaml",
-			testutil.KustomizationYAML(
-				"stable",
-				"flux-system",
-				"  path: ./apps/stable\n  sourceRef: {kind: GitRepository, name: cluster}\n  dependsOn: [{name: app}]\n",
-			),
-		)
-		for _, name := range []string{"app", "stable"} {
-			testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", "resources: [output.yaml]\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"apps/"+name+"/output.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: flux-system}\ndata: {value: '${VALUE:=old}'}\n",
-			)
-		}
-	}
-	owner := cachetest.New(t, "", sourcecache.New)
-	var base string
-	var repo *git.Repository
-	options := &git.CommitOptions{
-		Author: &object.Signature{Name: "test", Email: "test@example.test", When: time.Unix(0, 0)},
-	}
-	if (*testCaseInput) == "committed_0301" {
-		repo = testutil.GitInit(t, after)
-		base = testutil.GitCommitAll(t, repo, "base", options).String()
-	}
-	testutil.WriteFile(
-		t,
-		after,
-		"flux/optional.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: flux-system}\ndata: {VALUE: new}\n",
-	)
-	var inputs *baseline.Result
-	var err error
-	if repo != nil {
-		testutil.GitCommitAll(t, repo, "optional input appears", options)
-		inputs, err = baseline.AutoResolve(
-			t.Context(),
-			baseline.Config{Network: networktest.New(t), Path: after, Base: base, Cache: owner},
-		)
-	} else {
-		inputs, err = baseline.ResolvePaths(t.Context(), after, before)
-	}
-	assert.NoError(t, err)
-	assert.FatalIf(
-		t,
-		repo != nil && inputs.Changes == nil,
-		"%v",
-		"committed resolver returned no change set",
-	)
-	app := testutil.KustomizationID("flux-system", "app")
-	stable := testutil.KustomizationID("flux-system", "stable")
-	cluster := manifest.NamedResource{
-		Group:     manifest.SourceDomain,
-		Kind:      manifest.KindGitRepository,
-		Namespace: "flux-system",
-		Name:      "cluster",
-	}
-	fullApp := make([][]map[string]any, 2)
-	for side, input := range []*store.SourceArtifact{inputs.BaseInput, inputs.Source} {
-		renderedSingleton1, err := renderTreesForTest(t.Context(), t,
-			[]Tree{
-				{
-					Path:     input.LocalPath,
-					RepoRoot: input.LocalPath,
-					Input:    input,
-					SelfURLs: []string{"https://example.test/cluster.git"},
-					ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
-				},
-			},
-			Config{Cache: owner, Concurrency: 2},
-		)
-		assert.FatalIf(t, len(renderedSingleton1) != 1, "missing render: %v", err)
-		result := renderedSingleton1[0].Result
-		assert.NoError(t, err)
-		fullApp[side] = outputByParent(result.Manifests)[app]
-		assert.FatalIf(t, len(fullApp[side]) != 1,
-			"side %d full app documents = %d", side, len(fullApp[side]))
-
-		want := "${VALUE:=old}"
-		if side == 1 {
-			want = "new"
-		}
-		assert.Diff(t, fullApp[side][0]["data"], map[string]any{"value": want})
-	}
-	testRenderTreesOptionalInputRoutesCaseTail(
-		t,
-		&testRenderTreesOptionalInputRoutesCaseTailInputs{
-			owner:   &owner,
-			inputs:  &inputs,
-			app:     &app,
-			cluster: &cluster,
-			stable:  &stable,
-			fullApp: &fullApp,
-		},
-	)
-}
-
-func testRenderTreesOptionalInputRoutesCaseTail(
-	t *testing.T,
-	tailCaseInput *testRenderTreesOptionalInputRoutesCaseTailInputs,
-) {
-	t.Helper()
-	cfg := treeConfig{
-		Cache:           (*tailCaseInput.owner),
-		Concurrency:     2,
-		BaseInput:       (*tailCaseInput.inputs).BaseInput,
-		Input:           (*tailCaseInput.inputs).Source,
-		ExternalChanges: (*tailCaseInput.inputs).Changes,
-	}
-	baseTree := Tree{
-		RepoRoot: (*tailCaseInput.inputs).BaseInput.LocalPath,
-		Path:     (*tailCaseInput.inputs).BaseScanPath,
-		SelfURLs: []string{"https://example.test/cluster.git"},
-	}
-	headTree := Tree{
-		RepoRoot: (*tailCaseInput.inputs).Source.LocalPath,
-		Path:     (*tailCaseInput.inputs).ScanPath,
-		SelfURLs: []string{"https://example.test/cluster.git"},
-	}
-	var first [2][]byte
-	for run := range 2 {
-		renderedTrees2, err := renderTreesForTest(t.Context(), t,
-			[]Tree{
-				{
-					RepoRoot:        baseTree.RepoRoot,
-					Path:            baseTree.Path,
-					SelfURLs:        baseTree.SelfURLs,
-					ID:              manifest.TreeID{Cluster: ".", Side: manifest.TreeBase},
-					Input:           cfg.BaseInput,
-					BaseInput:       cfg.Input,
-					ExternalChanges: cfg.ExternalChanges,
-				},
-				{
-					RepoRoot:        headTree.RepoRoot,
-					Path:            headTree.Path,
-					SelfURLs:        headTree.SelfURLs,
-					ID:              manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
-					Input:           cfg.Input,
-					BaseInput:       cfg.BaseInput,
-					ExternalChanges: cfg.ExternalChanges,
-				},
-			},
-			cfg.Config,
-		)
-		base, head := renderedTrees2[0], renderedTrees2[1]
-		assert.NoError(t, err)
-		for side, rendered := range []Rendered{base, head} {
-			assert.FatalIf(
-				t,
-				rendered.Result == nil || rendered.Orchestrator == nil,
-				"side %d missing render result",
-				side,
-			)
-			for _, id := range []manifest.NamedResource{(*tailCaseInput.app), (*tailCaseInput.cluster)} {
-				info, _ := rendered.store.GetStatus(id)
-				assert.ErrorIf(
-					t,
-					info.Outcome() != store.OutcomePassed,
-					"side %d required %s was not reconciled: %+v",
-					side,
-					id,
-					info,
-				)
-			}
-			ordering, dispatched := rendered.store.GetStatus((*tailCaseInput.stable))
-			assert.Equal(t, dispatched, true)
-			assert.Equal(t, ordering.Outcome(), store.OutcomePassed)
-			byParent := outputByParent(rendered.Result.Manifests)
-			assert.Equal(t, len(byParent[(*tailCaseInput.stable)]), 0)
-			assert.Diff(t, byParent[(*tailCaseInput.app)], (*tailCaseInput.fullApp)[side])
-			type producerBatch struct {
-				Parent    manifest.NamedResource `json:"Parent"`
-				Documents []map[string]any       `json:"Documents"`
-			}
-			var batches []producerBatch
-			for _, batch := range rendered.Result.Manifests {
-				var parent manifest.NamedResource
-				if batch.Parent != nil {
-					parent = batch.Parent.Named()
-				}
-				batches = append(batches, producerBatch{parent, batch.Documents})
-			}
-			body, err := json.Marshal(batches)
-			assert.NoError(t, err)
-			if run == 0 {
-				first[side] = body
-			} else {
-				assert.Equal(t, string(body), string(first[side]))
-			}
-		}
-	}
-}
-
-type testRenderTreesOptionalInputRoutesCaseTailInputs struct {
-	owner **sourcecache.
-		Cache
-
-	inputs **baseline.
-		Result
-
-	app *manifest.
-		NamedResource
-
-	cluster *manifest.
-		NamedResource
-
-	stable *manifest.
-		NamedResource
-
-	fullApp *[][]map[string]any
 }

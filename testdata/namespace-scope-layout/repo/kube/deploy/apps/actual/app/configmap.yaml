@@ -1,6 +1,0 @@
-apiVersion: v1
-data:
-  application: actual
-kind: ConfigMap
-metadata:
-  name: application-settings

@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
@@ -11,6 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -26,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -41,7 +45,8 @@ func (f *includeRepository) Load(_ *url.URL) (storage.Storer, error) {
 	if f.fail {
 		return nil, fs.ErrNotExist
 	}
-	return f.repository.Storer, nil
+	// Connections share one Git repository and must never close its storage.
+	return struct{ storage.Storer }{f.repository.Storer}, nil
 }
 
 func TestPlanTree_IncludeConstruction(t *testing.T) {
@@ -68,8 +73,8 @@ func testPlanTreeIncludeConstruction(t *testing.T, scenario string) {
 	root, remote := t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	want := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: included\ndata:\n  value: remote\n"
-	testutil.WriteFile(t, remote, "app/kustomization.yaml", "resources: [cm.yaml]\n")
+	want := manifesttest.YAML(manifesttest.ConfigMap("", "included", map[string]string{"value": "remote"}))
+	testutil.WriteFile(t, remote, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	testutil.WriteFile(t, remote, "app/cm.yaml", want)
 	testutil.WriteFile(t, remote, "policy", "")
 	repo := testutil.GitInit(t, remote)
@@ -114,46 +119,80 @@ func testPlanTreeIncludeConstruction(t *testing.T, scenario string) {
 	if scenario == "cycle" {
 		inputName = "cluster"
 	}
-	cluster := fmt.Sprintf(
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: cluster\n  namespace: flux-system\nspec:\n  url: https://self.invalid/repo\n  interval: 1m\n  include:\n  - repository:\n      name: %s\n    fromPath: app\n    toPath: included\n",
-		inputName,
-	)
+	cluster := &sourcev1.GitRepository{
+		Name:      "cluster",
+		Namespace: "flux-system",
+		Spec: sourcev1.GitRepositorySpec{
+			URL:      "https://self.invalid/repo",
+			Interval: metav1.Duration{Duration: time.Minute},
+			Include: []sourcev1.GitRepositoryInclude{
+				{GitRepositoryRef: fluxmeta.LocalObjectReference{Name: inputName}, FromPath: "app", ToPath: "included"},
+			},
+		},
+	}
 	if scenario == "sparse" {
-		cluster += "  sparseCheckout:\n  - cluster.yaml\n  - entry.yaml\n  - kustomization.yaml\n  - remote.yaml\n"
+		cluster.Spec.SparseCheckout = []string{"cluster.yaml", "entry.yaml", "kustomization.yaml", "remote.yaml"}
 	}
 	if scenario == "copied policy" {
-		cluster += "  - repository:\n      name: remote\n    fromPath: policy\n    toPath: .sourceignore\n"
+		cluster.Spec.Include = append(
+			cluster.Spec.Include,
+			sourcev1.GitRepositoryInclude{
+				GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "remote"},
+				FromPath:         "policy",
+				ToPath:           ".sourceignore",
+			},
+		)
 		testutil.WriteFile(t, root, ".sourceignore", "reinclude.txt\n")
 		testutil.WriteFile(t, root, "reinclude.txt", "admitted before filtering")
 	}
-	testutil.WriteFile(t, root, "cluster.yaml", cluster)
-	remoteSource := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: remote\n  namespace: flux-system\nspec:\n  url: git://remote.invalid/repo\n  interval: 1m\n"
+	testutil.WriteFile(t, root, "cluster.yaml", manifesttest.YAML(cluster))
+	remoteSource := &sourcev1.GitRepository{
+		Name:      "remote",
+		Namespace: "flux-system",
+		Spec: sourcev1.GitRepositorySpec{
+			URL:      "git://remote.invalid/repo",
+			Interval: metav1.Duration{Duration: time.Minute},
+		},
+	}
 	if scenario == "long cycle" {
-		remoteSource += "  include:\n  - repository:\n      name: cluster\n    fromPath: app\n    toPath: cyclic\n"
+		remoteSource.Spec.Include = []sourcev1.GitRepositoryInclude{
+			{GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "cluster"}, FromPath: "app", ToPath: "cyclic"},
+		}
 	}
 	if scenario == "nested" {
-		remoteSource += "  include:\n  - repository:\n      name: leaf\n    fromPath: app/cm.yaml\n    toPath: nested.yaml\n"
+		remoteSource.Spec.Include = []sourcev1.GitRepositoryInclude{
+			{
+				GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "leaf"},
+				FromPath:         "app/cm.yaml",
+				ToPath:           "nested.yaml",
+			},
+		}
 		testutil.WriteFile(
 			t,
 			root,
 			"leaf.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: leaf\n  namespace: flux-system\nspec:\n  url: git://remote.invalid/repo\n  interval: 1m\n",
+			manifesttest.YAML(
+				&sourcev1.GitRepository{
+					Name:      "leaf",
+					Namespace: "flux-system",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:      "git://remote.invalid/repo",
+						Interval: metav1.Duration{Duration: time.Minute},
+					},
+				},
+			),
 		)
 	}
-	testutil.WriteFile(t, root, "remote.yaml", remoteSource)
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "remote.yaml", manifesttest.YAML(remoteSource))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry.yaml",
-		testutil.KustomizationYAML(
-			"entry",
-			"flux-system",
-			"  path: ./included\n  sourceRef:\n    kind: GitRepository\n    name: cluster\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "entry", "./included", manifesttest.GitSource("", "cluster")),
 	)
-	rootResources := "resources: [cluster.yaml, remote.yaml, entry.yaml]\n"
+	rootResources := manifesttest.Resources("cluster.yaml", "remote.yaml", "entry.yaml")
 	if scenario == "nested" {
-		rootResources = "resources: [cluster.yaml, remote.yaml, leaf.yaml, entry.yaml]\n"
+		rootResources = manifesttest.Resources("cluster.yaml", "remote.yaml", "leaf.yaml", "entry.yaml")
 	}
 	testutil.WriteFile(t, root, "kustomization.yaml", rootResources)
 	tree := Tree{
@@ -171,7 +210,7 @@ func testPlanTreeIncludeConstruction(t *testing.T, scenario string) {
 		count = 2
 	}
 	c := &includeConstructionCase{
-		root: root, remote: remote, scenario: scenario, want: want, cluster: cluster,
+		root: root, remote: remote, scenario: scenario, want: want, cluster: manifesttest.YAML(cluster),
 		tree: tree, cfg: cfg, backing: backing, beforeRoot: beforeRoot, beforeRemote: beforeRemote,
 		successful: successful,
 	}

@@ -10,6 +10,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -132,13 +136,17 @@ func admittedCredentialSource(t *testing.T, endpoint, kind, reference string) (m
 	if kind == manifest.KindOCIRepository {
 		spec["url"] = "oci://" + strings.TrimPrefix(endpoint, "http://") + "/repo"
 	}
-	parsed, err := manifest.ParseDoc(
-		map[string]any{
-			"apiVersion": manifest.SourceDomain + "/v1",
-			"kind":       kind,
-			"metadata":   map[string]any{"name": "repo", "namespace": "apps"},
-			"spec":       spec,
+	declaration := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: manifest.SourceDomain + "/v1",
+			Kind:       kind,
+			Name:       "repo",
+			Namespace:  "apps",
 		},
+	)
+	declaration["spec"] = spec
+	parsed, err := manifest.ParseDoc(
+		declaration,
 		manifest.ParseDocOptions{},
 	)
 	assert.NoError(t, err)

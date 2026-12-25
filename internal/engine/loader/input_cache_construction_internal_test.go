@@ -12,6 +12,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 	"oras.land/oras-go/v2/errdef"
 
@@ -32,14 +40,25 @@ func TestInputCache_CurrentConstructionMatchesCold(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := fstest.MapFS{
-				"kustomization.yml": {Data: []byte("namespace: old\nresources: [object.yaml]\n")},
-				"object.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\ndata: {value: before}\n"),
+				"kustomization.yml": {
+					Data: []byte(
+						manifesttest.YAML(types.Kustomization{Namespace: "old", Resources: []string{"object.yaml"}}),
+					),
 				},
+				"object.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "object", map[string]string{"value": "before"}),
+				),
 			}
 			declaration := func(path string) []byte {
 				return []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: child, namespace: flux-system}\nspec:\n  path: ./" + path + "\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
+					manifesttest.YAML(
+						manifesttest.KustomizationFrom(
+							"flux-system",
+							"child",
+							"./"+path,
+							manifesttest.GitSource("", "flux-system"),
+						),
+					),
 				)
 			}
 			switch name {
@@ -65,22 +84,31 @@ func TestInputCache_CurrentConstructionMatchesCold(t *testing.T) {
 			case "declaration reverse":
 				files["object.yaml"].Data = declaration("before")
 			case "builder":
-				files["kustomization.yml"] = &fstest.MapFile{Data: []byte("namespace: new\nresources: [object.yaml]\n")}
+				files["kustomization.yml"] = &fstest.MapFile{
+					Data: []byte(
+						manifesttest.YAML(types.Kustomization{Namespace: "new", Resources: []string{"object.yaml"}}),
+					),
+				}
 			case "precedence":
 				files["kustomization.yaml"] = &fstest.MapFile{
-					Data: []byte("namespace: first\nresources: [object.yaml]\n"),
+					Data: []byte(
+						manifesttest.YAML(types.Kustomization{Namespace: "first", Resources: []string{"object.yaml"}}),
+					),
 				}
 			case "removed":
 				delete(files, "object.yaml")
-				files["kustomization.yml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+				files["kustomization.yml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 			case "added":
-				files["added.yaml"] = &fstest.MapFile{
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: added}\n"),
-				}
+				files["added.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "added", nil))
 			case "list":
 				files["object.yaml"] = &fstest.MapFile{
 					Data: []byte(
-						"apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: first}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: second}\n",
+						manifesttest.YAML(
+							manifesttest.List(
+								manifesttest.ConfigMap("", "first", nil),
+								manifesttest.ConfigMap("", "second", nil),
+							),
+						),
 					),
 				}
 			}
@@ -151,19 +179,15 @@ func TestInputCache_IncompleteAcceptanceMatchesCold(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	root := t.TempDir()
+	ownerOwner := manifesttest.Kustomization("apps", "owner", "./children")
+	ownerOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"NAME": "resolved", "NS": "work"}}
 	files := fstest.MapFS{
-		"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
-		"owner.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner, namespace: apps}\nspec: {path: ./children, postBuild: {substitute: {NAME: resolved, NS: work}}}\n",
-			),
-		},
-		"children/child.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: '${NAME}', namespace: '${NS}'}\nspec: {path: ./payload}\n",
-			),
-		},
-		"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
+		"owner.yaml":  manifesttest.ManifestFile(ownerOwner),
+		"children/child.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("${NS}", "${NAME}", "./payload"),
+		),
+		"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}
 	owner, err := cache.New(t.Context(), t.TempDir())
 	assert.NoError(t, err)
@@ -220,49 +244,92 @@ func TestInputCache_ArtifactGeneratorProduction(t *testing.T) {
 	t.Parallel()
 	const generatorFile = "shared/generator.yaml"
 	root := t.TempDir()
-	files := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [entry.yaml]\n")},
-		"entry.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: entry, namespace: apps}
-spec: {path: ./apps}
-`)},
-		"apps/kustomization.yaml": {
-			Data: []byte("namespace: apps\nresources: [consumer.yaml]\ncomponents: [../shared]\n"),
+	consumer := manifesttest.KustomizationFrom(
+		"apps",
+		"consumer",
+		"./leaf",
+		kustomizev1.CrossNamespaceSourceReference{
+			Kind:      sourcev1.ExternalArtifactKind,
+			Namespace: "delivery",
+			Name:      "bundle-api",
 		},
-		"apps/consumer.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: consumer, namespace: apps}
-spec:
-  path: ./leaf
-  targetNamespace: delivery-api
-  sourceRef: {kind: ExternalArtifact, namespace: delivery, name: bundle-api}
-`)},
-		"shared/kustomization.yaml": {Data: []byte(`apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-resources: [generator.yaml]
-`)},
-		generatorFile: {Data: []byte(`apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: generator, namespace: authored}
-spec:
-  sources: [{alias: repo, kind: GitRepository, namespace: flux-system, name: flux-system}]
-  pathPattern: '@repo/apps/{app}'
-  artifacts:
-  - {name: local, copy: [{from: '@repo/copied/', to: '@artifact/'}]}
-  - {name: 'bundle-{app}', namespace: delivery, copy: [{from: '@repo/copied/', to: '@artifact/'}]}
-  - {name: 'branch-{app}', namespace: 'delivery-{app}', copy: [{from: '@repo/copied/', to: '@artifact/'}]}
-  managedNamespaces:
-    allowedNames: ['true']
-    metadata: {fromSource: {path: '@repo/metadata/{app}.yaml'}}
-`)},
+	)
+	consumer.Spec.TargetNamespace = "delivery-api"
+	files := fstest.MapFS{
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("entry.yaml"))},
+		"entry.yaml":         manifesttest.ManifestFile(manifesttest.Kustomization("apps", "entry", "./apps")),
+		"apps/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						Namespace:  "apps",
+						Resources:  []string{"consumer.yaml"},
+						Components: []string{"../shared"},
+					},
+				),
+			),
+		},
+		"apps/consumer.yaml": manifesttest.ManifestFile(consumer),
+		"shared/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						Resources:  []string{"generator.yaml"},
+					},
+				),
+			),
+		},
+		generatorFile: manifesttest.ManifestFile(
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "authored",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{
+							Alias:     "repo",
+							Kind:      sourcev1.GitRepositoryKind,
+							Namespace: "flux-system",
+							Name:      "flux-system",
+						},
+					},
+					PathPattern: "@repo/apps/{app}",
+					OutputArtifacts: []watcherv1.OutputArtifact{
+						{Name: "local", Copy: []watcherv1.CopyOperation{{From: "@repo/copied/", To: "@artifact/"}}},
+						{
+							Name:      "bundle-{app}",
+							Namespace: "delivery",
+							Copy:      []watcherv1.CopyOperation{{From: "@repo/copied/", To: "@artifact/"}},
+						},
+						{
+							Name:      "branch-{app}",
+							Namespace: "delivery-{app}",
+							Copy:      []watcherv1.CopyOperation{{From: "@repo/copied/", To: "@artifact/"}},
+						},
+					},
+					ManagedNamespaces: &watcherv1.ManagedNamespaces{
+						AllowedNames: []string{"true"},
+						Metadata: &watcherv1.ManagedNamespacesMetadata{
+							FromSource: &watcherv1.NamespaceMetadataFromSource{Path: "@repo/metadata/{app}.yaml"},
+						},
+					},
+				},
+			},
+		),
 	}
 	const metadataFile = "metadata/api.yaml"
 	withMetadata := maps.Clone(files)
-	withMetadata[metadataFile] = &fstest.MapFile{Data: []byte("labels: {team: api}\n")}
+	withMetadata[metadataFile] = &fstest.MapFile{
+		Data: []byte(manifesttest.YAML(watcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "api"}})),
+	}
 	const unrelatedFile = "unrelated/file.yaml"
 	withUnrelated := maps.Clone(files)
-	withUnrelated[unrelatedFile] = &fstest.MapFile{Data: []byte("labels: {team: other}\n")}
+	withUnrelated[unrelatedFile] = &fstest.MapFile{
+		Data: []byte(
+			manifesttest.YAML(watcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "other"}}),
+		),
+	}
 	c, err := cache.New(t.Context(), t.TempDir())
 	assert.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })

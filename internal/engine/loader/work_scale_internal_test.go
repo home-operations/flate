@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -20,24 +20,14 @@ func TestTraversal_FileScaleWork(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			var resources strings.Builder
+			resources := make([]string, 0, count)
 			for i := range count {
 				name := fmt.Sprintf("cm-%04d.yaml", i)
-				fmt.Fprintf(&resources, "- %s\n", name)
-				testutil.WriteFile(
-					t,
-					root,
-					name,
-					fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm-%d}\n", i),
-				)
+				resources = append(resources, name)
+				testutil.WriteManifests(t, root, name, manifesttest.ConfigMap("", "cm-"+strconv.Itoa(i), nil))
 			}
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources:\n"+resources.String())
-			testutil.WriteFile(
-				t,
-				root,
-				"unrelated.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n",
-			)
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources(resources...))
+			testutil.WriteManifests(t, root, "unrelated.yaml", manifesttest.ConfigMap("", "unrelated", nil))
 			work := &manifest.WorkRecord{}
 			walk := traversal{
 				work:      work,
@@ -70,8 +60,8 @@ func TestLoad_WorkCensusLifetime(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"} {
-		testutil.WriteFile(t, root, name+".yaml", testutil.KustomizationYAML(name, "apps", "  path: ./"+name+"\n"))
-		testutil.WriteFile(t, root, name+"/kustomization.yaml", "resources: []\n")
+		testutil.WriteManifests(t, root, name+".yaml", manifesttest.Kustomization("apps", name, "./"+name))
+		testutil.WriteFile(t, root, name+"/kustomization.yaml", manifesttest.Resources())
 	}
 	st := store.New()
 	var recorder manifest.WorkRecorder

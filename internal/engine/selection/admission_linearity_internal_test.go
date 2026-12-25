@@ -9,9 +9,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -248,7 +250,13 @@ func publishedAdmissionDeclarations(t *testing.T, count int) *Session {
 	for i := range paths {
 		name := fmt.Sprintf("item-%05d", i)
 		paths[i] = name + ".yaml"
-		files[paths[i]] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(name, "apps", "  suspend: true\n"))}
+		files[paths[i]] = manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      name,
+				Namespace: "apps",
+				Spec:      kustomizev1.KustomizationSpec{Suspend: true},
+			},
+		)
 	}
 	st := store.New()
 	st.SetArtifact(

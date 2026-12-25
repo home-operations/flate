@@ -11,26 +11,20 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func testAdmitGraphProjectionBootstrapDocumentOwners(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/siblings.yaml",
-		testutil.KustomizationYAML(
-			"excluded",
-			"apps",
-			"  path: ./leaf\n",
-		)+"---\n"+testutil.KustomizationYAML(
-			"self",
-			"apps",
-			"  path: ./app\n",
-		),
+		manifesttest.Kustomization("apps", "excluded", "./leaf"),
+		manifesttest.Kustomization("apps", "self", "./app"),
 	)
 	l := New(store.New())
 	l.SourceRoot = root

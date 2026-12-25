@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -25,7 +27,7 @@ func testAcquireConditionalValidationOwnerUserinfo(t *testing.T) {
 
 	const password = "owner-cache-test-password"
 	const token = "owner-cache-test-query-token"
-	const content = "stable: true\n"
+	content := manifesttest.YAML(map[string]bool{"stable": true})
 	var trace remoteHTTPTrace
 	srv := trace.serve(t, func() string { return content })
 	endpoint, err := url.Parse(srv.URL + "/input?token=" + token)

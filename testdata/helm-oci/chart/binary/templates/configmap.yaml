@@ -1,5 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: chart-output}
-binaryData:
-  payload: {{ .Values.payload | quote }}

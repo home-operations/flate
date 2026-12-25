@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -20,14 +23,13 @@ type dependencyFixture struct {
 	document map[string]any
 }
 
-func emissionDependency(t *testing.T, name, spec string) dependencyFixture {
+func emissionDependency(t *testing.T, name string, spec *kustomizev1.KustomizationSpec) dependencyFixture {
 	t.Helper()
-	docs, err := testutil.SplitDocs([]byte(testutil.KustomizationYAML(name, "apps", spec)))
-	assert.FatalIf(t, err != nil, "%v", err)
-	parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
+	doc := manifesttest.Document(&kustomizev1.Kustomization{Namespace: "apps", Name: name, Spec: *spec})
+	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj := parsed.Object
 	assert.FatalIf(t, err != nil, "%v", err)
-	return dependencyFixture{object: obj.(*manifest.Kustomization), document: docs[0]}
+	return dependencyFixture{object: obj.(*manifest.Kustomization), document: doc}
 }
 
 func TestEmit_DependencySubstitutions(t *testing.T) {
@@ -54,7 +56,9 @@ func TestEmit_DependencySubstitutionsConcurrent(t *testing.T) {
 	emissionDependencyResult1 := emissionDependency(
 		t,
 		"supplier",
-		"  postBuild: {substitute: {PREFIX: 'prod-', NS: shared}}\n",
+		&kustomizev1.KustomizationSpec{
+			PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-", "NS": "shared"}},
+		},
 	)
 	supplier, _ := emissionDependencyResult1.object, emissionDependencyResult1.document
 	st.AddObject(supplier)
@@ -68,13 +72,18 @@ func TestEmit_DependencySubstitutionsConcurrent(t *testing.T) {
 		emissionDependencyResult2 := emissionDependency(
 			t,
 			fmt.Sprintf("parent-%d", i),
-			"  path: ./children\n  postBuild: {substitute: {PREFIX: 'prod-', NS: shared}}\n",
+			&kustomizev1.KustomizationSpec{
+				Path:      "./children",
+				PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-", "NS": "shared"}},
+			},
 		)
 		parents[i], _ = emissionDependencyResult2.object, emissionDependencyResult2.document
 		emissionDependencyResult3 := emissionDependency(
 			t,
 			fmt.Sprintf("child-%d", i),
-			"  dependsOn: [{name: '${PREFIX:-dev-}config', namespace: '${NS}'}]\n",
+			&kustomizev1.KustomizationSpec{
+				DependsOn: []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config", Namespace: "${NS}"}},
+			},
 		)
 		children[i], docs[i] = emissionDependencyResult3.object, emissionDependencyResult3.document
 		st.AddObject(parents[i])
@@ -124,25 +133,36 @@ func TestEmit_DependencySubstitutionsConcurrent(t *testing.T) {
 func TestEmit_ParentDependencyNamespace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, parentSpec, dependency, namespace, wantName, wantNamespace, disabled string
+		name, dependency, namespace, wantName, wantNamespace, disabled string
+		parentSpec                                                     *kustomizev1.PostBuild
 	}{
-		{name: "enabled", parentSpec: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", dependency: "${DEP}", namespace: "${TEAM}", wantName: "ready", wantNamespace: "shared"},
-		{name: "disabled annotation", parentSpec: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", dependency: "${DEP}", namespace: "${TEAM}", wantName: "${DEP}", wantNamespace: "${TEAM}", disabled: "annotations"},
-		{name: "disabled label", parentSpec: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", dependency: "${DEP}", namespace: "${TEAM}", wantName: "${DEP}", wantNamespace: "${TEAM}", disabled: "labels"},
+		{name: "enabled", parentSpec: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, dependency: "${DEP}", namespace: "${TEAM}", wantName: "ready", wantNamespace: "shared"},
+		{name: "disabled annotation", parentSpec: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, dependency: "${DEP}", namespace: "${TEAM}", wantName: "${DEP}", wantNamespace: "${TEAM}", disabled: "annotations"},
+		{name: "disabled label", parentSpec: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, dependency: "${DEP}", namespace: "${TEAM}", wantName: "${DEP}", wantNamespace: "${TEAM}", disabled: "labels"},
 		{name: "inactive", dependency: "${DEP:-ready}", namespace: "${TEAM:-shared}", wantName: "${DEP:-ready}", wantNamespace: "${TEAM:-shared}"},
-		{name: "always", parentSpec: "  postBuild: {substituteStrategy: Always}\n", dependency: "${DEP:-ready}", namespace: "${TEAM:-shared}", wantName: "ready", wantNamespace: "shared"},
-		{name: "escaped", parentSpec: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", dependency: "$${DEP:-ready}", namespace: "$${TEAM:-shared}", wantName: "${DEP:-ready}", wantNamespace: "${TEAM:-shared}"},
+		{name: "always", parentSpec: &kustomizev1.PostBuild{SubstituteStrategy: kustomizev1.SubstituteStrategyAlways}, dependency: "${DEP:-ready}", namespace: "${TEAM:-shared}", wantName: "ready", wantNamespace: "shared"},
+		{name: "escaped", parentSpec: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, dependency: "$${DEP:-ready}", namespace: "$${TEAM:-shared}", wantName: "${DEP:-ready}", wantNamespace: "${TEAM:-shared}"},
 		{name: "literal", dependency: "ready", namespace: "shared", wantName: "ready", wantNamespace: "shared"},
 		{name: "namespace default", dependency: "ready", wantName: "ready"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
-			parent := emissionDependency(t, "parent", "  path: ./children\n"+tc.parentSpec)
-			child := emissionDependency(t, "child", fmt.Sprintf(
-				"  path: ./app\n  dependsOn: [{name: %q, namespace: %q, readyExpr: 'true'}]\n",
-				tc.dependency, tc.namespace,
-			))
+			parent := emissionDependency(
+				t,
+				"parent",
+				&kustomizev1.KustomizationSpec{Path: "./children", PostBuild: tc.parentSpec},
+			)
+			child := emissionDependency(
+				t,
+				"child",
+				&kustomizev1.KustomizationSpec{
+					Path: "./app",
+					DependsOn: []kustomizev1.DependencyReference{
+						{Name: tc.dependency, Namespace: tc.namespace, ReadyExpr: "true"},
+					},
+				},
+			)
 			if tc.disabled != "" {
 				child.document["metadata"].(map[string]any)[tc.disabled] = map[string]any{
 					"kustomize.toolkit.fluxcd.io/substitute": "disabled",
@@ -227,14 +247,18 @@ func testEmitDependencySubstitutionsCase(t *testing.T, testCaseInput *struct {
 
 	st := store.New()
 	c := New(st, nil)
-	emissionDependencyResult4 := emissionDependency(t, "parent", "  path: ./children\n")
+	emissionDependencyResult4 := emissionDependency(t, "parent", &kustomizev1.KustomizationSpec{Path: "./children"})
 	parent, parentDoc := emissionDependencyResult4.object, emissionDependencyResult4.document
 	st.AddObject(parent)
 	for i, declaration := range testCaseInput.declarations {
 		emissionDependencyResult5 := emissionDependency(
 			t,
 			fmt.Sprintf("supplier-%d", i),
-			fmt.Sprintf("  postBuild: {substitute: {PREFIX: %q, NS: resolved}}\n", declaration),
+			&kustomizev1.KustomizationSpec{
+				PostBuild: &kustomizev1.PostBuild{
+					Substitute: map[string]string{"PREFIX": declaration, "NS": "resolved"},
+				},
+			},
 		)
 		supplier, _ := emissionDependencyResult5.object, emissionDependencyResult5.document
 		st.AddObject(supplier)
@@ -242,16 +266,27 @@ func testEmitDependencySubstitutionsCase(t *testing.T, testCaseInput *struct {
 	emissionDependencyResult6 := emissionDependency(
 		t,
 		"later-supplier",
-		"  postBuild: {substitute: {PREFIX: 'later-'}}\n",
+		&kustomizev1.KustomizationSpec{
+			PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "later-"}},
+		},
 	)
 	later, _ := emissionDependencyResult6.object, emissionDependencyResult6.document
 	st.AddObject(later)
-	emissionDependencyResult7 := emissionDependency(t, "literal", "  dependsOn: [{name: plain}]\n")
+	emissionDependencyResult7 := emissionDependency(
+		t,
+		"literal",
+		&kustomizev1.KustomizationSpec{DependsOn: []kustomizev1.DependencyReference{{Name: "plain"}}},
+	)
 	literal, literalDoc := emissionDependencyResult7.object, emissionDependencyResult7.document
 	emissionDependencyResult8 := emissionDependency(
 		t,
 		"child",
-		"  path: ./app\n  dependsOn: [{name: '${PREFIX:-dev-}config', namespace: '${NS}', readyExpr: 'true'}]\n",
+		&kustomizev1.KustomizationSpec{
+			Path: "./app",
+			DependsOn: []kustomizev1.DependencyReference{
+				{Name: "${PREFIX:-dev-}config", Namespace: "${NS}", ReadyExpr: "true"},
+			},
+		},
 	)
 	child, childDoc := emissionDependencyResult8.object, emissionDependencyResult8.document
 	childDoc["metadata"].(map[string]any)["annotations"] = map[string]any{
@@ -259,7 +294,11 @@ func testEmitDependencySubstitutionsCase(t *testing.T, testCaseInput *struct {
 	}
 	child.Annotations = map[string]string{"kustomize.toolkit.fluxcd.io/substitute": "disabled"}
 	before := child.Clone()
-	emissionDependencyResult9 := emissionDependency(t, "sibling", "  dependsOn: [{name: '${PREFIX:-dev-}config'}]\n")
+	emissionDependencyResult9 := emissionDependency(
+		t,
+		"sibling",
+		&kustomizev1.KustomizationSpec{DependsOn: []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config"}}},
+	)
 	sibling, siblingDoc := emissionDependencyResult9.object, emissionDependencyResult9.document
 	docs := []map[string]any{literalDoc, childDoc, siblingDoc}
 	next := &store.Emission{

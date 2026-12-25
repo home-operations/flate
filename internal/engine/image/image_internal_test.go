@@ -4,31 +4,29 @@ import (
 	"encoding/json"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestExtract_Deployment(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"kind": "Deployment",
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"containers": []any{
-						map[string]any{"image": "ghcr.io/library/nginx:1.27"},
-						map[string]any{"image": "docker.io/library/redis:7"},
-						map[string]any{"image": "nginx:latest"},
-						map[string]any{"image": "nginx"},
-						map[string]any{"image": "redis:7"},
-						map[string]any{"image": "a:b"},
-					},
-					"initContainers": []any{
-						map[string]any{"image": "ghcr.io/owner/init:0.1"},
-					},
-				},
-			},
+	deployment := &appsv1.Deployment{}
+	deployment.Spec.Template.Spec = corev1.PodSpec{
+		Containers: []corev1.Container{
+			{Image: "ghcr.io/library/nginx:1.27"},
+			{Image: "docker.io/library/redis:7"},
+			{Image: "nginx:latest"},
+			{Image: "nginx"},
+			{Image: "redis:7"},
+			{Image: "a:b"},
 		},
+		InitContainers: []corev1.Container{{Image: "ghcr.io/owner/init:0.1"}},
 	}
+	doc := manifesttest.Document(deployment)
 	got := Extract(doc)
 	want := []string{
 		"a:b",
@@ -177,36 +175,28 @@ func TestExtract_EmbeddedPodSpec(t *testing.T) {
 
 func TestExtract_CronJob(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"kind": "CronJob",
-		"spec": map[string]any{"jobTemplate": map[string]any{"spec": map[string]any{
-			"template": map[string]any{"spec": map[string]any{
-				"containers":     []any{map[string]any{"image": "ghcr.io/demo/job:v1"}},
-				"initContainers": []any{map[string]any{"image": "ghcr.io/demo/init:v1"}},
-			}},
-		}}},
+	job := &batchv1.CronJob{}
+	job.Spec.JobTemplate.Spec.Template.Spec = corev1.PodSpec{
+		Containers:     []corev1.Container{{Image: "ghcr.io/demo/job:v1"}},
+		InitContainers: []corev1.Container{{Image: "ghcr.io/demo/init:v1"}},
 	}
+	doc := manifesttest.Document(job)
 	assert.Diff(t, Extract(doc), []string{"ghcr.io/demo/init:v1", "ghcr.io/demo/job:v1"})
 }
 
 func TestExtract_PodEphemeralContainers(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"kind": "Pod",
-		"spec": map[string]any{
-			"ephemeralContainers": []any{map[string]any{"image": "busybox:1.36"}},
-		},
-	}
+	pod := &corev1.Pod{}
+	pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{Image: "busybox:1.36"}}
+	doc := manifesttest.Document(pod)
 	assert.Diff(t, Extract(doc), []string{"busybox:1.36"})
 }
 
 func TestExtract_DigestOnly(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"spec": map[string]any{
-			"containers": []any{map[string]any{"image": "ghcr.io/owner/foo@sha256:" + sha256()}},
-		},
-	}
+	pod := &corev1.Pod{}
+	pod.Spec.Containers = []corev1.Container{{Image: "ghcr.io/owner/foo@sha256:" + sha256()}}
+	doc := manifesttest.Document(pod)
 	assert.Diff(t, Extract(doc), []string{"ghcr.io/owner/foo@sha256:" + sha256()})
 }
 

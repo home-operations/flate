@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -596,6 +598,39 @@ func TestAdmission_DocumentComparisonSkipsMembershipCapture(t *testing.T) {
 	assert.Equal(t, len(counted.roots), 0)
 }
 
+func TestAdmission_ComparePreparedPackageDeclaration(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	raw := &manifest.OCIRepository{Name: "chart", Namespace: "apps"}
+	id := raw.Named()
+	prepared := &manifest.OCIRepository{
+		Name: raw.Name, Namespace: raw.Namespace, Labels: map[string]string{"team": "apps"},
+	}
+	parent := (&manifest.Kustomization{Name: "parent", Namespace: raw.Namespace}).Named()
+	record := manifest.DiscoveryRecord{
+		Authored: id, Builder: "parent/kustomization.yaml", File: "parent/chart.yaml",
+		Declaration: prepared, BuilderOwner: parent, Parent: parent,
+		Productions: []manifest.Production{{Owner: parent, Authored: id, Source: manifest.BootstrapSourceID}},
+	}
+	facts := &solverFacts{
+		store:      st,
+		index:      manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{id: record}},
+		candidates: map[manifest.NamedResource]store.Child{id: {Obj: prepared}},
+	}
+	st.SetDiscoveryIndex(&facts.index)
+	st.AddObject(raw)
+	assert.Equal(t, st.GetObject(id), manifest.BaseManifest(raw))
+	assert.Equal(t, st.GetDeclaration(id), nil)
+	closure := solverClosure(t, st, facts)
+	object, _, _ := closure.prepareInitialIdentity(id)
+	assert.Equal(t, object, manifest.BaseManifest(prepared))
+
+	closure.generation = []store.Child{{Obj: raw}}
+	closure.captureIncoming()
+	object, _, _ = closure.prepareInitialIdentity(id)
+	assert.Equal(t, object, manifest.BaseManifest(raw))
+}
+
 func TestAdmission_CatalogUsesIndexedRecord(t *testing.T) {
 	t.Parallel()
 	for _, indexedRoots := range []bool{false, true} {
@@ -657,8 +692,8 @@ func TestAdmission_RecordProjectsOnlyConsumedContentRoots(t *testing.T) {
 			}
 			if use == "artifact" {
 				obj = &manifest.RawObject{
-					APIVersion: "source.extensions.fluxcd.io/v1beta1",
-					Kind:       "ArtifactGenerator",
+					APIVersion: watcherv1.GroupVersion.String(),
+					Kind:       watcherv1.ArtifactGeneratorKind,
 					Name:       "consumer",
 					Namespace:  "apps",
 					Spec: map[string]any{"sources": []any{

@@ -4,27 +4,25 @@ import (
 	"encoding/base64"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestParseSecret(t *testing.T) {
 	t.Parallel()
 	const sops = "ENC[AES256_GCM,data:Zm9v,iv:YmFy,tag:YmF6,type:str]"
-	yamlDoc := `
-apiVersion: v1
-kind: Secret
-metadata: {name: creds, namespace: flux-system}
-data:
-  password: dGVzdA==
-  cosign.pub: dGhpcy1pcy1ub3QtYS1zZWNyZXQ=
-  enc-blob: ` + sops + `
-stringData:
-  apiKey: real-key
-  enc-key: ` + sops + `
-`
+	doc := manifesttest.Document(&corev1.Secret{
+		Name: "creds", Namespace: "flux-system",
+		Data:       map[string][]byte{"password": []byte("test"), "cosign.pub": []byte("this-is-not-a-secret")},
+		StringData: map[string]string{"apiKey": "real-key", "enc-key": sops},
+	})
+	doc["data"].(map[string]any)["enc-blob"] = sops
 	t.Run("ciphertext retained, plaintext preserved", func(t *testing.T) {
 		t.Parallel()
-		result1, err := ParseDoc(mustYAML(t, yamlDoc), ParseDocOptions{DefaultNamespace: ""})
+		result1, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: ""})
 		sobj := result1.Object
 		s := sobj.(*Secret)
 		assert.FatalIf(t, err != nil,
@@ -42,14 +40,16 @@ stringData:
 
 	t.Run("base64-embedded YAML preserved", func(t *testing.T) {
 		t.Parallel()
-		valuesYAML := "mariadb:\n  enabled: " + sops + "\nwordpressSkipInstall: " + sops + "\n"
-		doc := mustYAML(t, `
-apiVersion: v1
-kind: Secret
-metadata: {name: wordpress-values, namespace: default}
-data:
-  values.yaml: `+base64.StdEncoding.EncodeToString([]byte(valuesYAML))+`
-`)
+		valuesYAML := manifesttest.YAML(
+			map[string]any{"mariadb": map[string]string{"enabled": sops}, "wordpressSkipInstall": sops},
+		)
+		doc := manifesttest.Document(
+			&corev1.Secret{
+				Name:      "wordpress-values",
+				Namespace: "default",
+				Data:      map[string][]byte{"values.yaml": []byte(valuesYAML)},
+			},
+		)
 		result2, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: ""})
 		sobj := result2.Object
 		s := sobj.(*Secret)
@@ -65,17 +65,12 @@ data:
 func TestParseSecret_Idempotent(t *testing.T) {
 	t.Parallel()
 	const sops = "ENC[AES256_GCM,data:Zm9v,iv:YmFy,tag:YmF6,type:str]"
-	yamlDoc := `
-apiVersion: v1
-kind: Secret
-metadata: {name: s, namespace: ns}
-data:
-  token: c2VjcmV0
-  enc: ` + sops + `
-stringData:
-  apiKey: plaintext
-`
-	doc := mustYAML(t, yamlDoc)
+	doc := manifesttest.Document(&corev1.Secret{
+		Name: "s", Namespace: "ns",
+		Data: map[string][]byte{"token": []byte("secret")}, StringData: map[string]string{"apiKey": "plaintext"},
+	})
+	doc["data"].(map[string]any)["enc"] = sops
+
 	result3, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: ""})
 	s1obj := result3.Object
 	s1 := s1obj.(*Secret)

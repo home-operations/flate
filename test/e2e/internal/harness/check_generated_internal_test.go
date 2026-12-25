@@ -1,56 +1,56 @@
 package harness
 
 import (
-	"encoding/json"
-	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/fluxgen"
 	"github.com/home-operations/flate/pkg/manifest"
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 )
 
-func TestGeneratedDiagnostic_Rerun(t *testing.T) {
+func TestReplayCommand_GeneratedCases(t *testing.T) {
 	t.Parallel()
+	const pkg = "./test/e2e/generated"
 	for _, tc := range []struct {
-		name, target, sibling, pattern string
+		target   string
+		seed     uint64
+		expanded bool
+		want     string
 	}{
 		{
-			name: "seeded", target: "TestE2E_Generated/Single/10", sibling: "TestE2E_Generated/Single/101",
-			pattern: `^TestE2E_Generated$/^Single$/^10$`,
+			target: "TestE2E_Generated/Single/10", seed: 10, expanded: true,
+			want: "env FLATE_TEST_SEED=10 FLATE_TEST_GENERATED_ALL=1 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_Generated$/^Single$/^10$'",
 		},
 		{
-			name: "saved", target: "TestE2E_GeneratedRegressions/123.4", sibling: "TestE2E_GeneratedRegressions/123.45",
-			pattern: `^TestE2E_GeneratedRegressions$/^123\.4$`,
+			target: "TestE2E_GeneratedArtifactValues/6", seed: 6,
+			want: "env FLATE_TEST_SEED=6 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_GeneratedArtifactValues$/^6$'",
+		},
+		{
+			target: "FuzzComposedRepositories/seed#4",
+			want:   "go test -race -count=1 ./test/e2e/generated -run '^FuzzComposedRepositories$/^seed#4$'",
+		},
+		{
+			target: "FuzzConfigMapMembership/seed#0/directory",
+			want:   "go test -race -count=1 ./test/e2e/generated -run '^FuzzConfigMapMembership$/^seed#0$/^directory$'",
+		},
+		{
+			target: "FuzzConfigMapMembership/failing-input/dirty",
+			want:   "go test -race -count=1 ./test/e2e/generated -run '^FuzzConfigMapMembership$/^failing-input$/^dirty$'",
+		},
+		{
+			target: "FuzzConfigMapMembership/dirty",
+			want:   "Use the Go fuzz coordinator's replay command for the saved input.",
+		},
+		{
+			target: "FuzzComposedRepositories",
+			want:   "Use the Go fuzz coordinator's replay command for the saved input.",
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()
-			spec := fluxgen.Generate(174, fluxgen.Single)
-			log := generatedDiagnostic(t, tc.target, &spec)
-			message, body, found := strings.Cut(log, "\nSpec: ")
-			assert.FatalIf(t, !found, "missing spec in %q", log)
-			const prefix = "seed=174 tier=1, rerun with -run '"
-			assert.Equal(t, message, prefix+tc.pattern+"'")
-			parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(message, prefix), "'"), "/")
-			target, sibling := strings.Split(tc.target, "/"), strings.Split(tc.sibling, "/")
-			assert.Equal(t, len(parts), len(target))
-			for i, part := range parts {
-				pattern := regexp.MustCompile(part)
-				assert.Equal(t, pattern.MatchString(target[i]), true)
-				if target[i] != sibling[i] {
-					assert.Equal(t, pattern.MatchString(sibling[i]), false)
-				}
-			}
-			var restored fluxgen.Spec
-			assert.NoError(t, json.Unmarshal([]byte(body), &restored))
-			if diff := cmp.Diff(spec, restored); diff != "" {
-				t.Fatalf("logged spec differs (-want +got):\n%s", diff)
-			}
+			assert.Equal(t, replayCommand(pkg, tc.target, tc.seed, tc.expanded), tc.want)
 		})
 	}
 }

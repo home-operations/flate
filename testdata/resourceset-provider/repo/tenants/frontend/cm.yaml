@@ -1,6 +1,0 @@
-apiVersion: v1
-data:
-  greeting: hello-from-frontend
-kind: ConfigMap
-metadata:
-  name: frontend-config

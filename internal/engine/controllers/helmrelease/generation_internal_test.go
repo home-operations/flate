@@ -18,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -140,13 +141,11 @@ func testGeneratedObjectsPublishBeforeSourceWaitCase(
 			Revision: "1.0.0@sha256:abcdef12345675476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8",
 			FS: fstest.MapFS{
 				"chart/Chart.yaml": &fstest.MapFile{
-					Data: []byte("apiVersion: v2\nname: app\nversion: 1.0.0\n"),
+					Data: []byte(manifesttest.ChartMetadata("app", "1.0.0")),
 				},
-				"chart/templates/output.yaml": &fstest.MapFile{
-					Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: complete}\n",
-					),
-				},
+				"chart/templates/output.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "output", map[string]string{"value": "complete"}),
+				),
 			},
 		},
 	)

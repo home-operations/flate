@@ -28,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -110,7 +111,7 @@ func TestContentFingerprint_AcquisitionRemovedAfterAdmission(t *testing.T) {
 	const barrier = "!before-cache"
 	testutil.WriteFile(t, root, acquisition, "temporary cache payload")
 	testutil.WriteFile(t, root, barrier, "stable source bytes")
-	testutil.WriteFile(t, root, "object.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: kept}\n")
+	testutil.WriteManifests(t, root, "object.yaml", manifesttest.ConfigMap("", "kept", nil))
 	current := &cacheMembershipGateFS{
 		FS: os.DirFS(root), barrier: barrier,
 		entered: make(chan struct{}), release: make(chan struct{}),

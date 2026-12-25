@@ -38,9 +38,10 @@ type Decision struct {
 type orderingDeclaration struct {
 	declarationIdentity
 
-	object manifest.BaseManifest
-	source manifest.NamedResource
-	owner  manifest.NamedResource
+	object     manifest.BaseManifest
+	source     manifest.NamedResource
+	sourceView *store.SourceArtifact
+	owner      manifest.NamedResource
 }
 
 // OrderingDeclaration keeps indexed evidence subordinate to accepted producer ownership.
@@ -62,7 +63,7 @@ func (d *Decision) OrderingDeclaration(
 			return nil
 		}
 	}
-	if input := reads.GetArtifact(evidence.source, store.ArtifactContent); input != evidence.artifact ||
+	if input := reads.GetArtifact(evidence.source, store.ArtifactContent); input != evidence.sourceView ||
 		!reads.SourceAdmission(id, evidence.source) || reads.ProducerPublished(evidence.owner) {
 		return nil
 	}
@@ -94,6 +95,11 @@ func (d *Decision) Output(id manifest.NamedResource) bool {
 // Changed treats unrestricted execution as changed.
 func (d *Decision) Changed(id manifest.NamedResource) bool {
 	return d == nil || d.unrestricted || d.roles(id)&dirty != 0
+}
+
+// Promotion requires reconciliation without proving that input content changed.
+func contentChanged(roles uint8) bool {
+	return roles&(dirty|promoted) == dirty
 }
 
 // OrdinaryDemand permits ordinary execution when the decision is nil.
@@ -453,7 +459,8 @@ func (d *Decision) replaceOrderingDeclarations(changes map[manifest.NamedResourc
 	for id := range changes {
 		evidence := changes[id]
 		prior := d.orderingDeclarations[id]
-		if prior.source == evidence.source && prior.owner == evidence.owner &&
+		if prior.source == evidence.source && prior.sourceView == evidence.sourceView &&
+			prior.owner == evidence.owner &&
 			prior.declarationIdentity == evidence.declarationIdentity && manifest.Equal(prior.object, evidence.object) {
 			continue
 		}

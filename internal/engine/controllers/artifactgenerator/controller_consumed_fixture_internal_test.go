@@ -8,11 +8,16 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/controllers/kustomization"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecontroller "github.com/home-operations/flate/internal/engine/controllers/source"
 	"github.com/home-operations/flate/internal/engine/kustomize"
@@ -58,11 +63,14 @@ func (f *consumedFixture) preparePublication(t *testing.T, producer *base.Execut
 		publish = func(input *store.SourceArtifact) {
 			_, _, next := producer.Reads.GetEmission(supplier.Named())
 			defer next.Finish()
-			childDoc := map[string]any{
-				"apiVersion": manifest.SourceDomain + "/v1",
-				"kind":       repo.Kind,
-				"metadata":   map[string]any{"name": repo.Name, "namespace": repo.Namespace},
-			}
+			childDoc := manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: manifest.SourceDomain + "/v1",
+					Kind:       repo.Kind,
+					Name:       repo.Name,
+					Namespace:  repo.Namespace,
+				},
+			)
 			parsed := (&base.Execution{Controller: generator.Controller}).ParseChildren(
 				supplier,
 				testutil.DocumentOccurrences([]map[string]any{childDoc}),
@@ -178,14 +186,10 @@ func acquireConsumedInput(ctx context.Context, t *testing.T, owner *cache.Cache,
 		) {
 			archive := tar.NewWriter(target.Writer)
 			files := fstest.MapFS{
-				"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				"app/cm.yaml": {
-					Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\n" +
-							"metadata: {name: generated-config, namespace: apps}\n" +
-							"data: {value: " + value + "}\n",
-					),
-				},
+				"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"app/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("apps", "generated-config", map[string]string{"value": value}),
+				),
 			}
 			if err := archive.AddFS(files); err != nil {
 				return cache.ProducerResult{}, err
@@ -244,16 +248,14 @@ func (f *consumedFixture) drive(ctx context.Context, t *testing.T) {
 func (f *consumedFixture) startControllers(t *testing.T) *kustomize.TreeCache {
 	t.Helper()
 	st, bodies, owner := f.st, f.bodies, f.owner
-	consumerDoc := map[string]any{
-		"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-		"kind":       manifest.KindKustomization,
-		"metadata":   map[string]any{"name": "consumer", "namespace": "apps"},
-		"spec": map[string]any{
-			"interval":  "1m",
-			"path":      "./app",
-			"sourceRef": map[string]any{"kind": manifest.KindExternalArtifact, "name": "output"},
-		},
-	}
+	consumerOwner := manifesttest.KustomizationFrom(
+		"apps",
+		"consumer",
+		"./app",
+		kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindExternalArtifact, Name: "output"},
+	)
+	consumerOwner.Spec.Interval.Duration = time.Minute
+	consumerDoc := manifesttest.Document(consumerOwner)
 	parseDocResult4, err := manifest.ParseDoc(consumerDoc, manifest.ParseDocOptions{})
 	consumer, authoritative := parseDocResult4.Object, parseDocResult4.Document
 	assert.FatalIf(t, err != nil, "%v", err)

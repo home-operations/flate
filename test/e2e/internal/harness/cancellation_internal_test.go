@@ -9,24 +9,31 @@ import (
 	"testing"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/go-git/go-git/v6/plumbing"
+
 	"github.com/home-operations/flate/internal/cli"
 	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 // cli.Run and SIGTERM MUST remain serial because they change process state.
 func TestRunCLI_CancellationJoins(t *testing.T) {
 	t.Setenv("FLATE_CACHE_DIR", t.TempDir())
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml, app.yaml]\n")
-	testutil.WriteFile(t, root, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: remote, namespace: apps}
-spec: {url: git://cancellation.invalid/repo.git, ref: {branch: main}}
-`)
-	testutil.WriteFile(t, root, "flux/app.yaml", testutil.KustomizationYAML("remote", "apps",
-		"  path: ./work\n  sourceRef: {kind: GitRepository, name: remote}\n"))
+	source := manifesttest.GitRepository("apps", "remote", "git://cancellation.invalid/repo.git")
+	source.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: plumbing.Main.Short()}
+	app := manifesttest.KustomizationFrom(
+		source.Namespace,
+		source.Name,
+		"./work",
+		manifesttest.GitSource("", source.Name),
+	)
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("source.yaml", "app.yaml"))
+	testutil.WriteFile(t, root, "flux/source.yaml", manifesttest.Manifests(source))
+	testutil.WriteFile(t, root, "flux/app.yaml", manifesttest.Manifests(app))
 	entered := make(chan context.Context, 1)
 	routes := sourcegit.Transports{
 		"git": func(ctx context.Context, _ sourcegit.TransportRequest) (sourcegit.Connection, error) {

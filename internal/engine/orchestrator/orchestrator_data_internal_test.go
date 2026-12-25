@@ -10,6 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+	kresource "sigs.k8s.io/kustomize/api/resource"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -24,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -304,7 +313,7 @@ func TestDAGSweep_ClassifiesBeforeTermination(t *testing.T) {
 			map[manifest.NamedResource]string{parent.Named(): "root.yaml", child.Named(): "apps/child.yaml"},
 		),
 	}
-	o.admission = discoveryAdmissionForTest(t, st, t.TempDir())
+	o.admission = discoveryAdmissionForTest(t, st, testutil.TempDir(t))
 	o.controllers.Kustomization = kustomizationctrl.New(st, nil, nil)
 	d := dagDispatcher{o}
 	assert.Equal(t, len(d.Sweep(t.Context(), true)), 0)
@@ -425,7 +434,7 @@ func TestDAGSweep_OrphanDecodeAttributionStable(t *testing.T) {
 	publications := 0
 	u := st.AddListener(store.EventStatusUpdated, func(manifest.NamedResource, any) { publications++ }, false)
 	defer u()
-	o.admission = discoveryAdmissionForTest(t, st, t.TempDir())
+	o.admission = discoveryAdmissionForTest(t, st, testutil.TempDir(t))
 	o.controllers.Kustomization = kustomizationctrl.New(st, nil, nil)
 	d := dagDispatcher{o}
 	assert.Equal(t, len(d.Sweep(t.Context(), true)), 0)
@@ -592,7 +601,7 @@ func testRenderTreesChangedOnlyAndDiffGeneratedInputsCase(
 ) {
 	t.Helper()
 
-	dirs := [2]string{t.TempDir(), t.TempDir()}
+	dirs := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	values := [2]string{"before", "after"}
 	if (*testCaseInput) == "move" || (*testCaseInput) == "delete" ||
 		(*testCaseInput) == "unrelated" {
@@ -606,7 +615,7 @@ func testRenderTreesChangedOnlyAndDiffGeneratedInputsCase(
 			t,
 			root,
 			"kustomization.yaml",
-			"resources: [flux/producer.yaml, flux/consumer.yaml, flux/sibling.yaml]\n",
+			manifesttest.Resources("flux/producer.yaml", "flux/consumer.yaml", "flux/sibling.yaml"),
 		)
 		target, key, file := "settings", "VALUE", "generator.env"
 		if side == 1 {
@@ -619,52 +628,40 @@ func testRenderTreesChangedOnlyAndDiffGeneratedInputsCase(
 				key = "OTHER"
 			}
 		}
-		generator := "  envs: [" + file + "]\n"
-		if side == 1 && (*testCaseInput) == "delete" {
-			generator = "  literals: [VALUE=before]\n"
+		generator := types.ConfigMapArgs{Name: target}
+		if side == 1 && *testCaseInput == "delete" {
+			generator.LiteralSources = []string{"VALUE=before"}
 		} else {
+			generator.EnvSources = []string{file}
 			testutil.WriteFile(t, root, "producer/"+file, key+"="+values[side]+"\n")
 		}
-		testutil.WriteFile(
-			t,
-			root,
-			"producer/kustomization.yaml",
-			"namespace: flux-system\ngeneratorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n- name: "+target+"\n"+generator,
-		)
+		testutil.WriteFile(t, root, "producer/kustomization.yaml", manifesttest.YAML(types.Kustomization{
+			Namespace:          "flux-system",
+			GeneratorOptions:   &types.GeneratorOptions{DisableNameSuffixHash: true},
+			ConfigMapGenerator: []types.ConfigMapArgs{generator},
+		}))
 		for _, name := range []string{"producer", "consumer", "sibling"} {
-			postBuild := ""
-			if name == "consumer" {
-				postBuild = fmt.Sprintf(
-					"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: %s, optional: %t}]\n",
-					target, (*testCaseInput) ==
-						"optional",
-				)
-			}
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/"+name+".yaml",
-				testutil.KustomizationYAML(
-					name,
-					"flux-system",
-					"  path: ./"+name+"\n  sourceRef: {kind: GitRepository, name: flux-system}\n"+postBuild,
-				),
+			ownerInput := manifesttest.KustomizationFrom(
+				"flux-system",
+				name,
+				"./"+name,
+				manifesttest.GitSource("", "flux-system"),
 			)
+			if name == "consumer" {
+				ownerInput.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, target)
+				ownerInput.Spec.PostBuild.SubstituteFrom[0].Optional = *testCaseInput == "optional"
+			}
+			testutil.WriteManifests(t, root, "flux/"+name+".yaml", ownerInput)
 		}
-		testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [result.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("result.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"consumer/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\ndata: {value: '${VALUE:=fallback}'}\n",
+			manifesttest.ConfigMap("", "result", map[string]string{"value": "${VALUE:=fallback}"}),
 		)
-		testutil.WriteFile(t, root, "sibling/kustomization.yaml", "resources: [result.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"sibling/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: untouched}\n",
-		)
+		testutil.WriteFile(t, root, "sibling/kustomization.yaml", manifesttest.Resources("result.yaml"))
+		testutil.WriteManifests(t, root, "sibling/result.yaml", manifesttest.ConfigMap("", "untouched", nil))
 		if (*testCaseInput) == "unrelated" {
 			testutil.WriteFile(t, root, "notes.txt", fmt.Sprintf("revision %d\n", side))
 		}
@@ -772,10 +769,15 @@ func testRenderTreesChangedOnlyAndDiffGeneratedInputsCaseTailSegment(
 			}
 			body, err := json.Marshal(outputByParent(rendered.Result.Manifests)[consumer])
 			assert.NoError(t, err)
-			wantBody := fmt.Sprintf(
-				`[{"apiVersion":"v1","data":{"value":%q},"kind":"ConfigMap","metadata":{"labels":{"kustomize.toolkit.fluxcd.io/name":"consumer","kustomize.toolkit.fluxcd.io/namespace":"flux-system"},"name":"result"}}]`,
-				(*tailCaseInput).values[side],
-			)
+			expected := func(cm *corev1.ConfigMap, parent string) string {
+				cm.Labels = map[string]string{
+					kustomizev1.GroupVersion.Group + "/name":      parent,
+					kustomizev1.GroupVersion.Group + "/namespace": "flux-system",
+				}
+				return string(manifesttest.JSON([]map[string]any{manifesttest.Document(cm)}).Raw)
+			}
+			value := (*tailCaseInput).values[side]
+			wantBody := expected(manifesttest.ConfigMap("", "result", map[string]string{"value": value}), "consumer")
 			assert.Equal(t, string(body), wantBody)
 			if run > 0 {
 				assert.Equal(t, string(body), previous[side])
@@ -785,12 +787,15 @@ func testRenderTreesChangedOnlyAndDiffGeneratedInputsCaseTailSegment(
 			target, key := generatedInputProducerKeysResult.target, generatedInputProducerKeysResult.key
 			producerBody, err := json.Marshal(outputByParent(rendered.Result.Manifests)[producer])
 			assert.NoError(t, err)
-			wantProducer := fmt.Sprintf(
-				`[{"apiVersion":"v1","data":{%q:%q},"kind":"ConfigMap","metadata":{"annotations":{"config.kubernetes.io/origin":"configuredIn: kustomization.yaml\nconfiguredBy:\n  apiVersion: builtin\n  kind: ConfigMapGenerator\n"},"labels":{"kustomize.toolkit.fluxcd.io/name":"producer","kustomize.toolkit.fluxcd.io/namespace":"flux-system"},"name":%q,"namespace":"flux-system"}}]`,
-				key,
-				(*tailCaseInput).values[side],
-				target,
-			)
+			origin := kresource.Origin{
+				ConfiguredIn: "kustomization.yaml",
+				ConfiguredBy: kyaml.ResourceIdentifier{APIVersion: "builtin", Kind: "ConfigMapGenerator"},
+			}
+			annotation, err := origin.String()
+			assert.NoError(t, err)
+			inputCM := manifesttest.ConfigMap("flux-system", target, map[string]string{key: value})
+			inputCM.Annotations = map[string]string{"config.kubernetes.io/origin": annotation}
+			wantProducer := expected(inputCM, "producer")
 			assert.Equal(t, string(producerBody), wantProducer)
 			t.Logf(
 				"state=%s side=%d affected=%v producer=%s consumer=%s",

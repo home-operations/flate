@@ -3,25 +3,22 @@ package manifest
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestStripResourceAttributes(t *testing.T) {
 	t.Parallel()
-	r := map[string]any{
-		"kind": "Deployment",
-		"metadata": map[string]any{
-			"annotations": map[string]any{"helm.sh/chart": "myapp-1.2.3", "keep": "yes"},
-			"labels":      map[string]any{"app.kubernetes.io/version": "1.2.3"},
-		},
-		"spec": map[string]any{
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"annotations": map[string]any{"checksum/config": "abc123"},
-				},
-			},
-		},
+	deployment := &appsv1.Deployment{
+		Annotations: map[string]string{"helm.sh/chart": "myapp-1.2.3", "keep": "yes"},
+		Labels:      map[string]string{"app.kubernetes.io/version": "1.2.3"},
 	}
+	deployment.Spec.Template.Annotations = map[string]string{"checksum/config": "abc123"}
+	r := manifesttest.Document(deployment)
 	StripResourceAttributes(r, []string{
 		"helm.sh/chart",
 		"app.kubernetes.io/version",
@@ -62,26 +59,10 @@ func TestStripResourceAttributes(t *testing.T) {
 // CronJob after the strip pass missed them.
 func TestStripResourceAttributes_CronJob(t *testing.T) {
 	t.Parallel()
-	r := map[string]any{
-		"kind": "CronJob",
-		"metadata": map[string]any{
-			"labels": map[string]any{"helm.sh/chart": "backup-1.0.0", "keep": "yes"},
-		},
-		"spec": map[string]any{
-			"jobTemplate": map[string]any{
-				"metadata": map[string]any{
-					"labels": map[string]any{"helm.sh/chart": "backup-1.0.0"},
-				},
-				"spec": map[string]any{
-					"template": map[string]any{
-						"metadata": map[string]any{
-							"annotations": map[string]any{"checksum/config": "abc123"},
-						},
-					},
-				},
-			},
-		},
-	}
+	job := &batchv1.CronJob{Labels: map[string]string{"helm.sh/chart": "backup-1.0.0", "keep": "yes"}}
+	job.Spec.JobTemplate.Labels = map[string]string{"helm.sh/chart": "backup-1.0.0"}
+	job.Spec.JobTemplate.Spec.Template.Annotations = map[string]string{"checksum/config": "abc123"}
+	r := manifesttest.Document(job)
 	StripResourceAttributes(r, []string{"helm.sh/chart", "checksum/config"})
 
 	{
@@ -107,30 +88,13 @@ func TestStripResourceAttributes_CronJob(t *testing.T) {
 // (one per replica's PVC template).
 func TestStripResourceAttributes_StatefulSetPVCs(t *testing.T) {
 	t.Parallel()
-	r := map[string]any{
-		"kind": "StatefulSet",
-		"spec": map[string]any{
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"labels": map[string]any{"helm.sh/chart": "pg-1.0.0"},
-				},
-			},
-			"volumeClaimTemplates": []any{
-				map[string]any{
-					"metadata": map[string]any{
-						"name":   "data",
-						"labels": map[string]any{"helm.sh/chart": "pg-1.0.0", "app": "pg"},
-					},
-				},
-				map[string]any{
-					"metadata": map[string]any{
-						"name":        "wal",
-						"annotations": map[string]any{"checksum/config": "abc"},
-					},
-				},
-			},
-		},
+	set := &appsv1.StatefulSet{}
+	set.Spec.Template.Labels = map[string]string{"helm.sh/chart": "pg-1.0.0"}
+	set.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{
+		{Name: "data", Labels: map[string]string{"helm.sh/chart": "pg-1.0.0", "app": "pg"}},
+		{Name: "wal", Annotations: map[string]string{"checksum/config": "abc"}},
 	}
+	r := manifesttest.Document(set)
 	StripResourceAttributes(r, []string{"helm.sh/chart", "checksum/config"})
 
 	pvcs := r["spec"].(map[string]any)["volumeClaimTemplates"].([]any)
@@ -158,21 +122,14 @@ func TestStripResourceAttributes_StatefulSetPVCs(t *testing.T) {
 // `flate diff`; non-checksum annotations must survive untouched.
 func TestStripResourceAttributes_ChecksumPrefix(t *testing.T) {
 	t.Parallel()
-	r := map[string]any{
-		"kind": "Deployment",
-		"spec": map[string]any{
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"annotations": map[string]any{
-						"checksum/config":            "a",
-						"checksum/secret":            "b",
-						"checksum/secrets":           "c",
-						"reloader.stakater.com/auto": "true",
-					},
-				},
-			},
-		},
+	deployment := &appsv1.Deployment{}
+	deployment.Spec.Template.Annotations = map[string]string{
+		"checksum/config":            "a",
+		"checksum/secret":            "b",
+		"checksum/secrets":           "c",
+		"reloader.stakater.com/auto": "true",
 	}
+	r := manifesttest.Document(deployment)
 	StripResourceAttributes(r, []string{"checksum/"})
 
 	ann := r["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)

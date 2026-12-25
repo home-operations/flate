@@ -6,12 +6,20 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -141,34 +149,42 @@ func effectiveProviderHistoryLoader(t *testing.T) (*Loader, manifest.NamedResour
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\n" +
-						"kind: Kustomization\n" +
-						"metadata: {name: consumer, namespace: apps}\n" +
-						"spec:\n" +
-						" path: ./payload\n" +
-						" postBuild: {substituteFrom: [{kind: ConfigMap, name: wanted}]}\n",
-				),
-			},
-			"producer.yaml": {
-				Data: []byte(
-					"apiVersion: helm.toolkit.fluxcd.io/v2\n" +
-						"kind: HelmRelease\n" +
-						"metadata: {name: producer, namespace: apps}\n" +
-						"spec:\n" +
-						" interval: 1m\n" +
-						" chart: {spec: {chart: demo, sourceRef: {kind: GitRepository, name: charts}}}\n",
-				),
-			},
+			"consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./payload",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "wanted"}},
+						},
+					},
+				},
+			),
+			"producer.yaml": manifesttest.ManifestFile(
+				&helmv2.HelmRelease{
+					Name:      "producer",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Chart: &helmv2.HelmChartTemplate{
+							Spec: helmv2.HelmChartTemplateSpec{
+								Chart: "demo",
+								SourceRef: &helmv2.CrossNamespaceObjectReference{
+									Kind: sourcev1.GitRepositoryKind,
+									Name: "charts",
+								},
+							},
+						},
+					},
+				},
+			),
 		}},
 	)
 	input := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
 	files := input.FS.(fstest.MapFS)
-	files["demo/Chart.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v2\nname: demo\nversion: 0.1.0\n")}
-	files["demo/templates/cm.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: wanted, namespace: apps}\n"),
-	}
+	files["demo/Chart.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.ChartMetadata("demo", "0.1.0"))}
+	files["demo/templates/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "wanted", nil))
 	charts := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(charts)
 	st.SetArtifact(charts.Named(), input)

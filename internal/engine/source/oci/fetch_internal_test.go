@@ -22,6 +22,10 @@ import (
 	"testing"
 	"time"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -33,6 +37,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -362,9 +367,9 @@ func TestFetcher_ExtractsLayerWithoutTitleAnnotation(t *testing.T) {
 
 	names := []string{"gotk-components.yaml", "kustomization.yaml", "namespace.yaml"}
 	bodies := []string{
-		"kind: ConfigMap\n",
-		"resources: [gotk-components.yaml, namespace.yaml]\n",
-		"kind: Namespace\nmetadata: {name: flux-system}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)),
+		manifesttest.Resources("gotk-components.yaml", "namespace.yaml"),
+		manifesttest.YAML(&corev1.Namespace{Name: "flux-system"}),
 	}
 	files := make(map[string]string, len(names))
 	for i, name := range names {
@@ -441,11 +446,11 @@ func TestFetcher_ExtractsLayerWithoutTitleAnnotation(t *testing.T) {
 			art.Key, err, art.FS)
 	}
 	{
-		want := "kind: ConfigMap\n"
+		want := bodies[0]
 		assert.ErrorIf(t, string(got) != want, "gotk-components.yaml = %q, want %q", got, want)
 	}
 
-	for _, name := range []string{"blobs", "index.json", "oci-layout"} {
+	for _, name := range []string{ocispec.ImageBlobsDir, ocispec.ImageIndexFile, ocispec.ImageLayoutFile} {
 		{
 			_, err := fs.Stat(art.FS, name)
 			assert.ErrorIf(
@@ -469,10 +474,14 @@ func TestFetcher_ExtractCollidesWithOCILayoutName(t *testing.T) {
 	t.Parallel()
 
 	layerBytes := testutil.TarGz(t, map[string]string{
-		"blobs/should-survive.yaml": "kind: ConfigMap\nmetadata:\n  name: survives\n",
-		"index.json":                `{"user": "data"}`,
-		"oci-layout":                "user-owned content",
-		"kustomization.yaml":        "resources:\n- blobs/should-survive.yaml\n",
+		ocispec.ImageBlobsDir + "/should-survive.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "survives", nil)),
+		ocispec.ImageIndexFile: string(
+			manifesttest.JSON(map[string]string{"user": "data"}).Raw,
+		),
+		ocispec.ImageLayoutFile: "user-owned content",
+		"kustomization.yaml": manifesttest.Resources(
+			ocispec.ImageBlobsDir + "/should-survive.yaml",
+		),
 	}, 0o644, gzip.DefaultCompression)
 	configBytes := []byte(`{}`)
 	manifestBytes := mustManifestJSON(t,
@@ -502,11 +511,11 @@ func TestFetcher_ExtractCollidesWithOCILayoutName(t *testing.T) {
 
 	// User's blobs/should-survive.yaml must be intact, not wiped by
 	// the OCI layout cleanup.
-	got, err := fs.ReadFile(art.FS, "blobs/should-survive.yaml")
+	got, err := fs.ReadFile(art.FS, ocispec.ImageBlobsDir+"/should-survive.yaml")
 	assert.FatalIf(t, err != nil, "user's blobs/should-survive.yaml was wiped by cleanup: %v", err)
 	assert.ErrorIf(t, !strings.Contains(string(got), "name: survives"), "survives.yaml content lost: %q", got)
 	// User's index.json + oci-layout files must also survive.
-	for _, name := range []string{"index.json", "oci-layout", "kustomization.yaml"} {
+	for _, name := range []string{ocispec.ImageIndexFile, ocispec.ImageLayoutFile, "kustomization.yaml"} {
 		{
 			_, err := fs.Stat(art.FS, name)
 			assert.ErrorIf(t, err != nil, "user's %s was wiped: %v", name, err)

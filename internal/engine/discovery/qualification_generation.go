@@ -14,10 +14,11 @@ import (
 )
 
 type syncSource struct {
-	source, application manifest.BaseManifest
-	owner               manifest.NamedResource
-	occurrence          selection.OccurrenceID
-	predicted           bool
+	source, application     manifest.BaseManifest
+	owner                   manifest.NamedResource
+	occurrence              selection.OccurrenceID
+	predicted               bool
+	installerUsesSyncSource bool
 }
 
 func (s *syncSource) equal(other *syncSource) bool {
@@ -419,11 +420,29 @@ func (d *Session) addGenerationSources(
 		group.entry = group.entry || reaches
 		if group.object == source.Obj && admission.syncInScope(&application, declaration, reaches) {
 			group.sync = &syncSource{
-				source: source.Obj, application: root.Obj, occurrence: evidence.Occurrence.Declaration,
+				source:      source.Obj,
+				application: root.Obj,
+				occurrence:  evidence.Occurrence.Declaration,
+				installerUsesSyncSource: installerUsesSource(
+					&evidence,
+					owner,
+					application.Source,
+					admission.input.LocalPath,
+				),
 			}
 		}
 	}
 	return nil
+}
+
+func installerUsesSource(evidence *selection.RootEvidence, owner, source manifest.NamedResource, checkout string) bool {
+	if owner == (manifest.NamedResource{}) || owner.ReportHidden() {
+		return evidence.Occurrence.Declaration.Source == checkout
+	}
+	// The declaration's working-tree location can also be observed through another source.
+	return slices.ContainsFunc(evidence.Productions, func(production manifest.Production) bool {
+		return production.Owner == owner && production.Source == source
+	})
 }
 
 func (p *entryPlanner) scopedSyncSource(

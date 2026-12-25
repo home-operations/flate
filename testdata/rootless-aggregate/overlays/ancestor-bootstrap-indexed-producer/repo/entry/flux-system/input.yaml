@@ -1,4 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: install-metadata, namespace: flux-system}
-data: {value: raw}

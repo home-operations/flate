@@ -12,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -24,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,37 +45,38 @@ func (f *r4Fixture) rendered() bool {
 func newR4Fixture(t *testing.T, readerKind, result string, required bool) r4Fixture {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "empty/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "supplier/kustomization.yaml", "resources: [input.yaml]\n")
-	data := "  GREETING: exact\n"
+	testutil.WriteFile(t, root, "empty/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "supplier/kustomization.yaml", manifesttest.Resources("input.yaml"))
+	data := map[string]string{"GREETING": "exact"}
 	if readerKind == manifest.KindHelmRelease {
-		data = "  values.yaml: 'greeting: exact'\n"
+		data = map[string]string{"values.yaml": manifesttest.YAML(map[string]string{"greeting": "exact"})}
 	}
-	testutil.WriteFile(
-		t,
-		root,
-		"supplier/input.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: flux-system}\ndata:\n"+data,
-	)
+	testutil.WriteManifests(t, root, "supplier/input.yaml", manifesttest.ConfigMap("flux-system", "input", data))
 	if result == "empty" {
-		testutil.WriteFile(t, root, "supplier/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "supplier/kustomization.yaml", manifesttest.Resources())
 	}
 	if result == "failed" {
-		testutil.WriteFile(t, root, "supplier/kustomization.yaml", "resources: [missing.yaml]\n")
+		testutil.WriteFile(t, root, "supplier/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 	}
-	testutil.WriteFile(t, root, "reader/kustomization.yaml", "resources: [output.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "reader/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"reader/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: flux-system}\ndata: {greeting: '${GREETING:=fallback}'}\n",
+		manifesttest.ConfigMap("flux-system", "output", map[string]string{"greeting": "${GREETING:=fallback}"}),
 	)
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		root,
 		"chart/templates/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: flux-system}\ndata: {greeting: {{ .Values.greeting | default \"fallback\" | quote }}}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"flux-system",
+				"output",
+				map[string]string{"greeting": "{{ .Values.greeting | default \"fallback\" }}"},
+			),
+		),
 	)
 	o, err := newTestOrchestrator(t, Tree{Path: root, RepoRoot: root}, Config{CacheDir: t.TempDir(), Concurrency: 2})
 	assert.NoError(t, err)
@@ -523,32 +529,37 @@ func testResolveResourceSetInputCase(t *testing.T, testCaseInput testResolveReso
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"reader.yaml",
-		testutil.KustomizationYAML(
-			"reader",
-			"apps",
-			"  path: ./reader\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n  postBuild:\n    substituteFrom: [{kind: "+(*testCaseInput.kind)+", name: input, optional: true}]\n",
-		),
+	owner := manifesttest.KustomizationFrom(
+		"apps",
+		"reader",
+		"./reader",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(t, root, "reader/kustomization.yaml", "resources: [output.yaml]\n")
-	testutil.WriteFile(
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: *testCaseInput.kind, Name: "input", Optional: true}},
+	}
+	testutil.WriteManifests(t, root, "reader.yaml", owner)
+	testutil.WriteFile(t, root, "reader/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"reader/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {greeting: '${GREETING:=fallback}'}\n",
+		manifesttest.ConfigMap("apps", "output", map[string]string{"greeting": "${GREETING:=fallback}"}),
 	)
-	field := "data"
-	if (*testCaseInput.kind) == manifest.KindSecret {
-		field = "stringData"
+	settings := manifesttest.ConfigMap("", "input", map[string]string{"GREETING": "exact"})
+	input := manifesttest.JSON(settings)
+	if *testCaseInput.kind == manifest.KindSecret {
+		input = manifesttest.JSON(&corev1.Secret{Name: settings.Name, StringData: settings.Data})
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"supplier.yaml",
-		"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: supplier, namespace: apps}\nspec:\n  resources:\n    - apiVersion: v1\n      kind: "+(*testCaseInput.kind)+"\n      metadata: {name: input}\n      "+field+": {GREETING: exact}\n",
+		&fluxopv1.ResourceSet{
+			Name:      "supplier",
+			Namespace: "apps",
+			Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{input}},
+		},
 	)
 	var previous map[manifest.NamedResource][]map[string]any
 	closeAssessments := make([]func(), 0, 2)

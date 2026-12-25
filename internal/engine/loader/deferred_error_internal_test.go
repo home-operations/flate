@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -16,7 +18,7 @@ func TestDocumentReader_DeferredCatalogErrorRetainsFailure(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	l := cachedFixtureLoader(t, root, fstest.MapFS{
-		"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+		"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 	}, nil)
 	defer l.Close()
 	file := filepath.Join(root, "object.yaml")

@@ -15,6 +15,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 )
 
@@ -33,7 +34,7 @@ func TestAutoResolve_ModeOnlyMatchesDetect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const name = "cluster/manifest.yaml"
-			const body = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mode-only\n"
+			body := manifesttest.YAML(manifesttest.ConfigMap("", "mode-only", nil))
 			current, original := t.TempDir(), t.TempDir()
 			for _, dir := range []string{current, original} {
 				testutil.WriteFile(t, dir, name, body)

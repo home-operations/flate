@@ -10,6 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 
 	"github.com/home-operations/flate/internal/engine/source/fetcherr"
@@ -147,13 +151,10 @@ func testBasicAuthFromSecretUnavailableMaterialCase1(t *testing.T, tc *struct {
 ) {
 	t.Helper()
 
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindSecret,
-		"metadata":   map[string]any{"name": "metadata-secret", "namespace": "elsewhere"},
-		"data":       tc.data,
-		"stringData": tc.stringData,
-	}
+	secret2 := manifesttest.Document(&corev1.Secret{Name: "metadata-secret", Namespace: "elsewhere"})
+	secret2["data"] = tc.data
+	secret2["stringData"] = tc.stringData
+	doc := secret2
 	if tc.metadata {
 		doc["sops"] = map[string]any{"version": "3.13.3", "mac": "metadata"}
 	}

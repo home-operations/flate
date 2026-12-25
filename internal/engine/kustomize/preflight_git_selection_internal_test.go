@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/pkg/manifest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 //nolint:paralleltest // stubHTTPTransport replaces http.DefaultTransport for upstream selection.
@@ -26,8 +29,8 @@ func TestPreflightGitBase_UpstreamSelection(t *testing.T) {
 		status, http, git     int
 	}{
 		{"markerless repository", "resources", "https://github.com/org/repo/base", "", http.StatusNotFound, 1, 1},
-		{"resource before directory", "resources", "https://github.com/org/repo//base?ref=v1", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: file}\n", http.StatusOK, 1, 0},
-		{"component directory", "components", "https://github.com/org/repo/base", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: file}\n", http.StatusOK, 0, 1},
+		{"resource before directory", "resources", "https://github.com/org/repo//base?ref=v1", manifesttest.YAML(manifesttest.ConfigMap("", "file", nil)), http.StatusOK, 1, 0},
+		{"component directory", "components", "https://github.com/org/repo/base", manifesttest.YAML(manifesttest.ConfigMap("", "file", nil)), http.StatusOK, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var httpCalls, gitCalls atomic.Int32
@@ -40,12 +43,18 @@ func TestPreflightGitBase_UpstreamSelection(t *testing.T) {
 					Request:    r,
 				}, nil
 			}))
-			fsys := memFSWith(t, map[string]string{"kustomization.yaml": tc.role + ":\n  - " + tc.raw + "\n"})
+			recipe := types.Kustomization{}
+			if tc.role == "components" {
+				recipe.Components = []string{tc.raw}
+			} else {
+				recipe.Resources = []string{tc.raw}
+			}
+			fsys := memFSWith(t, map[string]string{"kustomization.yaml": manifesttest.YAML(recipe)})
 			cache := newTestTreeCache(t, "")
 			withFakeGitBase(
 				t,
 				cache,
-				fakeWorktree(t, map[string]string{"base/kustomization.yaml": "resources: []\n"}),
+				fakeWorktree(t, map[string]string{"base/kustomization.yaml": manifesttest.Resources()}),
 				&gitCalls,
 			)
 			err := preflightRemoteResources(t.Context(), cache, fsys, ".")
@@ -77,19 +86,24 @@ func TestPreflightGitBase_PolicyMounts(t *testing.T) {
 				FS: memoryTree(
 					t,
 					map[string]string{
-						"one/kustomization.yaml": "resources: []\n",
-						"two/kustomization.yaml": "resources: []\n",
+						"one/kustomization.yaml": manifesttest.Resources(),
+						"two/kustomization.yaml": manifesttest.Resources(),
 					},
 				),
 			}, nil
 		},
 	)
-	view := memFSWith(t, map[string]string{"kustomization.yaml": `resources:
-- file:///org/repo//one?timeout=1s&submodules=false
-- file:///org/repo//two?timeout=1s&submodules=false
-- file:///org/repo//one?timeout=2s&submodules=false
-- file:///org/repo//one?timeout=2s&submodules=true
-`})
+	view := memFSWith(
+		t,
+		map[string]string{
+			"kustomization.yaml": manifesttest.Resources(
+				"file:///org/repo//one?timeout=1s&submodules=false",
+				"file:///org/repo//two?timeout=1s&submodules=false",
+				"file:///org/repo//one?timeout=2s&submodules=false",
+				"file:///org/repo//one?timeout=2s&submodules=true",
+			),
+		},
+	)
 	{
 		err := preflightRemoteResources(t.Context(), c, view, ".")
 		assert.NoError(t, err)
@@ -158,7 +172,7 @@ func testPreflightGitBaseErrorPrecedenceCase(
 	input := &store.SourceArtifact{
 		FS: memoryTree(
 			t,
-			map[string]string{"kustomization.yaml": "resources: ['" + srv.URL + testCaseInput.path + "']\n"},
+			map[string]string{"kustomization.yaml": manifesttest.Resources(srv.URL + testCaseInput.path)},
 		),
 	}
 	_, _, err := testutil.RenderMaps(

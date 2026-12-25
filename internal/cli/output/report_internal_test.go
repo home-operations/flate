@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/diff"
@@ -502,7 +504,7 @@ func TestReport_OverrideCollisions(t *testing.T) {
 		}
 		return n
 	}
-	alphaRaw := labels("alpha: ", diff.Subject{ID: raw, Kind: "OCIRepository", Name: "alpha: apps/source"})
+	alphaRaw := labels("alpha: ", diff.Subject{ID: raw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/source"})
 	alphaA := labels("alpha: ", diff.Subject{ID: raw, Kind: "Widget.a.example", Name: "alpha: apps/a"})
 	alphaB := labels("alpha: ", diff.Subject{ID: raw, Kind: "Widget", Name: "alpha: apps/b"})
 	betaB := labels("beta: ", diff.Subject{ID: b, Kind: "Widget.b.example", Name: "beta: apps/b"})
@@ -595,14 +597,14 @@ func TestReport_OverrideCollisions(t *testing.T) {
 				},
 			},
 			extra:      [][]manifest.NamedResource{{raw, b, b}, {b}},
-			wantNames:  []diff.Names{*labels("alpha: ", diff.Subject{ID: raw, Kind: "OCIRepository", Name: "alpha: apps/source"}, diff.Subject{ID: b, Kind: "Widget.a.example", Name: "alpha: apps/a"}), *betaB},
+			wantNames:  []diff.Names{*labels("alpha: ", diff.Subject{ID: raw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/source"}, diff.Subject{ID: b, Kind: "Widget.a.example", Name: "alpha: apps/a"}), *betaB},
 			wantModels: [][]*diff.Names{nil, nil},
 			wantWarnings: []diff.Subject{
 				{ID: raw, Kind: "Widget", Name: "alpha: apps/b"},
 				{ID: b, Kind: "Widget", Name: "beta: apps/a"},
 				{ID: raw, Kind: "Widget.a.example", Name: `alpha: apps/a (entry path "warning/a")`},
 				{ID: b, Kind: "Widget.c.example", Name: "beta: apps/c"},
-				{ID: raw, Kind: "OCIRepository", Name: "alpha: apps/source"},
+				{ID: raw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/source"},
 				{ID: b, Kind: "Widget.a.example", Name: "alpha: apps/a"},
 				{},
 				{},
@@ -623,8 +625,8 @@ func TestReport_OverrideCollisions(t *testing.T) {
 			},
 			extra: [][]manifest.NamedResource{nil, {otherChart}},
 			wantNames: []diff.Names{
-				*labels("alpha: ", diff.Subject{ID: chartRaw, Kind: "OCIRepository", Name: "alpha: apps/chart"}),
-				*labels("beta: ", diff.Subject{ID: otherChart, Kind: "HelmChart", Name: "beta: apps/other"}),
+				*labels("alpha: ", diff.Subject{ID: chartRaw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/chart"}),
+				*labels("beta: ", diff.Subject{ID: otherChart, Kind: sourcev1.HelmChartKind, Name: "beta: apps/other"}),
 			},
 			wantModels:   [][]*diff.Names{nil, nil},
 			wantWarnings: []diff.Subject{{ID: chartRaw, Kind: "HelmChart.source.toolkit.fluxcd.io", Name: "alpha: apps/chart"}},

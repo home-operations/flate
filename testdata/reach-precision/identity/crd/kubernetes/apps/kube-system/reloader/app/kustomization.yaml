@@ -1,3 +1,0 @@
-namespace: kube-system
-resources:
-- application.yaml

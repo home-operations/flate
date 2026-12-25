@@ -1,6 +1,0 @@
-apiVersion: v1
-data:
-  value: base
-kind: ConfigMap
-metadata:
-  name: input

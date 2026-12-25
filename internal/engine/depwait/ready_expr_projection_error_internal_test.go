@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -12,6 +15,7 @@ import (
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -19,11 +23,23 @@ import (
 
 func TestReadyExpr_ProjectionError(t *testing.T) {
 	t.Parallel()
-	docs, err := testutil.SplitDocs([]byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: dep, namespace: ns}
-spec: {chartRef: {kind: OCIRepository, name: chart}, values: {version: old}}
-`))
+	docs, err := testutil.SplitDocs(
+		[]byte(
+			manifesttest.YAML(
+				&helmv2.HelmRelease{
+					Name:      "dep",
+					Namespace: "ns",
+					Spec: helmv2.HelmReleaseSpec{
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "chart",
+						},
+						Values: manifesttest.JSON(map[string]string{"version": "old"}),
+					},
+				},
+			),
+		),
+	)
 	assert.FatalIf(t, err != nil, "%v", err)
 	parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
 	obj := parsed.Object

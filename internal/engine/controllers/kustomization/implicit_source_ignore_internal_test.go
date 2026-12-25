@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/engine/kustomize"
@@ -18,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -61,17 +65,21 @@ func TestReconcile_ImplicitSourceIgnore(t *testing.T) {
 			assert.Equal(t, emission.Complete, true)
 			output, err := yaml.Marshal(emission.Manifests[0].Document)
 			assert.NoError(t, err)
-			assert.Equal(t, string(output), `apiVersion: v1
-data:
-  greeting: hi
-kind: ConfigMap
-metadata:
-  labels:
-    kustomize.toolkit.fluxcd.io/name: apps
-    kustomize.toolkit.fluxcd.io/namespace: flux-system
-  name: hello
-  namespace: default
-`)
+			assert.Equal(
+				t,
+				string(output),
+				manifesttest.YAML(
+					&corev1.ConfigMap{
+						Name:      "hello",
+						Namespace: "default",
+						Data:      map[string]string{"greeting": "hi"},
+						Labels: map[string]string{
+							kustomizev1.GroupVersion.Group + "/name":      "apps",
+							kustomizev1.GroupVersion.Group + "/namespace": "flux-system",
+						},
+					},
+				),
+			)
 		})
 	}
 }
@@ -131,11 +139,11 @@ func testPreviousRenderImplicitSourceIgnore(t *testing.T, replacement string) {
 		}
 
 		if replacement == "source" {
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"apps/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: default}\ndata: {greeting: changed}\n",
+				manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": "changed"}),
 			)
 		} else {
 			testutil.WriteFile(t, root, ".sourceignore", "apps/cm.yaml\n")

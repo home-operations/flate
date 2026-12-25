@@ -5,6 +5,10 @@ import (
 	"sync"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -151,17 +155,12 @@ func TestAddEmitted_ConcurrentReplacementReturnsEachIDOnce(t *testing.T) {
 func TestFilter_KeepByNameDoesNotLeakAcrossNamespaces(t *testing.T) {
 	t.Parallel()
 	before, after := t.TempDir(), t.TempDir()
-	testutil.WriteFile(
-		t,
-		before,
-		"changed.yaml",
-		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: same}\n",
-	)
-	testutil.WriteFile(
+	testutil.WriteManifests(t, before, "changed.yaml", &kustomizev1.Kustomization{Name: "same"})
+	testutil.WriteManifests(
 		t,
 		after,
 		"changed.yaml",
-		"apiVersion: foreign.example/v1\nkind: Kustomization\nmetadata: {name: same}\n",
+		&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v1", Kind: "Kustomization", Name: "same"},
 	)
 	changes, err := change.Detect(t.Context(), testInput(before), testInput(after), change.DetectConfig{})
 	assert.NoError(t, err)

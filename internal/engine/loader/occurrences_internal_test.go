@@ -6,13 +6,29 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,20 +54,30 @@ func TestOccurrenceClaims_CapturedSubsetAndIdentity(t *testing.T) {
 	st.AddObject(&manifest.Kustomization{Name: "stored", Namespace: "apps", Path: "unrelated"})
 	for _, side := range []string{"one", "two"} {
 		input[side+"/kustomization.yaml"] = &fstest.MapFile{
-			Data: []byte("namespace: " + side + "\nnamePrefix: " + side + "-\nresources: [owners.yaml]\n"),
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Namespace: side, NamePrefix: side + "-", Resources: []string{"owners.yaml"}},
+				),
+			),
 		}
 		paths := []string{"captured-a", "captured-b"}
 		if side == "two" {
 			paths = []string{"captured-c", "excluded"}
 		}
-		body := testutil.KustomizationYAML(
-			"owner",
-			"authored",
-			"  path: ./"+paths[0]+"\n  sourceRef: {kind: GitRepository, name: pin, namespace: sources}\n",
-		) + "---\n" + testutil.KustomizationYAML(
-			"owner",
-			"authored",
-			"  path: ./"+paths[1]+"\n  sourceRef: {kind: GitRepository, name: pin, namespace: sources}\n",
+		body := manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"authored",
+				"owner",
+				"./"+paths[0],
+				manifesttest.GitSource("sources", "pin"),
+			),
+		) + "---\n" + manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"authored",
+				"owner",
+				"./"+paths[1],
+				manifesttest.GitSource("sources", "pin"),
+			),
 		)
 		input[side+"/owners.yaml"] = &fstest.MapFile{Data: []byte(body)}
 	}
@@ -147,10 +173,8 @@ func TestPackages_ScanProvenance(t *testing.T) {
 	root := t.TempDir()
 	input := fstest.MapFS{}
 	for _, dir := range []string{"one/pkg", "two/pkg"} {
-		input[dir+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
-		input[dir+"/cm.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values}\n"),
-		}
+		input[dir+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
+		input[dir+"/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "values", nil))
 	}
 	st := store.New()
 	st.SetArtifact(
@@ -173,15 +197,18 @@ func TestPackages_ScanProvenance(t *testing.T) {
 
 func TestOccurrences_NativePatchScope(t *testing.T) {
 	t.Parallel()
+	labels := map[string]string{"app": "fixture"}
 	cases := []struct {
-		name, kind, path, value string
-		op, pathKey, components string
-		annotations             string
-		setup, extraResource    string
-		target, patchFields     string
-		patchBody, extraObject  string
+		name, kind, path, op, pathKey string
+		value                         any
+		annotations                   map[string]string
+		config                        types.Kustomization
+		extraResource, patchPath      string
+		target                        types.Selector
+		patchBody                     string
+		duplicate                     bool
 	}{
-		{name: "unrelated resource spec", kind: "Deployment", path: "/spec/replicas", value: "2"},
+		{name: "unrelated resource spec", kind: "Deployment", path: "/spec/replicas", value: 2},
 		{
 			name: "container arguments", kind: "Deployment", path: "/spec/template/spec/containers/0/args/-",
 			op: "add", value: "--fixture",
@@ -192,65 +219,84 @@ func TestOccurrences_NativePatchScope(t *testing.T) {
 			path:  "/spec/template/spec/containers/0/resources/limits/memory",
 			value: "2Gi",
 		},
-		{name: "policy ingress", kind: "NetworkPolicy", path: "/spec/ingress", value: "[{}]"},
 		{
-			name: "policy ingress with common labels", kind: "NetworkPolicy", path: "/spec/ingress", value: "4",
-			setup: "commonLabels: {app: fixture}\n",
+			name:  "policy ingress",
+			kind:  "NetworkPolicy",
+			path:  "/spec/ingress",
+			value: []networkingv1.NetworkPolicyIngressRule{{}},
 		},
 		{
-			name: "policy ingress with labels", kind: "NetworkPolicy", path: "/spec/ingress", value: "4",
-			setup: "labels: [{pairs: {app: fixture}, includeSelectors: true}]\n",
+			name: "policy ingress with common labels", kind: "NetworkPolicy", path: "/spec/ingress", value: 4,
+			//nolint:staticcheck // This test exercises Kustomize support for a deprecated field.
+			config: types.Kustomization{CommonLabels: labels},
 		},
 		{
-			name: "file and inline patch", kind: "Deployment", path: "/spec/replicas", value: "2",
-			patchFields: "  path: https://fixture.invalid/repo.git//patch.yaml?ref=main\n",
+			name: "policy ingress with labels", kind: "NetworkPolicy", path: "/spec/ingress", value: 4,
+			config: types.Kustomization{Labels: []types.Label{{Pairs: labels, IncludeSelectors: true}}},
 		},
 		{
-			name: "namespace selector", kind: "Deployment", path: "/spec/replicas", value: "2",
-			target: ", namespace: apps",
+			name: "file and inline patch", kind: "Deployment", path: "/spec/replicas", value: 2,
+			patchPath: "https://fixture.invalid/repo.git//patch.yaml?ref=main",
 		},
 		{
-			name: "annotation selector", kind: "Deployment", path: "/spec/replicas", value: "2",
-			target: ", annotationSelector: 'fixture=yes'",
-		},
-		{name: "empty patch", kind: "Deployment", patchBody: "    []\n"},
-		{
-			name: "copy from metadata", kind: "Deployment",
-			patchBody: "    - op: copy\n      from: /metadata/name\n      path: /spec/replicas\n",
+			name: "namespace selector", kind: "Deployment", path: "/spec/replicas", value: 2,
+			target: types.Selector{Namespace: "apps"},
 		},
 		{
-			name: "multiple patch documents", kind: "Deployment",
-			patchBody: "    - op: replace\n      path: /spec/replicas\n      value: 2\n" +
-				"    ---\n    apiVersion: apps/v1\n    kind: Deployment\n    metadata: {name: app}\n",
+			name: "annotation selector", kind: "Deployment", path: "/spec/replicas", value: 2,
+			target: types.Selector{AnnotationSelector: "fixture=yes"},
+		},
+		{name: "empty patch", kind: "Deployment", patchBody: manifesttest.YAML([]fluxpatch.JSON6902{})},
+		{
+			name: "copy from metadata",
+			kind: "Deployment",
+			patchBody: manifesttest.YAML(
+				[]fluxpatch.JSON6902{{Op: "copy", From: "/metadata/name", Path: "/spec/replicas"}},
+			),
 		},
 		{
-			name: "duplicate identity", kind: "Deployment", path: "/spec/replicas", value: "2",
-			extraObject: "---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: app, namespace: apps}\n" +
-				"spec: {replicas: 1}\n",
+			name: "multiple patch documents",
+			kind: "Deployment",
+			patchBody: manifesttest.JSONPatch(
+				"replace",
+				"/spec/replicas",
+				2,
+			) + "\n---\n" + manifesttest.YAML(
+				&appsv1.Deployment{Name: "app"},
+			),
 		},
+		{name: "duplicate identity", kind: "Deployment", path: "/spec/replicas", value: 2, duplicate: true},
 		{
-			name: "uninspected resource", kind: "Deployment", path: "/spec/replicas", value: "2",
-			extraResource: ", 'https://fixture.invalid/repo.git//resources?ref=main'",
+			name: "uninspected resource", kind: "Deployment", path: "/spec/replicas", value: 2,
+			extraResource: "https://fixture.invalid/repo.git//resources?ref=main",
 		},
-		{name: "bootstrap spec", kind: "Kustomization", path: "/spec/path", value: "./other"},
+		{name: "bootstrap spec", kind: kustomizev1.KustomizationKind, path: "/spec/path", value: "./other"},
 		{name: "kind change", kind: "Deployment", path: "/kind", value: "Kustomization"},
 		{name: "kind pattern", kind: ".*", path: "/spec/path", value: "./other"},
 		{
-			name: "incorrect path key", kind: "Deployment", path: "/spec/replicas", value: "2",
+			name: "incorrect path key", kind: "Deployment", path: "/spec/replicas", value: 2,
 			pathKey: "Path",
 		},
 		{
-			name: "failed patch test", kind: "Deployment", path: "/spec/replicas", value: "9",
+			name: "failed patch test", kind: "Deployment", path: "/spec/replicas", value: 9,
 			op: "test",
 		},
 		{
-			name: "uninspected component", kind: "Deployment", path: "/spec/replicas", value: "2",
-			components: "components: ['https://fixture.invalid/repo.git//component?ref=main']\n",
+			name:   "uninspected component",
+			kind:   "Deployment",
+			path:   "/spec/replicas",
+			value:  2,
+			config: types.Kustomization{Components: []string{"https://fixture.invalid/repo.git//component?ref=main"}},
 		},
 		{
-			name: "inconsistent prior identities", kind: "Deployment", path: "/spec/replicas", value: "2",
-			annotations: `, annotations: {internal.config.kubernetes.io/previousNames: "x,y",` +
-				" internal.config.kubernetes.io/previousNamespaces: x}",
+			name:  "inconsistent prior identities",
+			kind:  "Deployment",
+			path:  "/spec/replicas",
+			value: 2,
+			annotations: map[string]string{
+				"internal.config.kubernetes.io/previousNames":      "x,y",
+				"internal.config.kubernetes.io/previousNamespaces": "x",
+			},
 		},
 	}
 	for i := range cases {
@@ -258,31 +304,66 @@ func TestOccurrences_NativePatchScope(t *testing.T) {
 			t.Parallel()
 			tc := &cases[i]
 			root := t.TempDir()
-			patch := cmp.Or(tc.patchBody, "    - op: "+cmp.Or(tc.op, "replace")+"\n      "+
-				cmp.Or(tc.pathKey, "path")+": "+tc.path+"\n      value: "+tc.value+"\n")
-			input := fstest.MapFS{
-				"kustomization.yaml": {
-					Data: []byte("resources: [root.yaml, deployment.yaml" + tc.extraResource + "]\n" +
-						tc.components + tc.setup + "patches:\n- target: {kind: '" + tc.kind + "'" + tc.target + "}\n" +
-						tc.patchFields + "  patch: |\n" + patch),
+			patch := tc.patchBody
+			if patch == "" {
+				patch = manifesttest.JSONPatch(cmp.Or(tc.op, "replace"), tc.path, tc.value)
+				if tc.pathKey != "" {
+					patch = strings.Replace(patch, "\"path\"", "\""+tc.pathKey+"\"", 1)
+				}
+			}
+			config := tc.config
+			config.Resources = []string{"root.yaml", "deployment.yaml"}
+			if tc.extraResource != "" {
+				config.Resources = append(config.Resources, tc.extraResource)
+			}
+			selector := tc.target
+			selector.Kind = tc.kind
+			config.Patches = []types.Patch{{Target: &selector, Path: tc.patchPath, Patch: patch}}
+			deployment := &appsv1.Deployment{Name: "app", Namespace: "apps", Annotations: tc.annotations}
+			deployment.Spec.Replicas = new(int32(1))
+			deployment.Spec.Template.Spec.Containers = []corev1.Container{
+				{
+					Name: "app",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{ //nolint:exhaustive // The patch changes only memory.
+							corev1.ResourceMemory: resource.MustParse("1Gi"),
+						},
+					},
 				},
-				"root.yaml": {Data: []byte(testutil.KustomizationYAML("root", "apps", "  path: ./\n"))},
-				"deployment.yaml": {Data: []byte("apiVersion: apps/v1\nkind: Deployment\n" +
-					"metadata: {name: app, namespace: apps" + tc.annotations + "}\n" +
-					`spec:
-  replicas: 1
-  template:
-    spec:
-      containers:
-        - name: app
-          args: []
-          resources: {limits: {memory: 1Gi}}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: app, namespace: apps}
-spec: {ingress: []}
-` + tc.extraObject)},
+			}
+			doc := manifesttest.Document(deployment)
+			policy := manifesttest.Document(
+				&networkingv1.NetworkPolicy{
+					APIVersion: networkingv1.SchemeGroupVersion.String(),
+					Kind:       "NetworkPolicy",
+					Name:       "app",
+					Namespace:  "apps",
+				},
+			)
+			// Both patch paths require present empty lists, which the API tags omit.
+			containers, _, err := unstructured.NestedSlice(doc, "spec", "template", "spec", "containers")
+			assert.NoError(t, err)
+			containers[0].(map[string]any)["args"] = []any{}
+			assert.NoError(t, unstructured.SetNestedSlice(doc, containers, "spec", "template", "spec", "containers"))
+			policy["spec"].(map[string]any)["ingress"] = []any{}
+			documents := []runtime.Object{
+				&unstructured.Unstructured{Object: doc},
+				&unstructured.Unstructured{Object: policy},
+			}
+			if tc.duplicate {
+				documents = append(
+					documents,
+					&appsv1.Deployment{
+						Name:      "app",
+						Namespace: "apps",
+						Spec:      appsv1.DeploymentSpec{Replicas: new(int32(1))},
+					},
+				)
+			}
+			input := fstest.MapFS{
+				"kustomization.yaml": {Data: []byte(manifesttest.YAML(config))},
+				"root.yaml":          manifesttest.ManifestFile(manifesttest.Kustomization("apps", "root", "./")),
+				"deployment.yaml":    manifesttest.ManifestFile(documents...),
 			}
 			st := store.New()
 			st.SetArtifact(
@@ -292,7 +373,7 @@ spec: {ingress: []}
 			l := New(st)
 			t.Cleanup(l.Close)
 			l.SourceRoot = root
-			_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+			_, err = l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
 			occurrences, err := l.Occurrences(t.Context(), root, "")
 			assert.NoError(t, err)
@@ -318,11 +399,11 @@ func TestProjectIdentity_NamespaceOnly(t *testing.T) {
 		{name: "untransformed", version: "v1", object: &manifest.ConfigMap{Name: "values"}, want: manifest.NamedResource{Kind: manifest.KindConfigMap, Name: "values"}, noAllocation: true},
 		{name: "namespaced", view: graphVisit{namespace: "selected"}, version: "v1", object: &manifest.ConfigMap{Name: "values", Namespace: "authored"}, want: manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "selected", Name: "values"}, noAllocation: true},
 		{name: "foreign Namespace", view: graphVisit{namespace: "selected"}, version: "foreign.example/v2", object: &manifest.RawObject{APIVersion: "foreign.example/v2", Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Group: "foreign.example", Kind: "Namespace", Namespace: "selected", Name: "_"}, noAllocation: true},
-		{name: "core Namespace", view: graphVisit{namespace: "selected"}, version: "v1", object: &manifest.RawObject{APIVersion: "v1", Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Kind: "Namespace", Name: "selected"}},
+		{name: "core Namespace", view: graphVisit{namespace: "selected"}, version: "v1", object: &manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Kind: "Namespace", Name: "selected"}},
 		{name: "core Namespace exact version", view: graphVisit{namespace: "selected"}, version: "v2", object: &manifest.RawObject{APIVersion: "v2", Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Kind: "Namespace", Namespace: "selected", Name: "_"}, noAllocation: true},
-		{name: "cluster scoped", view: graphVisit{namespace: "selected"}, version: "rbac.authorization.k8s.io/v1", object: &manifest.RawObject{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "policy"}, want: manifest.NamedResource{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "policy"}},
+		{name: "cluster scoped", view: graphVisit{namespace: "selected"}, version: rbacv1.SchemeGroupVersion.String(), object: &manifest.RawObject{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole", Name: "policy"}, want: manifest.NamedResource{Group: rbacv1.GroupName, Kind: "ClusterRole", Name: "policy"}},
 		{name: "prefix and suffix", view: graphVisit{namePrefix: "pre-", nameSuffix: "-post"}, version: "v1", object: &manifest.ConfigMap{Name: "values", Namespace: "authored"}, want: manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "authored", Name: "pre-values-post"}},
-		{name: "core Namespace exclusions", view: graphVisit{namespace: "selected", namePrefix: "pre-", nameSuffix: "-post"}, version: "v1", object: &manifest.RawObject{APIVersion: "v1", Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Kind: "Namespace", Name: "selected"}},
+		{name: "core Namespace exclusions", view: graphVisit{namespace: "selected", namePrefix: "pre-", nameSuffix: "-post"}, version: "v1", object: &manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Kind: "Namespace", Name: "selected"}},
 		{name: "foreign Namespace exclusions", view: graphVisit{namespace: "selected", namePrefix: "pre-", nameSuffix: "-post"}, version: "foreign.example/v2", object: &manifest.RawObject{APIVersion: "foreign.example/v2", Kind: "Namespace", Name: "_"}, want: manifest.NamedResource{Group: "foreign.example", Kind: "Namespace", Namespace: "selected", Name: "_"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,7 +512,9 @@ func TestEntryFailure_ChangedUnownedResource(t *testing.T) {
 				&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 					"input.yaml": {
 						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: [unterminated\n",
+							manifesttest.Truncated(
+								manifesttest.ConfigMap("apps", "input", map[string]string{"key": "unterminated"}),
+							),
 						),
 					},
 				}},
@@ -452,13 +535,24 @@ func testOccurrenceClaimsCapturedSubsetAndIdentityRetainedFailureBeforeSuccessfu
 	t.Helper()
 
 	root := t.TempDir()
+	failedDocument := manifesttest.Document(manifesttest.Kustomization("authored", "failed", "./captured"))
+	failedDocument["spec"].(map[string]any)["path"] = []string{}
 	input := fstest.MapFS{
 		"overlay/kustomization.yaml": {
-			Data: []byte("namespace: selected\nnamePrefix: pre-\nnameSuffix: -post\nresources: [owners.yaml]\n"),
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						Namespace:  "selected",
+						NamePrefix: "pre-",
+						NameSuffix: "-post",
+						Resources:  []string{"owners.yaml"},
+					},
+				),
+			),
 		},
 		"overlay/owners.yaml": {
-			Data: []byte(testutil.KustomizationYAML("failed", "authored", "  path: []\n") + "---\n" +
-				testutil.KustomizationYAML("owner", "authored", "  path: ./captured\n")),
+			Data: []byte(manifesttest.YAML(failedDocument) + "---\n" +
+				manifesttest.YAML(manifesttest.Kustomization("authored", "owner", "./captured"))),
 		},
 	}
 	st := store.New()
@@ -570,7 +664,7 @@ func testProjectIdentityCompleteInputsVisitNamespaceRemainsSeparateFromResolvedN
 	t.Helper()
 
 	l := &Loader{}
-	obj := &manifest.RawObject{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "policy"}
+	obj := &manifest.RawObject{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole", Name: "policy"}
 	for _, namespace := range []string{"one", "two"} {
 		got, err := l.projectIdentity(
 			obj.Named(),
@@ -610,7 +704,7 @@ func testProjectIdentityCompleteInputsExcludedTransformsStillDistinguishExactInp
 	t.Helper()
 
 	l := &Loader{}
-	obj := &manifest.RawObject{APIVersion: "v1", Kind: "Namespace", Name: "_"}
+	obj := &manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace", Name: "_"}
 	views := []graphVisit{
 		{namespace: "selected"},
 		{namespace: "selected", namePrefix: "pre-"},
@@ -630,9 +724,9 @@ func TestEntryFailure_NamedSelectionDoesNotTraverse(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	input := &contextualCancellationFS{FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [input.yaml]\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("input.yaml"))},
 		"input.yaml": {Data: []byte(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input, namespace: apps}\ndata: [unterminated\n",
+			manifesttest.Truncated(manifesttest.ConfigMap("apps", "input", map[string]string{"key": "unterminated"})),
 		)},
 	}}
 	st.SetArtifact(
@@ -656,7 +750,7 @@ func TestEntryFailure_NamedSelectionDoesNotTraverse(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	input.cancel, input.target = cancel, "round/kustomization.yaml"
-	input.FS.(fstest.MapFS)["round/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+	input.FS.(fstest.MapFS)["round/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 	st.AddObject(&manifest.Kustomization{Name: "round", Namespace: "apps", Path: "./round"})
 	configureSelection(t, l, selection.Request{})
 	assert.Equal(t, errors.Is(l.EntryFailure(ctx, root), context.Canceled), true)

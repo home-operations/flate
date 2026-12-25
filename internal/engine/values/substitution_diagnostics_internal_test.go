@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -14,8 +16,8 @@ import (
 func TestExpandPostBuildSubstituteReference_CapturedFailure(t *testing.T) {
 	t.Parallel()
 	owner := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
-		Kind:      "FluxInstance",
+		Group:     fluxopv1.GroupVersion.Group,
+		Kind:      fluxopv1.FluxInstanceKind,
 		Namespace: "flux-system",
 		Name:      "sync",
 	}

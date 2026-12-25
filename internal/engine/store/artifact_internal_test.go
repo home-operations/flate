@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -273,6 +275,7 @@ func TestSourceArtifact_SameMaterial(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.first.SameMaterial(tc.next, tc.read), tc.equal)
 			assert.Equal(t, tc.next.SameMaterial(tc.first, tc.read), tc.equal)
+			assert.Equal(t, tc.first.MaterialKey(tc.read) == tc.next.MaterialKey(tc.read), tc.equal)
 		})
 	}
 	for _, tc := range []struct {
@@ -372,7 +375,7 @@ func TestArtifactValueEqual_SourceFacts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			first := &SourceArtifact{
-				Kind: "GitRepository", URL: "https://fixture.invalid/repo", LocalPath: "/snapshot",
+				Kind: sourcev1.GitRepositoryKind, URL: "https://fixture.invalid/repo", LocalPath: "/snapshot",
 				Revision: "revision", Content: "content", Digest: "digest", Size: 1,
 				LocalRoot: "/origin", Key: "key", Metadata: map[string]string{"origin": "revision"},
 				FS: &hookFS{open: func(string) (fs.File, error) {

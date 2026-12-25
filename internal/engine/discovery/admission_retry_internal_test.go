@@ -9,6 +9,18 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -54,16 +66,16 @@ func TestAdvance_PublicationRetryObservations(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [marker.yaml]\n")},
-		"entry/marker.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker, namespace: apps}\n"),
-		},
-		"payload/kustomization.yaml": {Data: []byte("resources: [target.yaml]\n")},
-		"payload/target.yaml": {
-			Data: []byte(
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: target, namespace: apps}\nspec: {resources: []}\n",
-			),
-		},
+		"entry/kustomization.yaml":   {Data: []byte(manifesttest.Resources("marker.yaml"))},
+		"entry/marker.yaml":          manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "marker", nil)),
+		"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources("target.yaml"))},
+		"payload/target.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{
+				Name:      "target",
+				Namespace: "apps",
+				Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+			},
+		),
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	l := loader.New(st)
@@ -243,8 +255,8 @@ func TestAdvance_InitiallyPresentApplicationDoesNotRefresh(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: []\n")},
-		"marker.yaml":              {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\n")},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+		"marker.yaml":              manifesttest.ManifestFile(manifesttest.ConfigMap("", "marker", nil)),
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	application := &manifest.Kustomization{Name: "present", Namespace: "apps", Path: "payload"}
@@ -399,20 +411,29 @@ func TestAdmit_AcceptedChildCiphertextSurvivesPublication(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			st := store.New()
+			owner := manifesttest.KustomizationFrom("apps", "owner", "./local", manifesttest.GitSource("", "cluster"))
+			owner.Spec.Interval.Duration = time.Minute
 			input := &store.SourceArtifact{
 				Provider:  store.ProviderInput,
 				LocalPath: root,
 				LocalRoot: root,
 				FS: fstest.MapFS{
-					"owner.yaml": {
-						Data: []byte(
-							"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner, namespace: apps}\nspec: {interval: 1m, path: ./local, sourceRef: {kind: GitRepository, name: cluster}}\n",
-						),
-					},
-					"local/kustomization.yaml": {Data: []byte("resources: [secret.yaml]\n")},
+					"owner.yaml":               manifesttest.ManifestFile(owner),
+					"local/kustomization.yaml": {Data: []byte(manifesttest.Resources("secret.yaml"))},
 					"local/secret.yaml": {
 						Data: []byte(
-							"apiVersion: v1\nkind: Secret\nmetadata: {name: input, namespace: apps}\nstringData: {identity: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
+							manifesttest.YAML(
+								manifesttest.WithSOPS(
+									&corev1.Secret{
+										Name:      "input",
+										Namespace: "apps",
+										StringData: map[string]string{
+											"identity": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]",
+										},
+									},
+									map[string]any{"mac": "encrypted"},
+								),
+							),
 						),
 					},
 				},
@@ -543,31 +564,50 @@ func TestAdvance_GeneratedSourceProducerAdmission(t *testing.T) {
 			parent := &manifest.Kustomization{Name: "parent", Namespace: "flux-system", Path: "factory"}
 			target := (&manifest.ExternalArtifact{Name: "bundle", Namespace: "flux-system"}).Named()
 			generator := manifest.NamedResource{
-				Group:     "source.extensions.fluxcd.io",
-				Kind:      "ArtifactGenerator",
+				Group:     watcherv1.GroupVersion.Group,
+				Kind:      watcherv1.ArtifactGeneratorKind,
 				Name:      "generator",
 				Namespace: "flux-system",
 			}
 			consumer := &manifest.Kustomization{Name: "consumer", Namespace: "flux-system", Path: "payload"}
 			consumer.SourceRef = kustomizev1.CrossNamespaceSourceReference{Kind: target.Kind, Name: target.Name}
+			owner := manifesttest.KustomizationFrom(
+				"flux-system",
+				"sibling",
+				"other",
+				manifesttest.GitSource("", "flux-system"),
+			)
+			owner.Spec.Interval.Duration = time.Minute
 			input := &store.SourceArtifact{
 				Provider:  store.ProviderInput,
 				LocalPath: root,
 				LocalRoot: root,
 				FS: fstest.MapFS{
-					"entry/kustomization.yaml":   {Data: []byte("resources: []\n")},
-					"factory/kustomization.yaml": {Data: []byte("resources: [generator.yaml, sibling.yaml]\n")},
-					"factory/generator.yaml": {
-						Data: []byte(
-							"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: flux-system}\nspec:\n  sources:\n  - {alias: git, kind: GitRepository, name: flux-system}\n  artifacts:\n  - name: bundle\n    copy:\n    - {from: '@git/payload/**', to: '@artifact/payload/'}\n",
-						),
+					"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+					"factory/kustomization.yaml": {
+						Data: []byte(manifesttest.Resources("generator.yaml", "sibling.yaml")),
 					},
-					"factory/sibling.yaml": {
-						Data: []byte(
-							"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: sibling, namespace: flux-system}\nspec: {interval: 1m, path: other, sourceRef: {kind: GitRepository, name: flux-system}}\n",
-						),
-					},
-					"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
+					"factory/generator.yaml": manifesttest.ManifestFile(
+						&watcherv1.ArtifactGenerator{
+							Name:      "generator",
+							Namespace: "flux-system",
+							Spec: watcherv1.ArtifactGeneratorSpec{
+								Sources: []watcherv1.SourceReference{
+									{Alias: "git", Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+								},
+								OutputArtifacts: []watcherv1.OutputArtifact{
+									{
+										Name: "bundle",
+										Copy: []watcherv1.CopyOperation{
+											{From: "@git/payload/**", To: "@artifact/payload/"},
+										},
+									},
+								},
+							},
+						},
+					),
+					"factory/sibling.yaml":       manifesttest.ManifestFile(owner),
+					"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 				},
 			}
 			bootstrap, _ := manifest.BootstrapSourceID.BindLocal(root)
@@ -718,7 +758,7 @@ func TestAdvance_GeneratedSourceProducerAdmission(t *testing.T) {
 			assert.FatalIf(t, !ok || artifact.FS == nil, "ordinary generator did not publish readable source content")
 			data, err := fs.ReadFile(artifact.FS, "payload/kustomization.yaml")
 			assert.NoError(t, err)
-			assert.Equal(t, string(data), "resources: []\n")
+			assert.Equal(t, string(data), manifesttest.Resources())
 			supplied, err := l.Options.Session.RefreshProducers(t.Context(), &next, next.Request)
 			assert.NoError(t, err)
 			assert.Equal(t, len(slices.Collect(supplied.Demands())), 0)

@@ -12,6 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -20,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -103,37 +110,95 @@ func frameHistoryDiffRoots(t *testing.T) [2]string {
 	roots := [2]string{t.TempDir(), t.TempDir()}
 	for side, root := range roots {
 		writeCluster(t, root, "unchanged", "same")
-		testutil.WriteFile(t, root, "ks-b.yaml", testutil.KustomizationYAML("sibling-parent", "flux-system",
-			"  path: ./parents/sibling\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
-		testutil.WriteFile(t, root, "parents/sibling/kustomization.yaml", "resources: [child.yaml]\n")
-		testutil.WriteFile(t, root, "parents/sibling/child.yaml", testutil.KustomizationYAML("app-b", "flux-system",
-			"  path: ./apps/app-b\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
-		testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../ks-a.yaml, ../ks-b.yaml, ../inputs]\n")
-		testutil.WriteFile(t, root, "ks-a.yaml", testutil.KustomizationYAML(
-			"app-a",
+		testutil.WriteManifests(
+			t,
+			root,
+			"ks-b.yaml",
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"sibling-parent",
+				"./parents/sibling",
+				manifesttest.GitSource("", "flux-system"),
+			),
+		)
+		testutil.WriteFile(t, root, "parents/sibling/kustomization.yaml", manifesttest.Resources("child.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"parents/sibling/child.yaml",
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"app-b",
+				"./apps/app-b",
+				manifesttest.GitSource("", "flux-system"),
+			),
+		)
+		testutil.WriteFile(
+			t,
+			root,
+			"entry/kustomization.yaml",
+			manifesttest.Resources("../ks-a.yaml", "../ks-b.yaml", "../inputs"),
+		)
+		owner := manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps/app-a\n  targetNamespace: flux-system\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-		))
-		testutil.WriteFile(t, root, "apps/app-a/cm.yaml", testutil.KustomizationYAML("consumer-a", "",
-			"  path: ./consumer\n  sourceRef: {kind: GitRepository, name: flux-system}\n  postBuild:\n"+
-				"    substituteFrom: [{kind: ConfigMap, name: render-values}, {kind: Secret, name: vars}]\n")+fmt.Sprintf("# snapshot %d\n", side))
-		resources := "resources: [vars.yaml]\n"
+			"app-a",
+			"./apps/app-a",
+			manifesttest.GitSource("", "flux-system"),
+		)
+		owner.Spec.TargetNamespace = "flux-system"
+		testutil.WriteManifests(t, root, "ks-a.yaml", owner)
+		ownerOwner := manifesttest.KustomizationFrom(
+			"",
+			"consumer-a",
+			"./consumer",
+			manifesttest.GitSource("", "flux-system"),
+		)
+		ownerOwner.Spec.PostBuild = &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{
+				{Kind: "ConfigMap", Name: "render-values"},
+				{Kind: "Secret", Name: "vars"},
+			},
+		}
+		testutil.WriteFile(
+			t,
+			root,
+			"apps/app-a/cm.yaml",
+			manifesttest.YAML(ownerOwner)+fmt.Sprintf(
+				"# snapshot %d\n",
+				side,
+			),
+		)
+		resources := manifesttest.Resources("vars.yaml")
 		if side == 0 {
-			resources = "resources: [vars.yaml, values.yaml]\n"
-			testutil.WriteFile(
+			resources = manifesttest.Resources("vars.yaml", "values.yaml")
+			testutil.WriteManifests(
 				t,
 				root,
 				"inputs/values.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: render-values, namespace: flux-system}\ndata: {VALUE: before}\n",
+				manifesttest.ConfigMap("flux-system", "render-values", map[string]string{"VALUE": "before"}),
 			)
 		}
 		testutil.WriteFile(t, root, "inputs/kustomization.yaml", resources)
-		testutil.WriteFile(t, root, "inputs/vars.yaml", "apiVersion: v1\nkind: Secret\n"+
-			"metadata: {name: vars, namespace: flux-system}\n"+
-			"stringData: {TOKEN: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n")
-		testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t, root, "consumer/cm.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
-			"metadata: {name: cfg-a}\ndata: {value: '${VALUE}-${TOKEN}'}\n")
+		testutil.WriteManifests(
+			t,
+			root,
+			"inputs/vars.yaml",
+			manifesttest.WithSOPS(
+				&corev1.Secret{
+					Name:       "vars",
+					Namespace:  "flux-system",
+					StringData: map[string]string{"TOKEN": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+				},
+				map[string]any{"mac": "encrypted"},
+			),
+		)
+		testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"consumer/cm.yaml",
+			manifesttest.ConfigMap("", "cfg-a", map[string]string{"value": "${VALUE}-${TOKEN}"}),
+		)
 	}
 	return roots
 }
@@ -310,14 +375,22 @@ func TestRenderTrees_IndexedFrameHistoryDiffSides(t *testing.T) {
 			"apps/app-a/cm.yaml",
 			strings.ReplaceAll(string(body), "./consumer", "./must-not-render"),
 		)
-		testutil.WriteFile(t, root, "apps/app-a/kustomization.yaml", `resources: [cm.yaml]
-patches:
-- target: {kind: Kustomization}
-  patch: |
-    - op: replace
-      path: /spec/path
-      value: ./consumer
-`)
+		testutil.WriteFile(
+			t,
+			root,
+			"apps/app-a/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"cm.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: kustomizev1.KustomizationKind},
+							Patch:  manifesttest.JSONPatch("replace", "/spec/path", "./consumer"),
+						},
+					},
+				},
+			),
+		)
 		st := store.New()
 		input := &store.SourceArtifact{
 			Provider:  store.ProviderInput,
@@ -345,7 +418,7 @@ patches:
 		assert.Equal(t, st.GetDeclaration(id) == nil, true)
 		replacements = append(replacements, func() {
 			testutil.WriteFile(t, root, "apps/app-a/cm.yaml", string(body))
-			testutil.WriteFile(t, root, "apps/app-a/kustomization.yaml", "resources: [cm.yaml]\n")
+			testutil.WriteFile(t, root, "apps/app-a/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 			replacement := *input
 			replacement.Content = "untransformed"
 			st.SetArtifact(manifest.BootstrapSourceID, &replacement)

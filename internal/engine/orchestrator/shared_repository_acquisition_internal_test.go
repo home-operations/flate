@@ -15,6 +15,10 @@ import (
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
+	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	src "github.com/home-operations/flate/internal/engine/source"
 
@@ -30,6 +34,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -54,9 +59,9 @@ func (f *sharedRepositoryFetcher) Fetch(
 			f.calls[obj.Named()]++
 			f.mu.Unlock()
 			return &store.SourceArtifact{Kind: manifest.KindHelmChart, Key: "chart", FS: fstest.MapFS{
-				"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
+				"chart/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
 				"chart/templates/configmap.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-output\n"),
+					Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Release.Name }}-output", nil))),
 				},
 			}}, nil
 		},
@@ -540,11 +545,16 @@ func sharedRepositorySource(
 ) (map[string]any, []store.Child, *manifest.HelmRepository, manifest.NamedResource) {
 	t.Helper()
 	s := o.store
-	doc := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindHelmRepository,
-		"metadata": map[string]any{"name": "shared", "namespace": "apps"},
-		"spec":     map[string]any{"url": "https://charts.example", "interval": "1h"},
-	}
+	doc := manifesttest.Document(
+		&sourcev1.HelmRepository{
+			Name:      "shared",
+			Namespace: "apps",
+			Spec: sourcev1.HelmRepositorySpec{
+				Interval: metav1.Duration{Duration: time.Hour},
+				URL:      "https://charts.example",
+			},
+		},
+	)
 	parseChildrenForTestResult2 := parseChildrenForTest(p, []map[string]any{doc}, manifest.ParseDocOptions{})
 	children, _ := parseChildrenForTestResult2.Children, parseChildrenForTestResult2.Documents
 	assert.FatalIf(t, len(children) != 1, "%v", "repository fixture was not parsed")
@@ -668,10 +678,7 @@ type sharedRepositoryAcquisition struct {
 	chart *manifest.HelmChartSource
 }
 
-const (
-	sharedRepositoryIndexPath   = "/index.yaml"
-	sharedRepositoryArchivePath = "/demo.tgz"
-)
+const sharedRepositoryArchivePath = "/demo.tgz"
 
 func sharedRepositoryArtifact(s *store.Store, id manifest.NamedResource, repoURL string) *store.SourceArtifact {
 	artifact, _ := s.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
@@ -778,10 +785,10 @@ func (r *sharedRepositoryRequests) count(url, path string) int {
 func (r *sharedRepositoryRequests) assertTransfers(t *testing.T, oldURL, effectiveURL string) {
 	t.Helper()
 	t.Logf("HTTP requests by repository and path: %v", r.hits)
-	assert.Equal(t, r.count(effectiveURL, sharedRepositoryIndexPath), 1)
+	assert.Equal(t, r.count(effectiveURL, testutil.HelmIndexPath()), 1)
 	assert.Equal(t, r.count(effectiveURL, sharedRepositoryArchivePath), 1)
 	if oldURL != effectiveURL {
-		assert.Equal(t, r.count(oldURL, sharedRepositoryIndexPath), 0)
+		assert.Equal(t, r.count(oldURL, testutil.HelmIndexPath()), 0)
 		assert.Equal(t, r.count(oldURL, sharedRepositoryArchivePath), 0)
 	}
 }
@@ -789,11 +796,14 @@ func (r *sharedRepositoryRequests) assertTransfers(t *testing.T, oldURL, effecti
 func serveSharedRepository(t *testing.T, permit <-chan struct{}) *sharedRepositoryRequests {
 	t.Helper()
 	chart := testutil.TarGz(t, map[string]string{
-		"demo/Chart.yaml":               "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"demo/templates/configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-output\n",
+		"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+		"demo/templates/configmap.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "{{ .Release.Name }}-output", nil),
+		),
 	}, 0o644, gzip.DefaultCompression)
-	index := fmt.Appendf(nil, "apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 1.0.0\n"+
-		"      digest: %s\n      urls: [demo.tgz]\n", digest.FromBytes(chart).Encoded())
+	index := []byte(
+		testutil.HelmIndex(testutil.IndexedChart("demo", "1.0.0", "demo.tgz", digest.FromBytes(chart).Encoded())),
+	)
 	requests := &sharedRepositoryRequests{
 		index:         index,
 		chart:         chart,
@@ -817,7 +827,7 @@ func (r *sharedRepositoryRequests) serve(request *http.Request) (*http.Response,
 	status := http.StatusOK
 	var body []byte
 	switch path {
-	case sharedRepositoryIndexPath:
+	case testutil.HelmIndexPath():
 		body = r.index
 	case sharedRepositoryArchivePath:
 		waitSharedRepositoryBarrier(request.Context(), r.archivePermit)

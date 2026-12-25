@@ -3,6 +3,8 @@ package resourceset_test
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/resourceset"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
@@ -14,14 +16,19 @@ import (
 func TestRender_NullInput(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
-		Name: "null", Namespace: "apps",
-		Inputs: []fluxopv1.ResourceSetInput{{"value": nil, "malformed": {Raw: []byte("invalid")}}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: null-input}
-data:
-  value: << if eq inputs.value nil >>"null"<< end >>
-  malformed: << if hasKey inputs "malformed" >>present<< else >>omitted<< end >>`,
+		Name:      "null",
+		Namespace: "apps",
+		Inputs:    []fluxopv1.ResourceSetInput{{"value": nil, "malformed": {Raw: []byte("invalid")}}},
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"null-input",
+				map[string]string{
+					"value":     "<< if eq inputs.value nil >>\"null\"<< end >>",
+					"malformed": "<< if hasKey inputs \"malformed\" >>present<< else >>omitted<< end >>",
+				},
+			),
+		),
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
 	assert.NoError(t, err)
@@ -43,7 +50,7 @@ func TestRender_EmptyInputRule(t *testing.T) {
 					Name:              "empty",
 					Namespace:         "default",
 					InputStrategy:     &fluxopv1.InputStrategySpec{Name: strategy},
-					ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: static}",
+					ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "static", nil)),
 				}
 				want := 1
 				if referenced {
@@ -66,10 +73,12 @@ func TestRender_EmptyInputRule(t *testing.T) {
 func TestRender_EvaluatedInputsRemainImmutable(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
-		Name:              "matrix",
-		Namespace:         "apps",
-		InputsFrom:        []fluxopv1.InputProviderReference{{Name: "images"}},
-		ResourcesTemplate: "<< $_ := set inputs.nested \"value\" \"mutated\" >>apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.tag >>'}\n",
+		Name:       "matrix",
+		Namespace:  "apps",
+		InputsFrom: []fluxopv1.InputProviderReference{{Name: "images"}},
+		ResourcesTemplate: `<< $_ := set inputs.nested "value" "mutated" >>` + manifesttest.YAML(
+			manifesttest.ConfigMap("", "<< inputs.tag >>", nil),
+		),
 	}
 	inputs := []resourceset.ProviderInputs{
 		{

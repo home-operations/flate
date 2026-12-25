@@ -1,10 +1,13 @@
 package discovery
 
 import (
-	"fmt"
 	"io/fs"
 	"testing"
 	"testing/fstest"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
@@ -27,15 +30,15 @@ func TestDiscovery_ComposedBootstrapIncludeAdmission(t *testing.T) {
 		selfInclude  bool
 	}{
 		{name: "admitted declaration", admitted: true},
-		{name: "excluded declaration", ignore: "  ignore: declarations/input.yaml\n"},
+		{name: "excluded declaration", ignore: "declarations/input.yaml"},
 		{
 			name:         "excluded declaration through supplied include",
-			ignore:       "  ignore: declarations/input.yaml\n",
+			ignore:       "declarations/input.yaml",
 			suppliedLink: true,
 		},
 		{
 			name:         "excluded declaration through supplied include with a cycle",
-			ignore:       "  ignore: declarations/input.yaml\n",
+			ignore:       "declarations/input.yaml",
 			suppliedLink: true,
 			selfInclude:  true,
 		},
@@ -73,22 +76,22 @@ func TestDiscovery_ComposedBootstrapIncludeAdmission(t *testing.T) {
 				include = middle.Name
 			}
 			const declaration = "declarations/input.yaml"
+			source := manifesttest.GitRepository("flux-system", "flux-system", "https://self.invalid/repo")
+			source.Spec.Include = []sourcev1.GitRepositoryInclude{
+				{
+					GitRepositoryRef: fluxmeta.LocalObjectReference{Name: include},
+					FromPath:         "payload.txt",
+					ToPath:           "copied.txt",
+				},
+			}
+			if tc.ignore != "" {
+				source.Spec.Ignore = &tc.ignore
+			}
 			files := fstest.MapFS{
-				"source.yaml": {Data: []byte(fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://self.invalid/repo
-  include:
-  - repository: {name: %s}
-    fromPath: payload.txt
-    toPath: copied.txt
-%s`, include, tc.ignore))},
-				declaration: {Data: []byte(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: input, namespace: flux-system}
-spec: {url: 'https://input.invalid/repo'}
-`)},
+				"source.yaml": manifesttest.ManifestFile(source),
+				declaration: manifesttest.ManifestFile(
+					manifesttest.GitRepository("flux-system", "input", "https://input.invalid/repo"),
+				),
 			}
 			d, err := Begin(t.Context(), Config{
 				Path: root, Input: &store.SourceArtifact{LocalPath: root, FS: files},

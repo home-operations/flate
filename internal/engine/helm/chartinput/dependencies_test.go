@@ -8,6 +8,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/helm/chartinput"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -15,15 +19,16 @@ import (
 func TestDescribe_MissingDependencies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, lock, vendored, key, repository, childPath string
-		count                                            int
+		name, vendored, key, repository, childPath string
+		lock                                       bool
+		count                                      int
 	}{
 		{name: "local", count: 1},
 		{name: "absolute_url_path", repository: "file:///sub/child", childPath: "parent/sub/child", count: 1},
 		{name: "quoted_key", key: `"dependencies"`, count: 1},
 		{name: "encoded_key", key: `"\x64ependencies"`, count: 1},
 		{name: "case_insensitive_key", key: "Dependencies", count: 1},
-		{name: "lock", lock: "dependencies:\n- name: child\n  version: 1.0.0\n  repository: file://../child\n", count: 1},
+		{name: "lock", lock: true, count: 1},
 		{name: "equal_count", vendored: "other", count: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,8 +39,9 @@ func TestDescribe_MissingDependencies(t *testing.T) {
 }
 
 func testDescribeMissingDependenciesCase(t *testing.T, tc *struct {
-	name, lock, vendored, key, repository, childPath string
-	count                                            int
+	name, vendored, key, repository, childPath string
+	lock                                       bool
+	count                                      int
 },
 ) {
 	t.Helper()
@@ -46,12 +52,30 @@ func testDescribeMissingDependenciesCase(t *testing.T, tc *struct {
 	input := fstest.MapFS{
 		"parent/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  alias: renamed\n  version: 1.0.0\n  repository: " + repository + "\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "child", Alias: "renamed", Version: "1.0.0", Repository: repository},
+						},
+					},
+				),
 			),
 		},
 		childPath + "/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: child\nversion: 1.0.0\ndependencies:\n- name: grandchild\n  version: 1.0.0\n  repository: https://unrequested.invalid\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "child",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "grandchild", Version: "1.0.0", Repository: "https://unrequested.invalid"},
+						},
+					},
+				),
 			),
 		},
 	}
@@ -60,12 +84,15 @@ func testDescribeMissingDependenciesCase(t *testing.T, tc *struct {
 			strings.ReplaceAll(string(input["parent/Chart.yaml"].Data), "dependencies:", tc.key+":"),
 		)
 	}
-	if tc.lock != "" {
-		input["parent/Chart.lock"] = &fstest.MapFile{Data: []byte(tc.lock)}
+	if tc.lock {
+		lock := chartv2.Lock{
+			Dependencies: []*chartv2.Dependency{{Name: "child", Version: "1.0.0", Repository: repository}},
+		}
+		input["parent/Chart.lock"] = &fstest.MapFile{Data: []byte(manifesttest.YAML(lock))}
 	}
 	if tc.vendored != "" {
 		input["parent/charts/other/Chart.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v2\nname: other\nversion: 1.0.0\n"),
+			Data: []byte(manifesttest.ChartMetadata("other", "1.0.0")),
 		}
 	}
 	description, missing, err := chartinput.Describe(
@@ -91,7 +118,7 @@ func testDescribeMissingDependenciesCase(t *testing.T, tc *struct {
 	assert.NoError(t, err)
 	assert.Equal(t, child.Name(), "child")
 	want := "renamed"
-	if tc.lock != "" {
+	if tc.lock {
 		want = "child"
 	}
 	assert.FatalIf(t, dep.Name != want, "name=%q, want %q", dep.Name, want)
@@ -101,16 +128,20 @@ func TestDescription_RecaptureClearsStaleCoordinates(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
 		"parent/Chart.yaml": {
-			Data: []byte(`apiVersion: v2
-name: parent
-version: 1.0.0
-dependencies:
-- name: child
-  version: 1.0.0
-  repository: file://../child
-`),
+			Data: []byte(
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "child", Version: "1.0.0", Repository: "file://../child"},
+						},
+					},
+				),
+			),
 		},
-		"child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+		"child/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
 	}
 	initial, _, err := chartinput.Describe(t.Context(), input, &chartinput.Options{Name: "parent"}, nil)
 	assert.NoError(t, err)
@@ -147,7 +178,14 @@ func TestDescribe_EmptyRepositoryMissing(t *testing.T) {
 	input := fstest.MapFS{
 		"parent/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion:   chartv2.APIVersionV2,
+						Name:         "parent",
+						Version:      "1.0.0",
+						Dependencies: []*chartv2.Dependency{{Name: "child", Version: "1.0.0"}},
+					},
+				),
 			),
 		},
 	}
@@ -170,7 +208,17 @@ func TestDescribe_PartialInputs(t *testing.T) {
 	input := fstest.MapFS{
 		"parent/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: absent\n  version: 1.0.0\n  repository: file://../absent\n- name: remote\n  version: 1.0.0\n  repository: https://repo.example\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "absent", Version: "1.0.0", Repository: "file://../absent"},
+							{Name: "remote", Version: "1.0.0", Repository: "https://repo.example"},
+						},
+					},
+				),
 			),
 		},
 	}

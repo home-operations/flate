@@ -3,12 +3,14 @@ package source
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -41,21 +44,12 @@ func TestSource_PublishCheckoutReads(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			const remote = "https://fixture.invalid/source"
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [gotk-sync.yaml]\n")
-			testutil.WriteFile(t, root, "gotk-sync.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: %[1]s, namespace: flux-system}
-spec: {url: %[2]s, interval: 1m}
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: sync, namespace: flux-system}
-spec:
-  path: ./
-  prune: false
-  interval: 1m
-  sourceRef: {kind: GitRepository, name: %[1]s}
-`, tc.name, remote))
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("gotk-sync.yaml"))
+			owner := manifesttest.KustomizationFrom("flux-system", "sync", "./", manifesttest.GitSource("", tc.name))
+			owner.Spec.Interval.Duration = time.Minute
+			git := manifesttest.GitRepository(owner.Namespace, tc.name, remote)
+			git.Spec.Interval = owner.Spec.Interval
+			testutil.WriteManifests(t, root, "gotk-sync.yaml", git, owner)
 			discovered := store.New()
 			source := &manifest.GitRepository{Name: tc.name, Namespace: "flux-system", URL: remote}
 			discovered.AddObject(source)
@@ -131,11 +125,16 @@ func TestAdmission_SelfSourceConstructionAndRuntime(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "apps/file", "dirty local material")
-	document := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindGitRepository,
-		"metadata": map[string]any{"name": "self", "namespace": "apps"},
-		"spec":     map[string]any{"url": "https://fixture.invalid/self.git", "ref": map[string]any{"branch": "main"}},
-	}
+	document := manifesttest.Document(
+		&sourcev1.GitRepository{
+			Name:      "self",
+			Namespace: "apps",
+			Spec: sourcev1.GitRepositorySpec{
+				Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+				URL:       "https://fixture.invalid/self.git",
+			},
+		},
+	)
 	parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	st := store.New()

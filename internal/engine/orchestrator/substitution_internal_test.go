@@ -13,6 +13,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -20,35 +29,42 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 )
 
-func substitutionKS(name, path, postBuild string) string {
-	return testutil.KustomizationYAML(name, "apps", "  interval: 1m\n  path: ./"+path+"\n"+postBuild)
+func substitutionOwner(name, path string) *kustomizev1.Kustomization {
+	owner := manifesttest.Kustomization("apps", name, "./"+path)
+	owner.Spec.Interval.Duration = time.Minute
+	return owner
+}
+
+func substitutionReader(name, path, kind, input string) *kustomizev1.Kustomization {
+	owner := substitutionOwner(name, path)
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: kind, Name: input}},
+	}
+	return owner
 }
 
 func writeSubstitutionCluster(t *testing.T, root, reference, expression string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml]\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
 		"flux.yaml",
-		substitutionKS(
-			"consumer",
-			"app",
-			"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: "+reference+"}]\n",
-		),
+		manifesttest.YAML(substitutionReader("consumer", "app", "ConfigMap", reference)),
 	)
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered, namespace: apps}\ndata: {value: '"+expression+"'}\n",
+		manifesttest.ConfigMap("apps", "rendered", map[string]string{"value": expression}),
 	)
 }
 
@@ -116,13 +132,12 @@ func TestSnapshotSubstitutions_OwnsInputs(t *testing.T) {
 	)
 	assert.NoError(t, outcome.Err)
 	allowed := []string{manifest.KindSecret}
-	customDoc := map[string]any{
-		"apiVersion": "example.io/v1",
-		"kind":       "Widget",
-		"metadata":   map[string]any{"name": "custom", "namespace": "apps"},
-		"spec":       map[string]any{"payload": map[string]any{"value": "owned"}},
-		"extra":      map[string]any{"retained": true},
-	}
+	declaration2 := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: "example.io/v1", Kind: "Widget", Name: "custom", Namespace: "apps"},
+	)
+	declaration2["extra"] = map[string]any{"retained": true}
+	declaration2["spec"] = map[string]any{"payload": map[string]any{"value": "owned"}}
+	customDoc := declaration2
 	sources := []store.Declaration{
 		source,
 		{
@@ -396,7 +411,7 @@ func TestRender_SubstitutionLateConsumer(t *testing.T) {
 		err := os.MkdirAll(scan, 0o755)
 		assert.FatalIf(t, err != nil, "%v", err)
 	}
-	testutil.WriteFile(t, scan, "kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, scan, "kustomization.yaml", manifesttest.Resources())
 	o := newSubstitutionOrchestrator(
 		t,
 		treeConfig{
@@ -413,13 +428,9 @@ func TestRender_SubstitutionLateConsumer(t *testing.T) {
 	child := testutil.KustomizationID("apps", "consumer")
 	assert.FatalIf(t, o.store.GetObject(child) != nil, "%v", "consumer existed at bootstrap")
 	rs := &manifest.ResourceSet{
-		Name:      "generator",
-		Namespace: "apps",
-		ResourcesTemplate: substitutionKS(
-			"consumer",
-			"app",
-			"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: external}]\n",
-		),
+		Name:              "generator",
+		Namespace:         "apps",
+		ResourcesTemplate: manifesttest.YAML(substitutionReader("consumer", "app", "ConfigMap", "external")),
 	}
 	o.store.AddObject(rs)
 	res, err := o.collectResult(t.Context(), o.run(t.Context()))
@@ -442,51 +453,49 @@ func testBootstrapSubstitutionCollisionsCase(
 	input := suppliedSubstitution("external")
 	want := "repository"
 	if (*testCaseInput) == "indexed file" {
-		testutil.WriteFile(t, root, "producer.yaml", substitutionKS("producer", "producer", ""))
-		testutil.WriteFile(t, root, "producer/kustomization.yaml", "resources: [input.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "producer.yaml", manifesttest.YAML(substitutionOwner("producer", "producer")))
+		testutil.WriteFile(t, root, "producer/kustomization.yaml", manifesttest.Resources("input.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"producer/input.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: external, namespace: apps}\ndata: {VALUE: repository}\n",
+			manifesttest.ConfigMap("apps", "external", map[string]string{"VALUE": "repository"}),
 		)
 	}
 	if (*testCaseInput) == "known Kustomization producer" {
-		testutil.WriteFile(t, root, "producer.yaml", substitutionKS("producer", "producer", ""))
-		testutil.WriteFile(t, root, "producer/kustomization.yaml", "namespace: apps\nresources: [input.yaml]\n")
+		testutil.WriteFile(t, root, "producer.yaml", manifesttest.YAML(substitutionOwner("producer", "producer")))
 		testutil.WriteFile(
 			t,
 			root,
+			"producer/kustomization.yaml",
+			manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"input.yaml"}}),
+		)
+		testutil.WriteManifests(
+			t,
+			root,
 			"producer/input.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: external}\ndata: {VALUE: repository}\n",
+			manifesttest.ConfigMap("", "external", map[string]string{"VALUE": "repository"}),
 		)
 	}
 	if (*testCaseInput) == "known Secret producer" ||
 		(*testCaseInput) == "known Secret producer without declared keys" {
-		testutil.WriteFile(t, root, "producer.yaml", substitutionKS("producer", "producer", ""))
-		testutil.WriteFile(t, root, "producer/kustomization.yaml", "resources: [external-secret.yaml]\n")
+		testutil.WriteFile(t, root, "producer.yaml", manifesttest.YAML(substitutionOwner("producer", "producer")))
+		testutil.WriteFile(t, root, "producer/kustomization.yaml", manifesttest.Resources("external-secret.yaml"))
 		testutil.WriteFile(
 			t,
 			root,
 			"flux.yaml",
-			substitutionKS(
-				"consumer",
-				"app",
-				"  postBuild:\n    substituteFrom: [{kind: Secret, name: external}]\n",
-			),
+			manifesttest.YAML(substitutionReader("consumer", "app", "Secret", "external")),
 		)
-		data := "  data:\n    - secretKey: VALUE\n      remoteRef: {key: fixture}\n"
-		want = "private-fixture-value"
-		if (*testCaseInput) == "known Secret producer without declared keys" {
-			data = "  dataFrom:\n    - extract: {key: fixture}\n"
-			want = "private-fixture-value"
+		secret := manifesttest.ExternalSecret("apps", "producer", "external")
+		key := map[string]any{"key": "fixture"}
+		field, data := "data", map[string]any{"secretKey": "VALUE", "remoteRef": key}
+		if *testCaseInput == "known Secret producer without declared keys" {
+			field, data = "dataFrom", map[string]any{"extract": key}
 		}
-		testutil.WriteFile(
-			t,
-			root,
-			"producer/external-secret.yaml",
-			"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: producer, namespace: apps}\nspec:\n  target: {name: external}\n"+data,
-		)
+		assert.NoError(t, unstructured.SetNestedSlice(secret.Object, []any{data}, "spec", field))
+		want = "private-fixture-value"
+		testutil.WriteManifests(t, root, "producer/external-secret.yaml", secret)
 		input.Obj = &manifest.Secret{
 			Name:       "external",
 			Namespace:  "apps",
@@ -495,7 +504,7 @@ func testBootstrapSubstitutionCollisionsCase(
 		input.Doc = testutil.ObjectDocument(input.Obj)
 	}
 	if (*testCaseInput) != "stored" {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, producer.yaml]\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "producer.yaml"))
 	}
 	cfg := treeConfig{Supply: []store.Declaration{input}, Path: root}
 	if (*testCaseInput) == "known Kustomization producer" {
@@ -575,42 +584,40 @@ func testRenderSubstitutionLateProducerCase(t *testing.T, testCaseInput testRend
 
 	root := t.TempDir()
 	writeSubstitutionCluster(t, root, "late-settings", "${VALUE}")
-	producerDeps := ""
+	producerInput := substitutionOwner("producer", "producer")
 	if *testCaseInput.producerFirst {
-		testutil.WriteFile(
-			t,
-			root,
-			"flux.yaml",
-			substitutionKS(
-				"consumer",
-				"app",
-				"  dependsOn: [{name: producer}]\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: late-settings}]\n",
-			),
-		)
+		consumerInput := substitutionReader("consumer", "app", "ConfigMap", "late-settings")
+		consumerInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: producerInput.Name}}
+		testutil.WriteFile(t, root, "flux.yaml", manifesttest.YAML(consumerInput))
 	} else {
-		producerDeps = "  dependsOn: [{name: consumer}]\n"
+		producerInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "consumer"}}
 	}
-	testutil.WriteFile(t, root, "producer.yaml", substitutionKS("producer", "producer", producerDeps))
-	testutil.WriteFile(t, root, "producer/kustomization.yaml", "namePrefix: late-\nresources: [cm.yaml]\n")
+	testutil.WriteFile(t, root, "producer.yaml", manifesttest.YAML(producerInput))
 	testutil.WriteFile(
+		t,
+		root,
+		"producer/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{NamePrefix: "late-", Resources: []string{"cm.yaml"}}),
+	)
+	testutil.WriteManifests(
 		t,
 		root,
 		"producer/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: repository}\n",
+		manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "repository"}),
 	)
-	testutil.WriteFile(t, root, "independent.yaml", substitutionKS("independent", "independent", ""))
-	testutil.WriteFile(t, root, "independent/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "independent.yaml", manifesttest.YAML(substitutionOwner("independent", "independent")))
+	testutil.WriteFile(t, root, "independent/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"independent/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: independent, namespace: apps}\ndata: {value: independent}\n",
+		manifesttest.ConfigMap("apps", "independent", map[string]string{"value": "independent"}),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"kustomization.yaml",
-		"resources: [flux.yaml, producer.yaml, independent.yaml]\n",
+		manifesttest.Resources("flux.yaml", "producer.yaml", "independent.yaml"),
 	)
 	source := suppliedSubstitution("late-settings")
 	cfg := treeConfig{

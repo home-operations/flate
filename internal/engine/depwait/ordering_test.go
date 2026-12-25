@@ -7,6 +7,9 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -249,22 +253,31 @@ func TestAssess_OrderingExpressionProducerPublication(t *testing.T) {
 	dependency := testutil.KustomizationID("apps", "dependency")
 	readerOwner := testutil.KustomizationID("apps", "reader-owner")
 	dependencyOwner := testutil.KustomizationID("apps", "dependency-owner")
+	owner := manifesttest.Kustomization(app.Namespace, app.Name, "")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "reader"}}
+	ownerOwner := manifesttest.Kustomization(reader.Namespace, reader.Name, "")
+	ownerOwner.Spec.DependsOn = []kustomizev1.DependencyReference{
+		{Name: "dependency", ReadyExpr: "self.spec.interval == '1m0s' && dep.metadata.name == 'dependency'"},
+	}
+	ownerOwner.Spec.Interval.Duration = time.Minute
 	files := fstest.MapFS{
-		"flux/app.yaml": {Data: []byte(testutil.KustomizationYAML(app.Name, app.Namespace,
-			"  dependsOn: [{name: reader}]\n"))},
-		"flux/reader.yaml": {Data: []byte(testutil.KustomizationYAML(readerOwner.Name, readerOwner.Namespace,
-			"  path: ./reader\n"))},
-		"flux/dep.yaml": {Data: []byte(testutil.KustomizationYAML(dependencyOwner.Name, dependencyOwner.Namespace,
-			"  path: ./dep\n"))},
-		"reader/kustomization.yaml": {Data: []byte("resources: [reader.yaml]\n")},
-		"dep/kustomization.yaml":    {Data: []byte("resources: [dependency.yaml]\n")},
-		"reader/reader.yaml": {Data: []byte(testutil.KustomizationYAML(reader.Name, reader.Namespace, `  interval: 1m
-  dependsOn:
-    - name: dependency
-      readyExpr: self.spec.interval == '1m0s' && dep.metadata.name == 'dependency'
-`))},
-		"dep/dependency.yaml": {Data: []byte(testutil.KustomizationYAML(dependency.Name, dependency.Namespace,
-			"  interval: 1m\n"))},
+		"flux/app.yaml": manifesttest.ManifestFile(owner),
+		"flux/reader.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization(readerOwner.Namespace, readerOwner.Name, "./reader"),
+		),
+		"flux/dep.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization(dependencyOwner.Namespace, dependencyOwner.Name, "./dep"),
+		),
+		"reader/kustomization.yaml": {Data: []byte(manifesttest.Resources("reader.yaml"))},
+		"dep/kustomization.yaml":    {Data: []byte(manifesttest.Resources("dependency.yaml"))},
+		"reader/reader.yaml":        manifesttest.ManifestFile(ownerOwner),
+		"dep/dependency.yaml": manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      dependency.Name,
+				Namespace: dependency.Namespace,
+				Spec:      kustomizev1.KustomizationSpec{Interval: metav1.Duration{Duration: time.Minute}},
+			},
+		),
 	}
 	previous := fstest.MapFS{}
 	old := &store.SourceArtifact{FS: previous}

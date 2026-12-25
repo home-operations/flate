@@ -93,8 +93,30 @@ func PreservesFiles(before, after *store.SourceArtifact) bool {
 
 // PreservesMembers ignores the mount path because a source alias can expose the same files at a different path.
 func PreservesMembers(before, after fs.FS) bool {
-	view, native := after.(*FS)
-	return native && view.sameFiles != nil && view.sameFiles == before
+	previous, beforeNative := before.(*FS)
+	selected, afterNative := after.(*FS)
+	if !beforeNative || !afterNative {
+		return false
+	}
+	if selected == previous || selected.sameFiles == previous {
+		return true
+	}
+	first, second := currentTree(previous), currentTree(selected)
+	if first == nil || second == nil || first.mode != Source || second.mode != Source ||
+		first.commit != plumbing.ZeroHash || second.commit != plumbing.ZeroHash {
+		return false
+	}
+	firstInput, firstNative := first.current.(*FS)
+	secondInput, secondNative := second.current.(*FS)
+	// Comparing nodes without opening blobs requires the same admitted checkout.
+	if !firstNative || !secondNative ||
+		cmp.Or(firstInput.sameFiles, firstInput) != cmp.Or(secondInput.sameFiles, secondInput) ||
+		!previous.membership.matches(&selected.membership) {
+		return false
+	}
+	return maps.EqualFunc(first.nodes, second.nodes, func(a, b *gitNode) bool {
+		return a.hash == b.hash && a.mode == b.mode
+	}) && maps.Equal(first.denied, second.denied)
 }
 
 func openRegular(input fs.FS, name string) (fs.File, error) {

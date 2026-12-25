@@ -7,6 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -221,7 +223,7 @@ func TestModel_TracksAdmittedEvents(t *testing.T) {
 	m := newBarModel(false)
 	boot := manifest.BootstrapSourceID
 	chart := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindHelmChart,
 		Namespace: "ns",
 		Name:      "repo-app-abc1234",

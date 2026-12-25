@@ -7,6 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/google/go-cmp/cmp"
 	"oras.land/oras-go/v2/errdef"
 
@@ -14,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,12 +35,15 @@ func TestRender_GeneratedValuesAndParentGates(t *testing.T) {
 			dir := t.TempDir()
 			testutil.WriteGeneratedValuesCluster(t, dir)
 			const cipher = "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				dir,
 				"charts/app/templates/secret.yaml",
-				"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}-secret\n"+
-					"  namespace: flux-system\nstringData:\n  token: '"+cipher+"'\n",
+				&corev1.Secret{
+					Name:       "{{ .Release.Name }}-secret",
+					Namespace:  "flux-system",
+					StringData: map[string]string{"token": cipher},
+				},
 			)
 			o, err := newTestOrchestrator(
 				t,
@@ -98,7 +108,12 @@ func TestRenderTrees_UnknownOrderingTargetStillFails(t *testing.T) {
 	testutil.WriteFilteredOrderingCluster(t, baseDir, "v1", false)
 	testutil.WriteFilteredOrderingCluster(t, headDir, "v2", false)
 	for _, dir := range []string{baseDir, headDir} {
-		testutil.WriteFile(t, dir, "flux/selected.yaml", ksYAML("selected", "apps/selected", "unknown"))
+		testutil.WriteFile(
+			t,
+			dir,
+			"flux/selected.yaml",
+			manifesttest.YAML(dagOwner("selected", "apps/selected", "unknown")),
+		)
 	}
 	renderedTrees2, err := renderTreesForTest(t.Context(), t,
 		[]Tree{
@@ -372,7 +387,7 @@ func assertExcludedOrderingState(t *testing.T, side Rendered, broken bool) {
 	assertExcludedOrderingSiblings(t, side)
 	if broken {
 		source := manifest.NamedResource{
-			Group:     "source.toolkit.fluxcd.io",
+			Group:     sourcev1.GroupVersion.Group,
 			Kind:      manifest.KindOCIRepository,
 			Namespace: "flux-system",
 			Name:      "selected-source",
@@ -401,7 +416,7 @@ func assertExcludedOrderingState(t *testing.T, side Rendered, broken bool) {
 		chart,
 	)
 	otherSource := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "flux-system",
 		Name:      "selected-source",
@@ -421,7 +436,7 @@ func assertExcludedOrderingState(t *testing.T, side Rendered, broken bool) {
 	)
 	for _, id := range []manifest.NamedResource{
 		selected, testutil.KustomizationID("flux-system", "selected"),
-		{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "shared"},
+		{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "shared"},
 	} {
 		assert.FatalIf(
 			t,
@@ -567,7 +582,8 @@ func assertGeneratedValues(t *testing.T, o *Orchestrator, generatedName string) 
 			cm, found := o.store.Get[*manifest.ConfigMap](cmID)
 			assert.FatalIf(
 				t,
-				!found || cm.Data["values.yaml"] != "greeting: hello\nreplicas: 2\n",
+				!found ||
+					cm.Data["values.yaml"] != manifesttest.YAML(map[string]any{"greeting": "hello", "replicas": 2}),
 				"generated values unavailable: %+v",
 				cm,
 			)
@@ -673,21 +689,30 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 func testSelectedMalformedOrderingReference(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [ks.yaml, peer.yaml, good.yaml]\n")
-	testutil.WriteFile(t, dir, "ks.yaml", ksYAML("apps", "apps", ""))
-	testutil.WriteFile(t, dir, "peer.yaml", ksYAML("peer", "broken", ""))
-	testutil.WriteFile(t, dir, "good.yaml", ksYAML("good", "good", ""))
-	testutil.WriteFile(t, dir, "good/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, dir, "good/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: healthy}\n")
-	testutil.WriteFile(t, dir, "broken/kustomization.yaml", "resources: [missing.yaml, ../apps/invalid.yaml]\n")
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources: [invalid.yaml]\n")
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("ks.yaml", "peer.yaml", "good.yaml"))
+	testutil.WriteFile(t, dir, "ks.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+	testutil.WriteFile(t, dir, "peer.yaml", manifesttest.YAML(dagOwner("peer", "broken", "")))
+	testutil.WriteFile(t, dir, "good.yaml", manifesttest.YAML(dagOwner("good", "good", "")))
+	testutil.WriteFile(t, dir, "good/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "good/cm.yaml", manifesttest.ConfigMap("", "healthy", nil))
 	testutil.WriteFile(
 		t,
 		dir,
+		"broken/kustomization.yaml",
+		manifesttest.Resources("missing.yaml", "../apps/invalid.yaml"),
+	)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("invalid.yaml"))
+	testutil.WriteManifests(
+		t,
+		dir,
 		"apps/invalid.yaml",
-		"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {nam"+
-			"e: invalid, namespace: flux-system}\nspec:\n  dependsOn: [{apiVersion: e"+
-			"xample.test/, kind: Widget, name: missing}]\n",
+		&fluxopv1.ResourceSet{
+			Name:      "invalid",
+			Namespace: "flux-system",
+			Spec: fluxopv1.ResourceSetSpec{
+				DependsOn: []fluxopv1.Dependency{{APIVersion: "example.test/", Kind: "Widget", Name: "missing"}},
+			},
+		},
 	)
 	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, RepoRoot: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -751,7 +776,7 @@ func assertExcludedOrderingSiblings(t *testing.T, side Rendered) {
 		)
 	}
 	excludedSource := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "flux-system",
 		Name:      "excluded-source",

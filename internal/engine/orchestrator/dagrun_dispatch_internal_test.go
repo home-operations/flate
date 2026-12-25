@@ -23,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -34,11 +35,11 @@ func TestDAGDispatch_ResourceSetDedup(t *testing.T) {
 	c.Configure(base.Options{})
 	c.StartLifecycle()
 
-	rs := &manifest.ResourceSet{Name: "dedup", Namespace: "ns", ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}
-data: {key: value}
-`}
+	rs := &manifest.ResourceSet{
+		Name:              "dedup",
+		Namespace:         "ns",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"key": "value"})),
+	}
 	s.AddObject(rs)
 	var arrivals atomic.Int64
 	unsub := s.AddListener(store.EventObjectAdded, func(manifest.NamedResource, any) { arrivals.Add(1) }, false)
@@ -143,14 +144,10 @@ func TestDAGDispatch_ConcurrentResourceSetUpdate(t *testing.T) {
 	c.StartLifecycle()
 
 	rs := &manifest.ResourceSet{
-		Name:      "concurrent",
-		Namespace: "ns",
-		Inputs:    []fluxopv1.ResourceSetInput{{}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}
-data: {key: initial}
-`,
+		Name:              "concurrent",
+		Namespace:         "ns",
+		Inputs:            []fluxopv1.ResourceSetInput{{}},
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"key": "initial"})),
 	}
 	s.AddObject(rs)
 	d := dagDispatcher{&Orchestrator{store: s, rsc: c, controllers: base.Controllers{ResourceSet: c}}}
@@ -257,14 +254,10 @@ func testDAGDispatchResourceSetClassificationCase(
 	c.Configure(base.Options{})
 	c.StartLifecycle()
 	rs := &manifest.ResourceSet{
-		Name:      "matrix",
-		Namespace: "ns",
-		Inputs:    []fluxopv1.ResourceSetInput{{}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}
-data: {key: fixed}
-`,
+		Name:              "matrix",
+		Namespace:         "ns",
+		Inputs:            []fluxopv1.ResourceSetInput{{}},
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"key": "fixed"})),
 	}
 	if *testCaseInput.selector {
 		rs.InputsFrom = []fluxopv1.InputProviderReference{
@@ -526,7 +519,7 @@ func testDAGDispatchResourceSetClassificationCase2(
 	child := &manifest.ResourceSet{
 		Name:              "child",
 		Namespace:         "apps",
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("apps", "output", nil)),
 	}
 	for _, object := range []manifest.BaseManifest{parent, peer, child} {
 		s.AddObject(object)

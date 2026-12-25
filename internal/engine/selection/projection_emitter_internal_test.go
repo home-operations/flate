@@ -11,6 +11,70 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestProject_ChangedEntryDeclarations(t *testing.T) {
+	t.Parallel()
+	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "entry", manifest.NamedResource{})
+	reader := &manifest.Kustomization{Name: "reader", Namespace: "apps"}
+	publisher := &manifest.Kustomization{Name: "publisher", Namespace: "apps"}
+	payload := &manifest.ConfigMap{Name: "output", Namespace: "apps"}
+	fact := func(obj manifest.BaseManifest) DocumentFact {
+		return DocumentFact{Document: testutil.ObjectDocument(obj), Identity: obj.Named()}
+	}
+	declarations := []DocumentFact{fact(reader), fact(publisher)}
+	output := fact(payload)
+	for _, tc := range []struct {
+		name        string
+		materialize bool
+		edit        bool
+	}{
+		{name: "only reader payload"},
+		{name: "ordering requires entry", materialize: true},
+		{name: "entry and reader payload", materialize: true, edit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			st.AddObject(entry)
+			st.AddObject(reader)
+			st.AddObject(publisher)
+			admission := &Admission{
+				Ordinary: []manifest.NamedResource{entry.Named(), publisher.Named()},
+				Selected: []manifest.NamedResource{reader.Named()},
+				Dirty:    []manifest.NamedResource{reader.Named()},
+			}
+			if tc.materialize {
+				admission.materializers = []manifest.NamedResource{entry.Named()}
+			}
+			want := []map[string]any{output.Document}
+			if tc.edit {
+				admission.Dirty = append(admission.Dirty, entry.Named())
+				want = append(want, declarations[0].Document, declarations[1].Document)
+			}
+			decision, _ := (&Decision{seed: maphash.MakeSeed(), changedOnly: true}).include(admission, true)
+			run := Snapshot{Store: st, Complete: true, Decision: decision, Emissions: []EmissionFacts{
+				{Emitter: entry, Parent: entry, Documents: declarations},
+				{Emitter: reader, Parent: reader, Documents: []DocumentFact{output}},
+			}}
+			run.CollectEmissions(nil)
+			assert.FatalIf(t, len(run.Manifests) != 2, "expected entry and reader batches, got %d", len(run.Manifests))
+			assert.Diff(t, run.Manifests[0].Documents, []map[string]any{
+				declarations[0].Document, declarations[1].Document,
+			})
+			assert.Diff(t, run.Manifests[1].Documents, []map[string]any{output.Document})
+			results, errs := Project([]Snapshot{run}, nil, Request{
+				Roots: []manifest.NamedResource{testutil.KustomizationID("", "")},
+			})
+			assert.NoError(t, errs.Selected)
+			assert.NoError(t, errs.Remaining)
+			var got []map[string]any
+			for _, batch := range results[0].Manifests {
+				got = append(got, batch.Documents...)
+			}
+			assert.Diff(t, got, want)
+		})
+	}
+}
+
 func TestProject_ScopedEmitterOutput(t *testing.T) {
 	t.Parallel()
 	for _, selected := range []bool{false, true} {

@@ -3,6 +3,10 @@ package resourceset_test
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,12 +31,12 @@ func TestArtifactInputs_MembershipChanges(t *testing.T) {
 			},
 		},
 		Filter:        &fluxopv1.ResourceSetInputFilter{Limit: 2},
-		DefaultValues: fluxopv1.ResourceSetInput{"value": {Raw: []byte(`"default"`)}, "empty": nil},
+		DefaultValues: fluxopv1.ResourceSetInput{"value": manifesttest.JSON("default"), "empty": nil},
 	}
-	ns, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "v1", "kind": "Namespace",
-		"metadata": map[string]any{"name": "edge", "labels": map[string]any{"environment": "prod"}},
-	}, manifest.ParseDocOptions{})
+	ns, err := manifest.ParseDoc(
+		manifesttest.Document(&corev1.Namespace{Labels: map[string]string{"environment": "prod"}, Name: "edge"}),
+		manifest.ParseDocOptions{},
+	)
 	assert.NoError(t, err)
 	s.AddObject(ns.Object, ns.Document)
 	s.AddObject(&manifest.ExternalArtifact{Name: "skipped", Namespace: "dev", Labels: map[string]string{"app": "yes"}})
@@ -48,8 +52,8 @@ func TestArtifactInputs_MembershipChanges(t *testing.T) {
 		Namespace: "apps",
 		Labels:    map[string]string{"id": "wrong", "value": "label"},
 		ExportedInputs: map[string]*apiextensionsv1.JSON{
-			"value":  {Raw: []byte(`"export"`)},
-			"nested": {Raw: []byte(`{"data":true}`)},
+			"value":  manifesttest.JSON("export"),
+			"nested": manifesttest.JSON(map[string]bool{"data": true}),
 		},
 	}
 	s.AddObject(a, map[string]any{"status": map[string]any{"artifact": map[string]any{"revision": "published"}}})

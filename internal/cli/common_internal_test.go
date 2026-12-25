@@ -28,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -146,6 +147,13 @@ func TestOutputValue_Validates(t *testing.T) {
 	)
 }
 
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	assert.NoError(t, err)
+	return root
+}
+
 func writeBaselineGit(t *testing.T, root string, urls ...string) {
 	t.Helper()
 	_, err := git.PlainOpen(root)
@@ -159,15 +167,6 @@ func writeBaselineGit(t *testing.T, root string, urls ...string) {
 		fmt.Fprintf(&cfg, "[remote \"remote-%d\"]\n  url = %s\n", i, url)
 	}
 	testutil.WriteFile(t, root, ".git/config", cfg.String())
-}
-
-func writeBaselineWorktree(t *testing.T, root, common string) {
-	t.Helper()
-	gitDir := filepath.Join(common, ".git", "worktrees", "baseline")
-	testutil.WriteFile(t, root, ".git", "gitdir: "+gitDir+"\n")
-	testutil.WriteFile(t, gitDir, "gitdir", filepath.Join(root, ".git")+"\n")
-	testutil.WriteFile(t, gitDir, "commondir", "../..\n")
-	testutil.WriteFile(t, gitDir, "HEAD", "ref: refs/heads/main\n")
 }
 
 func TestResolveBaseline_ExplicitIdentity(t *testing.T) {
@@ -193,7 +192,7 @@ func TestResolveBaseline_ExplicitIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			current, orig := t.TempDir(), t.TempDir()
+			current, orig := resolvedTempDir(t), resolvedTempDir(t)
 			switch {
 			case tc.currentGit:
 
@@ -214,7 +213,7 @@ func TestResolveBaseline_ExplicitIdentity(t *testing.T) {
 			case "linked":
 				common := t.TempDir()
 				writeBaselineGit(t, common, baselineURL)
-				writeBaselineWorktree(t, orig, common)
+				testutil.WriteLinkedWorktree(t, orig, common)
 			case "nested":
 				writeBaselineGit(t, orig, baselineURL)
 				testutil.WriteFile(t, orig, "nested/scan/manifest.yaml", "")
@@ -247,7 +246,7 @@ func TestResolveBaseline_ExplicitIdentity(t *testing.T) {
 
 func TestResolveBaseline_FullTree(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := resolvedTempDir(t)
 	repo := testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, ".git/config", "[invalid\n")
 	c := commonFlags{
@@ -423,17 +422,19 @@ func TestBindCommon_ChartDigestTrackingOverride(t *testing.T) {
 
 func TestResolveBaseline_AdmittedIdentity(t *testing.T) {
 	t.Parallel()
-	const url = "ssh://git@github.com/example/home-ops.git"
-	fixture := writeCustomSourceDiffFixture(t, url)
-	current, original := fixture.current, fixture.orig
-	writeBaselineGit(t, current, url)
-	writeBaselineGit(t, original, url)
-	testutil.WriteFile(
-		t,
-		original,
-		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: apps}\ndata: {greeting: before}\n",
-	)
+	const url = "https://checkout.invalid/source.git"
+	current, original := testutil.TempDir(t), testutil.TempDir(t)
+	source := manifesttest.GitRepository("gitops-system", "home-kubernetes", url)
+	id := testutil.KustomizationID(source.Namespace, "apps")
+	app := manifesttest.KustomizationFrom(id.Namespace, id.Name, "./apps", manifesttest.GitSource("", source.Name))
+	for i, root := range []string{original, current} {
+		writeBaselineGit(t, root, url)
+		testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("cluster.yaml"))
+		testutil.WriteFile(t, root, "flux/cluster.yaml", manifesttest.Manifests(source, app))
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		config := manifesttest.ConfigMap("apps", "hello", map[string]string{"greeting": []string{"before", "hi"}[i]})
+		testutil.WriteFile(t, root, "apps/cm.yaml", manifesttest.YAML(config))
+	}
 	currentScan, originalScan := filepath.Join(current, "flux"), filepath.Join(original, "flux")
 	currentLink, originalLink := filepath.Join(t.TempDir(), "current"), filepath.Join(t.TempDir(), "original")
 	assert.NoError(t, os.Symlink(currentScan, currentLink))
@@ -460,7 +461,6 @@ func TestResolveBaseline_AdmittedIdentity(t *testing.T) {
 	runs, err := renderTreesForTest(t.Context(), t, trees, cfg)
 	base, head := runs[0], runs[1]
 	assert.NoError(t, err)
-	id := testutil.KustomizationID("gitops-system", "apps")
 	for i, side := range []orchestrator.Rendered{base, head} {
 		docs := outputByParent(side.Result.Manifests)[id]
 		assert.FatalIf(

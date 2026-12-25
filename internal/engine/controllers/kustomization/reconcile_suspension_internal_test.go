@@ -12,6 +12,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -28,6 +33,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -250,23 +256,23 @@ func testReconcileSuspensionCase(t *testing.T, testCaseInput *struct {
 
 	suspended := testCaseInput.suspended
 	c, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: ks-refresh-output}
-data: {greeting: hi}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/cm.yaml",
+		manifesttest.ConfigMap("", "ks-refresh-output", map[string]string{"greeting": "hi"}),
+	)
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "flux-system"}
 	st.AddObject(parent)
 	st.UpdateStatus(parent.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
-	doc := map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": manifest.KindKustomization,
-		"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
-		"spec": map[string]any{
-			"path":      "./apps",
-			"sourceRef": map[string]any{"kind": manifest.KindGitRepository, "name": "flux-system"},
-			"dependsOn": []any{map[string]any{"name": parent.Name}},
-		},
-	}
+	apps := manifesttest.KustomizationFrom(
+		"flux-system",
+		"apps",
+		"./apps",
+		kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "flux-system"},
+	)
+	apps.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: parent.Name}}
+	doc := manifesttest.Document(apps)
 	if testCaseInput.cascade {
 		doc["spec"].(map[string]any)["sourceRef"] = map[string]any{
 			"kind": manifest.KindOCIRepository,
@@ -398,13 +404,22 @@ func testReconcileSourceCoverageUsesRenderedArtifactCase(
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [objects.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/objects.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: apps, labels: {flag: true, code: 012}}\ndata: {value: '${VALUE}'}\n---\napiVersion: v1\nkind: Secret\nmetadata: {name: exclusive, namespace: apps}\nstringData: {value: original}\n",
-	)
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("objects.yaml"))
+	cm := manifesttest.ConfigMap("apps", "shared", map[string]string{"value": "${VALUE}"})
+	cm.Labels = map[string]string{"flag": "true", "code": "012"}
+	doc, err := kyaml.Parse(manifesttest.YAML(cm))
+	assert.NoError(t, err)
+	// Unquoted boolean and octal label tokens must keep their spelling through Kustomize.
+	for key, tag := range map[string]string{"flag": "!!bool", "code": "!!int"} {
+		label, lookupErr := doc.Pipe(kyaml.Lookup("metadata", "labels", key))
+		assert.NoError(t, lookupErr)
+		label.YNode().Tag = tag
+		label.YNode().Style = 0
+	}
+	body, err := doc.String()
+	assert.NoError(t, err)
+	secret := &corev1.Secret{Name: "exclusive", Namespace: "apps", StringData: map[string]string{"value": "original"}}
+	testutil.WriteFile(t, root, "apps/objects.yaml", body+"---\n"+manifesttest.YAML(secret))
 	s := store.New()
 	sourceID := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
@@ -428,9 +443,17 @@ func testReconcileSourceCoverageUsesRenderedArtifactCase(
 	)
 	s.SetArtifact(sourceID, &initial)
 	s.UpdateStatus(sourceID, store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
+	producer := manifesttest.KustomizationFrom("apps", "producer", "apps", manifesttest.GitSource("apps", "source"))
+	producer.Spec.CommonMetadata = &kustomizev1.CommonMetadata{
+		Labels: map[string]string{"kustomize.toolkit.fluxcd.io/name": "${OWNER}"},
+	}
+	producer.Spec.NamePrefix = "first-"
+	producer.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute: map[string]string{"VALUE": "original", "OWNER": "accepted"},
+	}
 	docs, err := testutil.DecodeDocs(
 		strings.NewReader(
-			"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: producer, namespace: apps}\nspec: {path: apps, namePrefix: 'first-', sourceRef: {kind: GitRepository, name: source, namespace: apps}, postBuild: {substitute: {VALUE: original, OWNER: accepted}}, commonMetadata: {labels: {kustomize.toolkit.fluxcd.io/name: '${OWNER}'}}}\n",
+			manifesttest.YAML(producer),
 		),
 	)
 	assert.NoError(t, err)

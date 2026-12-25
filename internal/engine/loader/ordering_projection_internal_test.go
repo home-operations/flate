@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	fluxkustomize "github.com/fluxcd/pkg/apis/kustomize"
 
@@ -15,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,8 +36,8 @@ func TestQualifyOrderingOccurrences_Transformations(t *testing.T) {
 		{name: "name reference with unknown nested recipe", configuration: "names.yaml", unknownNested: true},
 		{name: "owner patches", configuration: "names.yaml", patches: []fluxkustomize.Patch{{Patch: "patch"}}},
 		{name: "owner substitution", configuration: "names.yaml", postBuild: &kustomizev1.PostBuild{}},
-		{name: "transformer plugin", configuration: "names.yaml", extraRecipe: "transformers: [transformer.yaml]\n"},
-		{name: "generator plugin", configuration: "names.yaml", extraRecipe: "generators: [generator.yaml]\n"},
+		{name: "transformer plugin", configuration: "names.yaml", extraRecipe: manifesttest.YAML(types.Kustomization{Transformers: []string{"transformer.yaml"}})},
+		{name: "generator plugin", configuration: "names.yaml", extraRecipe: manifesttest.YAML(types.Kustomization{Generators: []string{"generator.yaml"}})},
 		{name: "incomplete visit", configuration: "names.yaml", incomplete: "incomplete"},
 		{name: "non-local configuration", configuration: "../names.yaml"},
 		{name: "unreadable configuration", configuration: "absent.yaml"},
@@ -42,8 +47,10 @@ func TestQualifyOrderingOccurrences_Transformations(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			testutil.WriteFile(
-				t, root, "names.yaml",
-				"nameReference: [{kind: ConfigMap, fieldSpecs: [{path: spec/valuesFrom/name}]}]\n",
+				t,
+				root,
+				"names.yaml",
+				testutil.NameReferences("", &types.FieldSpec{Path: "spec/valuesFrom/name"}, manifest.KindConfigMap),
 			)
 			l := loaderFixture(store.New(), nil)
 			l.ensureScopes()
@@ -63,13 +70,13 @@ func TestQualifyOrderingOccurrences_Transformations(t *testing.T) {
 			occurrence.Declaration = occurrenceID{Source: root, File: "reader.yaml"}
 			occurrence.requiresBuild = true
 			l.locations = map[manifest.NamedResource]authoredOccurrence{reader.Named(): occurrence}
-			recipe := "resources: [reader.yaml]\n"
+			recipe := manifesttest.Resources("reader.yaml")
 			if tc.unknownNested {
-				recipe = "resources: [reader.yaml, nested]\n"
+				recipe = manifesttest.Resources("reader.yaml", "nested")
 				testutil.WriteFile(t, root, "nested/kustomization.yaml", "resources: [\n")
 			}
 			if tc.configuration != "" {
-				recipe += "configurations: [" + tc.configuration + "]\n"
+				recipe += manifesttest.YAML(types.Kustomization{Configurations: []string{tc.configuration}})
 			}
 			testutil.WriteFile(t, root, "kustomization.yaml", recipe+tc.extraRecipe)
 			testutil.WriteFile(t, root, "reader.yaml", "")
@@ -100,16 +107,27 @@ func TestQualifyOrderingOccurrences_Transformations(t *testing.T) {
 
 func TestIndexTransformingProducers_Eligibility(t *testing.T) {
 	t.Parallel()
-	const (
-		plain   = "resources: [reader.yaml]\n"
-		patched = plain + "patches: [{target: {kind: ConfigMap}, patch: '- {op: add, path: /metadata/labels, value: {a: b}}'}]\n"
-		nested  = "resources: [nested]\n"
-		varName = "'${NAME}'"
-		optOut  = ", annotations: {kustomize.toolkit.fluxcd.io/substitute: disabled}"
+	var (
+		plain   = manifesttest.Resources("reader.yaml")
+		patched = manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{"reader.yaml"},
+				Patches: []types.Patch{
+					{
+						Target: &types.Selector{Kind: manifest.KindConfigMap},
+						Patch:  manifesttest.JSONPatch("add", "/metadata/labels", map[string]string{"a": "b"}),
+					},
+				},
+			},
+		)
+		nested  = manifesttest.Resources("nested")
+		varName = "${NAME}"
+		optOut  = map[string]string{manifest.SubstituteAnnotationKey: kustomizev1.DisabledValue}
 	)
 	inline := &kustomizev1.PostBuild{Substitute: map[string]string{"NAME": "reader"}}
 	for _, tc := range []struct {
-		name, builder, child, namespace, visitNamespace, metadata, data            string
+		name, builder, child, namespace, visitNamespace                            string
+		input                                                                      *corev1.ConfigMap
 		full, ownerless, membershipOnly, inactive, nonapplying, catalog, suspended bool
 		role                                                                       kustomizeinput.Role
 		parsed                                                                     bool
@@ -119,7 +137,7 @@ func TestIndexTransformingProducers_Eligibility(t *testing.T) {
 		{name: "patch", builder: patched, want: true},
 		{name: "full run", builder: patched, full: true},
 		{name: "plain", builder: plain},
-		{name: "data generators only", builder: "configMapGenerator: [{name: generated}]\n"},
+		{name: "data generators only", builder: manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated"}}})},
 		{name: "transforming child under a plain parent", builder: nested, child: patched, want: true},
 		{name: "incomplete child", builder: nested, child: "resources: [", want: true},
 		{name: "Flux namespace", builder: plain, namespace: "other", want: true},
@@ -130,34 +148,34 @@ func TestIndexTransformingProducers_Eligibility(t *testing.T) {
 		{name: "inactive", builder: patched, inactive: true},
 		{name: "suspended", builder: patched, suspended: true},
 		{name: "configuration visit", builder: patched, role: kustomizeinput.Configuration},
-		{name: "inline identity substitution", builder: plain, metadata: "name: " + varName, postBuild: inline, want: true},
+		{name: "inline identity substitution", builder: plain, input: manifesttest.ConfigMap("", varName, nil), postBuild: inline, want: true},
 		{
 			name: "parsed namespace substitution", builder: plain, postBuild: inline,
 			visitNamespace: "${NAME}", parsed: true, want: true,
 		},
 		{
 			name: "parsed namespace substitution disabled", builder: plain, postBuild: inline,
-			metadata: "name: reader" + optOut, visitNamespace: "${NAME}", parsed: true,
+			input: &corev1.ConfigMap{Name: "reader", Annotations: optOut}, visitNamespace: "${NAME}", parsed: true,
 		},
 		{
-			name: "catalog identity substitution", builder: plain, metadata: "name: " + varName, catalog: true,
+			name: "catalog identity substitution", builder: plain, input: manifesttest.ConfigMap("", varName, nil), catalog: true,
 			postBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "vars"}}},
 			want:      true,
 		},
 		{
-			name: "always substitutes default", builder: plain, metadata: "name: '${NAME:=reader}'",
+			name: "always substitutes default", builder: plain, input: manifesttest.ConfigMap("", "${NAME:=reader}", nil),
 			postBuild: &kustomizev1.PostBuild{SubstituteStrategy: kustomizev1.SubstituteStrategyAlways}, want: true,
 		},
-		{name: "no post-build", builder: plain, metadata: "name: " + varName},
-		{name: "inactive substitution", builder: plain, metadata: "name: " + varName, postBuild: &kustomizev1.PostBuild{}},
-		{name: "substitution in data", builder: plain, metadata: "name: reader", data: "data: {value: " + varName + "}\n", postBuild: inline},
+		{name: "no post-build", builder: plain, input: manifesttest.ConfigMap("", varName, nil)},
+		{name: "inactive substitution", builder: plain, input: manifesttest.ConfigMap("", varName, nil), postBuild: &kustomizev1.PostBuild{}},
+		{name: "substitution in data", builder: plain, input: manifesttest.ConfigMap("", "reader", map[string]string{"value": varName}), postBuild: inline},
 		{
 			name: "disabled substitution", builder: plain, postBuild: inline,
-			metadata: "name: " + varName + optOut,
+			input: &corev1.ConfigMap{Name: varName, Annotations: optOut},
 		},
 		{
 			name: "namespace override removes expression", builder: plain, postBuild: inline,
-			metadata: "name: reader, namespace: " + varName, visitNamespace: "apps",
+			input: manifesttest.ConfigMap(varName, "reader", nil), visitNamespace: "apps",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,11 +187,11 @@ func TestIndexTransformingProducers_Eligibility(t *testing.T) {
 			if !tc.full {
 				l.Options.Changes = new(change.Set)
 			}
-			const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: reader}\n"
+			configMap := manifesttest.YAML(manifesttest.ConfigMap("", "reader", nil))
 			testutil.WriteFile(t, root, "producer/kustomization.yaml", tc.builder)
 			contents := configMap
-			if tc.metadata != "" {
-				contents = "apiVersion: v1\nkind: ConfigMap\nmetadata: {" + tc.metadata + "}\n" + tc.data
+			if tc.input != nil {
+				contents = manifesttest.YAML(tc.input)
 			}
 			testutil.WriteFile(t, root, "producer/reader.yaml", contents)
 			testutil.WriteFile(t, root, "other/kustomization.yaml", plain)
@@ -206,7 +224,7 @@ func TestIndexTransformingProducers_Eligibility(t *testing.T) {
 			neighbor := graphVisit{root: root, dir: "other", owner: other.Named()}
 			l.recordScopeVisits(&neighbor, l.scopeWalk(&neighbor), false, false)
 			l.scopes.contributions[1].active = true
-			if tc.postBuild != nil || tc.metadata != "" {
+			if tc.postBuild != nil || tc.input != nil {
 				readTransformingResource(t, &l.documents, filepath.Join(root, "producer", "reader.yaml"), !tc.parsed)
 			}
 
@@ -240,17 +258,17 @@ func TestInputCache_RestoresTransformingProducer(t *testing.T) {
 	t.Parallel()
 	reason := cache.RenderPersistenceDisabledReason()
 	t.Logf("render persistence reason=%q backing=disk", reason)
-	const (
-		resources   = "resources: [object.yaml]\n"
-		substituted = "name: '${NAME}'"
+	var (
+		resources   = manifesttest.Resources("object.yaml")
+		substituted = "${NAME}"
 	)
 	for _, tc := range []transformingCacheCase{
-		{name: "transforming builder", builder: "namePrefix: generated-\n" + resources, metadata: "name: object"},
-		{name: "unknown resource", builder: "resources: [absent.yaml]\n", metadata: "name: object", unknown: true},
-		{name: "substituted identity", builder: resources, metadata: substituted, substitution: true},
+		{name: "transforming builder", builder: manifesttest.YAML(types.Kustomization{NamePrefix: "generated-", Resources: []string{"object.yaml"}}), objectName: "object"},
+		{name: "unknown resource", builder: manifesttest.Resources("absent.yaml"), objectName: "object", unknown: true},
+		{name: "substituted identity", builder: resources, objectName: substituted, substitution: true},
 		{
 			name: "disabled substitution", builder: resources,
-			metadata:     substituted + ", annotations: {kustomize.toolkit.fluxcd.io/substitute: disabled}",
+			objectName:   substituted,
 			substitution: true, disabled: true,
 		},
 	} {
@@ -262,7 +280,7 @@ func TestInputCache_RestoresTransformingProducer(t *testing.T) {
 }
 
 type transformingCacheCase struct {
-	name, builder, metadata         string
+	name, builder, objectName       string
 	unknown, substitution, disabled bool
 }
 
@@ -270,12 +288,14 @@ func assertTransformingProducerCache(t *testing.T, tc transformingCacheCase, per
 	t.Helper()
 	const builder, object = "apps/nested/kustomization.yaml", "apps/nested/object.yaml"
 	root := t.TempDir()
+	cm := manifesttest.ConfigMap("", tc.objectName, nil)
+	if tc.disabled {
+		cm.Annotations = map[string]string{manifest.SubstituteAnnotationKey: kustomizev1.DisabledValue}
+	}
 	files := fstest.MapFS{
-		"apps/kustomization.yaml": {Data: []byte("resources: [nested]\n")},
+		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("nested"))},
 		builder:                   {Data: []byte(tc.builder)},
-		object: {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {" + tc.metadata + "}\n"),
-		},
+		object:                    manifesttest.ManifestFile(cm),
 	}
 	owner, err := cache.New(t.Context(), t.TempDir())
 	assert.NoError(t, err)
@@ -344,8 +364,8 @@ func TestInputCache_TracksAlternateBuilderFiles(t *testing.T) {
 			const primary, alternate = "apps/kustomization.yaml", "apps/kustomization.yml"
 			root := t.TempDir()
 			files := fstest.MapFS{
-				primary:            {Data: []byte("resources: [object.yaml]\n")},
-				"apps/object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+				primary:            {Data: []byte(manifesttest.Resources("object.yaml"))},
+				"apps/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 			}
 			if tc.withAlternate {
 				files[alternate] = files[primary]
@@ -396,7 +416,7 @@ func TestInputCache_RestoresBuilderAbsence(t *testing.T) {
 	}{
 		{name: "missing"},
 		{name: "directory", node: &fstest.MapFile{Mode: fs.ModeDir}},
-		{name: "regular file", node: &fstest.MapFile{Data: []byte("resources: [object.yaml]\n")}, pending: true},
+		{name: "regular file", node: &fstest.MapFile{Data: []byte(manifesttest.Resources("object.yaml"))}, pending: true},
 		{name: "unresolved symlink", node: &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("missing")}, pending: true},
 		{name: "unavailable builder mount", mount: "apps/kustomization.yaml", pending: true},
 		{name: "unavailable directory mount", mount: "apps", pending: true},
@@ -406,7 +426,9 @@ func TestInputCache_RestoresBuilderAbsence(t *testing.T) {
 			const candidate = "apps/kustomization.yaml"
 			root := t.TempDir()
 			dir := filepath.Join(root, "apps")
-			files := fstest.MapFS{"apps/object.yaml": {Data: []byte("kind: ConfigMap\n")}}
+			files := fstest.MapFS{
+				"apps/object.yaml": {Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", "workload", nil)))},
+			}
 			modes := map[string]fs.FileMode{"apps": fs.ModeDir}
 			if tc.node != nil {
 				files[candidate] = tc.node

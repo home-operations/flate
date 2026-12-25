@@ -8,6 +8,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -18,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,33 +60,38 @@ func TestRender_AdmissionErrorPrecedesOptionalPolicy(t *testing.T) {
 				t.Parallel()
 				root := t.TempDir()
 				consumer := testutil.KustomizationID("apps", "consumer")
-				declaration := testutil.KustomizationYAML("consumer", "apps", "  path: ./payload\n")
+				declaration := manifesttest.YAML(manifesttest.Kustomization("apps", "consumer", "./payload"))
 				if tc.helm {
 					consumer = testutil.HelmReleaseID("apps", "consumer")
-					declaration = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {nam" +
-						"e: consumer, namespace: apps}\nspec:\n  interval: 10m\n  chart: {spec: {c" +
-						"hart: charts/demo, sourceRef: {kind: GitRepository, name: charts}}}\n"
+					release := testutil.HelmRelease(
+						"consumer",
+						"apps",
+						"charts/demo",
+						manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
+					)
+					release.Spec.Interval.Duration = 10 * time.Minute
+					declaration = manifesttest.YAML(release)
 				}
 				testutil.WriteFile(t, root, "flux/consumer.yaml", declaration)
 				testutil.WriteFile(
 					t,
 					root,
 					"flux/charts.yaml",
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: "+
-						"{name: charts, namespace: apps}\nspec: {url: https://fixture.invalid/re"+
-						"po}\n",
+					manifesttest.YAML(
+						manifesttest.GitRepository("apps", "charts", "https://fixture.invalid/repo"),
+					),
 				)
-				field := "data"
+				settings := manifesttest.ConfigMap("apps", "input", map[string]string{"values.yaml": "{}"})
+				var supplied runtime.Object = settings
 				if tc.kind == manifest.KindSecret {
-					field = "stringData"
+					supplied = &corev1.Secret{
+						Name:       settings.Name,
+						Namespace:  settings.Namespace,
+						StringData: settings.Data,
+					}
 				}
-				testutil.WriteFile(
-					t,
-					root,
-					"flux/input.yaml",
-					"apiVersion: v1\nkind: "+tc.kind+"\nmetadata: {name: input, namespace: apps}\n"+field+": {values.yaml: '{}'}\n",
-				)
-				testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
+				testutil.WriteManifests(t, root, "flux/input.yaml", supplied)
+				testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
 				cause := errors.New("fixture exact hydration failed")
 				inputFS := &admissionErrorFS{FS: os.DirFS(root), cause: cause}
 				input := &store.SourceArtifact{

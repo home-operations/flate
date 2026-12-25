@@ -14,6 +14,15 @@ import (
 	"testing"
 	"time"
 
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	gogit "github.com/go-git/go-git/v6"
@@ -25,6 +34,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -52,44 +62,42 @@ func TestRender_ChangedPathUsesStaticReaders(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: apps}
-spec: {url: https://fixture.invalid/repo}
-`)
-	testutil.WriteFile(t, root, "flux/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: unrelated, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: ./charts/unrelated
-      sourceRef: {kind: GitRepository, name: cluster}
-`)
-	testutil.WriteFile(t, root, "charts/unrelated/Chart.yaml", "apiVersion: v2\nname: unrelated\nversion: 0.1.0\n")
 	testutil.WriteFile(
+		t,
+		root,
+		"flux/source.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/repo"),
+		),
+	)
+	unrelated := testutil.HelmRelease(
+		"unrelated",
+		"apps",
+		"./charts/unrelated",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster"},
+	)
+	unrelated.Spec.Interval.Duration = 0
+	testutil.WriteManifests(t, root, "flux/release.yaml", unrelated)
+	testutil.WriteFile(t, root, "charts/unrelated/Chart.yaml", manifesttest.ChartMetadata("unrelated", "0.1.0"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"charts/unrelated/templates/output.yaml",
-		testutil.KustomizationYAML(
-			"emitted",
-			"apps",
-			"  path: ./apps/unrelated\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+		manifesttest.KustomizationFrom("apps", "emitted", "./apps/unrelated", manifesttest.GitSource("", "cluster")),
 	)
-	testutil.WriteFile(t, root, "apps/unrelated/kustomization.yaml", "resources: [output.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/unrelated/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/unrelated/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: kustomize-output, namespace: apps}\n",
+		manifesttest.ConfigMap("apps", "kustomize-output", nil),
 	)
 	testutil.WriteFile(t, root, "unclaimed/notes.txt", "changed\n")
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"unclaimed/input.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unclaimed, namespace: apps}\ndata: {value: changed}\n",
+		manifesttest.ConfigMap("apps", "unclaimed", map[string]string{"value": "changed"}),
 	)
 	counts := func() [2]int {
 		var renders [2]int
@@ -152,13 +160,11 @@ func TestHistory_RemovedPathSourceQualification(t *testing.T) {
 
 func TestRender_ChangedPathThroughGeneratedSource(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, kind, declaration string }{
-		{name: "produced self", kind: manifest.KindGitRepository, declaration: `    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: GitRepository
-    metadata: {name: generated, namespace: apps}
-    spec: {url: https://fixture.invalid/repo}
-    ---
-`},
+	for _, tc := range []struct {
+		name, kind  string
+		declaration bool
+	}{
+		{name: "produced self", kind: manifest.KindGitRepository, declaration: true},
 		{name: "missing git", kind: manifest.KindGitRepository},
 		{name: "missing oci", kind: manifest.KindOCIRepository},
 		{name: "missing bucket", kind: manifest.KindBucket},
@@ -170,27 +176,36 @@ func TestRender_ChangedPathThroughGeneratedSource(t *testing.T) {
 	}
 }
 
-func assertChangedPathThroughGeneratedSource(t *testing.T, kind, declaration string) {
+func assertChangedPathThroughGeneratedSource(t *testing.T, kind string, declaration bool) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/producer.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec:
-  resourcesTemplate: |
-`+declaration+`    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: generated, namespace: apps}
-    spec:
-      path: ./apps/generated
-      sourceRef: {kind: `+kind+`, name: generated}
-`)
-	testutil.WriteFile(t, root, "apps/generated/kustomization.yaml", "resources: [payload.yaml]\n")
-	testutil.WriteFile(
+	var objects []k8sruntime.Object
+	if declaration {
+		objects = append(objects, manifesttest.GitRepository("apps", "generated", "https://fixture.invalid/repo"))
+	}
+	owner := manifesttest.KustomizationFrom(
+		"apps",
+		"generated",
+		"./apps/generated",
+		kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "generated"},
+	)
+	objects = append(objects, owner)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/producer.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "producer",
+			Namespace: "apps",
+			Spec:      fluxopv1.ResourceSetSpec{ResourcesTemplate: manifesttest.Manifests(objects...)},
+		},
+	)
+	testutil.WriteFile(t, root, "apps/generated/kustomization.yaml", manifesttest.Resources("payload.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/generated/payload.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: changed}\n",
+		manifesttest.ConfigMap("apps", "payload", map[string]string{"value": "changed"}),
 	)
 	tree := Tree{
 		ID:       manifest.TreeID{Cluster: "."},
@@ -237,52 +252,62 @@ func TestRender_ChangedPathInputFromProjectedComponent(t *testing.T) {
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: flux-system}\nspec: {url: https://fixture.invalid/repo}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "cluster", "https://fixture.invalid/repo"),
+		),
 	)
-	testutil.WriteFile(t, root, "flux/producer.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: flux-system}
-spec:
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: consumer, namespace: flux-system}
-    spec:
-      path: ./apps/workload
-      targetNamespace: workload
-      components: [../../components/settings]
-      sourceRef: {kind: GitRepository, name: cluster}
-      postBuild:
-        substituteFrom: [{kind: Secret, name: settings}]
-    ---
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: provider, namespace: flux-system}
-    spec:
-      path: ./apps/configuration
-      targetNamespace: flux-system
-      components: [../../components/settings]
-      sourceRef: {kind: GitRepository, name: cluster}
-`)
-	testutil.WriteFile(t, root, "apps/workload/kustomization.yaml", "resources: [payload.yaml]\n")
-	testutil.WriteFile(
+	consumer := manifesttest.KustomizationFrom(
+		"flux-system",
+		"consumer",
+		"./apps/workload",
+		manifesttest.GitSource("", "cluster"),
+	)
+	consumer.Spec.Components = []string{"../../components/settings"}
+	consumer.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "settings")
+	consumer.Spec.TargetNamespace = "workload"
+	provider := manifesttest.KustomizationFrom(
+		"flux-system",
+		"provider",
+		"./apps/configuration",
+		manifesttest.GitSource("", "cluster"),
+	)
+	provider.Spec.Components = []string{"../../components/settings"}
+	provider.Spec.TargetNamespace = "flux-system"
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/producer.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "producer",
+			Namespace: "flux-system",
+			Spec:      fluxopv1.ResourceSetSpec{ResourcesTemplate: manifesttest.Manifests(consumer, provider)},
+		},
+	)
+	testutil.WriteFile(t, root, "apps/workload/kustomization.yaml", manifesttest.Resources("payload.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/workload/payload.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\ndata: {value: '${SETTING}'}\n",
+		manifesttest.ConfigMap("", "payload", map[string]string{"value": "${SETTING}"}),
 	)
-	testutil.WriteFile(t, root, "apps/configuration/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "apps/configuration/kustomization.yaml", manifesttest.Resources())
 	testutil.WriteFile(
 		t,
 		root,
 		"components/settings/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [settings.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"settings.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"components/settings/settings.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: settings}\ndata: {SETTING: dmFsdWU=}\n",
+		&corev1.Secret{Name: "settings", Data: map[string][]uint8{"SETTING": []byte("value")}},
 	)
 	tree := Tree{
 		ID:       manifest.TreeID{Cluster: "."},
@@ -328,30 +353,18 @@ func TestRender_ChangedSubstitutedChildPath(t *testing.T) {
 	t.Parallel()
 	t.Logf("render persistence reason=%q backing=disk", sourcecache.RenderPersistenceDisabledReason())
 	root, cacheDir := t.TempDir(), t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/emitter.yaml",
-		testutil.KustomizationYAML(
-			"emitter",
-			"apps",
-			"  path: ./producers\n  postBuild:\n    substitute:\n      ROOT: apps/red\n",
-		),
-	)
-	testutil.WriteFile(t, root, "producers/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"producers/child.yaml",
-		testutil.KustomizationYAML("child", "apps", "  path: ./${ROOT}\n"),
-	)
-	testutil.WriteFile(t, root, "apps/red/kustomization.yaml", "resources: [cm.yaml]\n")
+	emitter := manifesttest.Kustomization("apps", "emitter", "./producers")
+	emitter.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"ROOT": "apps/red"}}
+	testutil.WriteManifests(t, root, "flux/emitter.yaml", emitter)
+	testutil.WriteFile(t, root, "producers/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	testutil.WriteManifests(t, root, "producers/child.yaml", manifesttest.Kustomization("apps", "child", "./${ROOT}"))
+	testutil.WriteFile(t, root, "apps/red/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	write := func(value string) {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/red/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: "+value+"}\n",
+			manifesttest.ConfigMap("apps", "payload", map[string]string{"value": value}),
 		)
 	}
 	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
@@ -405,20 +418,10 @@ func testBuildChangeFilterReclaimsProbesCase(
 
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	root, cacheDir := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [emitter.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/emitter.yaml",
-		testutil.KustomizationYAML("emitter", "apps", "  path: ./apps\n"),
-	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n",
-	)
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("emitter.yaml"))
+	testutil.WriteManifests(t, root, "flux/emitter.yaml", manifesttest.Kustomization("apps", "emitter", "./apps"))
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "apps/cm.yaml", manifesttest.ConfigMap("apps", "output", nil))
 	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
 	cfg := Config{CacheDir: cacheDir, Concurrency: 2, RecordWork: true}
 	if (*testCaseInput) == "hit" {
@@ -546,12 +549,12 @@ func testHistoryRemovedPathSourceQualificationCase(
 	if (*testCaseInput.source) == "foreign" {
 		foreign := t.TempDir()
 		repo := testutil.GitInit(t, foreign)
-		testutil.WriteFile(t, foreign, "apps/blue/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, foreign, "apps/blue/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			foreign,
 			"apps/blue/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: foreign}\n",
+			manifesttest.ConfigMap("apps", "payload", map[string]string{"value": "foreign"}),
 		)
 		testutil.GitCommitAll(
 			t,
@@ -565,62 +568,56 @@ func testHistoryRemovedPathSourceQualificationCase(
 	}
 	cacheDir := t.TempDir()
 	for _, root := range roots {
-		testutil.WriteFile(t, root, "flux/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: emitter, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: ./charts/demo
-      sourceRef: {kind: GitRepository, name: charts}
-`)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/unrelated.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: unrelated, namespace: apps}\nspec: {chart: {spec: {chart: ./charts/unrelated, sourceRef: {kind: GitRepository, name: charts}}}}\n",
+		emitter := testutil.HelmRelease(
+			"emitter",
+			"apps",
+			"./charts/demo",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
 		)
+		emitter.Spec.Interval.Duration = 0
+		testutil.WriteManifests(t, root, "flux/release.yaml", emitter)
+		unrelated := testutil.HelmRelease(
+			"unrelated",
+			"apps",
+			"./charts/unrelated",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
+		)
+		unrelated.Spec.Interval.Duration = 0
+		testutil.WriteManifests(t, root, "flux/unrelated.yaml", unrelated)
 		testutil.WriteFile(
 			t,
 			root,
 			"charts/unrelated/Chart.yaml",
-			"apiVersion: v2\nname: unrelated\nversion: 0.1.0\n",
+			manifesttest.ChartMetadata("unrelated", "0.1.0"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"charts/unrelated/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated, namespace: apps}\n",
+			manifesttest.ConfigMap("apps", "unrelated", nil),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"flux/charts.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: charts, namespace: apps}\nspec: {url: https://fixture.invalid/repo}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("apps", "charts", "https://fixture.invalid/repo"),
+			),
 		)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/content.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: content, namespace: apps}\nspec: {url: "+contentURL+"}\n",
-		)
-		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
-		testutil.WriteFile(
+		testutil.WriteManifests(t, root, "flux/content.yaml", manifesttest.GitRepository("apps", "content", contentURL))
+		testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "0.1.0"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"charts/demo/templates/child.yaml",
-			testutil.KustomizationYAML(
-				"child",
-				"apps",
-				"  path: ./apps/blue\n  sourceRef: {kind: GitRepository, name: content}\n",
-			),
+			manifesttest.KustomizationFrom("apps", "child", "./apps/blue", manifesttest.GitSource("", "content")),
 		)
-		testutil.WriteFile(t, root, "apps/blue/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "apps/blue/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/blue/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: before}\n",
+			manifesttest.ConfigMap("apps", "payload", map[string]string{"value": "before"}),
 		)
 	}
 	var trees [2]Tree
@@ -639,7 +636,7 @@ spec:
 		assert.NoError(t, err)
 	}
 	assert.NoError(t, os.Remove(filepath.Join(roots[1], "apps", "blue", "cm.yaml")))
-	testutil.WriteFile(t, roots[1], "apps/blue/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, roots[1], "apps/blue/kustomization.yaml", manifesttest.Resources())
 	var current [2]*Orchestrator
 	for side := range trees {
 		trees[side].ExternalChanges = detectChanges(t, []string{"apps/blue/cm.yaml"}, []string{"apps/blue/cm.yaml"})

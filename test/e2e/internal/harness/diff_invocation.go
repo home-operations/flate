@@ -23,6 +23,7 @@ import (
 const (
 	diffVerb   = "diff"
 	buildVerb  = "build"
+	allTarget  = "all"
 	imagesVerb = "images"
 	baseSide   = "base"
 	headSide   = "head"
@@ -37,7 +38,6 @@ type diffInvocation struct {
 	step        *testfixture.Step
 	config      cli.RunConfig
 	cutoff      time.Time
-	expectCache string
 	references  map[referenceKey]Result
 	responses   string
 	inputs      [2]string
@@ -49,14 +49,16 @@ type diffInvocation struct {
 	paths       [2]string
 	cache       string
 	output      string
-	helmOutput  bool
+	ownerKind   string
 	images      bool
 	removed     bool
 	attrs       []string
 	fields      []string
 	inputErr    error
+	rejection   Result
 	name        string
 	kind        string
+	namespace   string
 }
 
 func (c *Case) prepareInvocation(
@@ -85,8 +87,8 @@ func (c *Case) prepareInvocation(
 		return args, nil
 	}
 	comparison := &diffInvocation{
-		fixture: c.fixture, step: step, config: config, expectCache: inputs.cache,
-		original: args, flagEnd: flagEnd, cutoff: c.cutoff,
+		fixture: c.fixture, step: step, config: config,
+		original: args, flagEnd: flagEnd, cutoff: c.cutoff, rejection: c.rejections[step.ID],
 	}
 	if cmd == nil {
 		comparison.inputErr = errors.New("command did not reach execution")
@@ -141,21 +143,29 @@ func (d *diffInvocation) resolveInputs(t *testing.T, cmd *cobra.Command, baseDir
 	revision, _ := fs.GetString(baseSide)
 	d.output, _ = fs.GetString("output")
 	cache, _ := fs.GetString("cache-dir")
-	externalPaths := fs.Changed("source-root") || fs.Changed("supply") ||
+	grants := fs.Changed("source-root")
+	externalPaths := grants || fs.Changed("supply") ||
 		fs.Changed("registry-config") || d.step.Invoke.ProbeSourceRoot != ""
 	unsupportedEnv := !referenceEnv(d.fixture.Plan.Env) || !referenceEnv(d.step.Invoke.Env)
 	if externalPaths || unsupportedEnv {
 		baseDir = ""
 	}
 	snapshot, err := d.fixture.DiffSnapshots(t, &testfixture.DiffInput{
-		Entry:    path,
-		Original: orig,
-		Revision: revision,
-		Implicit: d.step.Invoke.ImplicitBase,
-		BaseDir:  baseDir,
-		Cache:    cache,
+		Entry:         path,
+		Original:      orig,
+		Revision:      revision,
+		Implicit:      d.step.Invoke.ImplicitBase,
+		SiblingGrants: grants,
+		BaseDir:       baseDir,
+		Cache:         cache,
 	})
 	d.paths, d.inputs, d.inputErr = snapshot.Paths, snapshot.Inputs, err
+	// A missing explicit directory fails admission. A historical deletion is a valid empty side.
+	if orig != "" && d.inputErr == nil && d.rejection.Code == 1 {
+		if _, statErr := os.Stat(orig); errors.Is(statErr, os.ErrNotExist) {
+			d.inputErr = statErr
+		}
+	}
 	if d.inputErr == nil {
 		d.cache = testfixture.CopyCache(t, cache, "")
 		if baseDir != "" && d.cache != "" {
@@ -173,13 +183,19 @@ func (d *diffInvocation) prepareCommands(t *testing.T, cmd *cobra.Command, posit
 	t.Helper()
 	fs := cmd.Flags()
 	d.images = cmd.Name() == imagesVerb
+	if len(positional) == 0 && !d.step.Invoke.ProbeNamespaceIndependent {
+		d.namespace, _ = fs.GetString("namespace")
+	}
 	switch {
 	case d.images:
 		d.full = []string{"get", imagesVerb}
 		d.removed, _ = fs.GetBool("include-removed")
 	case cmd.Name() == "hr" && len(positional) == 0:
-		d.full = []string{buildVerb, "all"}
-		d.helmOutput = true
+		d.full = []string{buildVerb, allTarget}
+		d.ownerKind = manifest.KindHelmRelease
+	case cmd.Name() == "ks" && len(positional) == 0 && len(d.step.Invoke.ProbeUnlabelled) != 0:
+		d.full = []string{buildVerb, allTarget}
+		d.ownerKind = manifest.KindKustomization
 	case cmd.Name() == diffVerb:
 		d.full = []string{buildVerb}
 	default:
@@ -222,7 +238,7 @@ func (d *diffInvocation) compare(t *testing.T, original Result) error {
 	t.Helper()
 
 	if d.inputErr != nil {
-		if d.matchesFailure(t, original) && emptyRejectedDiff(original.Stdout) {
+		if d.matchesFailure(original) && emptyRejectedDiff(original.Stdout) {
 			return nil
 		}
 		return fmt.Errorf("diff input could not be prepared (exit %d): %w\n%s",
@@ -236,7 +252,10 @@ func (d *diffInvocation) compare(t *testing.T, original Result) error {
 		report = guardedCLI(t, args, d.config, d.cutoff)
 	}
 	snapshots := d.renderSnapshots(t)
-	if snapshots.absent[0] && snapshots.absent[1] && emptyRejectedDiff(report.Stdout) && d.matchesFailure(t, original) {
+	if d.step.Invoke.RejectionBuilds != [2]testfixture.BuildReport{} {
+		return d.compareRejection(t, original, report, &snapshots.full)
+	}
+	if snapshots.absent[0] && snapshots.absent[1] && emptyRejectedDiff(report.Stdout) && d.matchesFailure(original) {
 		return nil
 	}
 	var exitErr error
@@ -244,14 +263,10 @@ func (d *diffInvocation) compare(t *testing.T, original Result) error {
 		exitErr = fmt.Errorf("JSON diff exited %d, declared diff exited %d:\n%s",
 			report.Code, original.Code, report.Stderr)
 	}
-	stderr := original.Stderr
-	if path := d.step.Invoke.Expect.Stderr; path != "" {
-		stderr = readExpectation(t, d.fixture, path, d.expectCache)
-	}
 	if d.images {
-		return errors.Join(exitErr, d.compareImages(t, &snapshots.full, report, stderr))
+		return errors.Join(exitErr, d.compareImages(t, &snapshots.full, report, original.Stderr))
 	}
-	err := d.compareManifestDiff(t, &snapshots.full, report, stderr)
+	err := d.compareManifestDiff(t, &snapshots.full, report, original.Stderr)
 	if err != nil {
 		err = fmt.Errorf("diff comparison (%s -> %s): %w", d.paths[0], d.paths[1], err)
 	}
@@ -292,11 +307,13 @@ func (d *diffInvocation) compareManifestDiff(t *testing.T, full *[2]Result, repo
 			return labelErr
 		}
 	}
-	if d.helmOutput {
+	if d.ownerKind != "" {
 		for _, groups := range renders {
 			for i := range groups {
 				groups[i].Payload = slices.DeleteFunc(groups[i].Payload, func(doc document) bool {
-					return renderedOwner(doc).Kind != manifest.KindHelmRelease
+					// Applied entry declarations and post-render hooks have no producer labels.
+					return renderedOwner(doc).Kind != d.ownerKind &&
+						!slices.Contains(d.step.Invoke.ProbeUnlabelled, manifest.DocIdentity(doc))
 				})
 			}
 		}
@@ -353,16 +370,10 @@ func (d *diffInvocation) render(t *testing.T, command []string, path, inputs str
 	return result
 }
 
-func (d *diffInvocation) matchesFailure(t *testing.T, result Result) bool {
-	t.Helper()
-	expect := d.step.Invoke.Expect
-	if expect.Stdout == "" || result.Code != 1 || *expect.Code != 1 {
-		return false
-	}
-	if result.Stdout != readExpectation(t, d.fixture, expect.Stdout, d.expectCache) {
-		return false
-	}
-	return result.Stderr == readExpectation(t, d.fixture, expect.Stderr, d.expectCache)
+func (d *diffInvocation) matchesFailure(result Result) bool {
+	return result.Code == 1 && *d.step.Invoke.Code == 1 && d.rejection.Code == result.Code &&
+		d.rejection.Stdout == result.Stdout &&
+		d.rejection.Stderr == result.Stderr
 }
 
 func emptyRejectedDiff(stdout string) bool {
@@ -391,4 +402,36 @@ func missingNamedProducer(result Result, kind, name string) bool {
 		}
 	}
 	return false
+}
+
+func (d *diffInvocation) compareRejection(t *testing.T, original, report Result, builds *[2]Result) error {
+	t.Helper()
+	inv := d.step.Invoke
+	if !d.matchesFailure(original) || !d.matchesFailure(report) || report.Stdout != "" {
+		return fmt.Errorf(
+			"expected identical rejection in declared and JSON comparisons, got exit %d and %q: %s",
+			report.Code,
+			report.Stdout,
+			report.Stderr,
+		)
+	}
+	if inv.ProbeExits == [2]int{1, 1} && (d.name == "" || d.kind == "") {
+		return errors.New("a rejection with both builds failing must select a named owner")
+	}
+	for side, full := range builds {
+		want := inv.RejectionBuilds[side]
+		if want == (testfixture.BuildReport{}) || full.Code != inv.ProbeExits[side] ||
+			full.Stderr != want.Stderr || full.Stdout != want.Stdout {
+			return fmt.Errorf(
+				"snapshot %d: expected exit %d and streams %q, got exit %d, stdout %q and stderr %q",
+				side,
+				inv.ProbeExits[side],
+				want,
+				full.Code,
+				full.Stdout,
+				full.Stderr,
+			)
+		}
+	}
+	return nil
 }

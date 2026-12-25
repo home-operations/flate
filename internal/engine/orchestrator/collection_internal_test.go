@@ -3,12 +3,14 @@ package orchestrator
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -17,34 +19,37 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func writeCollectionEntry(t *testing.T, root, entry, value string) {
 	t.Helper()
-	testutil.WriteFile(t, root, entry+"/kustomization.yaml", "resources: [objects.yaml, ../shared.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, entry+"/kustomization.yaml", manifesttest.Resources("objects.yaml", "../shared.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"shared.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: apps}\ndata: {shared: content}\n",
+		manifesttest.ConfigMap("apps", "shared", map[string]string{"shared": "content"}),
 	)
-	testutil.WriteFile(t, root, entry+"/objects.yaml", fmt.Sprintf(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: cluster-vars, namespace: apps}
-data: {value: %s}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: workload, namespace: apps}
-spec:
-  inputs: [{value: %s}]
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: output, namespace: apps}
-      data: {value: '<< inputs.value >>'}
-`, value, value))
+	testutil.WriteManifests(
+		t,
+		root,
+		entry+"/objects.yaml",
+		manifesttest.ConfigMap("apps", "cluster-vars", map[string]string{"value": value}),
+		&fluxopv1.ResourceSet{
+			Name:      "workload",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				Inputs: []fluxopv1.ResourceSetInput{{"value": manifesttest.JSON(value)}},
+				Resources: []*apix.JSON{
+					manifesttest.JSON(
+						manifesttest.ConfigMap("apps", "output", map[string]string{"value": "<< inputs.value >>"}),
+					),
+				},
+			},
+		},
+	)
 }
 
 func TestRenderTrees_CollectionPayloadIsolation(t *testing.T) {
@@ -238,9 +243,9 @@ func TestRenderTrees_IndependentBootstrapFailure(t *testing.T) {
 		},
 	)
 	failed, healthy := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, failed, "kustomization.yaml", "resources: [missing.yaml]\n")
-	testutil.WriteFile(t, healthy, "kustomization.yaml", "resources: [object.yaml]\n")
-	testutil.WriteFile(t, healthy, "object.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: healthy}\n")
+	testutil.WriteFile(t, failed, "kustomization.yaml", manifesttest.Resources("missing.yaml"))
+	testutil.WriteFile(t, healthy, "kustomization.yaml", manifesttest.Resources("object.yaml"))
+	testutil.WriteManifests(t, healthy, "object.yaml", manifesttest.ConfigMap("", "healthy", nil))
 	runs, err := renderTreesForTest(t.Context(), t, []Tree{
 		{ID: manifest.TreeID{Cluster: "failed", Side: manifest.TreeHead}, RepoRoot: failed},
 		{ID: manifest.TreeID{Cluster: "healthy", Side: manifest.TreeHead}, RepoRoot: healthy},

@@ -1,3 +1,0 @@
-namespace: networking
-resources:
-- application.yaml

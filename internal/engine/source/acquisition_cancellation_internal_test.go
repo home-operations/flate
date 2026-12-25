@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -41,6 +43,7 @@ func testAcquireCancelDoesNotPoisonCacheCaseCallback(
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
 	hits := 0
+	content := manifesttest.YAML(map[string]string{"body": "ok"})
 	c := newTestHTTPInputs(t, "")
 	c.httpClient = &http.Client{Transport: remoteRoundTrip(func(r *http.Request) (*http.Response, error) {
 		hits++
@@ -59,7 +62,7 @@ func testAcquireCancelDoesNotPoisonCacheCaseCallback(
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("body: ok\n")),
+			Body:       io.NopCloser(strings.NewReader(content)),
 			Header:     make(http.Header),
 		}, nil
 	})}
@@ -82,7 +85,7 @@ func testAcquireCancelDoesNotPoisonCacheCaseCallback(
 			if err == nil {
 				body, err = fs.ReadFile(input, "content")
 			}
-			if err == nil && string(body) != "body: ok\n" {
+			if err == nil && string(body) != content {
 				err = fmt.Errorf("body=%q", body)
 			}
 			done <- err

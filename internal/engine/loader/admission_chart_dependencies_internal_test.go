@@ -42,7 +42,7 @@ func TestFilter_TransitiveDepsHelmReleaseViaHelmChartCRD(t *testing.T) {
 	hrID := hr.Named()
 	hcID := hc.Named()
 	ociID := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "apps",
 		Name:      "backing-oci",
@@ -99,7 +99,7 @@ func TestFilter_ReverseEdgeCentralizedOCIRepository(t *testing.T) {
 		sibFile = "clusters/main/kubernetes/networking/envoy-gateway/app/other-hr.yaml"
 	)
 	oci := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "flux-system",
 		Name:      "envoy-gateway",
@@ -110,7 +110,7 @@ func TestFilter_ReverseEdgeCentralizedOCIRepository(t *testing.T) {
 	// can't cascade unrelated siblings in).
 	sibling := testutil.HelmReleaseID("envoy-gateway", "other")
 	otherOCI := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "flux-system",
 		Name:      "something-else",
@@ -222,7 +222,7 @@ func TestFilter_ReverseEdgeHelmChartKeepsEmitter(t *testing.T) {
 func TestFilter_ReverseEdgeNoCascadeFromChangedConsumer(t *testing.T) {
 	t.Parallel()
 	shared := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "flux-system",
 		Name:      "app-template",
@@ -267,7 +267,7 @@ func TestFilter_ForwardEdgeChangedHRKeepsChartRefSource(t *testing.T) {
 	hr := testutil.HelmReleaseID("", "plex")
 	sibling := testutil.HelmReleaseID("", "other")
 	oci := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "flux-system",
 		Name:      "app-template",

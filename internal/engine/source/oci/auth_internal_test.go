@@ -18,6 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -239,7 +241,10 @@ func TestFetcher_CorruptDockerConfig(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", dockerDir)
 	t.Setenv("HELM_REGISTRY_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
 	testutil.WriteFile(t, dockerDir, "config.json", `{"auths":`)
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	registry := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	repo := ociRepo("anonymous", func(s *sourcev1.OCIRepositorySpec) {
 		s.URL = "oci://" + mustURL(t, registry.URL).Host + "/app"
@@ -308,7 +313,10 @@ func TestFetcher_HelmConfigAvailability(t *testing.T) {
 
 //nolint:paralleltest // testFetcherMachineCredentialsAcquisitionCase changes PATH, DOCKER_CONFIG, HELM_REGISTRY_CONFIG, FLATE_HELPER_MARKER, and FLATE_HELPER_SECRET.
 func TestFetcher_MachineCredentialsAcquisition(t *testing.T) {
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	for _, name := range []string{"Helm only", "Docker wins", "unrelated Docker", "wrong Docker is authoritative", "explicit miss", "missing helper", "unreadable Helm", "helper rotation"} {
 		t.Run(name, func(t *testing.T) {

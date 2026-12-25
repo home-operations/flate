@@ -4,6 +4,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -225,27 +229,24 @@ func TestNamedResource_ReportHidden(t *testing.T) {
 
 func TestKindInfo_ArtifactGenerator(t *testing.T) {
 	t.Parallel()
-	doc := map[string]any{
-		"apiVersion": "source.extensions.fluxcd.io/v1beta1",
-		"kind":       "ArtifactGenerator",
-		"metadata":   map[string]any{"name": "generator", "namespace": "apps"},
-		"spec":       map[string]any{},
-	}
+	doc := manifesttest.Document(
+		&watcherv1.ArtifactGenerator{Name: "generator", Namespace: "apps", Spec: watcherv1.ArtifactGeneratorSpec{}},
+	)
 	parsed, err := ParseDoc(doc, ParseDocOptions{})
 	obj := parsed.Object
 	assert.NoError(t, err)
 	raw, ok := obj.(*RawObject)
 	assert.FatalIf(t, !ok, "generator type = %T", obj)
 	want := KindInfo{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Tracked:   true,
 		Runnable:  true,
 		Status:    true,
 		Discovery: true,
 	}
 	assert.Equal(t, obj.Named().KindInfo(), want)
-	want.apiVersion = "source.extensions.fluxcd.io/v1beta1"
+	want.apiVersion = watcherv1.GroupVersion.String()
 	assert.Equal(t, KindOf(obj), want)
 	catalog := CatalogObject(raw, raw.Named()).(*RawObject)
 	assert.Equal(t, catalog.isArtifactGenerator(), true)
@@ -267,15 +268,15 @@ func TestKindInfo_RawIdentity(t *testing.T) {
 		{"raw_kustomization", KindKustomization, FluxKustomizeDomain + "/v1", FluxKustomizeDomain, false},
 		{"raw_helmrelease", KindHelmRelease, HelmReleaseDomain + "/v2", HelmReleaseDomain, false},
 		{"raw_resourceset", KindResourceSet, FluxOperatorDomain + "/v1", FluxOperatorDomain, false},
-		{"generator", "ArtifactGenerator", "source.extensions.fluxcd.io/v1beta1", "source.extensions.fluxcd.io", true},
+		{"generator", "ArtifactGenerator", watcherv1.GroupVersion.String(), watcherv1.GroupVersion.Group, true},
 		{"foreign_group", "ArtifactGenerator", "foreign.example/v1", "foreign.example", false},
 		{"group_suffix", "ArtifactGenerator", "source.extensions.fluxcd.io.example/v1", "source.extensions.fluxcd.io.example", false},
-		{"other_kind", "Deployment", "source.extensions.fluxcd.io/v1", "source.extensions.fluxcd.io", false},
-		{"kind_case", "artifactGenerator", "source.extensions.fluxcd.io/v1", "source.extensions.fluxcd.io", false},
-		{"no_slash", "ArtifactGenerator", "source.extensions.fluxcd.io", "", false},
+		{"other_kind", "Deployment", "source.extensions.fluxcd.io/v1", watcherv1.GroupVersion.Group, false},
+		{"kind_case", "artifactGenerator", "source.extensions.fluxcd.io/v1", watcherv1.GroupVersion.Group, false},
+		{"no_slash", "ArtifactGenerator", watcherv1.GroupVersion.Group, "", false},
 		{"core", "ArtifactGenerator", "v1", "", false},
 		{"empty_group", "ArtifactGenerator", "/v1", "", false},
-		{"empty_version", "ArtifactGenerator", "source.extensions.fluxcd.io/", "source.extensions.fluxcd.io", true},
+		{"empty_version", "ArtifactGenerator", "source.extensions.fluxcd.io/", watcherv1.GroupVersion.Group, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

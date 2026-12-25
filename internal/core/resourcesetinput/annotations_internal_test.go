@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -31,17 +34,17 @@ func TestCollectDataOperations_Parse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			annotations := map[string]any{}
+			annotations := map[string]string{}
 			if tc.copyFrom != "" {
 				annotations[fluxopv1.CopyFromAnnotation] = tc.copyFrom
 			}
 			if tc.checksumFrom != "" {
 				annotations[fluxopv1.ChecksumFromAnnotation] = tc.checksumFrom
 			}
-			doc := map[string]any{
-				"apiVersion": tc.version, "kind": tc.kind,
-				"metadata": map[string]any{"annotations": annotations},
-			}
+			doc, convertErr := runtime.DefaultUnstructuredConverter.ToUnstructured(
+				&metav1.PartialObjectMetadata{APIVersion: tc.version, Kind: tc.kind, Annotations: annotations},
+			)
+			assert.NoError(t, convertErr)
 			operations, err := CollectDataOperations(1, func(int) map[string]any { return doc }, false)
 			if tc.wantErr != "" {
 				assert.FatalIf(t, err == nil, "expected %q", tc.wantErr)

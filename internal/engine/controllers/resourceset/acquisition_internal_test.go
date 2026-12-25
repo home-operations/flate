@@ -25,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -76,7 +77,7 @@ func testReconcileProviderAcquisitionSettlementCase(
 		case strings.HasSuffix(r.URL.Path, "/tags/list"):
 			lists.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"name":"images","tags":["pending"]}`)
+			fmt.Fprint(w, manifesttest.RegistryTags("images", "pending"))
 		case strings.Contains(r.URL.Path, "/manifests/"):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 			w.Header().Set("Docker-Content-Digest", "sha256:"+strings.Repeat("a", 64))
@@ -118,10 +119,12 @@ func testReconcileProviderAcquisitionSettlementCase(
 		SecretRef: &manifest.LocalObjectReference{Name: "registry-auth"},
 	}
 	rs := &manifest.ResourceSet{
-		Name:              "consumer",
-		Namespace:         "effective",
-		InputsFrom:        []fluxopv1.InputProviderReference{{Name: pending.Name}, {Name: ready.Name}},
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.provider.name >>'}\ndata: {tag: '<< inputs.tag >>'}\n",
+		Name:       "consumer",
+		Namespace:  "effective",
+		InputsFrom: []fluxopv1.InputProviderReference{{Name: pending.Name}, {Name: ready.Name}},
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap("", "<< inputs.provider.name >>", map[string]string{"tag": "<< inputs.tag >>"}),
+		),
 	}
 	for _, object := range []manifest.BaseManifest{ready, pending, rs} {
 		st.AddObject(object)
@@ -322,7 +325,7 @@ func testReconcileProviderAcquisitionRefreshCase(
 		case strings.HasSuffix(r.URL.Path, "/tags/list"):
 			lists.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"name":"images","tags":["current"]}`)
+			fmt.Fprint(w, manifesttest.RegistryTags("images", "current"))
 		case strings.Contains(r.URL.Path, "/manifests/"):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 			w.Header().Set("Docker-Content-Digest", digest)
@@ -355,7 +358,7 @@ func testReconcileProviderAcquisitionRefreshCase(
 		URL:           "oci://" + strings.TrimPrefix(server.URL, "https://") + "/images",
 		Insecure:      true,
 		SecretRef:     &manifest.LocalObjectReference{Name: "registry-auth"},
-		DefaultValues: fluxopv1.ResourceSetInput{"color": {Raw: []byte(`"blue"`)}},
+		DefaultValues: fluxopv1.ResourceSetInput{"color": manifesttest.JSON("blue")},
 	}
 	credentialData := func(password string) map[string]any {
 		return map[string]any{
@@ -368,10 +371,20 @@ func testReconcileProviderAcquisitionRefreshCase(
 	}
 	secret := &manifest.Secret{Name: "registry-auth", Namespace: "apps", StringData: credentialData("first")}
 	rs := &manifest.ResourceSet{
-		Name:              "consumer",
-		Namespace:         "apps",
-		InputsFrom:        []fluxopv1.InputProviderReference{{Name: provider.Name}},
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: current}\ndata: {tag: '<< inputs.tag >>', digest: '<< inputs.digest >>', color: '<< inputs.color >>'}\n",
+		Name:       "consumer",
+		Namespace:  "apps",
+		InputsFrom: []fluxopv1.InputProviderReference{{Name: provider.Name}},
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"current",
+				map[string]string{
+					"tag":    "<< inputs.tag >>",
+					"digest": "<< inputs.digest >>",
+					"color":  "<< inputs.color >>",
+				},
+			),
+		),
 	}
 	for _, object := range []manifest.BaseManifest{provider, secret, rs} {
 		st.AddObject(object)
@@ -420,7 +433,7 @@ func testReconcileProviderAcquisitionRefreshCase(
 	switch *testCaseInput {
 	case "defaults":
 		updated := *provider
-		updated.DefaultValues = fluxopv1.ResourceSetInput{"color": {Raw: []byte(`"green"`)}}
+		updated.DefaultValues = fluxopv1.ResourceSetInput{"color": manifesttest.JSON("green")}
 		st.AddObject(&updated)
 		wantDigest, wantColor = firstDigest, "green"
 	case "credentials":

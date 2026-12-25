@@ -1,3 +1,0 @@
-namespace: nvidia-system
-resources:
-- application.yaml

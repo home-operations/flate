@@ -8,6 +8,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -18,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -223,76 +231,63 @@ func testReconcileOCIChartDigestTrackingCase(
 	c, st := newTestController(t, nil)
 	c.Options.DisableChartDigestTracking = testCaseInput.tc.disable
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: podinfo\nversion: 6.15.0\n")
-	testutil.WriteFile(t, dir, "chart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: podinfo
-  labels:
-    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | quote }}
-data:
-  version: {{ .Chart.Version | quote }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: explicit
-  namespace: {{ .Release.Namespace }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: authored, namespace: other}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: workload}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: cluster}
----
-apiVersion: foreign.example/v1
-kind: ClusterRole
-metadata: {name: foreign}
----
-apiVersion: nvidia.com/v1
-kind: ClusterPolicy
-metadata: {name: cluster-policy}
----
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata: {name: issuer}
-`)
-	ref := map[string]any{"tag": "6.15.0"}
+	testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("podinfo", "6.15.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"chart/templates/cm.yaml",
+		manifesttest.Manifests(
+			&corev1.ConfigMap{
+				Name: "podinfo",
+				Labels: map[string]string{
+					"helm.sh/chart": "{{ printf \"%s-%s\" .Chart.Name .Chart.Version | replace \"+\" \"_\" }}",
+				},
+				Data: map[string]string{"version": "{{ .Chart.Version }}"},
+			},
+			manifesttest.ConfigMap("{{ .Release.Namespace }}", "explicit", nil),
+			manifesttest.ConfigMap("other", "authored", nil),
+			&appsv1.Deployment{Name: "workload"},
+			&rbacv1.ClusterRole{Name: "cluster"},
+			&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v1", Kind: "ClusterRole", Name: "foreign"},
+			&metav1.PartialObjectMetadata{APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy", Name: "cluster-policy"},
+			&metav1.PartialObjectMetadata{APIVersion: "cert-manager.io/v1", Kind: "ClusterIssuer", Name: "issuer"},
+		),
+	)
+	source := &sourcev1.OCIRepository{
+		Name:      "podinfo",
+		Namespace: "apps",
+		Spec: sourcev1.OCIRepositorySpec{
+			URL:       "oci://example.test/podinfo",
+			Reference: &sourcev1.OCIRepositoryRef{Tag: "6.15.0"},
+		},
+	}
 	revision := "6.15.0@" + digest
 	if testCaseInput.tc.pin == "digest" {
-		ref = map[string]any{"digest": digest}
+		source.Spec.Reference = &sourcev1.OCIRepositoryRef{Digest: digest}
 		revision = digest
 	}
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository",
-		"metadata": map[string]any{"name": "podinfo", "namespace": "apps"},
-		"spec":     map[string]any{"url": "oci://example.test/podinfo", "ref": ref},
-	}, manifest.ParseDocOptions{DefaultNamespace: ""})
+	parsed, err := manifest.ParseDoc(manifesttest.Document(source), manifest.ParseDocOptions{DefaultNamespace: ""})
 	obj := parsed.Object
 	assert.FatalIf(t, err != nil, "%v", err)
 	src := obj.(*manifest.OCIRepository)
-	releaseSpec := map[string]any{
-		"targetNamespace": testCaseInput.tc.targetNamespace,
-		"chartRef":        map[string]any{"kind": "OCIRepository", "name": "podinfo"},
-	}
+	release := testutil.HelmRelease(
+		"podinfo",
+		"apps",
+		"",
+		manifest.NamedResource{Kind: sourcev1.OCIRepositoryKind, Name: source.Name},
+	)
+	release.Spec.TargetNamespace = testCaseInput.tc.targetNamespace
 	if (*testCaseInput.entry) == "template" {
-		delete(releaseSpec, "chartRef")
-		releaseSpec["chart"] = map[string]any{
-			"kind": "OCIRepository",
-			"spec": map[string]any{"url": "oci://example.test/podinfo", "ref": ref},
+		release.Spec.ChartRef = nil
+		release.Spec.Chart = &helmv2.HelmChartTemplate{
+			Kind: sourcev1.OCIRepositoryKind,
+			Spec: helmv2.HelmChartTemplateSpec{OCIRepositorySpec: source.Spec},
 		}
 	}
-	parsed2, parsedErr := manifest.ParseDoc(map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-		"metadata": map[string]any{"name": "podinfo", "namespace": "apps"},
-		"spec":     releaseSpec,
-	}, manifest.ParseDocOptions{DefaultNamespace: ""})
+	parsed2, parsedErr := manifest.ParseDoc(
+		manifesttest.Document(release),
+		manifest.ParseDocOptions{DefaultNamespace: ""},
+	)
 	obj, err = parsed2.Object, parsedErr
 	assert.FatalIf(t, err != nil, "%v", err)
 	hr := obj.(*manifest.HelmRelease)

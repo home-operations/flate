@@ -2,14 +2,21 @@ package orchestrator
 
 import (
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"golang.org/x/crypto/ssh"
 
@@ -18,50 +25,78 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRender_ProducerDeclaredSecretUnavailable(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "flux/apps.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://example.test/cluster.git
-`+"---\n"+
-		testutil.KustomizationYAML("apps", "flux-system", `  path: ./apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substituteFrom:
-      - kind: Secret
-        name: cloudflared-secret
-`))
+	apps := manifesttest.KustomizationFrom(
+		"flux-system",
+		"apps",
+		"./apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	apps.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "cloudflared-secret")
+	testutil.WriteFile(
+		t,
+		dir,
+		"flux/apps.yaml",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+			apps,
+		),
+	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources:\n  - ./externalsecret.yaml\n  - ./cm.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Resources:  []string{"./externalsecret.yaml", "./cm.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "apps/externalsecret.yaml", `apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: cloudflared}
-spec:
-  secretStoreRef: {kind: ClusterSecretStore, name: onepassword}
-  target:
-    name: cloudflared-secret
-    template:
-      data:
-        CLOUDFLARE_TUNNEL_ID: "{{ .id }}"
-        identity: "{{ .identity }}"
-  dataFrom:
-    - extract: {key: cloudflare}
-`)
-	testutil.WriteFile(
+	producer2 := manifesttest.ExternalSecret("", "cloudflared", "cloudflared-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer2.Object,
+			map[string]string{"CLOUDFLARE_TUNNEL_ID": "{{ .id }}", "identity": "{{ .identity }}"},
+			"spec",
+			"target",
+			"template",
+			"data",
+		),
+	)
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringMap(
+			producer2.Object,
+			map[string]string{"kind": "ClusterSecretStore", "name": "onepassword"},
+			"spec",
+			"secretStoreRef",
+		),
+	)
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"extract": map[string]any{"key": "cloudflare"}}},
+			"spec",
+			"dataFrom",
+		),
+	)
+	testutil.WriteFile(t, dir, "apps/externalsecret.yaml", manifesttest.YAML(producer2))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tunnel\ndata:\n  target: \"${CLOUDFLARE_TUNNEL_ID}.cfargotunnel.com\"\n",
+		manifesttest.ConfigMap("", "tunnel", map[string]string{"target": "${CLOUDFLARE_TUNNEL_ID}.cfargotunnel.com"}),
 	)
 
 	renderedSingleton4, err := renderTreesForTest(
@@ -127,7 +162,7 @@ func TestRender_UnreadableSSHKnownHosts(t *testing.T) {
 	assert.NoError(t, err)
 	block, err := ssh.MarshalPrivateKey(key, "fixture")
 	assert.NoError(t, err)
-	identity := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(block))
+	identity := pem.EncodeToMemory(block)
 	var listenerConfig net.ListenConfig
 	listener, err := listenerConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	assert.NoError(t, err)
@@ -149,21 +184,27 @@ func TestRender_UnreadableSSHKnownHosts(t *testing.T) {
 		assert.Equal(t, dials.Load(), int32(0))
 	})
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "source.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: remote, namespace: apps}
-spec:
-  url: ssh://git@%s/repo
-  secretRef: {name: credentials}
-`, listener.Addr()))
-	testutil.WriteFile(t, root, "secret.yaml", fmt.Sprintf(`apiVersion: v1
-kind: Secret
-metadata: {name: credentials, namespace: apps}
-data:
-  identity: %s
-  known_hosts: ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]
-sops: {version: 3.9.0}
-`, identity))
+	testutil.WriteFile(
+		t,
+		root,
+		"source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "remote",
+				Namespace: "apps",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "ssh://git@" + listener.Addr().String() + "/repo",
+					SecretRef: &fluxmeta.LocalObjectReference{Name: "credentials"},
+				},
+			},
+		),
+	)
+	credentials := manifesttest.WithSOPS(
+		&corev1.Secret{Name: "credentials", Namespace: "apps", Data: map[string][]byte{"identity": identity}},
+		map[string]any{"version": "3.9.0"},
+	)
+	credentials.Object["data"].(map[string]any)["known_hosts"] = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
+	testutil.WriteFile(t, root, "secret.yaml", manifesttest.YAML(credentials))
 	rendered, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
 		Config{Concurrency: 2, CacheDir: t.TempDir(), AllowMissingKinds: []string{manifest.KindSecret}},

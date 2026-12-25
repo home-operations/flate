@@ -6,12 +6,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"github.com/google/go-cmp/cmp"
@@ -42,14 +45,19 @@ func TestReconcile_InputsFromPreservesAuthoredKind(t *testing.T) {
 	c, s := newController(t)
 	provider := staticRSIP("inputs", "apps", nil, map[string]string{"user": "alice"})
 	s.AddObject(provider)
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "fluxcd.controlplane.io/v1", "kind": manifest.KindResourceSet,
-		"metadata": map[string]any{"name": "app", "namespace": "apps"},
-		"spec": map[string]any{
-			"inputsFrom":        []any{map[string]any{"kind": "Unsupported", "name": "inputs"}},
-			"resourcesTemplate": "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: << inputs.user >>, namespace: apps}\n",
+	parsed, err := manifest.ParseDoc(manifesttest.Document(&fluxopv1.ResourceSet{
+		Name: "app", Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{
+			InputsFrom: []fluxopv1.InputProviderReference{{Kind: "Unsupported", Name: provider.Name}},
+			ResourcesTemplate: manifesttest.YAML(
+				&metav1.PartialObjectMetadata{
+					APIVersion: "example.com/v1",
+					Kind:       "Widget",
+					Name:       "<< inputs.user >>",
+					Namespace:  "apps",
+				},
+			),
 		},
-	}, manifest.ParseDocOptions{DefaultNamespace: ""})
+	}), manifest.ParseDocOptions{DefaultNamespace: ""})
 	obj := parsed.Object
 	assert.FatalIf(t, err != nil, "%v", err)
 	rs := obj.(*manifest.ResourceSet)
@@ -95,10 +103,10 @@ func TestReconcile_WarningsBeforeExit(t *testing.T) {
 				Name:      "reader",
 				Namespace: "apps",
 				Inputs: []fluxopv1.ResourceSetInput{
-					{"name": {Raw: []byte(`"inline"`)}},
+					{"name": manifesttest.JSON("inline")},
 				},
 				InputsFrom:        []fluxopv1.InputProviderReference{{Name: provider.Name}},
-				ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n",
+				ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", nil)),
 			}
 			if !hit {
 				rs.ResourcesTemplate = "<< invalid template"
@@ -157,20 +165,22 @@ func testReconcileSuspensionAfterRefreshCase(
 	provider := staticRSIP("provider", "flux-system", nil, map[string]string{"user": "rs-refresh-output"})
 	st.AddObject(provider)
 	st.UpdateStatus(provider.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
-	doc := map[string]any{
-		"apiVersion": fluxopv1.GroupVersion.String(), "kind": manifest.KindResourceSet,
-		"metadata": map[string]any{"name": "fleet", "namespace": "flux-system"},
-		"spec": map[string]any{
-			"inputsFrom": []any{
-				map[string]any{"kind": manifest.KindResourceSetInputProvider, "name": provider.Name},
+	doc := manifesttest.Document(&fluxopv1.ResourceSet{
+		Name: "fleet", Namespace: "flux-system", Spec: fluxopv1.ResourceSetSpec{
+			InputsFrom: []fluxopv1.InputProviderReference{
+				{Kind: fluxopv1.ResourceSetInputProviderKind, Name: provider.Name},
 			},
-			"resourcesTemplate": "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: stale-output}\n" + "---\n" + testutil.KustomizationYAML(
-				"rs-refresh-child",
-				"",
-				"  {path: ./child, sourceRef: {kind: GitRepository, name: flux-system}}\n",
+			ResourcesTemplate: manifesttest.Manifests(
+				&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Widget", Name: "stale-output"},
+				manifesttest.KustomizationFrom(
+					"",
+					"rs-refresh-child",
+					"./child",
+					manifesttest.GitSource("", "flux-system"),
+				),
 			),
 		},
-	}
+	})
 	publishDocumentsResult1 := publishDocuments(
 		c,
 		parent.Named(),
@@ -188,10 +198,9 @@ func testReconcileSuspensionAfterRefreshCase(
 	assert.FatalIf(t, err != nil, "%v", err)
 	st.UpdateStatus(rs.Named(), store.StatusInfo{Status: store.StatusPending, Reason: "", Message: ""})
 	replacement := manifest.DeepCopyMap(doc)
-	replacement["spec"].(map[string]any)["resourcesTemplate"] = "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: << inputs.user >>}\n" + "---\n" + testutil.KustomizationYAML(
-		"rs-refresh-child",
-		"",
-		"  {path: ./child, sourceRef: {kind: GitRepository, name: flux-system}}\n",
+	replacement["spec"].(map[string]any)["resourcesTemplate"] = manifesttest.Manifests(
+		&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Widget", Name: "<< inputs.user >>"},
+		manifesttest.KustomizationFrom("", "rs-refresh-child", "./child", manifesttest.GitSource("", "flux-system")),
 	)
 	if *testCaseInput {
 		replacement["metadata"].(map[string]any)["annotations"] = map[string]any{

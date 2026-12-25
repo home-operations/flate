@@ -429,7 +429,17 @@ func (r *readerScope) routeReaders() {
 		for name := range r.changes.paths {
 			files[r.coordinate(side, name)] = name
 		}
-		for id, record := range index.Files() { //nolint:gocritic // The iterator supplies independent value snapshots.
+		for id, record := range index.Records { //nolint:gocritic // The route borrows the record snapshot.
+			if record.File == "" {
+				// A fileless input can gain or lose a producer without changing its reader.
+				if !id.KindInfo().Data || len(record.Productions) == 0 {
+					continue
+				}
+				peer, _ := r.indexes[1-side].Lookup(store.Bindings(index).Peer(id, store.Bindings(r.indexes[1-side])))
+				if len(peer.Productions) != 0 && r.qualifiedRecord(1-side, &peer) {
+					continue
+				}
+			}
 			r.work.Add(&manifest.WorkCounts{FileEntries: 1})
 			r.routeRecord(side, id, &record, files)
 		}
@@ -558,6 +568,15 @@ func (r *readerRoute) visit(
 	}
 	comparison, known := r.scope.ownerComparison(owner)
 	if known && !comparison.changed {
+		// An unchanged declaration may become a root when the other side loses its owner.
+		if owner == r.id && record.Parent != (manifest.NamedResource{}) {
+			other := r.scope.indexes[1-r.side]
+			peerID := store.Bindings(r.scope.indexes[r.side]).Peer(owner, store.Bindings(other))
+			peer, found := other.Lookup(peerID)
+			if found && peer.Parent == (manifest.NamedResource{}) && r.scope.qualifiedRecord(1-r.side, &peer) {
+				return append(pending, record.Parent)
+			}
+		}
 		return pending
 	}
 	if !r.recordFile(owner, record, &comparison, known) {
@@ -825,36 +844,4 @@ type declarationComparison struct {
 	declared          [2]string
 	declaredKnown     bool
 	implicitNamespace [2]bool
-}
-
-func (s *Set) declaredChanged(source, id manifest.NamedResource) Comparison {
-	if s == nil {
-		return Comparison{}
-	}
-	fact := s.declarations[comparisonKey{source: source, owner: id, input: id}]
-	return Comparison{Changed: fact.declared[0] != fact.declared[1], Known: fact.declaredKnown}
-}
-
-// DeclarationChanged MUST retain comparison-only behavior for a nil content value.
-func (s *Set) DeclarationChanged(
-	side manifest.TreeSide,
-	source, id manifest.NamedResource,
-	content *store.DeclarationContent,
-) Comparison {
-	comparison := s.declaredChanged(source, id)
-	if content != nil && content.Exact == "" {
-		return Comparison{}
-	}
-	if !comparison.Known || comparison.Changed || content == nil || side > manifest.TreeHead {
-		return comparison
-	}
-	fact := s.declarations[comparisonKey{source: source, owner: id, input: id}]
-	current := content.Exact
-	if fact.implicitNamespace[side] && content.Namespace != "" && content.Namespace == id.Namespace {
-		current = content.WithoutNamespace
-	}
-	if current == "" {
-		return Comparison{}
-	}
-	return Comparison{Changed: current != fact.declared[side], Known: true}
 }

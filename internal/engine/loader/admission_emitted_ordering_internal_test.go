@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -64,12 +68,10 @@ func testAdmissionOrderingEmittedPathProofCase(
 
 	root := t.TempDir()
 	st := store.New()
+	owner := manifesttest.Kustomization("apps", "consumer", "./consumer")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "target", Namespace: "infra"}}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/consumer.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: apps}\nspec: {path: ./consumer, dependsOn: [{name: target, namespace: infra}]}\n",
-			),
-		},
+		"entry/consumer.yaml": manifesttest.ManifestFile(owner),
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	source := &manifest.GitRepository{Name: "cluster", Namespace: "sources"}
@@ -149,11 +151,16 @@ func testAdmissionOrderingEmittedTemplateProofCase(
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"entry/consumer.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: apps}\nspec: {path: ./consumer, dependsOn: [{name: target}]}\n",
-				),
-			},
+			"entry/consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path:      "./consumer",
+						DependsOn: []kustomizev1.DependencyReference{{Name: "target"}},
+					},
+				},
+			),
 		}},
 	)
 	l := New(st)
@@ -167,7 +174,7 @@ func testAdmissionOrderingEmittedTemplateProofCase(
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	producer := &manifest.ResourceSet{Name: "templates", Namespace: "apps"}
 	if (*testCaseInput) == "known_target" {
-		producer.ResourcesTemplate = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: target, namespace: apps}\nspec: {path: ./target}\n"
+		producer.ResourcesTemplate = manifesttest.YAML(manifesttest.Kustomization("apps", "target", "./target"))
 	}
 	st.AddObject(parent)
 	source := manifest.BootstrapSourceID

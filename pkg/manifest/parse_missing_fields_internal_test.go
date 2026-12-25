@@ -5,6 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -19,7 +26,10 @@ func TestParseDoc_MissingFields(t *testing.T) {
 			!strings.Contains(err.Error(), "apiVersion"), "expected apiVersion error, got %v", err)
 	}
 	// Bare data files (no kind:) are not Kubernetes resources.
-	parsed2, err := ParseDoc(map[string]any{"apiVersion": "v1"}, ParseDocOptions{DefaultNamespace: "apps"})
+	parsed2, err := ParseDoc(
+		map[string]any{"apiVersion": corev1.SchemeGroupVersion.String()},
+		ParseDocOptions{DefaultNamespace: "apps"},
+	)
 	obj := parsed2.Object
 	assert.ErrorIf(t, err != nil, "missing-kind docs should not error, got %v", err)
 	assert.ErrorIf(t, obj != nil, "expected nil for missing-kind doc, got %T", obj)
@@ -67,7 +77,10 @@ func testParseDocMissingFieldsCase(t *testing.T, testCaseInput *struct {
 	} {
 		t.Run(admission.kind, func(t *testing.T) {
 			t.Parallel()
-			doc := map[string]any{"apiVersion": admission.version, "kind": admission.kind}
+			doc := manifesttest.Document(
+				&metav1.PartialObjectMetadata{Kind: admission.kind, APIVersion: admission.version},
+			)
+			delete(doc, "metadata")
 			if !testCaseInput.absent {
 				doc["metadata"] = testCaseInput.metadata
 			}
@@ -95,7 +108,9 @@ func testParseDocMissingFieldsCase(t *testing.T, testCaseInput *struct {
 func testParseDocMissingFieldsTypedSpecErrorPrecedesMissingMetadata(t *testing.T) {
 	t.Helper()
 
-	doc := map[string]any{"apiVersion": HelmReleaseDomain + "/v2", "kind": KindHelmRelease, "spec": "bad"}
+	doc := manifesttest.Document(&helmv2.HelmRelease{})
+	delete(doc, "metadata")
+	doc["spec"] = "bad"
 	parsed4, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: "apps"})
 	authoritative, changed := parsed4.Document, parsed4.Changed
 	assert.FatalIf(t, !errors.Is(err, ErrInput) || !errors.Is(err, ErrFlux) ||

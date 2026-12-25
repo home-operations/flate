@@ -15,6 +15,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 
 	fluxapis "github.com/fluxcd/pkg/apis/kustomize"
@@ -25,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -159,14 +164,31 @@ func TestRender_CacheHitMissInvalidate(t *testing.T) {
 		t.Parallel()
 		renderCacheHitMissInvalidateEmptyStream(t)
 	})
+	template := manifesttest.Document(manifesttest.ConfigMap("", "demo", map[string]string{"k": "v1"}))
+	template["extra"] = map[string]any{"sequence": []any{map[string]any{"value": "original"}}}
 	root := testutil.WriteTree(t, map[string]string{
-		"selected/kustomization.yaml": "resources: [../child]\n",
-		"child/kustomization.yaml":    "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../cm.yaml\ngenerators: [../plugins]\npatches:\n  - path: ../patch.yaml\n",
-		"plugins/kustomization.yaml":  "resources: [g.yaml]\n",
-		"plugins/g.yaml":              "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [../value.txt]\n",
-		"value.txt":                   "v1",
-		"patch.yaml":                  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {patched: v1}\n",
-		"cm.yaml":                     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  k: v1\nextra: {sequence: [{value: original}]}\n",
+		"selected/kustomization.yaml": manifesttest.Resources("../child"),
+		"child/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"../cm.yaml"},
+				Generators: []string{"../plugins"},
+				Patches:    []types.Patch{{Path: "../patch.yaml"}},
+			},
+		),
+		"plugins/kustomization.yaml": manifesttest.Resources("g.yaml"),
+		"plugins/g.yaml": manifesttest.YAML(
+			manifesttest.Builtin(
+				"generated",
+				&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"../value.txt"}},
+			),
+		),
+		"value.txt": "v1",
+		"patch.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "demo", map[string]string{"patched": "v1"}),
+		),
+		"cm.yaml": manifesttest.YAML(template),
 	})
 	cacheDir := t.TempDir()
 	cache := newTestTreeCache(t, cacheDir)
@@ -269,7 +291,7 @@ func TestRender_CacheHitMissInvalidate(t *testing.T) {
 	// and the fresh output reflects the change (never the stale sentinel).
 	{
 		writeFileErr := os.WriteFile(filepath.Join(root, "cm.yaml"),
-			[]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  k: v2\n"), 0o600)
+			[]byte(manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"k": "v2"}))), 0o600)
 		assert.NoError(t, writeFileErr)
 	}
 	out3, receipt5, err := testutil.RenderMaps(
@@ -301,11 +323,11 @@ func TestRender_CacheHitMissInvalidate(t *testing.T) {
 		"edit did not invalidate the cache (stale hit — unsound)",
 	)
 	assert.ErrorIf(t, !hasRenderField(out3, "k", "v2"), "re-render should reflect the edit; got %s", out3)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"patch.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {patched: v2}\n",
+		manifesttest.ConfigMap("", "demo", map[string]string{"patched": "v2"}),
 	)
 	out4, receipt6, err := testutil.RenderMaps(
 		Render(
@@ -333,7 +355,13 @@ func TestRender_CacheHitMissInvalidate(t *testing.T) {
 		t,
 		root,
 		"child/kustomization.yaml",
-		"namePrefix: child-\nresources: [../cm.yaml]\npatches: [{path: ../patch.yaml}]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				NamePrefix: "child-",
+				Resources:  []string{"../cm.yaml"},
+				Patches:    []types.Patch{{Path: "../patch.yaml"}},
+			},
+		),
 	)
 	var receipt7 *manifest.RenderReceipt
 	out4, receipt7, err = testutil.RenderMaps(
@@ -358,7 +386,12 @@ func TestRender_CacheHitMissInvalidate(t *testing.T) {
 		out4,
 		err,
 	)
-	testutil.WriteFile(t, root, "child/kustomization.yaml", "resources: [../cm.yaml]\ngenerators: [../plugins]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"child/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Resources: []string{"../cm.yaml"}, Generators: []string{"../plugins"}}),
+	)
 	testutil.WriteFile(t, root, "value.txt", "v2")
 	var receipt8 *manifest.RenderReceipt
 	out4, receipt8, err = testutil.RenderMaps(
@@ -407,8 +440,8 @@ func TestRender_SourceignoreContentInvalidates(t *testing.T) {
 	t.Parallel()
 	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}
 	root := testutil.WriteTree(t, map[string]string{
-		"a.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
-		"b.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n",
+		"a.yaml":        manifesttest.YAML(manifesttest.ConfigMap("", "a", nil)),
+		"b.yaml":        manifesttest.YAML(manifesttest.ConfigMap("", "b", nil)),
 		".sourceignore": "# excludes nothing yet\n",
 	})
 	cacheDir := t.TempDir()
@@ -494,8 +527,8 @@ func TestRender_MutableWrapperIgnoreEvidence(t *testing.T) {
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	t.Logf("render persistence enabled=%t reason=%q", persistent, sourcecache.RenderPersistenceDisabledReason())
 	root := testutil.WriteTree(t, map[string]string{
-		"a.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
-		"b.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n",
+		"a.yaml":        manifesttest.YAML(manifesttest.ConfigMap("", "a", nil)),
+		"b.yaml":        manifesttest.YAML(manifesttest.ConfigMap("", "b", nil)),
 		".sourceignore": "b.yaml\n",
 	})
 	cache := newTestTreeCache(t, t.TempDir())
@@ -531,9 +564,9 @@ func TestRender_MutableWrapperIgnoreEvidence(t *testing.T) {
 				Path string
 				Data []byte
 			}{{".sourceignore", []byte(tc.policy)}})
-			want, err := testutil.EncodeRender([]map[string]any{{
-				"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": tc.resource},
-			}})
+			want, err := testutil.EncodeRender([]map[string]any{
+				manifesttest.Document(manifesttest.ConfigMap("", tc.resource, nil)),
+			})
 			assert.NoError(t, err)
 			if previousLower != nil {
 				previous, _, found := cache.PreviousRender(t.Context(), req)
@@ -580,8 +613,14 @@ func TestRender_MemoryOwnerUnchanged(t *testing.T) {
 	t.Parallel()
 	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}
 	files := map[string]string{
-		"kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - cm.yaml\n",
-		"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  k: v1\n",
+		"kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"cm.yaml"},
+			},
+		),
+		"cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"k": "v1"})),
 	}
 	var want []map[string]any
 	for _, disk := range []bool{false, true} {
@@ -628,7 +667,7 @@ func TestEncodeDecodeFrame_RoundTrip(t *testing.T) {
 		Dirs:  []localEntry{{Path: ".", Hash: "dirhash"}},
 		Nodes: []localEntry{{Path: "comp", Kind: kindAbsent}},
 	}
-	for _, output := range []string{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n", ""} {
+	for _, output := range []string{manifesttest.YAML(manifesttest.ConfigMap("", "demo", nil)), ""} {
 		t.Run(fmt.Sprintf("output-bytes-%d", len(output)), func(t *testing.T) {
 			t.Parallel()
 			frame, err := testEncodeFrame(
@@ -679,7 +718,7 @@ func testRenderCacheHitMissInvalidateEmptyStream(t *testing.T) {
 	t.Helper()
 	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}
 
-	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": manifesttest.Resources()})
 	storage := t.TempDir()
 	req := RenderRequest{Source: localSource(t, root), Label: root, SubPath: ".", Spec: spec}
 	for range 2 {
@@ -730,7 +769,7 @@ func testRenderCacheTypedEdits(ctx context.Context, t *testing.T, inputs *render
 		{name: "prefix", want: "name: typed-demo", edit: func() { spec.NamePrefix = "typed-" }},
 		{name: "namespace", want: "namespace: typed", edit: func() { spec.TargetNamespace = "typed" }},
 		{name: "patch", want: "from-spec: typed", edit: func() {
-			spec.Patches = []fluxapis.Patch{{Patch: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {from-spec: typed}\n"}}
+			spec.Patches = []fluxapis.Patch{{Patch: manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"from-spec": "typed"}))}}
 		}},
 	} {
 		tc.edit()

@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	jsonv2 "encoding/json/v2"
 
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 	"github.com/google/go-cmp/cmp"
@@ -53,6 +58,46 @@ type fingerprintOperation struct {
 
 func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 	t.Parallel()
+	policy := &sourcewatcherv1.ManagedNamespaces{
+		AllowedNames: []string{"true"}, Prune: true,
+		Metadata: &sourcewatcherv1.ManagedNamespacesMetadata{
+			FromSource: &sourcewatcherv1.NamespaceMetadataFromSource{
+				Path: "@repo/<metadata>.yaml", AllowedLabels: map[string]string{"app": "true"},
+			},
+			From: []sourcewatcherv1.NamespaceMetadataFrom{{
+				Namespace: "*", Strategy: sourcewatcherv1.MergeStrategy,
+				Annotations: map[string]string{"note": "three"}, Labels: map[string]string{"app": "four"},
+			}},
+		},
+	}
+	metadata := generatorFields(t, &sourcewatcherv1.ArtifactGeneratorSpec{
+		CommonMetadata: &sourcewatcherv1.CommonMetadata{
+			Labels: map[string]string{"b": "<tag>", "a": "one"}, Annotations: map[string]string{"note": "two"},
+		},
+		PathPattern: "@repo/<path>", ServiceAccountName: "offline", ManagedNamespaces: policy,
+	}, "commonMetadata")
+	metadata["commonMetadata"] = nil
+	op := sourcewatcherv1.CopyOperation{
+		From: "@repo/file", To: "@artifact/file", Strategy: sourcewatcherv1.OverwriteStrategy,
+		Exclude: []string{"ignored"}, Optional: true,
+	}
+	output := sourcewatcherv1.OutputArtifact{
+		Name: "app", Namespace: "apps", InputsFrom: "@artifact/file", Revision: "@repo", OriginRevision: "@repo",
+		Copy: []sourcewatcherv1.CopyOperation{op},
+	}
+	upper := generatorFields(t, &sourcewatcherv1.ArtifactGeneratorSpec{
+		PathPattern: "@repo/{app}",
+		Sources: []sourcewatcherv1.SourceReference{
+			{Alias: "repo", Kind: KindGitRepository, Name: "repo", Namespace: "apps"},
+		},
+		OutputArtifacts: []sourcewatcherv1.OutputArtifact{output},
+	}, "pathPattern alias kind name namespace artifacts inputsFrom revision originRevision copy from to strategy exclude optional")
+	output.Name, output.Namespace, output.InputsFrom = "app-{app}", "{app}", "@repo/settings/{app}.yaml"
+	copies := generatorFields(t, &sourcewatcherv1.ArtifactGeneratorSpec{
+		PathPattern: "@repo/{app}", OutputArtifacts: []sourcewatcherv1.OutputArtifact{output},
+	}, "")
+	artifact := copies["artifacts"].([]any)[0].(map[string]any)
+	artifact["copy"] = []any{nil, artifact["copy"].([]any)[0], map[string]any{"exclude": []any{}}}
 	for _, tc := range []struct {
 		name string
 		spec map[string]any
@@ -63,25 +108,7 @@ func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 		{"incomplete", map[string]any{"sources": []any{nil, map[string]any{}, map[string]any{"kind": KindGitRepository, "name": "repo"}}}},
 		{"namespaces", map[string]any{"sources": []any{map[string]any{"namespace": ""}, map[string]any{"namespace": nil}, map[string]any{"namespace": "apps"}}}},
 		{"metadata", map[string]any{"commonMetadata": map[string]any{"labels": map[string]string{"app": "test"}, "annotations": map[string]any{"null": nil}}}},
-		{"metadata_object_then_null", map[string]any{
-			"CommonMetadata": map[string]any{
-				"labels":      map[string]string{"b": "<tag>", "a": "one"},
-				"annotations": map[string]string{"note": "two"},
-			},
-			"commonMetadata":     nil,
-			"serviceAccountName": "offline",
-			"pathPattern":        "@repo/<path>",
-			"managedNamespaces": map[string]any{
-				"allowedNames": []string{"true"}, "prune": true,
-				"metadata": map[string]any{
-					"fromSource": map[string]any{"path": "@repo/<metadata>.yaml", "allowedLabels": map[string]string{"app": "true"}},
-					"from": []any{map[string]any{
-						"namespace": "*", "strategy": sourcewatcherv1.MergeStrategy,
-						"annotations": map[string]string{"note": "three"}, "labels": map[string]string{"app": "four"},
-					}},
-				},
-			},
-		}},
+		{"metadata_object_then_null", metadata},
 		{"managed_empty", map[string]any{"managedNamespaces": map[string]any{"metadata": map[string]any{}}}},
 		{"metadata_empty_object_then_null", map[string]any{
 			"CommonMetadata": map[string]any{}, "commonMetadata": nil,
@@ -90,8 +117,8 @@ func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 			"CommonMetadata": map[string]any{"annotations": map[string]any{"bad": 1}, "labels": map[string]string{"keep": "one"}},
 			"commonMetadata": nil,
 		}},
-		{"copies", map[string]any{"pathPattern": "@repo/{app}", "artifacts": []any{map[string]any{"name": "app-{app}", "namespace": "{app}", "inputsFrom": "@repo/settings/{app}.yaml", "revision": "@repo", "originRevision": "@repo", "copy": []any{nil, map[string]any{"from": "@repo/file", "to": "@artifact/file", "strategy": sourcewatcherv1.OverwriteStrategy, "exclude": []string{"ignored"}, "optional": true}, map[string]any{"exclude": []any{}}}}}}},
-		{"mixed_case_fields", map[string]any{"PathPattern": "@repo/{app}", "sources": []any{map[string]any{"Alias": "repo", "Kind": KindGitRepository, "Name": "repo", "Namespace": "apps"}}, "Artifacts": []any{map[string]any{"Name": "app", "Namespace": "apps", "InputsFrom": "@artifact/file", "Revision": "@repo", "OriginRevision": "@repo", "Copy": []any{map[string]any{"From": "@repo/file", "To": "@artifact/file", "Strategy": sourcewatcherv1.OverwriteStrategy, "Exclude": []string{"ignored"}, "Optional": true}}}}}},
+		{"copies", copies},
+		{"mixed_case_fields", upper},
 		{"mixed_case_exclude_type", map[string]any{"artifacts": []any{map[string]any{"copy": []any{map[string]any{"Exclude": 1}}}}}},
 		{"namespace_type", map[string]any{"sources": []any{map[string]any{"namespace": 1}}}},
 		{"source_type", map[string]any{"sources": []any{"invalid"}}},
@@ -109,12 +136,9 @@ func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 			assert.NoError(t, err)
 			var prior fingerprintSpecification
 			priorErr := json.Unmarshal(data, &prior)
-			parsed, err := parseRawObject(map[string]any{
-				"apiVersion": SourceExtensionsDomain + "/v1beta1",
-				"kind":       KindArtifactGenerator,
-				"metadata":   map[string]any{"name": "generator"},
-				"spec":       tc.spec,
-			})
+			doc := manifesttest.Document(&sourcewatcherv1.ArtifactGenerator{Name: "generator"})
+			doc["spec"] = tc.spec
+			parsed, err := parseRawObject(doc)
 			assert.NoError(t, err)
 			raw := &RawObject{Spec: tc.spec}
 			before, directBefore := Fingerprint(parsed), Fingerprint(raw)
@@ -135,13 +159,8 @@ func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 			case "absent", "null":
 				assert.Equal(t, got.CommonMetadata == nil, true)
 			case "metadata_object_then_null":
-				const expected = `{"commonMetadata":{"labels":{"a":"one","b":"\u003ctag\u003e"},"annotations":{"note":"two"}},` +
-					`"sources":null,"pathPattern":"@repo/\u003cpath\u003e","artifacts":null,"managedNamespaces":{"allowedNames":["true"],"prune":true,` +
-					`"metadata":{"fromSource":{"path":"@repo/\u003cmetadata\u003e.yaml","allowedLabels":{"app":"true"}},` +
-					`"from":[{"strategy":"` + sourcewatcherv1.MergeStrategy + `","namespace":"*","annotations":{"note":"three"},"labels":{"app":"four"}}]}},` +
-					`"serviceAccountName":"offline"}`
-				assert.Equal(t, string(gotBytes), expected)
-				assert.Equal(t, Fingerprint(got), SHA256Hex([]byte(expected)))
+				assert.Equal(t, Fingerprint(got), SHA256Hex(priorBytes))
+				assert.Equal(t, bytes.Contains(gotBytes, []byte(`\u003ctag\u003e`)), true)
 				assert.Equal(t, got.CommonMetadata != nil, true)
 
 				var want, encoded bytes.Buffer
@@ -188,6 +207,17 @@ func TestArtifactGeneratorSpec_JSON(t *testing.T) {
 	}
 }
 
+func generatorFields(t *testing.T, spec *sourcewatcherv1.ArtifactGeneratorSpec, uppercase string) map[string]any {
+	t.Helper()
+	wire := string(manifesttest.JSON(spec).Raw)
+	for key := range strings.FieldsSeq(uppercase) {
+		wire = strings.ReplaceAll(wire, strconv.Quote(key)+":", strconv.Quote(strings.ToUpper(key[:1])+key[1:])+":")
+	}
+	var fields map[string]any
+	assert.NoError(t, json.Unmarshal([]byte(wire), &fields))
+	return fields
+}
+
 func mutateGeneratorSpec(spec *ArtifactGeneratorSpec) {
 	if spec.CommonMetadata != nil && spec.CommonMetadata.Labels != nil {
 		spec.CommonMetadata.Labels["app"] = "changed"
@@ -227,23 +257,22 @@ func TestArtifactGeneratorSpec_SourceContainers(t *testing.T) {
 func TestArtifactGeneratorSpec_DeclarationPositions(t *testing.T) {
 	t.Parallel()
 	raw := &RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: sourcewatcherv1.GroupVersion.String(),
+		Kind:       sourcewatcherv1.ArtifactGeneratorKind,
 		Namespace:  "apps",
-		Spec: map[string]any{
-			"sources": []any{
-				map[string]any{},
-				map[string]any{"alias": "repo", "kind": KindGitRepository, "name": "repo", "namespace": nil},
-			},
-			"artifacts": []any{
-				map[string]any{
-					"name":       "literal",
-					"inputsFrom": "@repo/config/stage/../values*.yaml",
-					"copy":       []any{map[string]any{"from": "@repo/payload/one/**", "exclude": 1}},
-				},
-			},
-		},
+		Spec: generatorFields(t, &sourcewatcherv1.ArtifactGeneratorSpec{
+			Sources: []sourcewatcherv1.SourceReference{{Alias: "repo", Kind: KindGitRepository, Name: "repo"}},
+			OutputArtifacts: []sourcewatcherv1.OutputArtifact{{
+				Name: "literal", InputsFrom: "@repo/config/stage/../values*.yaml",
+				Copy: []sourcewatcherv1.CopyOperation{{From: "@repo/payload/one/**"}},
+			}},
+		}, ""),
 	}
+	sources := raw.Spec["sources"].([]any)
+	sources[0].(map[string]any)["namespace"] = nil
+	raw.Spec["sources"] = append([]any{map[string]any{}}, sources...)
+	output := raw.Spec["artifacts"].([]any)[0].(map[string]any)
+	output["copy"].([]any)[0].(map[string]any)["exclude"] = 1
 	before := Fingerprint(raw)
 	refs := slices.Collect(References(raw, ReferenceRelations))
 	assert.Equal(t, len(refs), 2)
@@ -409,54 +438,57 @@ func TestArtifactGeneratorSpec_CatalogPartialError(t *testing.T) {
 
 func TestArtifactGeneratorSpec_MixedCaseDeclarations(t *testing.T) {
 	t.Parallel()
-	parsed, err := parseRawObject(map[string]any{
-		"apiVersion": SourceExtensionsDomain + "/v1beta1",
-		"kind":       KindArtifactGenerator,
-		"metadata":   map[string]any{"name": "generator", "namespace": "apps"},
-		"spec": map[string]any{
-			"sources": []any{
-				map[string]any{"Alias": "repo", "Kind": KindGitRepository, "Name": "repo", "Namespace": "input"},
+	wantPolicy := &sourcewatcherv1.ManagedNamespaces{
+		AllowedNames: []string{"true"},
+		Prune:        true,
+		Metadata: &sourcewatcherv1.ManagedNamespacesMetadata{
+			FromSource: &sourcewatcherv1.NamespaceMetadataFromSource{
+				Path:               "@repo/metadata/{app}.yaml",
+				AllowedLabels:      map[string]string{"app": "true"},
+				AllowedAnnotations: map[string]string{"owner": "true"},
 			},
-			"PATHPATTERN": "@wrong/{app}",
-			"PathPattern": "@repo/clusters/{app}",
-			"pathPattern": nil,
-			"Artifacts": []any{
-				map[string]any{"Name": "literal", "Copy": []any{map[string]any{"From": "@repo/common/file"}}},
-				map[string]any{"Name": "bundle-{app}", "Namespace": "delivery"},
-				map[string]any{"Name": "route", "Namespace": "delivery-{app}"},
-			},
-			"artifacts": []any{
-				map[string]any{"copy": []any{
-					map[string]any{"to": "@artifact/common/file"},
-					map[string]any{"strategy": ""},
-				}},
-				map[string]any{"originRevision": "@repo"},
-				map[string]any{},
-			},
-			"ServiceAccountName": "offline",
-			"ManagedNamespaces": map[string]any{
-				"AllowedNames": []any{"true"}, "Prune": true,
-				"Metadata": map[string]any{
-					"FromSource": map[string]any{
-						"Path": "@repo/metadata/{app}.yaml", "AllowedLabels": map[string]string{"app": "true"},
-						"AllowedAnnotations": map[string]string{"owner": "true"},
-					},
-					"From": []any{
-						map[string]any{
-							"Namespace": "*",
-							"Strategy":  sourcewatcherv1.MergeStrategy,
-							"Labels":    map[string]string{"app": "one"},
-						},
-						map[string]any{
-							"Namespace":   "delivery",
-							"Strategy":    sourcewatcherv1.OverrideStrategy,
-							"Annotations": map[string]string{"owner": "two"},
-						},
-					},
+			From: []sourcewatcherv1.NamespaceMetadataFrom{
+				{Namespace: "*", Strategy: sourcewatcherv1.MergeStrategy, Labels: map[string]string{"app": "one"}},
+				{
+					Namespace:   "delivery",
+					Strategy:    sourcewatcherv1.OverrideStrategy,
+					Annotations: map[string]string{"owner": "two"},
 				},
 			},
 		},
-	})
+	}
+	generator := &sourcewatcherv1.ArtifactGenerator{
+		Name:      "generator",
+		Namespace: "apps",
+		Spec: sourcewatcherv1.ArtifactGeneratorSpec{
+			Sources: []sourcewatcherv1.SourceReference{
+				{Alias: "repo", Kind: KindGitRepository, Name: "repo", Namespace: "input"},
+			},
+			PathPattern:        "@repo/clusters/{app}",
+			ServiceAccountName: "offline",
+			ManagedNamespaces:  wantPolicy,
+			OutputArtifacts: []sourcewatcherv1.OutputArtifact{
+				{Name: "literal", Copy: []sourcewatcherv1.CopyOperation{{From: "@repo/common/file"}}},
+				{Name: "bundle-{app}", Namespace: "delivery"},
+				{Name: "route", Namespace: "delivery-{app}"},
+			},
+		},
+	}
+	doc := manifesttest.Document(generator)
+	fields := generatorFields(
+		t,
+		&generator.Spec,
+		"alias kind name namespace pathPattern artifacts copy from serviceAccountName managedNamespaces allowedNames prune metadata fromSource path allowedLabels allowedAnnotations strategy labels annotations",
+	)
+	// The case variants merge by position. The explicit null and empty strategy retain their wire presence.
+	fields["PATHPATTERN"], fields["pathPattern"] = "@wrong/{app}", nil
+	fields["artifacts"] = []any{
+		map[string]any{"copy": []any{map[string]any{"to": "@artifact/common/file"}, map[string]any{"strategy": ""}}},
+		map[string]any{"originRevision": "@repo"},
+		map[string]any{},
+	}
+	doc["spec"] = fields
+	parsed, err := parseRawObject(doc)
 	assert.NoError(t, err)
 	assert.Equal(t, parsed.WithNamespace("other").(*RawObject).generator == parsed.generator, true)
 	refs := slices.Collect(References(parsed, ReferenceRelations))
@@ -482,25 +514,7 @@ func TestArtifactGeneratorSpec_MixedCaseDeclarations(t *testing.T) {
 		policy == nil || policy.Metadata == nil || policy.Metadata.FromSource == nil,
 		"missing namespace policy",
 	)
-	assert.Diff(t, policy, &sourcewatcherv1.ManagedNamespaces{
-		AllowedNames: []string{"true"},
-		Prune:        true,
-		Metadata: &sourcewatcherv1.ManagedNamespacesMetadata{
-			FromSource: &sourcewatcherv1.NamespaceMetadataFromSource{
-				Path:               "@repo/metadata/{app}.yaml",
-				AllowedLabels:      map[string]string{"app": "true"},
-				AllowedAnnotations: map[string]string{"owner": "true"},
-			},
-			From: []sourcewatcherv1.NamespaceMetadataFrom{
-				{Namespace: "*", Strategy: sourcewatcherv1.MergeStrategy, Labels: map[string]string{"app": "one"}},
-				{
-					Namespace:   "delivery",
-					Strategy:    sourcewatcherv1.OverrideStrategy,
-					Annotations: map[string]string{"owner": "two"},
-				},
-			},
-		},
-	})
+	assert.Diff(t, policy, wantPolicy)
 	pristine, err := parsed.ArtifactGeneratorSpec()
 	assert.NoError(t, err)
 	before := Fingerprint(pristine)

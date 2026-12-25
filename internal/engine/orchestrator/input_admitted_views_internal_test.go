@@ -11,6 +11,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -22,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -203,21 +208,9 @@ func pinnedSourceAdmittedViews(t *testing.T, statementInput *testRenderTreesAdmi
 			t,
 			(*statementInput.headRoot),
 			"kustomization.yaml",
-			"resources: [ks-a.yaml, ks-b.yaml, source.yaml]\n",
+			manifesttest.Resources("ks-a.yaml", "ks-b.yaml", "source.yaml"),
 		)
-		body, err := os.ReadFile(filepath.Join((*statementInput.headRoot), "ks-a.yaml"))
-		assert.NoError(t, err)
-		testutil.WriteFile(
-			t,
-			(*statementInput.headRoot),
-			"ks-a.yaml",
-			strings.Replace(
-				string(body),
-				"name: flux-system, namespace: flux-system",
-				"name: cluster, namespace: flux-system",
-				1,
-			),
-		)
+		writeClusterOwner(t, *statementInput.headRoot, "a", "cluster")
 		ref := "v1"
 		if i == 2 && (*(*statementInput.testCaseInput)) != "equal_selected_pin" {
 			ref = "v2"
@@ -226,7 +219,16 @@ func pinnedSourceAdmittedViews(t *testing.T, statementInput *testRenderTreesAdmi
 			t,
 			(*statementInput.headRoot),
 			"source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: flux-system}\nspec: {url: "+admittedViewsURL+", ref: {tag: "+ref+"}}\n",
+			manifesttest.YAML(
+				&sourcev1.GitRepository{
+					Name:      "cluster",
+					Namespace: "flux-system",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "git://fixture.invalid/cluster",
+						Reference: &sourcev1.GitRepositoryRef{Tag: ref},
+					},
+				},
+			),
 		)
 		hash := testutil.GitCommitAll(
 			t,
@@ -268,19 +270,7 @@ func pinnedSourceAdmittedViews(t *testing.T, statementInput *testRenderTreesAdmi
 func unavailableSourceAdmittedViews(t *testing.T, statementInput *testRenderTreesAdmittedViewsCaseSegmentInputs) {
 	t.Helper()
 	writeCluster(t, (*statementInput.headRoot), "host-decoy", "same")
-	body, err := os.ReadFile(filepath.Join((*statementInput.headRoot), "ks-a.yaml"))
-	assert.NoError(t, err)
-	testutil.WriteFile(
-		t,
-		(*statementInput.headRoot),
-		"ks-a.yaml",
-		strings.Replace(
-			string(body),
-			"name: flux-system, namespace: flux-system",
-			"name: unavailable, namespace: flux-system",
-			1,
-		),
-	)
+	writeClusterOwner(t, *statementInput.headRoot, "a", "unavailable")
 	files := fstest.MapFS{}
 	for _, file := range []string{"kustomization.yaml", "ks-a.yaml", "ks-b.yaml", "apps/app-b/kustomization.yaml", "apps/app-b/cm.yaml"} {
 		body, localErr := os.ReadFile(filepath.Join((*statementInput.headRoot), file))
@@ -352,10 +342,10 @@ func selectedAliasRepository(
 	repo := testutil.GitInit(t, (*statementInput.headRoot))
 	var old plumbing.Hash
 	for i, value := range []string{"A", "B"} {
-		ref := ", ref: {name: refs/heads/selected}, sparseCheckout: [apps]"
-		if *(*statementInput.testCaseInput) == "selected_payload_only" {
-			ref = ""
-		} else {
+		source := manifesttest.GitRepository("flux-system", "cluster", admittedViewsURL)
+		if *(*statementInput.testCaseInput) != "selected_payload_only" {
+			source.Spec.Reference = &sourcev1.GitRepositoryRef{Name: "refs/heads/selected"}
+			source.Spec.SparseCheckout = []string{"apps"}
 			testutil.WriteFile(t, *statementInput.headRoot, "outside-source.txt", value)
 			value = "B"
 		}
@@ -364,32 +354,16 @@ func selectedAliasRepository(
 			t,
 			(*statementInput.headRoot),
 			"kustomization.yaml",
-			"resources: [ks-a.yaml, ks-b.yaml, source.yaml]\n",
+			manifesttest.Resources("ks-a.yaml", "ks-b.yaml", "source.yaml"),
 		)
-		for _, file := range []string{"ks-a.yaml", "ks-b.yaml"} {
-			body, err := os.ReadFile(filepath.Join((*statementInput.headRoot), file))
-			assert.NoError(t, err)
-			testutil.WriteFile(
-				t,
-				(*statementInput.headRoot),
-				file,
-				strings.ReplaceAll(
-					string(body),
-					"name: flux-system, namespace: flux-system",
-					"name: cluster, namespace: flux-system",
-				),
-			)
+		for _, suffix := range []string{"a", "b"} {
+			writeClusterOwner(t, (*statementInput.headRoot), suffix, "cluster")
 		}
-		interval := "1m"
-		if (*(*statementInput.testCaseInput)) == "source_declaration_equal" && i == 1 {
-			interval = "2m"
+		source.Spec.Interval.Duration = time.Minute
+		if *(*statementInput.testCaseInput) == "source_declaration_equal" && i == 1 {
+			source.Spec.Interval.Duration = 2 * time.Minute
 		}
-		testutil.WriteFile(
-			t,
-			(*statementInput.headRoot),
-			"source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: flux-system}\nspec: {url: "+admittedViewsURL+", interval: "+interval+ref+"}\n",
-		)
+		testutil.WriteFile(t, *statementInput.headRoot, "source.yaml", manifesttest.YAML(source))
 		hash := testutil.GitCommitAll(
 			t,
 			repo,
@@ -465,18 +439,16 @@ func assertSelectedAliasDocuments(
 			assert.Diff(
 				t,
 				doc,
-				map[string]any{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata": map[string]any{
-						"name": name,
-						"labels": map[string]any{
+				manifesttest.Document(
+					&corev1.ConfigMap{
+						Data: map[string]string{"k": value},
+						Labels: map[string]string{
 							"kustomize.toolkit.fluxcd.io/name":      id.Name,
 							"kustomize.toolkit.fluxcd.io/namespace": id.Namespace,
 						},
+						Name: name,
 					},
-					"data": map[string]any{"k": value},
-				},
+				),
 			)
 			assert.Equal(t, id == (*statementInput.changed) || id == (*statementInput.same), true)
 		}

@@ -6,21 +6,24 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoader_PreferExistingIndexedObject(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "first/kustomization.yaml", "resources: [ks.yaml]\n")
+	testutil.WriteFile(t, root, "first/kustomization.yaml", manifesttest.Resources("ks.yaml"))
 	for _, dir := range []string{"first", "second"} {
-		testutil.WriteFile(t, root, dir+"/ks.yaml", testutil.KustomizationYAML("child", "apps", "  path: ./"+dir+"\n"))
+		testutil.WriteManifests(t, root, dir+"/ks.yaml", manifesttest.Kustomization("apps", "child", "./"+dir))
 	}
 	l := New(store.New())
 	l.SourceRoot, l.PreferExisting = root, true
@@ -44,7 +47,9 @@ func TestLoader_PreferExistingPreparedSource(t *testing.T) {
 		t,
 		root,
 		"source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: source, namespace: apps}\nspec: {url: https://fixture.invalid/raw}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "source", "https://fixture.invalid/raw"),
+		),
 	)
 	st := store.New()
 	source := &manifest.GitRepository{Name: "source", Namespace: "apps"}
@@ -107,16 +112,20 @@ func TestLoader_RetireBootstrapDeclaration(t *testing.T) {
 func TestLoader_ProjectedEvidence(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "namespace: apps\nresources: [objects.yaml]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"objects.yaml"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"objects.yaml",
-		testutil.KustomizationYAML(
-			"child",
-			"",
-			"  path: ./leaf\n",
-		)+"---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: source}\nspec: {url: https://fixture.invalid/source}\n",
+		manifesttest.Manifests(
+			manifesttest.Kustomization("", "child", "./leaf"),
+			manifesttest.GitRepository("", "source", "https://fixture.invalid/source"),
+		),
 	)
 	l := New(store.New())
 	l.SourceRoot = root

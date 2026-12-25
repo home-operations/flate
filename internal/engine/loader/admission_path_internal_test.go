@@ -4,6 +4,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -18,7 +20,7 @@ func preparedDeclarationPair(t *testing.T, id, owner manifest.NamedResource) (
 	for side, st := range stores {
 		inputs[side] = &store.SourceArtifact{
 			LocalPath: t.TempDir(),
-			FS:        fstest.MapFS{"payload/kustomization.yaml": {Data: []byte("resources: []\n")}},
+			FS:        fstest.MapFS{"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())}},
 		}
 		st.SetArtifact(manifest.BootstrapSourceID, inputs[side])
 		st.SetDiscoveryIndex(
@@ -29,12 +31,8 @@ func preparedDeclarationPair(t *testing.T, id, owner manifest.NamedResource) (
 			},
 		)
 		obj := &manifest.Kustomization{Name: id.Name, Namespace: id.Namespace, Path: "./payload"}
-		doc := map[string]any{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       id.Kind,
-			"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-			"spec":       map[string]any{"path": obj.Path, "unknown": "stable"},
-		}
+		doc := manifesttest.Document(manifesttest.Kustomization(id.Namespace, id.Name, obj.Path))
+		doc["spec"].(map[string]any)["unknown"] = "stable"
 		prepared[side] = map[manifest.NamedResource]store.Child{id: {Obj: obj, Doc: doc}}
 	}
 	return stores, inputs, prepared

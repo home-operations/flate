@@ -6,6 +6,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -215,6 +221,40 @@ func TestEntryRoute_DemandUsesDistinctCheckout(t *testing.T) {
 	}
 }
 
+func TestEntryRoute_ChangedNativeEntryUnderNamespaceFilter(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := store.New()
+	const file = "entry/settings.yaml"
+	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: root,
+		FS: fstest.MapFS{file: manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "settings", nil))},
+	})
+	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "entry", manifest.NamedResource{})
+	st.AddObject(entry)
+	facts := &solverFacts{
+		store: st, changes: detectChanges(t, []string{file}, []string{file}),
+		context: SourceContext{Root: root, EntryPath: filepath.Join(root, "entry"), NativeEntry: true},
+		index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+			entry.Named(): {Inputs: []string{file}},
+		}},
+	}
+	request := Request{Changed: true}
+	for kind := range manifest.Kinds() {
+		if kind.Render {
+			request.Roots = append(request.Roots, manifest.NamedResource{
+				Group: kind.Group, Kind: kind.Kind, Namespace: "apps",
+			})
+		}
+	}
+	session, err := New(st, facts, request)
+	assert.NoError(t, err)
+	proposal, err := prepareSolver(t.Context(), t, session, PrepareRequest{Changes: facts.changes, Invocation: true})
+	assert.NoError(t, err)
+	assert.Equal(t, slices.Contains(proposal.Dirty, entry.Named()), true)
+	assert.Equal(t, slices.Contains(proposal.Selected, entry.Named()), false)
+}
+
 func TestEntryRoute_SettledRouteSkipsApplicationDemand(t *testing.T) {
 	t.Parallel()
 	st := store.New()
@@ -264,7 +304,10 @@ func TestEntryRoute_IndexOnlyApplicationOwner(t *testing.T) {
 			)
 			owner := (&manifest.Kustomization{Name: "factory", Namespace: "apps", Path: "./factory"}).Named()
 			declaration := manifest.NamedResource{
-				Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Name: "instance", Namespace: "apps",
+				Group:     manifest.FluxOperatorDomain,
+				Kind:      fluxopv1.FluxInstanceKind,
+				Name:      "instance",
+				Namespace: "apps",
 			}
 			entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "entry", manifest.NamedResource{}).
 				Named()
@@ -307,12 +350,20 @@ func TestEntryRoute_ResourceSetApplicationOwner(t *testing.T) {
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
 			st.SetArtifact(manifest.BootstrapSourceID, input)
 			producer := &manifest.ResourceSet{Name: "factory", Namespace: tc.namespace}
-			producer.ResourcesTemplate = `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux}
-spec:
-  sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./flux}
-`
+			producer.ResourcesTemplate = manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name: "flux",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Name: "self",
+							Kind: sourcev1.GitRepositoryKind,
+							URL:  "https://fixture.invalid/repo",
+							Ref:  "refs/heads/main",
+							Path: "./flux",
+						},
+					},
+				},
+			)
 			owner := producer.WithNamespace("apps").Named()
 			projection, projected := manifest.ProjectProducer(producer, nil)
 			assert.Equal(t, projected, true)
@@ -330,7 +381,7 @@ spec:
 			c := solverClosure(t, st, facts)
 			c.context = facts.context
 			instance := manifest.NamedResource{
-				Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Name: "flux", Namespace: "apps",
+				Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Name: "flux", Namespace: "apps",
 			}
 			assert.Equal(t, c.materializers(materializerDemand{
 				target: instance, source: root, required: true,

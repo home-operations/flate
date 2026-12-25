@@ -6,8 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,17 +14,15 @@ import (
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 
-	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 )
 
 const (
 	inputsDirectory = "inputs"
-	gitDirectory    = ".git"
-	resetReplay     = "reset"
+	gitDirectory    = git.GitDirName
 )
 
-// Fixture isolates materialized state from the immutable disk scenario.
+// Fixture isolates materialized state from the immutable scenario.
 type Fixture struct {
 	Plan               Case
 	Repo               string
@@ -41,7 +37,6 @@ type Fixture struct {
 	remoteRepositories map[string]string
 	origins            map[string]string
 	commitOrigins      map[string]map[string]string
-	registries         map[string]*testutil.ChartRegistry
 	prepared           *Fixture
 	referenceSnapshot  referenceSnapshot
 	firstReady         bool
@@ -55,57 +50,16 @@ type Scenario struct {
 	prepared *Fixture
 }
 
-// Prepare builds reusable scenario input before the enclosing test opens its cases.
-func Prepare(tb testing.TB, scenarioName string) *Scenario {
+// PrepareGenerated stages validated inputs once, outside every writable replay tree.
+func PrepareGenerated(tb testing.TB, plan *Generated) *Scenario {
 	tb.Helper()
-	return prepare(tb, scenarioPath(tb, scenarioName), authored)
-}
-
-// PrepareGenerated selects relational validation for a fixture from the writer directory.
-func PrepareGenerated(tb testing.TB, dir string) *Scenario {
-	tb.Helper()
-	return prepare(tb, dir, generated)
-}
-
-// Materialize locates scenarios independently of the current working directory.
-func Materialize(tb testing.TB, scenarioName, variant string) *Fixture {
-	tb.Helper()
-	return materialize(tb, scenarioPath(tb, scenarioName), variant)
-}
-
-func scenarioPath(tb testing.TB, scenarioName string) string {
-	tb.Helper()
-	if !local(scenarioName) {
-		tb.Fatal("scenario path escapes testdata")
+	must(tb, plan.validate())
+	s := &Scenario{dir: testutil.WriteTree(tb, plan.Files), schema: &plan.Schema}
+	if len(s.schema.Commits) > 0 && s.schema.canShareHistory() {
+		s.prepared = s.newFixture(tb)
+		s.prepared.build(tb)
 	}
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		tb.Fatal("cannot locate fixture source")
-	}
-	return filepath.Join(filepath.Dir(file), "..", "..", "..", "testdata", scenarioName)
-}
-
-func materialize(tb testing.TB, dir, variant string) *Fixture {
-	tb.Helper()
-	return loadScenario(tb, dir, authored).Materialize(tb, variant)
-}
-
-func prepare(tb testing.TB, dir string, mode fixtureMode) *Scenario {
-	tb.Helper()
-	sc := loadScenario(tb, dir, mode)
-	s := sc.schema
-	if len(s.Commits) > 0 && s.canShareHistory() {
-		sc.prepared = sc.newFixture(tb, s)
-		sc.prepared.build(tb)
-	}
-	return sc
-}
-
-func loadScenario(tb testing.TB, dir string, mode fixtureMode) *Scenario {
-	tb.Helper()
-	s, err := load(dir, mode)
-	must(tb, err)
-	return &Scenario{dir: dir, schema: s}
+	return s
 }
 
 func (s *Schema) canShareHistory() bool {
@@ -118,13 +72,13 @@ func (s *Schema) canShareHistory() bool {
 			return false
 		}
 	}
-	if slices.ContainsFunc(s.Tokens, func(t token) bool { return pathDependent(t.Value) }) {
+	if slices.ContainsFunc(s.Tokens, func(t Token) bool { return pathDependent(t.Value) }) {
 		return false
 	}
 	for _, o := range s.Overlays {
 		// Chmod can prevent copying.
 		if slices.ContainsFunc(o.Operations, func(op Operation) bool {
-			return op.usesCaseState() || op.Chmod != nil
+			return op.CacheFailure != nil || op.Chmod != nil
 		}) && slices.ContainsFunc(s.Commits, func(c Commit) bool { return c.Overlay == o.Name }) {
 			return false
 		}
@@ -132,43 +86,30 @@ func (s *Schema) canShareHistory() bool {
 	return true
 }
 
-// Materialize lends the immutable scenario data and gives the case its own writable files.
-func (s *Scenario) Materialize(tb testing.TB, variant string) *Fixture {
+// Materialize gives each replay isolated writable state.
+func (s *Scenario) Materialize(tb testing.TB) *Fixture {
 	tb.Helper()
-	for i := range s.schema.Cases {
-		plan := &s.schema.Cases[i]
-		if plan.Name != variant {
-			continue
-		}
-		f := s.newFixture(tb, s.schema)
-		f.Plan = *plan
-		f.prepared = s.prepared
-		f.firstReady = true
-		f.restore(tb)
-		return f
-	}
-	tb.Fatalf("unknown case %q", variant)
-	return nil
+	f := s.newFixture(tb)
+	f.Plan = s.schema.Case
+	f.prepared = s.prepared
+	f.firstReady = true
+	f.restore(tb)
+	return f
 }
 
-func (s *Scenario) newFixture(tb testing.TB, schema *Schema) *Fixture {
+func (s *Scenario) newFixture(tb testing.TB) *Fixture {
 	tb.Helper()
 	root, err := filepath.EvalSymlinks(tb.TempDir())
 	must(tb, err)
 	return &Fixture{
 		root:      root,
 		dir:       s.dir,
-		schema:    schema,
+		schema:    s.schema,
 		Repo:      filepath.Join(root, "repo"),
 		Inputs:    filepath.Join(root, inputsDirectory),
 		Home:      filepath.Join(root, "home"),
-		Responses: schema.Transport,
+		Responses: s.schema.Transport,
 	}
-}
-
-// Generated reports whether preparation selected relational validation.
-func (f *Fixture) Generated() bool {
-	return f.schema.mode == generated
 }
 
 // StartReplay uses the initial preparation if no edit or replay consumed it.
@@ -190,20 +131,20 @@ func (f *Fixture) Restore(tb testing.TB) {
 
 // RepeatableReferences reports whether a replay starts from the same fixture inputs.
 func (f *Fixture) RepeatableReferences() bool {
-	if f.Plan.Cache.Repeat != resetReplay {
+	if f.Plan.ReuseCache {
 		return false
 	}
-	usesCaseState := func(op Operation) bool { return op.usesCaseState() }
-	return !slices.ContainsFunc(f.Plan.Setup, usesCaseState) &&
+	primesFailure := func(op Operation) bool { return op.CacheFailure != nil }
+	return !slices.ContainsFunc(f.Plan.Setup, primesFailure) &&
 		!slices.ContainsFunc(f.schema.Overlays, func(o Overlay) bool {
-			return slices.ContainsFunc(o.Operations, usesCaseState)
+			return slices.ContainsFunc(o.Operations, primesFailure)
 		})
 }
 
 func (f *Fixture) beginReplay(tb testing.TB) {
 	tb.Helper()
 	f.firstReady = false
-	if f.runs == 0 || f.Plan.Cache.Repeat == resetReplay {
+	if f.runs == 0 || !f.Plan.ReuseCache {
 		for _, p := range []string{"caches", "home"} {
 			must(tb, os.RemoveAll(filepath.Join(f.root, p)))
 		}
@@ -221,6 +162,14 @@ func (f *Fixture) restore(tb testing.TB) {
 	}
 	for i := range f.Plan.Setup {
 		f.apply(tb, &f.Plan.Setup[i])
+	}
+	for _, repo := range f.schema.Repositories {
+		if repo.Linked {
+			root := filepath.Join(f.root, repo.Name)
+			common := testutil.TempDir(tb)
+			must(tb, os.Rename(filepath.Join(root, gitDirectory), filepath.Join(common, gitDirectory)))
+			testutil.WriteLinkedWorktree(tb, root, common)
+		}
 	}
 }
 
@@ -325,15 +274,8 @@ func (f *Fixture) Cache(tb testing.TB, inv *Invocation) string {
 // Resolve rejects commit tokens that the scenario does not declare.
 func (f *Fixture) Resolve(tb testing.TB, value, cache string) string {
 	tb.Helper()
-	reason := sourcecache.RenderPersistenceDisabledReason()
-	value = strings.NewReplacer("@@repo@@", f.Repo, "@@baseline@@", filepath.Join(f.root, "baseline"), "@@inputs@@", f.Inputs, "@@cache@@", cache,
-		"<PERSISTENCE_REASON>", reason).
+	value = strings.NewReplacer("@@repo@@", f.Repo, "@@baseline@@", filepath.Join(f.root, "baseline"), "@@inputs@@", f.Inputs, "@@cache@@", cache).
 		Replace(value)
-	branch := "${1}"
-	if reason != "" {
-		branch = "${2}"
-	}
-	value = regexp.MustCompile(`(?s)<PERSISTENCE:([^|<>]*)\|([^|<>]*)>`).ReplaceAllString(value, branch)
 	for strings.Contains(value, "@@commit:") {
 		start := strings.Index(value, "@@commit:")
 		end := strings.Index(value[start+len("@@commit:"):], "@@")
@@ -351,10 +293,10 @@ func (f *Fixture) Resolve(tb testing.TB, value, cache string) string {
 	return value
 }
 
-// Read rejects paths outside the disk scenario.
+// Read resolves the body of a synthetic transport response outside the mutable checkout.
 func (f *Fixture) Read(tb testing.TB, path, cache string) string {
 	tb.Helper()
-	if !local(path) {
+	if !local(path) || !fs.ValidPath(path) {
 		tb.Fatal("fixture read escapes scenario")
 	}
 	body, err := os.ReadFile(filepath.Join(f.dir, path))

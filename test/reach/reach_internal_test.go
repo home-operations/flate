@@ -14,8 +14,8 @@ import (
 	"github.com/home-operations/flate/internal/engine/orchestrator"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -45,8 +45,6 @@ func (o *reachOracle) base(t *testing.T) {
 	}
 }
 
-func reachCases() []reachCase { return slices.Concat(reachFixtureCases(), reachDependencyCases()) }
-
 type reachWorld struct {
 	spec  reachCase
 	roots [2]string
@@ -70,7 +68,7 @@ func assertReachGlobalUsers(t *testing.T, full [2]*orchestrator.Result) {
 	users := []string{}
 	for id, docs := range before {
 		consumer := id.Kind == manifest.KindKustomization && id.Group == manifest.FluxKustomizeDomain &&
-			id.Name != "cluster-vars"
+			id.Name != variables
 		if consumer && manifest.Fingerprint(docs) != manifest.Fingerprint(after[id]) {
 			users = append(users, id.String())
 		}
@@ -100,7 +98,7 @@ func (o *reachOracle) head(t *testing.T) {
 				assertReachControl(t, result, tc)
 				world.want[side] = reachOutput(result, tc, true)
 			}
-			if tc.name == "global-configmap" {
+			if tc.name == globalEdit {
 				assertReachGlobalUsers(t, full)
 			}
 		})
@@ -117,7 +115,7 @@ func TestRenderTrees_Reach(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, oracleCache.Close()) })
 	cfg.Cache = oracleCache
 	cfg.HelmClient = helm.NewClient(oracleCache, nil)
-	controls, worlds := prepareReachWorlds(t, reachCases())
+	controls, worlds := prepareReachWorlds(t, reachCases(), &cfg, false)
 	oracle := reachOracle{cfg: &cfg, controls: controls, worlds: worlds}
 	oracle.render(t)
 	assert.NoError(t, oracleCache.Close())
@@ -185,8 +183,8 @@ func reachTree(root string, tc *reachCase, side manifest.TreeSide) orchestrator.
 			tc.entry,
 		),
 		SelfURLs: []string{
-			tc.selfURL,
-			tc.selfURL + ".git",
+			checkoutURL,
+			checkoutURL + ".git",
 		},
 	}
 }
@@ -202,23 +200,14 @@ func reachWork(work manifest.WorkSummary, phase manifest.WorkPhase) map[string]u
 	return out
 }
 
-func assertReachFailures(t *testing.T, result *orchestrator.Result, fixture string) {
+func assertReachFailures(t *testing.T, result *orchestrator.Result, want []string) {
 	t.Helper()
-	want := []string{}
-	if fixture == "global" {
-		want = []string{
-			"HelmRelease.helm.toolkit.fluxcd.io/authentik/authentik",
-			"HelmRelease.helm.toolkit.fluxcd.io/forgejo/forgejo",
-			"HelmRelease.helm.toolkit.fluxcd.io/maddy/maddy",
-			"HelmRelease.helm.toolkit.fluxcd.io/tt-rss/tt-rss",
-		}
-	}
 	got := make([]string, 0, len(result.Failed))
 	for id := range result.Failed {
 		got = append(got, id.String())
 	}
 	slices.Sort(got)
-	assert.Diff(t, got, want)
+	assert.Diff(t, got, append([]string{}, want...))
 }
 
 func runReachWorld(t *testing.T, world *reachWorld, cfg *orchestrator.Config) (string, []reachWeak) {
@@ -232,14 +221,14 @@ func runReachWorld(t *testing.T, world *reachWorld, cfg *orchestrator.Config) (s
 	assert.FatalIf(t, invocation == nil, "missing invocation: %v", err)
 	t.Cleanup(func() { assert.NoError(t, invocation.Close()) })
 	runs := invocation.Results
-	assert.Equal(t, errors.Is(err, manifest.ErrFlux), tc.fixture == "global")
+	assert.Equal(t, errors.Is(err, manifest.ErrFlux), len(tc.failures) != 0)
 	joint := map[string]uint64{}
 	output := [2]map[string][]map[string]any{}
 	refs := make([]reachWeak, 0, len(runs))
 	for side := range runs {
 		run := &runs[side]
 		assertReachEffectiveWork(t, run.Result)
-		assertReachFailures(t, run.Result, tc.fixture)
+		assertReachFailures(t, run.Result, tc.failures)
 		assertReachAdmissions(t, run.Result, tc)
 
 		builders := map[string]uint64{}
@@ -279,23 +268,10 @@ type reachWeak struct {
 	orchestrator weak.Pointer[orchestrator.Orchestrator]
 }
 
-func globalVariableUsers() []string {
-	return []string{
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/apache-musicindex",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/jellyfin",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/music-assistant",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/nextcloud",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-lidarr",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-prowlarr",
-		"Kustomization.kustomize.toolkit.fluxcd.io/flux-system/vpn-qbittorrent",
-	}
-}
-
 type reachCase struct {
-	admissions                                                      []string
-	name, fixture, entry, selfURL                                   string
-	builders, outputOwners, declarationParents, prerequisiteParents []string
-	templates                                                       map[string]uint64
+	name, entry                                                       string
+	admissions, builders, outputOwners, prerequisiteParents, failures []string
+	templates                                                         map[string]uint64
 }
 
 type reachControl struct {
@@ -331,24 +307,25 @@ func reachOutput(result *orchestrator.Result, tc *reachCase, full bool) map[stri
 	return out
 }
 
-func prepareReachWorlds(t *testing.T, cases []reachCase) (map[string]*reachControl, []reachWorld) {
+func prepareReachWorlds(
+	t *testing.T,
+	cases []reachCase,
+	cfg *orchestrator.Config,
+	scale bool,
+) (map[string]*reachControl, []reachWorld) {
 	t.Helper()
-	controls := map[string]*reachControl{}
+	controls := make(map[string]*reachControl, len(cases))
 	worlds := make([]reachWorld, len(cases))
+	registry := reachRegistry(t, cfg)
 	for i := range cases {
 		tc := &cases[i]
-		after := testfixture.Materialize(t, "reach-precision", tc.name)
-		root := filepath.Dir(after.Repo)
-		controls[tc.name] = &reachControl{root: filepath.Join(root, "identity-base", tc.fixture)}
-		for _, step := range after.Plan.Steps {
-			if step.Edit != nil {
-				after.Edit(t, step)
-			}
+		world := &worlds[i]
+		world.spec = *tc
+		for side := range world.roots {
+			files := tc.files(side != 0, registry, scale)
+			world.roots[side] = testutil.WriteTree(t, files)
 		}
-		worlds[i] = reachWorld{
-			spec:  *tc,
-			roots: [2]string{controls[tc.name].root, filepath.Join(root, "identity-head", tc.fixture)},
-		}
+		controls[tc.name] = &reachControl{root: world.roots[0]}
 	}
 	return controls, worlds
 }
@@ -421,12 +398,6 @@ func assertReachAdmissions(t *testing.T, result *orchestrator.Result, tc *reachC
 }
 
 func (tc *reachCase) includes(owner string, id manifest.NamedResource) bool {
-	if slices.Contains(tc.declarationParents, owner) {
-		if id.Kind != manifest.KindKustomization || id.Group != manifest.FluxKustomizeDomain ||
-			!slices.Contains(tc.builders, id.String()) {
-			return false
-		}
-	}
 	if slices.Contains(tc.prerequisiteParents, owner) {
 		kind := id.KindInfo()
 		if !kind.Tracked || kind.Data {

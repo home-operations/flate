@@ -6,6 +6,10 @@ import (
 	"slices"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -15,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -42,13 +47,18 @@ func testAdmitGraphProjectionCase4(t *testing.T, testCaseInput *struct {
 	if testCaseInput.hrDir != "" {
 		hrDir = testCaseInput.hrDir
 	}
-	hrDoc := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: app}
-spec:
-  chartRef: {kind: OCIRepository, name: chart}
-  valuesFrom: [{kind: ConfigMap, name: values}, {kind: Secret, name: optional, optional: true}]
-`
+	hrDoc := manifesttest.YAML(
+		&helmv2.HelmRelease{
+			Name: "app",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+				ValuesFrom: []helmv2.ValuesReference{
+					{Kind: "ConfigMap", Name: "values"},
+					{Kind: "Secret", Name: "optional", Optional: true},
+				},
+			},
+		},
+	)
 	testutil.WriteFile(t, root, hrDir+"/hr.yaml", hrDoc)
 	l := loaderFixture(store.New(), nil)
 	l.SourceRoot = root
@@ -69,7 +79,7 @@ spec:
 		)
 		assert.NoError(t, err)
 		id := manifest.NamedResource{
-			Group:     "source.toolkit.fluxcd.io",
+			Group:     sourcev1.GroupVersion.Group,
 			Kind:      manifest.KindGitRepository,
 			Namespace: "flux-system",
 			Name:      "cluster",
@@ -105,11 +115,11 @@ spec:
 	}
 	if testCaseInput.pinned {
 		artifact := t.TempDir()
-		testutil.WriteFile(t, artifact, "apps/kustomization.yaml", "resources: [hr.yaml]\n")
+		testutil.WriteFile(t, artifact, "apps/kustomization.yaml", manifesttest.Resources("hr.yaml"))
 		testutil.WriteFile(t, artifact, "apps/hr.yaml", hrDoc)
 		l.Store.SetArtifact(
 			manifest.NamedResource{
-				Group:     "source.toolkit.fluxcd.io",
+				Group:     sourcev1.GroupVersion.Group,
 				Kind:      manifest.KindGitRepository,
 				Namespace: "flux-system",
 				Name:      "cluster",
@@ -352,7 +362,7 @@ func assertProjectionAuthored(t *testing.T, scope *testAdmitGraphProjectionCase4
 		id := testutil.KustomizationID(ns, "myapp")
 		want[id] = []manifest.NamedResource{
 			{
-				Group:     "source.toolkit.fluxcd.io",
+				Group:     sourcev1.GroupVersion.Group,
 				Kind:      manifest.KindGitRepository,
 				Namespace: ns,
 				Name:      "cluster",

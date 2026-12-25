@@ -1,3 +1,0 @@
-
-  ⚠ warnings (1)
-    [UnresolvedSubstitution] substituteFrom Secret/apps/input has unreadable variables: VALUE, ZETA, ZZZ; supply a readable document

@@ -2,7 +2,6 @@ package testfixture
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"syscall"
@@ -11,24 +10,21 @@ import (
 	"github.com/opencontainers/go-digest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
-	"github.com/home-operations/flate/internal/testutil"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestFixture_CacheFailureReplay(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir, authored)
-	assert.NoError(t, err)
-	failure := &cacheFailure{
+	plan := fixtureSource()
+	s := &plan.Schema
+	failure := &CacheFailure{
 		Cache: "default", Repository: "https://charts.example.invalid", Chart: "demo", Version: "0.1.0", Attempts: 12,
 	}
 	s.Overlays = append(s.Overlays, Overlay{Name: "failure", Operations: []Operation{{CacheFailure: failure}}})
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-	f := materialize(t, dir, "sequence")
+
+	f := PrepareGenerated(t, plan).Materialize(t)
 	key := cacheFailureKey(t, failure)
 	for range 2 {
 		f.Restore(t)
@@ -66,16 +62,13 @@ func TestFixture_CacheFailureReplay(t *testing.T) {
 
 	t.Run("commit overlay", func(t *testing.T) {
 		t.Parallel()
-		dir := fixtureSource(t, "reset")
-		s, err := load(dir, authored)
-		assert.NoError(t, err)
+		plan := fixtureSource()
+		s := &plan.Schema
 		s.Overlays[0].Operations = []Operation{{CacheFailure: failure}}
-		data, err := json.Marshal(s)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, dir, "scenario.json", string(data))
-		scenario := prepare(t, dir, authored)
-		f := scenario.Materialize(t, "sequence")
-		other := scenario.Materialize(t, "sequence")
+
+		scenario := PrepareGenerated(t, plan)
+		f := scenario.Materialize(t)
+		other := scenario.Materialize(t)
 		for range 2 {
 			f.StartReplay(t)
 			c, err := sourcecache.New(t.Context(), f.CachePath(failure.Cache))

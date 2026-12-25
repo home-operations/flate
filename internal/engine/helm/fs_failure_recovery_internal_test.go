@@ -7,7 +7,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"helm.sh/helm/v4/pkg/chart/loader/archive"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -30,7 +33,7 @@ func testLoadFSChartFailureRecoveryCase(t *testing.T, testCaseInput *string,
 ) {
 	t.Helper()
 	input := fstest.MapFS{
-		"Chart.yaml":        {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+		"Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))},
 		"templates/cm.yaml": {Data: []byte("old")},
 	}
 	broken := true
@@ -50,7 +53,7 @@ func testLoadFSChartFailureRecoveryCase(t *testing.T, testCaseInput *string,
 		return input.Open(name)
 	}}
 	if (*testCaseInput) == "parse" {
-		input["Chart.yaml"].Data = []byte("name: chart\nversion: invalid\n")
+		input["Chart.yaml"].Data = []byte(manifesttest.YAML(chart.Metadata{Name: "chart", Version: "invalid"}))
 	}
 	if (*testCaseInput) == "policy-limit" {
 		old := archive.MaxDecompressedChartSize
@@ -95,7 +98,7 @@ func testLoadFSChartFailureRecoveryCase(t *testing.T, testCaseInput *string,
 	}
 	assert.Equal(t, len(cli.chartCache), captured)
 	broken = false
-	input["Chart.yaml"].Data = []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")
+	input["Chart.yaml"].Data = []byte(manifesttest.ChartMetadata("chart", "1.0.0"))
 	delete(input, ".helmignore")
 	_, err = loadDecodedChart(t.Context(), cli, hr, cliSources)
 	assert.NoError(t, err)

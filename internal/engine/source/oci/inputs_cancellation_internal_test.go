@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"oras.land/oras-go/v2/errdef"
 
@@ -69,7 +71,10 @@ func TestFetcher_InputsCanceledWork(t *testing.T) {
 func testFetcherInputsCanceledWorkCase(t *testing.T, target inputsRegistryRoute) {
 	t.Helper()
 
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	guard, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
@@ -167,7 +172,10 @@ func testFetcherInputsBufferedResponseCase(
 	defer stop()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	fixture := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
+	fixture := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, fixture.manifest, fixture.config, fixture.layer)
 	probe := bufferedInputsResponse{
 		inputsResponseGate: newInputsResponseGate(stage.route),

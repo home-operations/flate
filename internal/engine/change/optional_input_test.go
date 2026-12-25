@@ -2,13 +2,17 @@ package change_test
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil/networktest"
@@ -27,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -142,38 +147,37 @@ func TestOptionalInput_AppearanceRoutes(t *testing.T) {
 	}
 }
 
-func writeOptionalInputCluster(t *testing.T, root, kind string) {
+func writeOptionalInputCluster(t *testing.T, root, kind string, dependencies ...kustomizev1.DependencyReference) {
 	t.Helper()
-	testutil.WriteFile(t, root, "flux/cluster.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec: {url: https://example.test/cluster.git}
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: app, namespace: flux-system}
-spec:
-  path: ./apps/app
-  sourceRef: {kind: GitRepository, name: cluster}
-  postBuild:
-    substituteFrom: [{kind: `+kind+`, name: optional, optional: true}]
-`)
+	app := manifesttest.KustomizationFrom("flux-system", "app", "./apps/app", manifesttest.GitSource("", "cluster"))
+	app.Spec.DependsOn = dependencies
+	app.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: kind, Name: "optional", Optional: true}},
+	}
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/stable.yaml",
-		testutil.KustomizationYAML(
-			"stable",
-			"flux-system",
-			"  path: ./apps/stable\n  sourceRef: {kind: GitRepository, name: cluster}\n  dependsOn: [{name: app}]\n",
+		"flux/cluster.yaml",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "cluster", "https://example.test/cluster.git"),
+			app,
 		),
 	)
-	testutil.WriteFile(t, root, "apps/app/kustomization.yaml", "resources: [output.yaml]\n")
-	testutil.WriteFile(t, root, "apps/app/output.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: rendered, namespace: flux-system}
-data: {value: "${VALUE:-fallback}"}
-`)
+	stable := manifesttest.KustomizationFrom(
+		"flux-system",
+		"stable",
+		"./apps/stable",
+		manifesttest.GitSource("", "cluster"),
+	)
+	stable.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "app"}}
+	testutil.WriteManifests(t, root, "flux/stable.yaml", stable)
+	testutil.WriteFile(t, root, "apps/app/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/app/output.yaml",
+		manifesttest.ConfigMap("flux-system", "rendered", map[string]string{"value": "${VALUE:-fallback}"}),
+	)
 }
 
 func TestFilter_OptionalInputChanges(t *testing.T) {
@@ -224,32 +228,28 @@ func TestFilter_OrderingSiblingAssessed(t *testing.T) {
 	t.Parallel()
 	before, after := t.TempDir(), t.TempDir()
 	for _, root := range []string{before, after} {
-		writeOptionalInputCluster(t, root, manifest.KindConfigMap)
-		body, err := fs.ReadFile(os.DirFS(root), "flux/cluster.yaml")
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "flux/cluster.yaml", string(body)+"  dependsOn: [{name: sibling}]\n")
-		testutil.WriteFile(
+		writeOptionalInputCluster(t, root, manifest.KindConfigMap, kustomizev1.DependencyReference{Name: "sibling"})
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/sibling.yaml",
-			testutil.KustomizationYAML(
-				"sibling",
+			manifesttest.KustomizationFrom(
 				"flux-system",
-				"  path: ./apps/sibling\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+				"sibling",
+				"./apps/sibling",
+				manifesttest.GitSource("", "cluster"),
 			),
 		)
-		testutil.WriteFile(t, root, "apps/sibling/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "apps/sibling/kustomization.yaml", manifesttest.Resources())
 	}
-	testutil.WriteFile(
-		t,
-		after,
-		"flux/sibling.yaml",
-		testutil.KustomizationYAML(
-			"sibling",
-			"flux-system",
-			"  path: ./apps/sibling\n  prune: true\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+	sibling := manifesttest.KustomizationFrom(
+		"flux-system",
+		"sibling",
+		"./apps/sibling",
+		manifesttest.GitSource("", "cluster"),
 	)
+	sibling.Spec.Prune = true
+	testutil.WriteManifests(t, after, "flux/sibling.yaml", sibling)
 	inputs, err := baseline.ResolvePaths(t.Context(), after, before)
 	assert.NoError(t, err)
 	changes, err := change.Detect(t.Context(), inputs.BaseInput, inputs.Source, change.DetectConfig{})
@@ -335,11 +335,12 @@ func testOptionalInputAppearanceRoutesCase(t *testing.T, testCaseInput *string,
 		Name: "test", Email: "test@example.test", When: time.Unix(0, 0),
 	}}
 	base := testutil.GitCommitAll(t, repo, "base", options)
-	testutil.WriteFile(t, root, "flux/optional.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: optional, namespace: flux-system}
-data: {VALUE: available}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/optional.yaml",
+		manifesttest.ConfigMap("flux-system", "optional", map[string]string{"VALUE": "available"}),
+	)
 	var inputs *baseline.Result
 	var err error
 	if (*testCaseInput) == "directory" {
@@ -476,17 +477,31 @@ func testFilterOptionalInputChangesCase(t *testing.T, testCaseInput *struct {
 	before, after := t.TempDir(), t.TempDir()
 	writeOptionalInputCluster(t, before, testCaseInput.kind)
 	writeOptionalInputCluster(t, after, testCaseInput.kind)
-	body := fmt.Sprintf(
-		"apiVersion: v1\nkind: %s\nmetadata: {name: %s, namespace: %q}\ndata: {VALUE: b2xk}\n",
-		testCaseInput.kind,
-		testCaseInput.beforeName,
-		testCaseInput.namespace,
-	)
+	writeInput := func(path string, immutable *bool) {
+		t.Helper()
+		var object runtime.Object
+		if testCaseInput.kind == manifest.KindSecret {
+			object = &corev1.Secret{
+				Name:      testCaseInput.beforeName,
+				Namespace: testCaseInput.namespace,
+				Immutable: immutable,
+				Data:      map[string][]byte{"VALUE": []byte("old")},
+			}
+		} else {
+			object = &corev1.ConfigMap{
+				Name:      testCaseInput.beforeName,
+				Namespace: testCaseInput.namespace,
+				Immutable: immutable,
+				Data:      map[string]string{"VALUE": "b2xk"},
+			}
+		}
+		testutil.WriteManifests(t, path, "flux/optional.yaml", object)
+	}
 	if testCaseInput.operation != "appear" {
-		testutil.WriteFile(t, before, "flux/optional.yaml", body)
+		writeInput(before, nil)
 	}
 	if testCaseInput.operation != "remove" {
-		testutil.WriteFile(t, after, "flux/optional.yaml", body+"immutable: false\n")
+		writeInput(after, new(false))
 	}
 	inputs, err := baseline.ResolvePaths(t.Context(), after, before)
 	assert.NoError(t, err)
@@ -548,39 +563,33 @@ func testOptionalInputPairedSidesCase(t *testing.T, testCaseInput *struct {
 	inputPath, namespace := "flux/optional.yaml", "flux-system"
 	for _, root := range []string{before, after} {
 		writeOptionalInputCluster(t, root, manifest.KindConfigMap)
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/other.yaml",
-			testutil.KustomizationYAML(
-				"other",
-				"other",
-				"  path: ./apps/other\n  sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n",
-			),
+		other := manifesttest.KustomizationFrom(
+			"other",
+			"other",
+			"./apps/other",
+			manifesttest.GitSource("flux-system", "cluster"),
 		)
+		other.Spec.PostBuild = &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "optional", Optional: true}},
+		}
+		testutil.WriteManifests(t, root, "flux/other.yaml", other)
 		if testCaseInput.projected {
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/inputs.yaml",
-				testutil.KustomizationYAML(
-					"inputs",
-					"flux-system",
-					"  path: ./inputs\n  targetNamespace: flux-system\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-				),
+			owner := manifesttest.KustomizationFrom(
+				"flux-system",
+				"inputs",
+				"./inputs",
+				manifesttest.GitSource("", "cluster"),
 			)
+			owner.Spec.TargetNamespace = "flux-system"
+			testutil.WriteManifests(t, root, "flux/inputs.yaml", owner)
 			inputPath, namespace = "inputs/optional.yaml", ""
 		}
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		after,
 		inputPath,
-		fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s, namespace: %q}\ndata: {VALUE: after}\n",
-			testCaseInput.inputName,
-			namespace,
-		),
+		manifesttest.ConfigMap(namespace, testCaseInput.inputName, map[string]string{"VALUE": "after"}),
 	)
 	inputs, err := baseline.ResolvePaths(t.Context(), after, before)
 	assert.NoError(t, err)
@@ -589,16 +598,18 @@ func testOptionalInputPairedSidesCase(t *testing.T, testCaseInput *struct {
 		if testCaseInput.committed {
 			root := t.TempDir()
 			writeOptionalInputCluster(t, root, manifest.KindConfigMap)
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/other.yaml",
-				testutil.KustomizationYAML(
-					"other",
-					"other",
-					"  path: ./apps/other\n  sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n",
-				),
+			otherOwner := manifesttest.KustomizationFrom(
+				"other",
+				"other",
+				"./apps/other",
+				manifesttest.GitSource("flux-system", "cluster"),
 			)
+			otherOwner.Spec.PostBuild = &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{
+					{Kind: "ConfigMap", Name: "optional", Optional: true},
+				},
+			}
+			testutil.WriteManifests(t, root, "flux/other.yaml", otherOwner)
 			body, localErr := fs.ReadFile(inputs.Source.FS, inputPath)
 			assert.NoError(t, localErr)
 			if direction == 1 {

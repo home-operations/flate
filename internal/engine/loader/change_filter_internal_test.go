@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -600,7 +602,7 @@ func TestFilter_TransitiveDepsKustomization(t *testing.T) {
 	}
 	ksID := ks.Named()
 	gitID := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "flux-system",
 		Name:      "flux-system",

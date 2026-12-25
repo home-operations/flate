@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -95,12 +97,28 @@ func TestAssess_DeclarationPublication(t *testing.T) {
 
 func TestAssess_DeclarationPublicationDispatch(t *testing.T) {
 	t.Parallel()
+	const checkout = "/checkout"
+	alias := func(root string, extent store.SourceExtent) *store.SourceArtifact {
+		return &store.SourceArtifact{
+			Provider: store.ProviderAlias, Extent: extent, LocalPath: "/alias", LocalRoot: root,
+		}
+	}
+	other := alias(checkout, store.ExtentInput)
+	other.Content = "other"
 	for _, tc := range []struct {
-		name      string
-		bootstrap bool
+		name     string
+		artifact *store.SourceArtifact
+		authored bool
+		ready    bool
 	}{
-		{name: "dispatch with exact bootstrap artifact", bootstrap: true},
-		{name: "dispatch with different readable artifact"},
+		{name: "dispatch with exact bootstrap artifact", authored: true, ready: true},
+		{name: "dispatch with different readable artifact", artifact: &store.SourceArtifact{}, authored: true},
+		{name: "authored checkout alias", artifact: alias(checkout, store.ExtentInput), authored: true},
+		{name: "checkout alias", artifact: alias(checkout, store.ExtentInput), ready: true},
+		{name: "filtered checkout", artifact: alias(checkout, store.ExtentFiltered)},
+		{name: "composed checkout", artifact: alias(checkout, store.ExtentComposed)},
+		{name: "other origin", artifact: alias("/other", store.ExtentInput)},
+		{name: "other content", artifact: other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -108,18 +126,29 @@ func TestAssess_DeclarationPublicationDispatch(t *testing.T) {
 			source := &manifest.OCIRepository{Name: "chart", Namespace: "apps"}
 			id := source.Named()
 			producer := &manifest.Kustomization{Name: "producer", Namespace: "apps"}
+			var declaration manifest.NamedResource
+			if !tc.authored {
+				producer = manifest.NewEntryKustomization(
+					manifest.BootstrapSourceID, "installer", manifest.NamedResource{},
+				)
+				declaration = manifest.NamedResource{
+					Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind,
+					Namespace: id.Namespace, Name: fluxopv1.DefaultInstanceName,
+				}
+			}
 			s.AddObject(producer)
 			s.SetDiscoveryIndex(&manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
-				id: {Productions: []manifest.Production{{Owner: producer.Named()}}},
+				id: {Productions: []manifest.Production{{Owner: producer.Named(), Declaration: declaration}}},
 			}})
 			s.AddObject(source)
 			s.UpdateStatus(id, store.StatusInfo{Status: store.StatusReady})
-			input := &store.SourceArtifact{FS: fstest.MapFS{}}
+			input := &store.SourceArtifact{FS: fstest.MapFS{}, Provider: store.ProviderInput, LocalPath: checkout}
 			s.SetArtifact(manifest.BootstrapSourceID, input)
-			artifact := input
-			if !tc.bootstrap {
-				distinct := *input
-				artifact = &distinct
+			artifact := tc.artifact
+			if artifact == nil {
+				artifact = input
+			} else {
+				artifact.FS = fstest.MapFS{}
 			}
 			s.SetArtifact(id, artifact)
 			assert.Equal(t, s.GetObject(id), manifest.BaseManifest(source))
@@ -130,7 +159,7 @@ func TestAssess_DeclarationPublicationDispatch(t *testing.T) {
 			defer reads.Retire()
 			waiter := Waiter{Store: &reads, Parent: id, Missing: NewMissingPolicy(nil)}
 			err := waiter.Assess(t.Context(), &reads, manifest.DrainNone, AssessDispatch)
-			if tc.bootstrap {
+			if tc.ready {
 				assert.NoError(t, err)
 			} else {
 				blocked, ok := errors.AsType[*BlockedError](err)

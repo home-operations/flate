@@ -6,9 +6,25 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil/networktest"
@@ -21,6 +37,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,8 +45,10 @@ func TestRenderTrees_OCIMachineCredentialBothSides(t *testing.T) {
 	t.Parallel()
 	registry := testutil.NewChartRegistry(t, []map[string]string{
 		{
-			"demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 0.1.0\n",
-			"demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\ndata: {value: '{{ .Values.value }}'}\n",
+			"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "0.1.0"),
+			"demo/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("", "result", map[string]string{"value": "{{ .Values.value }}"}),
+			),
 		},
 	}, true)
 	parsed, err := url.Parse(registry.URL)
@@ -43,25 +62,40 @@ func TestRenderTrees_OCIMachineCredentialBothSides(t *testing.T) {
 	trees := make([]Tree, 0, 2)
 	for side := range 2 {
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [oci.yaml, hr.yaml]\n")
-		testutil.WriteFile(t, root, "oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: chart, namespace: apps}
-spec:
-  interval: 1m
-  url: %s
-  ref: {tag: 0.1.0}
-  insecure: true
-  layerSelector: {mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip, operation: copy}
-`, registry.URL))
-		testutil.WriteFile(t, root, "hr.yaml", fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: consumer, namespace: apps}
-spec:
-  interval: 1m
-  chartRef: {kind: OCIRepository, name: chart}
-  values: {value: side-%d}
-`, side))
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("oci.yaml", "hr.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"oci.yaml",
+			&sourcev1.OCIRepository{
+				Name:      "chart",
+				Namespace: "apps",
+				Spec: sourcev1.OCIRepositorySpec{
+					Interval:  &metav1.Duration{Duration: time.Minute},
+					URL:       registry.URL,
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+					Insecure:  true,
+					LayerSelector: &sourcev1.OCILayerSelector{
+						MediaType: helmregistry.ChartLayerMediaType,
+						Operation: "copy",
+					},
+				},
+			},
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"hr.yaml",
+			&helmv2.HelmRelease{
+				Name:      "consumer",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Minute},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+					Values:   manifesttest.JSON(map[string]string{"value": "side-" + strconv.Itoa(side)}),
+				},
+			},
+		)
 		trees = append(
 			trees,
 			Tree{
@@ -84,7 +118,7 @@ spec:
 	assert.NoError(t, err)
 	assert.Equal(t, len(results), 2)
 	source := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "apps",
 		Name:      "chart",
@@ -104,8 +138,10 @@ func TestRenderTrees_OCIMachineCredentialSnapshotIsolation(t *testing.T) {
 	t.Parallel()
 	registry := testutil.NewChartRegistry(t, []map[string]string{
 		{
-			"demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 0.1.0\n",
-			"demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\ndata: {value: '{{ .Values.value }}'}\n",
+			"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "0.1.0"),
+			"demo/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("", "result", map[string]string{"value": "{{ .Values.value }}"}),
+			),
 		},
 	}, true)
 	var unrelatedRequests atomic.Int64
@@ -123,73 +159,120 @@ func TestRenderTrees_OCIMachineCredentialSnapshotIsolation(t *testing.T) {
 		fmt.Sprintf(`{"auths":{%q:{"username":"fixture","password":"fixture-password"}}}`, parsed.Host),
 	)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/ks.yaml", `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: cluster-apps, namespace: flux-system}
-spec:
-  interval: 1m
-  path: ./apps
-  sourceRef: {kind: GitRepository, name: flux-system}
-  patches:
-  - target: {kind: Kustomization}
-    patch: |
-      apiVersion: kustomize.toolkit.fluxcd.io/v1
-      kind: Kustomization
-      metadata: {name: unused}
-      spec:
-        patches:
-        - target: {kind: HelmRelease}
-          patch: |
-            apiVersion: helm.toolkit.fluxcd.io/v2
-            kind: HelmRelease
-            metadata: {name: unused}
-            spec:
-              driftDetection: {mode: enabled}
-`)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./apps",
+		manifesttest.GitSource("", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = time.Minute
+	owner.Spec.Patches = []fluxpatch.Patch{
+		{
+			Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind},
+			Patch: manifesttest.Manifests(
+				&kustomizev1.Kustomization{
+					Name: "unused",
+					Spec: kustomizev1.KustomizationSpec{
+						Patches: []fluxpatch.Patch{
+							{
+								Target: &fluxpatch.Selector{Kind: helmv2.HelmReleaseKind},
+								Patch: manifesttest.Manifests(
+									&helmv2.HelmRelease{
+										Name: "unused",
+										Spec: helmv2.HelmReleaseSpec{
+											DriftDetection: &helmv2.DriftDetection{Mode: "enabled"},
+										},
+									},
+								),
+							},
+						},
+					},
+				},
+			),
+		},
+	}
+	testutil.WriteManifests(t, root, "entry/ks.yaml", owner)
 
 	for _, name := range []string{"selected", "unrelated"} {
-		testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", `resources: [ks.yaml]
-transformers:
-- |-
-  apiVersion: builtin
-  kind: NamespaceTransformer
-  metadata: {name: apply-ns, namespace: apps}
-  unsetOnly: false
-  fieldSpecs:
-  - {path: spec/targetNamespace, group: kustomize.toolkit.fluxcd.io, kind: Kustomization, create: true}
-`)
-		testutil.WriteFile(t, root, "apps/"+name+"/ks.yaml", fmt.Sprintf(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: %s}
-spec:
-  interval: 1m
-  path: ./apps/%s/app
-  targetNamespace: apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`, name, name))
-		testutil.WriteFile(t, root, "apps/"+name+"/app/kustomization.yaml", "resources: [oci.yaml, hr.yaml]\n")
+		testutil.WriteFile(
+			t,
+			root,
+			"apps/"+name+"/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"ks.yaml"},
+					Transformers: []string{
+						manifesttest.YAML(
+							manifesttest.Builtin(
+								"apply-ns",
+								&builtins.NamespaceTransformerPlugin{
+									UnsetOnly: false,
+									FieldSpecs: []types.FieldSpec{
+										{
+											Path:               "spec/targetNamespace",
+											Group:              "kustomize.toolkit.fluxcd.io",
+											Kind:               kustomizev1.KustomizationKind,
+											CreateIfNotPresent: true,
+										},
+									},
+									Namespace: "apps",
+								},
+							),
+						),
+					},
+				},
+			),
+		)
+		nameOwner := manifesttest.KustomizationFrom(
+			"",
+			name,
+			"./apps/"+name+"/app",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		)
+		nameOwner.Spec.Interval.Duration = time.Minute
+		nameOwner.Spec.TargetNamespace = "apps"
+		testutil.WriteManifests(t, root, "apps/"+name+"/ks.yaml", nameOwner)
+		testutil.WriteFile(
+			t,
+			root,
+			"apps/"+name+"/app/kustomization.yaml",
+			manifesttest.Resources("oci.yaml", "hr.yaml"),
+		)
 		target := registry.URL
 		if name == "unrelated" {
 			target = "oci://" + strings.TrimPrefix(unrelated.URL, "https://") + "/unrelated"
 		}
-		testutil.WriteFile(t, root, "apps/"+name+"/app/oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: %s}
-spec:
-  interval: 1m
-  url: %s
-  ref: {tag: 0.1.0}
-  insecure: true
-  layerSelector: {mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip, operation: copy}
-`, name, target))
-		testutil.WriteFile(t, root, "apps/"+name+"/app/hr.yaml", fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: %s}
-spec:
-  interval: 1m
-  chartRef: {kind: OCIRepository, name: %s}
-  values: {value: old}
-`, name, name))
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/"+name+"/app/oci.yaml",
+			&sourcev1.OCIRepository{
+				Name: name,
+				Spec: sourcev1.OCIRepositorySpec{
+					Interval:  &metav1.Duration{Duration: time.Minute},
+					URL:       target,
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+					Insecure:  true,
+					LayerSelector: &sourcev1.OCILayerSelector{
+						MediaType: helmregistry.ChartLayerMediaType,
+						Operation: "copy",
+					},
+				},
+			},
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/"+name+"/app/hr.yaml",
+			&helmv2.HelmRelease{
+				Name: name,
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Minute},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: name},
+					Values:   manifesttest.JSON(map[string]string{"value": "old"}),
+				},
+			},
+		)
 	}
 	repo := testutil.GitInit(t, root)
 	testutil.GitCommitAll(
@@ -198,14 +281,19 @@ spec:
 		"fixture",
 		&git.CommitOptions{Author: &object.Signature{Name: "Fixture", Email: "fixture@example.test"}},
 	)
-	testutil.WriteFile(t, root, "apps/selected/app/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: selected}
-spec:
-  interval: 1m
-  chartRef: {kind: OCIRepository, name: selected}
-  values: {value: new}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/selected/app/hr.yaml",
+		&helmv2.HelmRelease{
+			Name: "selected",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: time.Minute},
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "selected"},
+				Values:   manifesttest.JSON(map[string]string{"value": "new"}),
+			},
+		},
+	)
 	cache, err := sourcecache.New(t.Context(), t.TempDir())
 	assert.NoError(t, err)
 	defer cache.Close()

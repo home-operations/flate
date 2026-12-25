@@ -21,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -41,11 +42,11 @@ func TestReconcile_DeclarationChangeBeforeCapture(t *testing.T) {
 func TestReconcile_SuppliedAdvisoriesOnReplay(t *testing.T) {
 	t.Parallel()
 	c, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '${VALUE}'}\n",
+		manifesttest.ConfigMap("", "output", map[string]string{"value": "${VALUE}"}),
 	)
 	freezeSourceForTest(t, st)
 	input := &manifest.ConfigMap{Name: "settings", Namespace: "flux-system", Data: map[string]any{"VALUE": "equal"}}
@@ -148,25 +149,19 @@ func testReconcileDeclarationChangeBeforeCaptureCase(
 	t.Helper()
 
 	c, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "b/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"b/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-b, namespace: flux-system}\n",
-	)
+	testutil.WriteFile(t, root, "b/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "b/cm.yaml", manifesttest.ConfigMap("flux-system", "from-b", nil))
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "flux-system"}
 	peer := &manifest.Kustomization{Name: "peer", Namespace: "flux-system"}
 	parsed2, err := manifest.ParseDoc(
-		map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-			"kind":       manifest.KindKustomization,
-			"metadata":   map[string]any{"name": "input", "namespace": "flux-system"},
-			"spec": map[string]any{
-				"path":      "./apps",
-				"sourceRef": map[string]any{"kind": manifest.KindGitRepository, "name": "flux-system"},
-			},
-		},
+		manifesttest.Document(
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"input",
+				"./apps",
+				kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "flux-system"},
+			),
+		),
 		manifest.ParseDocOptions{},
 	)
 	parsed := parsed2.Object

@@ -14,6 +14,7 @@ import (
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,14 +27,9 @@ func (g renderGate) String() string { return g() }
 func TestTemplate_ConcurrentUncacheableRender(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/crds/bad.yaml", "apiVersion: [\n")
-	testutil.WriteFile(
-		t,
-		dir,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Values.gate }}'}\n",
-	)
+	testutil.WriteManifests(t, dir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "{{ .Values.gate }}", nil))
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	hr := newHR()
 	hr.Install = &helmv2.Install{DisableSchemaValidation: true}

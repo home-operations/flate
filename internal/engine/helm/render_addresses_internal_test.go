@@ -8,6 +8,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,8 +18,10 @@ func TestTemplate_RenderAddresses(t *testing.T) {
 		t.Skip(reason)
 	}
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml":        "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
-		"mychart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {value: {{ .Values.value | quote }}}\n",
+		"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
+		"mychart/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "demo", map[string]string{"value": "{{ .Values.value }}"}),
+		),
 	})
 	owner := cachetest.New(t, t.TempDir(), cache.New)
 	assert.FatalIf(t, !owner.CanPersistRenders(), "%s", "disk cache must persist renders")

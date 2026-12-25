@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -27,14 +29,14 @@ func TestArtifactGenerator_Validation(t *testing.T) {
 		{"sources_at_cap", func(spec, _, _, _ map[string]any) {
 			sources := make([]any, 0, 1000)
 			for i := range 1000 {
-				sources = append(sources, map[string]any{"alias": fmt.Sprintf("repo%d", i), "name": "repo", "kind": "GitRepository"})
+				sources = append(sources, map[string]any{"alias": fmt.Sprintf("repo%d", i), "name": "repo", "kind": sourcev1.GitRepositoryKind})
 			}
 			spec["sources"] = sources
 		}, true},
 		{"sources_over_cap", func(spec, _, _, _ map[string]any) {
 			sources := make([]any, 0, 1001)
 			for i := range 1001 {
-				sources = append(sources, map[string]any{"alias": fmt.Sprintf("repo%d", i), "name": "repo", "kind": "GitRepository"})
+				sources = append(sources, map[string]any{"alias": fmt.Sprintf("repo%d", i), "name": "repo", "kind": sourcev1.GitRepositoryKind})
 			}
 			spec["sources"] = sources
 		}, false},
@@ -192,7 +194,7 @@ func testArtifactGeneratorValidationCase(t *testing.T, testCaseInput *struct {
 ) {
 	t.Helper()
 
-	source := map[string]any{"alias": "repo", "name": "repo", "kind": "GitRepository"}
+	source := map[string]any{"alias": "repo", "name": "repo", "kind": sourcev1.GitRepositoryKind}
 	op := map[string]any{"from": "@repo/file", "to": "@artifact/file"}
 	output := map[string]any{"name": "output", "copy": []any{op}}
 	spec := map[string]any{"sources": []any{source}, "artifacts": []any{output}}

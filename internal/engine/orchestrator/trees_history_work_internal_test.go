@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -20,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -28,42 +33,43 @@ import (
 func crdMutationHistoryFixture(t *testing.T, tc crdMutationCase) (Tree, string, plumbing.Hash) {
 	t.Helper()
 	tree := crdWorkTree(t, tc.before, tc.foreign)
-	testutil.WriteFile(t, tree.RepoRoot, "flux/kustomization.yaml", "resources: [source.yaml, owner.yaml, idle.yaml]\n")
-	idle := strings.ReplaceAll(workWitnessFiles()["flux/release.yaml"], "name: release,", "name: idle,")
-	idle = strings.ReplaceAll(idle, "charts/demo", "charts/idle")
-	testutil.WriteFile(t, tree.RepoRoot, "flux/idle.yaml", idle)
-	testutil.WriteFile(t, tree.RepoRoot, "charts/idle/Chart.yaml", "apiVersion: v2\nname: idle\nversion: 1.0.0\n")
 	testutil.WriteFile(
 		t,
 		tree.RepoRoot,
+		"flux/kustomization.yaml",
+		manifesttest.Resources("source.yaml", "owner.yaml", "idle.yaml"),
+	)
+	idle := witnessRelease()
+	idle.Name, idle.Spec.Chart.Spec.Chart = "idle", "charts/idle"
+	testutil.WriteManifests(t, tree.RepoRoot, "flux/idle.yaml", idle)
+	testutil.WriteFile(t, tree.RepoRoot, "charts/idle/Chart.yaml", manifesttest.ChartMetadata("idle", "1.0.0"))
+	testutil.WriteManifests(
+		t,
+		tree.RepoRoot,
 		"charts/idle/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: idle-output, namespace: apps}\n",
+		manifesttest.ConfigMap("apps", "idle-output", nil),
 	)
 	repo := testutil.GitInit(t, tree.RepoRoot)
 	author := &object.Signature{Name: "fixture", Email: "fixture@example.test"}
 	base := testutil.GitCommitAll(t, repo, "before CRD", &git.CommitOptions{Author: author})
 	beforeRoot := t.TempDir()
 	testutil.CopyTree(t, tree.RepoRoot, beforeRoot)
-	resources := "resources: [selected.yaml, unrelated.yaml"
+	resources := []string{"selected.yaml", "unrelated.yaml"}
 	if tc.after {
-		resources += ", crd.yaml"
-		body := helmReleaseCRD
+		resources = append(resources, "crd.yaml")
+		crd := helmReleaseCRD()
 		if tc.before {
-			body = strings.Replace(
-				body,
-				"metadata: {name: helmreleases.helm.toolkit.fluxcd.io}",
-				"metadata: {name: helmreleases.helm.toolkit.fluxcd.io, annotations: {revision: changed}}",
-				1,
-			)
+			crd.Annotations = map[string]string{"revision": "changed"}
 		}
+		body := manifesttest.YAML(crd)
 		if tc.fault {
-			body = "apiVersion: [invalid\n"
+			body = manifesttest.Truncated(crd)
 		}
 		testutil.WriteFile(t, tree.RepoRoot, "apps/crd.yaml", body)
 	} else {
 		assert.NoError(t, os.Remove(filepath.Join(tree.RepoRoot, "apps", "crd.yaml")))
 	}
-	testutil.WriteFile(t, tree.RepoRoot, "apps/kustomization.yaml", resources+"]\n")
+	testutil.WriteFile(t, tree.RepoRoot, "apps/kustomization.yaml", manifesttest.Resources(resources...))
 	testutil.GitCommitAll(t, repo, "mutate CRD", &git.CommitOptions{Author: author})
 	return tree, beforeRoot, base
 }
@@ -78,15 +84,19 @@ func mutateHistoryWitnessFiles(files, beforeFiles map[string]string, name string
 	file := "apps/a/cm.yaml"
 	files[file] = strings.ReplaceAll(files[file], "busybox:1", "busybox:2")
 	if name == "untracked" || name == "add" {
-		files["apps/a/kustomization.yaml"] = "resources: [cm.yaml, added.yaml]\ncomponents: [../../shared]\n"
-		files["apps/a/added.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: added, namespace: apps}\n"
+		files["apps/a/kustomization.yaml"] = manifesttest.YAML(
+			types.Kustomization{Resources: []string{"cm.yaml", "added.yaml"}, Components: []string{"../../shared"}},
+		)
+		files["apps/a/added.yaml"] = manifesttest.YAML(manifesttest.ConfigMap("apps", "added", nil))
 	}
 	switch name {
 	case "remove":
-		files["apps/a/kustomization.yaml"] = "resources: []\n"
+		files["apps/a/kustomization.yaml"] = manifesttest.Resources()
 		delete(files, file)
 	case "rename-file":
-		files["apps/a/kustomization.yaml"] = "resources: [renamed.yaml]\ncomponents: [../../shared]\n"
+		files["apps/a/kustomization.yaml"] = manifesttest.YAML(
+			types.Kustomization{Resources: []string{"renamed.yaml"}, Components: []string{"../../shared"}},
+		)
 		files["apps/a/renamed.yaml"] = beforeFiles[file]
 		delete(files, file)
 	case "move-directory":
@@ -122,14 +132,14 @@ type historyRepository struct {
 func historyWitnessRepository(t *testing.T, name string) historyRepository {
 	t.Helper()
 	files := maps.Clone(workWitnessFiles())
-	files["flux/kustomization.yaml"] = "resources: [a.yaml, b.yaml, vars.yaml]\n"
+	files["flux/kustomization.yaml"] = manifesttest.Resources("a.yaml", "b.yaml", "vars.yaml")
 	delete(files, "flux/release.yaml")
 	delete(files, "flux/set.yaml")
-	root := writeWitness(t, files)
+	root := testutil.WriteTree(t, files)
 	repo := testutil.GitInit(t, root)
 	author := &object.Signature{Name: "fixture", Email: "fixture@example.test"}
 	base := testutil.GitCommitAll(t, repo, "base", &git.CommitOptions{Author: author})
-	beforeRoot := writeWitness(t, files)
+	beforeRoot := testutil.WriteTree(t, files)
 	beforeFiles := maps.Clone(files)
 	file := "apps/a/cm.yaml"
 	mutateHistoryWitnessFiles(files, beforeFiles, name)
@@ -206,7 +216,7 @@ func (tc crdMutationCase) assertRun(t *testing.T, run Rendered, full *Result, si
 	assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkEvaluation), evaluation)
 	if reached && (!present || tc.foreign) {
 		dependency := manifest.NamedResource{
-			Group: "apiextensions.k8s.io",
+			Group: apix.GroupName,
 			Kind:  manifest.KindCustomResourceDefinition,
 			Name:  "helmreleases.helm.toolkit.fluxcd.io",
 		}

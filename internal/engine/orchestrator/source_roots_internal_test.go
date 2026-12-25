@@ -2,13 +2,20 @@ package orchestrator
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -18,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -33,7 +41,7 @@ func TestRenderTrees_SourceRoots(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			writeSourceRootCluster(t, root, "local")
 			assert.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, "escape")))
 			runs, err := renderTreesForTest(
@@ -68,21 +76,23 @@ func TestRenderTrees_SourceRoots(t *testing.T) {
 func TestRenderTrees_SourceRootsAbsoluteComparison(t *testing.T) {
 	t.Parallel()
 	trees := make([]Tree, 2)
-	for side, root := range []string{t.TempDir(), t.TempDir()} {
+	for side, root := range []string{testutil.TempDir(t), testutil.TempDir(t)} {
 		value := strconv.Itoa(side)
 		writeSourceRootCluster(t, root, value)
 		writeSourceRootComparisonInputs(t, root, value)
-		testutil.WriteFile(t, root, "scan/stable.yaml", testutil.KustomizationYAML(
-			"stable", "flux-system",
-			"  path: ./stable\n  sourceRef: {kind: OCIRepository, name: flux-system}\n",
-		))
-		testutil.WriteFile(t, root, "nested/stable/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
-			"nested/stable/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: stable}\n",
+			"scan/stable.yaml",
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"stable",
+				"./stable",
+				kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
+			),
 		)
+		testutil.WriteFile(t, root, "nested/stable/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, "nested/stable/cm.yaml", manifesttest.ConfigMap("", "stable", nil))
 		trees[side] = Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
 			Path:     filepath.Join(root, "scan"),
@@ -116,7 +126,7 @@ func TestRenderTrees_SourceRootsAbsoluteComparison(t *testing.T) {
 
 func TestRenderTrees_SourceRootsShallowBase(t *testing.T) {
 	t.Parallel()
-	before, after := t.TempDir(), t.TempDir()
+	before, after := testutil.TempDir(t), testutil.TempDir(t)
 	testutil.WriteFile(t, before, "scan/placeholder.txt", "")
 	repo := testutil.GitInit(t, before)
 	commit := testutil.GitCommitAll(t, repo, "base", &git.CommitOptions{
@@ -149,10 +159,9 @@ func TestRenderTrees_SourceRootsIndependentClusters(t *testing.T) {
 	t.Parallel()
 	trees := make([]Tree, 0, 2)
 	for _, cluster := range []string{"east", "west"} {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		writeSourceRootCluster(t, root, cluster)
-		testutil.WriteFile(t, root, "nested/orphan.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: orphan, namespace: default}\n")
+		testutil.WriteManifests(t, root, "nested/orphan.yaml", manifesttest.ConfigMap("default", "orphan", nil))
 		id := manifest.TreeID{Cluster: manifest.ClusterID(cluster), Side: manifest.TreeHead}
 		trees = append(trees, Tree{ID: id, RepoRoot: root, Path: root})
 	}
@@ -180,58 +189,84 @@ func TestRenderTrees_SourceRootsIndependentClusters(t *testing.T) {
 
 func writeSourceRootComparisonInputs(t *testing.T, root, value string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "scan/charts.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: charts, namespace: flux-system}
-spec: {url: 'https://fixture.invalid/charts'}
-`)
-	testutil.WriteFile(t, root, "nested/payload/kustomization.yaml", "resources: [cm.yaml, hr.yaml, rs.yaml]\n")
-	testutil.WriteFile(t, root, "nested/payload/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: chart, namespace: flux-system}
-spec:
-  interval: 1h
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: charts}
-      valuesFiles: [./config/values.yaml]
-`)
-	testutil.WriteFile(t, root, "nested/payload/rs.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: set, namespace: flux-system}
-spec:
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: from-set}
-      data: {value: '%s'}
-`, value))
-	testutil.WriteFile(t, root, "chart-root/charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "chart-root/charts/demo/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: from-chart}
-data: {value: {{ .Values.value | quote }}}
-`)
-	testutil.WriteFile(t, root, "chart-root/config/values.yaml", "value: '"+value+"'\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"scan/charts.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "charts", "https://fixture.invalid/charts"),
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"nested/payload/kustomization.yaml",
+		manifesttest.Resources("cm.yaml", "hr.yaml", "rs.yaml"),
+	)
+	release := testutil.HelmRelease(
+		"chart",
+		"flux-system",
+		"charts/demo",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
+	)
+	release.Spec.Interval.Duration = time.Hour
+	release.Spec.Chart.Spec.ValuesFiles = []string{"./config/values.yaml"}
+	testutil.WriteManifests(t, root, "nested/payload/hr.yaml", release)
+	testutil.WriteManifests(
+		t,
+		root,
+		"nested/payload/rs.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "set",
+			Namespace: "flux-system",
+			Spec: fluxopv1.ResourceSetSpec{
+				Resources: []*apix.JSON{
+					manifesttest.JSON(manifesttest.ConfigMap("", "from-set", map[string]string{"value": value})),
+				},
+			},
+		},
+	)
+	testutil.WriteFile(t, root, "chart-root/charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteFile(
+		t,
+		root,
+		"chart-root/charts/demo/templates/cm.yaml",
+		manifesttest.YAML(manifesttest.ConfigMap("", "from-chart", map[string]string{"value": "{{ .Values.value }}"})),
+	)
+	testutil.WriteFile(t, root, "chart-root/config/values.yaml", manifesttest.YAML(map[string]string{"value": value}))
 }
 
 func TestRenderTrees_SourceRootsGitTag(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writeSourceRootCluster(t, root, "tag")
-	testutil.WriteFile(t, root, "scan/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://fixture.invalid/source
-  ref: {tag: shipped}
-  sparseCheckout: [payload]
-`)
-	testutil.WriteFile(t, root, "scan/consumer.yaml", testutil.KustomizationYAML(
-		"consumer", "flux-system",
-		"  path: ./payload\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-	))
+	testutil.WriteFile(
+		t,
+		root,
+		"scan/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "flux-system",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:            "https://fixture.invalid/source",
+					Reference:      &sourcev1.GitRepositoryRef{Tag: "shipped"},
+					SparseCheckout: []string{"payload"},
+				},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"scan/consumer.yaml",
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"consumer",
+			"./payload",
+			manifesttest.GitSource("", "flux-system"),
+		),
+	)
 	testutil.WriteFile(t, root, ".sourceignore", "/nested/payload/cm.yaml\n")
 	testutil.WriteFile(t, root, "nested/.sourceignore", "/payload/ignored.yaml\n")
 	testutil.WriteFile(t, root, "nested/payload/ignored.yaml", "unused")
@@ -242,7 +277,7 @@ spec:
 	})
 	_, err := repo.CreateTag("shipped", hash, nil)
 	assert.NoError(t, err)
-	testutil.WriteFile(t, root, "nested/payload/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dirty}\n")
+	testutil.WriteManifests(t, root, "nested/payload/cm.yaml", manifesttest.ConfigMap("", "dirty", nil))
 	runs, err := renderTreesForTest(
 		t.Context(),
 		t,
@@ -270,17 +305,38 @@ spec:
 
 func writeSourceRootCluster(t *testing.T, root, value string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "scan/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec: {url: 'oci://!', interval: 1h, ref: {tag: latest}}
-`)
-	testutil.WriteFile(t, root, "scan/consumer.yaml", testutil.KustomizationYAML(
-		"consumer", "flux-system",
-		"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: flux-system}\n",
-	))
-	testutil.WriteFile(t, root, "nested/payload/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "nested/payload/cm.yaml", fmt.Sprintf(
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-source}\ndata: {value: '%s'}\n", value,
-	))
+	testutil.WriteFile(
+		t,
+		root,
+		"scan/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.OCIRepository{
+				Name:      "flux-system",
+				Namespace: "flux-system",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL:       "oci://!",
+					Interval:  &metav1.Duration{Duration: time.Hour},
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
+				},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"scan/consumer.yaml",
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"consumer",
+			"./payload",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
+		),
+	)
+	testutil.WriteFile(t, root, "nested/payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"nested/payload/cm.yaml",
+		manifesttest.ConfigMap("", "from-source", map[string]string{"value": value}),
+	)
 }

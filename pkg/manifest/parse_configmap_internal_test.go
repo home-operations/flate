@@ -3,20 +3,16 @@ package manifest
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestParseConfigMap(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cluster-vars
-  namespace: flux-system
-data:
-  DOMAIN: example.com
-`)
+	doc := manifesttest.Document(
+		manifesttest.ConfigMap("flux-system", "cluster-vars", map[string]string{"DOMAIN": "example.com"}),
+	)
 	result1, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: ""})
 	cmobj := result1.Object
 	cm := cmobj.(*ConfigMap)

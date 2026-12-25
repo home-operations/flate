@@ -4,48 +4,64 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestTemplate_Deterministic(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml",
-		"apiVersion: v2\nname: mychart\nversion: 0.1.0\ndescription: t\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "t"},
+		),
+	)
 	testutil.WriteFile(t, dir, "mychart/templates/_helpers.tpl", `{{- define "mychart.deterministic" -}}
 {{- tpl .Values.deterministic . -}}
 {{- end -}}`)
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-  annotations:
-    checksum/secret: {{ randAlphaNum 24 | sha256sum | quote }}
-    checksum/shuffled-secret: {{ printf "%s%s" (randAlphaNum 8) (randAscii 12) | shuffle | sha256sum | quote }}
-data:
-  stamp: {{ now | date "20060102150405.000000000" | quote }}
-  token: {{ randAlphaNum 24 | quote }}
-  id: {{ uuidv4 | quote }}
-  bcrypt: {{ bcrypt "password" | quote }}
-  htpasswd: {{ htpasswd "user" "password" | quote }}
-  aes: {{ encryptAES "key" "plaintext" | quote }}
-  pw: {{ "abcdefghijklmnopqrstuvwxyz" | shuffle | quote }}
-  {{- $ca := genCA "my-ca" 3650 }}
-  {{- $cert := genSignedCert "svc" nil (list "svc.default.svc") 365 $ca }}
-  ca.crt: {{ $ca.Cert | b64enc | quote }}
-  tls.crt: {{ $cert.Cert | b64enc | quote }}
-  tls.key: {{ $cert.Key | b64enc | quote }}
-  port: {{ get .Values.ports (keys .Values.ports | first) | quote }}
-  parsed-date: {{ toDate "2006-01-02" "2020-01-01" | unixEpoch | quote }}
-  parsed-must-date: {{ mustToDate "2006-01-02" "2020-01-01" | unixEpoch | quote }}
-  rounded-now: {{ now | durationRound | quote }}
-  rounded-past: {{ now | dateModify "-2h" | durationRound | quote }}
-  ordered-values: {{ values (dict "z" "first" "a" "last" "m" "middle") | join "," | quote }}
-  nested: {{ include "mychart.deterministic" . | quote }}
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/cm.yaml",
+		"{{- $ca := genCA \"my-ca\" 3650 }}\n"+"{{- $cert := genSignedCert \"svc\" nil (list \"svc.default.svc\") 365 $ca }}\n"+manifesttest.YAML(
+			&corev1.ConfigMap{
+				Name: "{{ .Release.Name }}-cm",
+				Annotations: map[string]string{
+					"checksum/secret":          "{{ randAlphaNum 24 | sha256sum }}",
+					"checksum/shuffled-secret": "{{ printf \"%s%s\" (randAlphaNum 8) (randAscii 12) | shuffle | sha256sum }}",
+				},
+				Data: map[string]string{
+					"stamp":            "{{ now | date \"20060102150405.000000000\" }}",
+					"token":            "{{ randAlphaNum 24 }}",
+					"id":               "{{ uuidv4 }}",
+					"bcrypt":           "{{ bcrypt \"password\" }}",
+					"htpasswd":         "{{ htpasswd \"user\" \"password\" }}",
+					"aes":              "{{ encryptAES \"key\" \"plaintext\" }}",
+					"pw":               "{{ \"abcdefghijklmnopqrstuvwxyz\" | shuffle }}",
+					"ca.crt":           "{{ $ca.Cert | b64enc }}",
+					"tls.crt":          "{{ $cert.Cert | b64enc }}",
+					"tls.key":          "{{ $cert.Key | b64enc }}",
+					"port":             "{{ get .Values.ports (keys .Values.ports | first) }}",
+					"parsed-date":      "{{ toDate \"2006-01-02\" \"2020-01-01\" | unixEpoch }}",
+					"parsed-must-date": "{{ mustToDate \"2006-01-02\" \"2020-01-01\" | unixEpoch }}",
+					"rounded-now":      "{{ now | durationRound }}",
+					"rounded-past":     "{{ now | dateModify \"-2h\" | durationRound }}",
+					"ordered-values":   "{{ values (dict \"z\" \"first\" \"a\" \"last\" \"m\" \"middle\") | join \",\" }}",
+					"nested":           "{{ include \"mychart.deterministic\" . }}",
+				},
+			},
+		),
+	)
 
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 
@@ -93,14 +109,19 @@ data:
 func TestTemplate_InvalidMustToDate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cm
-data:
-  parsed: {{ mustToDate "2006-01-02" "invalid" | unixEpoch | quote }}
-`)
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/cm.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"cm",
+				map[string]string{"parsed": "{{ mustToDate \"2006-01-02\" \"invalid\" | unixEpoch }}"},
+			),
+		),
+	)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 
 	out, _, err := testutil.RenderMaps(
@@ -118,12 +139,18 @@ data:
 func TestTemplate_EncryptAESDecryptRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  cleartext: {{ encryptAES \"key\" .Values.plaintext | decryptAES \"key\" | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"cm",
+				map[string]string{"cleartext": "{{ encryptAES \"key\" .Values.plaintext | decryptAES \"key\" }}"},
+			),
+		),
 	)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 

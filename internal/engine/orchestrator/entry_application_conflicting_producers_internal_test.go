@@ -2,18 +2,24 @@ package orchestrator
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,57 +38,50 @@ func renderEntryApplicationConflict(t *testing.T) *Result {
 		t,
 		root,
 		"entry/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: self, namespace: apps}\nspec: {url: "+url+"}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "self", "https://example.test/entry/conflicts"),
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/literal.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: literal, namespace: apps}\n",
-	)
-	testutil.WriteFile(
+	testutil.WriteManifests(t, root, "entry/literal.yaml", manifesttest.ConfigMap("apps", "literal", nil))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/workload.yaml",
-		testutil.KustomizationYAML("workload", "apps", "  path: ./workload\n"),
+		manifesttest.Kustomization("apps", "workload", "./workload"),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/prerequisite.yaml",
-		testutil.KustomizationYAML("prerequisite", "apps", "  path: ./prerequisite\n"),
+		manifesttest.Kustomization("apps", "prerequisite", "./prerequisite"),
 	)
-	testutil.WriteFile(t, root, "prerequisite/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "elsewhere/kustomization.yaml", "resources: []\n")
-	for _, producer := range []struct{ name, path, kustomize string }{
-		{name: "a", path: "./entry", kustomize: `
-        kustomize:
-          patches:
-            - target: {kind: Kustomization, name: self}
-              patch: |
-                - op: add
-                  path: /spec/dependsOn
-                  value: [{name: prerequisite}]
-`},
-		{name: "z", path: "./elsewhere"},
-	} {
-		testutil.WriteFile(
+	testutil.WriteFile(t, root, "prerequisite/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "elsewhere/kustomization.yaml", manifesttest.Resources())
+	for _, producer := range []struct{ name, path string }{{"a", "./entry"}, {"z", "./elsewhere"}} {
+		instance := syncApplication("flux", "self", url, producer.path)
+		if producer.name == "a" {
+			instance.Spec.Kustomize = &fluxopv1.Kustomize{Patches: []fluxpatch.Patch{
+				{
+					Target: &fluxpatch.Selector{Kind: manifest.KindKustomization, Name: "self"},
+					Patch: manifesttest.JSONPatch(
+						"add",
+						"/spec/dependsOn",
+						[]kustomizev1.DependencyReference{{Name: "prerequisite"}},
+					),
+				},
+			}}
+		}
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/"+producer.name+".yaml",
-			fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: %s, namespace: apps}
-spec:
-  inputs: [{name: one}]
-  resources:
-    - apiVersion: fluxcd.controlplane.io/v1
-      kind: FluxInstance
-      metadata: {name: flux, namespace: apps}
-      spec:
-        sync: {name: self, kind: GitRepository, url: '%s', ref: refs/heads/main, path: %s}%s
-`, producer.name, url, producer.path, producer.kustomize),
+			&fluxopv1.ResourceSet{Name: producer.name, Namespace: instance.Namespace, Spec: fluxopv1.ResourceSetSpec{
+				Inputs: []fluxopv1.ResourceSetInput{
+					manifesttest.SetInput(map[string]any{"name": "one"}),
+				},
+				Resources: []*apix.JSON{manifesttest.JSON(instance)},
+			}},
 		)
 	}
 	o, err := newTestOrchestrator(
@@ -95,7 +94,7 @@ spec:
 	assert.Equal(t, o.entryBinding.Producer, manifest.NamedResource{})
 	id := manifest.NamedResource{
 		Group:     manifest.FluxOperatorDomain,
-		Kind:      "FluxInstance",
+		Kind:      fluxopv1.FluxInstanceKind,
 		Namespace: "apps",
 		Name:      "flux",
 	}

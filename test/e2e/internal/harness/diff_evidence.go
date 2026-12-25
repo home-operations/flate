@@ -21,7 +21,7 @@ import (
 )
 
 var suppressionWarning = regexp.MustCompile(
-	`\[DiffSuppressed\] (?:(\S+): )?(entry path "[^"]+"|\w+ [^:]+): (\d+) objects? (?:withheld|not rendered on the (orig|current) side); diff suppressed`,
+	`\[DiffSuppressed\] (?:(\S+): )?(entry path "[^"]+"|\w+ (?:\S+: )?[^:]+): (\d+) objects? (?:withheld|not rendered on the (orig|current) side); diff suppressed`,
 )
 
 type suppressionClaim struct {
@@ -45,6 +45,9 @@ func suppressionClaims(t *testing.T, stderr string) []suppressionClaim {
 			assert.NoError(t, err)
 		} else {
 			kind, name, _ := strings.Cut(match[2], " ")
+			if cluster, local, qualified := strings.Cut(name, ": "); qualified {
+				key.cluster, name = cluster, local
+			}
 			namespace, name, hasNamespace := strings.Cut(name, "/")
 			if !hasNamespace {
 				namespace, name = "", namespace
@@ -80,7 +83,7 @@ func (d *diffInvocation) suppressionEvidence(
 			if producer != (manifest.NamedResource{}) {
 				docs, _ = d.renderProducer(t, healthy, claim.key.cluster, producer)
 			}
-			note.sides[healthy] = d.suppressedOccurrences(docs, claim.key.cluster)
+			note.sides[healthy] = d.suppressedOccurrences(docs, claim.key.cluster, producer.Namespace)
 			if observed := len(note.sides[healthy]); observed != claim.count {
 				return nil, fmt.Errorf("independent suppression evidence for %s %s on %s: %d documents, want %d",
 					claim.key.producer, claim.key.path, claim.key.side, observed, claim.count)
@@ -91,14 +94,20 @@ func (d *diffInvocation) suppressionEvidence(
 	return notes, nil
 }
 
-func (d *diffInvocation) suppressedOccurrences(groups []renderGroup[document], cluster string) []occurrence {
+func (d *diffInvocation) suppressedOccurrences(groups []renderGroup[document], cluster, ownerNS string) []occurrence {
+	// A named owner probe overrides the diff namespace to locate its producer.
+	crossNamespace := d.namespace != "" && ownerNS != "" && ownerNS != d.namespace
 	var occurrences []occurrence
 	for _, group := range groups {
 		if group.Cluster != "" && group.Cluster != cluster {
 			continue
 		}
 		for _, doc := range group.Payload {
-			occurrences = append(occurrences, occurrence{id: objectIdentity(cluster, doc), doc: normalized(doc, d)})
+			id := objectIdentity(cluster, doc)
+			if crossNamespace && id.Namespace != "" && id.Namespace != d.namespace {
+				continue
+			}
+			occurrences = append(occurrences, occurrence{id: id, doc: normalized(doc, d)})
 		}
 	}
 	return occurrences
@@ -161,6 +170,20 @@ func (d *diffInvocation) renderProducer(
 	return groups, result
 }
 
+func transfer(move *testfixture.ProducerMove) (objectID, [2]diff.Parent) {
+	id := objectID{move.Cluster, move.APIVersion, move.Kind, move.Namespace, move.Name}
+	var endpoints [2]diff.Parent
+	for side, declared := range [2]*testfixture.Producer{&move.From, &move.To} {
+		owner := declared.NamedResource
+		owner.Group = manifest.GroupForKind(owner.Kind)
+		endpoints[side].NamedResource = owner
+		if owner.Kind == "" {
+			endpoints[side].Path = declared.Path
+		}
+	}
+	return id, endpoints
+}
+
 func (d *diffInvocation) producerEvidence(
 	t *testing.T, renders [2][]renderGroup[document],
 ) map[objectID][2]diff.Parent {
@@ -173,15 +196,8 @@ func (d *diffInvocation) producerEvidence(
 		if move.Suppressed || (len(move.Steps) != 0 && !slices.Contains(move.Steps, d.step.ID)) {
 			continue
 		}
-		id := objectID{move.Cluster, move.APIVersion, move.Kind, move.Namespace, move.Name}
-		var endpoints [2]diff.Parent
+		id, endpoints := transfer(move)
 		for side, declared := range [2]*testfixture.Producer{&move.From, &move.To} {
-			owner := declared.NamedResource
-			owner.Group = manifest.GroupForKind(owner.Kind)
-			endpoints[side].NamedResource = owner
-			if owner.Kind == "" {
-				endpoints[side].Path = declared.Path
-			}
 			if group := slices.IndexFunc(renders[side], func(group renderGroup[document]) bool {
 				return group.Cluster == id.Cluster
 			}); group >= 0 {

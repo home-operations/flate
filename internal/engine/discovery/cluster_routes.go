@@ -8,6 +8,7 @@ import (
 
 	"github.com/home-operations/flate/internal/core/kustpath"
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -108,7 +109,12 @@ func (p *entryPlanner) follow(
 		}
 		target.source = source
 	}
-	route := rootRoute{origin: physicalDeclaration(resolved.origin), index: state.index, source: target.source}
+	source := &target.source
+	route := rootRoute{
+		origin: physicalDeclaration(resolved.origin), index: state.index,
+		declaration: source.declaration, object: source.object, entry: source.entry,
+		material: source.input.MaterialKey(store.ArtifactContent | store.ArtifactRevision | store.ArtifactOrigin),
+	}
 	if _, complete := p.routes[route]; complete {
 		return nil, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -50,12 +51,15 @@ func TestProductionInput_PinnedAncestor(t *testing.T) {
 func TestSources_BuiltEffectiveDeclaration(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [repo.yaml]\n")
-	testutil.WriteFile(t, root, "parent/repo.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: repo, namespace: apps}
-spec: {url: https://example.invalid/raw}
-`)
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("repo.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"parent/repo.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "repo", "https://example.invalid/raw"),
+		),
+	)
 	st := store.New()
 	admitForTest(st, root)
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./parent"}
@@ -72,11 +76,12 @@ spec: {url: https://example.invalid/raw}
 		raw = child.Obj
 	}
 	assert.FatalIf(t, raw == nil, "fixture did not retain source")
-	children := builtObjectsForTest(t, `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: repo, namespace: apps}
-spec: {url: https://example.invalid/effective}
-`)
+	children := builtObjectsForTest(
+		t,
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "repo", "https://example.invalid/effective"),
+		),
+	)
 	support := new(store.ReadSet)
 	support.Init(st, parent.Named(), nil)
 	support.GetDeclaration(parent.Named())

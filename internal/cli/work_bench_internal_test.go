@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -19,15 +18,25 @@ import (
 	"testing"
 	"time"
 
-	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
-	"github.com/home-operations/flate/pkg/manifest"
-
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6/config"
-	"github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	"helm.sh/helm/v4/pkg/helmpath"
+	"helm.sh/helm/v4/pkg/registry"
+	repov1 "helm.sh/helm/v4/pkg/repo/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"oras.land/oras-go/v2/content"
+	"sigs.k8s.io/kustomize/api/types"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 
+	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
-	"github.com/home-operations/flate/internal/testutil/fluxgen"
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 type workBenchValidation struct {
@@ -53,16 +62,7 @@ func workBenchRemoteCases(b *testing.B) []workBenchCase {
 	httpFiles := workBenchHTTPFiles(serverURL)
 	shared := maps.Clone(httpFiles)
 	for i := range 8 {
-		shared[fmt.Sprintf(
-			"flux/release-%02d.yaml",
-			i,
-		)] = strings.ReplaceAll(
-			httpFiles["flux/release.yaml"],
-			"name: release,",
-			"name: release-"+strconv.Itoa(
-				i,
-			)+",",
-		)
+		shared[fmt.Sprintf("flux/release-%02d.yaml", i)] = benchHTTPRelease("release-" + strconv.Itoa(i))
 	}
 	return []workBenchCase{
 		{name: "acquisition/oci-simultaneous", files: ociFiles, argv: []string{"build", "all"}},
@@ -72,37 +72,52 @@ func workBenchRemoteCases(b *testing.B) []workBenchCase {
 }
 
 func workBenchOCIRelease(serverURL string, index int) string {
-	return fmt.Sprintf(
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: release-%02d, namespace: apps}\n"+
-			"spec:\n  interval: 1h\n  chart:\n    kind: OCIRepository\n"+
-			"    spec: {url: 'oci://%s/demo-%02d', insecure: true, ref: {tag: '1.0.0'}}\n",
-		index, strings.TrimPrefix(serverURL, "http://"), index,
-	)
+	hr := benchRelease(fmt.Sprintf("release-%02d", index))
+	hr.Spec.Chart.Kind = sourcev1.OCIRepositoryKind
+	hr.Spec.Chart.Spec.OCIRepositorySpec = sourcev1.OCIRepositorySpec{
+		URL: fmt.Sprintf(
+			"%s://%s/%s-%02d",
+			registry.OCIScheme,
+			strings.TrimPrefix(serverURL, "http://"),
+			benchChart,
+			index,
+		),
+		Insecure:  true,
+		Reference: &sourcev1.OCIRepositoryRef{Tag: benchVersion},
+	}
+	return benchManifest(hr).MustString()
+}
+
+func benchHTTPRelease(name string) string {
+	hr := benchRelease(name)
+	hr.Spec.Interval = metav1.Duration{}
+	hr.Spec.Chart.Spec = helmv2.HelmChartTemplateSpec{
+		Chart: benchChart, Version: benchVersion,
+		SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "repo"},
+	}
+	return benchManifest(hr).MustString()
 }
 
 func workBenchHTTPFiles(serverURL string) map[string]string {
+	repo := &sourcev1.HelmRepository{
+		Name: "repo", Namespace: benchNamespace,
+		Spec: sourcev1.HelmRepositorySpec{URL: serverURL, Interval: metav1.Duration{Duration: time.Hour}},
+	}
 	return map[string]string{
-		"flux/repo.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: " +
-			"{name: repo, namespace: apps}\nspec: {url: '" + serverURL + "', interval: 1h}\n",
-		"flux/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: " +
-			"{name: release, namespace: apps}\nspec:\n  chart:\n    spec: {chart: demo, " +
-			"version: '1.0.0', sourceRef: {kind: HelmRepository, name: repo}}\n",
+		"flux/repo.yaml": benchManifest(repo).MustString(),
+		benchReleaseFile: benchHTTPRelease("release"),
 	}
 }
 
-func workBenchDiffCases(base map[string]string) []workBenchCase {
-	edits := workBenchEdits()
+func workBenchDiffCases(base map[string]string, count int) []workBenchCase {
+	edits := workBenchEdits(count)
 	cases := make([]workBenchCase, 0, 2*len(edits))
 	for _, edit := range edits {
 		before := maps.Clone(base)
 		maps.Copy(before, edit.prepare)
 		after := maps.Clone(before)
-		after[edit.file] = strings.ReplaceAll(after[edit.file], edit.old, edit.next)
-		edited := 1
-		if edit.name == "multi-file" {
-			after["flux/release.yaml"] = strings.ReplaceAll(after["flux/release.yaml"], "value: old", "value: new")
-			edited++
-		}
+		maps.Copy(after, edit.changes)
+		edited := len(edit.changes)
 		for _, warm := range []bool{false, true} {
 			cases = append(
 				cases,
@@ -185,82 +200,17 @@ type heapSampler struct {
 	joined  chan struct{}
 }
 
-func workBenchEdits() []struct {
-	name, file, old, next string
-	prepare               map[string]string
-	owners                int
-} {
-	return []struct {
-		name, file, old, next string
-		prepare               map[string]string
-		owners                int
-	}{
-		{"release-values", "flux/release.yaml", "value: old", "value: new", nil, 1},
-
-		{"image", "app/cm-0000.yaml", "busybox:1", "busybox:2", nil, 1},
-
-		{
-			"kustomization-patch",
-			"flux/owner.yaml",
-			"  interval: 1h",
-			"  interval: 1h\n  patches:\n    - target: {kind: ConfigMap, name: output-" +
-				"0000}\n      patch: '[{\"op\":\"add\",\"path\":\"/data/patched\",\"value\"" +
-				":\"new\"}]'",
-			nil,
-			1,
-		},
-
-		{
-			"annotation",
-			"app/kustomization.yaml",
-			"components:",
-			"commonAnnotations: {edited: yes}\ncomponents:",
-			nil,
-			1,
-		},
-
-		{"namespace", "app/kustomization.yaml", "components:", "namespace: moved\ncomponents:", nil, 1},
-
-		{"component", "shared/kustomization.yaml", "shared: old", "shared: new", nil, 1},
-
-		{"substitution", "flux/vars.yaml", "VALUE: old", "VALUE: new", nil, 1},
-
-		{"interval", "flux/owner.yaml", "interval: 1h", "interval: 2h", nil, 0},
-
-		{
-			"nested-patch",
-			"patches/nested/patch.yaml",
-			"patched: old",
-			"patched: new",
-			map[string]string{
-				"app/kustomization.yaml": "resources: [../base]\ncomponents: [../shared]\n",
-
-				"base/kustomization.yaml": "resources: [../app/cm-0000.yaml]\npatches: [{path: ../patches/nested/patch.yaml}]\n",
-
-				"patches/nested/patch.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output-0000, namespace:" +
-					" apps}\ndata: {patched: old}\n",
-			},
-			1,
-		},
-
-		{"resourceset-input", "flux/set.yaml", "value: old", "value: new", nil, 1},
-
-		{"multi-file", "app/cm-0000.yaml", "busybox:1", "busybox:2", nil, 2},
-	}
-}
-
 func workBenchCases() []workBenchCase {
-	base := fluxgen.WorkBenchmark(16)
+	const count = 16
+	base := workBenchFiles(count)
 	cases := workBenchScopeCases(base)
-	cases = append(cases, workBenchDiffCases(base)...)
+	cases = append(cases, workBenchDiffCases(base, count)...)
 	historyBefore := maps.Clone(base)
-	historyBefore["charts/demo/requirements.yaml"] = "dependencies: []\n"
-	historyAfter := maps.Clone(historyBefore)
-	historyAfter["flux/release.yaml"] = strings.ReplaceAll(
-		historyAfter["flux/release.yaml"],
-		"value: old",
-		"value: new",
+	historyBefore["charts/demo/requirements.yaml"] = manifesttest.YAML(
+		map[string][]chartv2.Dependency{"dependencies": {}},
 	)
+	historyAfter := maps.Clone(historyBefore)
+	historyAfter[benchReleaseFile] = benchLocalRelease(benchChanged)
 	cases = append(
 		cases,
 		workBenchCase{
@@ -284,7 +234,7 @@ func workBenchCases() []workBenchCase {
 
 		workBenchCase{
 			name:  "full/large",
-			files: fluxgen.WorkBenchmark(1000),
+			files: workBenchFiles(1000),
 			argv: []string{
 				"build",
 				"all",
@@ -316,8 +266,13 @@ func workBenchCases() []workBenchCase {
 		)
 	}
 	large := maps.Clone(base)
-	large["charts/demo/templates/cm.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: release-output, namespa" +
-		"ce: apps}\ndata: {payload: '{{ repeat 262144 \"x\" }}'}\n"
+	large[benchTemplateFile] = manifesttest.YAML(
+		manifesttest.ConfigMap(
+			benchNamespace,
+			"release-output",
+			map[string]string{"payload": `{{ repeat 262144 "x" }}`},
+		),
+	)
 	cases = append(
 		cases,
 		workBenchCase{
@@ -328,12 +283,18 @@ func workBenchCases() []workBenchCase {
 		},
 	)
 	multi := map[string]string{}
+	entry := types.Kustomization{}
 	for _, cluster := range []string{"alpha", "omega"} {
-		multi[cluster+"/flux.yaml"] = testutil.KustomizationYAML(cluster, "apps", "  path: ./"+cluster+"/app\n")
-		multi[cluster+"/app/kustomization.yaml"] = "resources: [cm.yaml]\n"
-		multi[cluster+"/app/cm.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + cluster + ", namespace: apps}\n"
+		owner := benchOwner(cluster, "./"+cluster+"/app")
+		owner.Spec.SourceRef = kustomizev1.CrossNamespaceSourceReference{}
+		multi[cluster+"/flux.yaml"] = benchManifest(owner).MustString()
+		multi[cluster+"/app/kustomization.yaml"] = manifesttest.YAML(
+			&types.Kustomization{Resources: []string{"cm.yaml"}},
+		)
+		multi[cluster+"/app/cm.yaml"] = manifesttest.YAML(manifesttest.ConfigMap(benchNamespace, cluster, nil))
+		entry.Resources = append(entry.Resources, "../"+cluster+"/flux.yaml")
 	}
-	multi["flux/kustomization.yaml"] = "resources: [../alpha/flux.yaml, ../omega/flux.yaml]\n"
+	multi["flux/kustomization.yaml"] = manifesttest.YAML(&entry)
 	cases = append(cases, workBenchCase{name: "clusters/two", files: multi, argv: []string{"build", "all"}})
 	return cases
 }
@@ -463,15 +424,18 @@ func workBenchOutputDigest(command string, stream []byte) [sha256.Size]byte {
 func workBenchComplexityCases() []workBenchCase {
 	cases := make([]workBenchCase, 0, 4)
 	for _, count := range []int{100, 200} {
-		before := fluxgen.WorkBenchmark(1)
-		var inputs strings.Builder
-		inputs.WriteString("components: [../shared]\nconfigMapGenerator:\n  - name: file-inputs\n    files:\n")
-		for i := range count {
-			name := fmt.Sprintf("input-%04d.txt", i)
-			fmt.Fprintf(&inputs, "      - files/%s\n", name)
-			before["app/files/"+name] = "before\n"
+		before := workBenchFiles(1)
+		app := benchApp(0)
+		inputs := types.ConfigMapArgs{
+			Name: "file-inputs",
 		}
-		before["app/kustomization.yaml"] = inputs.String()
+		for i := range count {
+			name := fmt.Sprintf("files/input-%04d.txt", i)
+			inputs.FileSources = append(inputs.FileSources, name)
+			before["app/"+name] = "before\n"
+		}
+		app.ConfigMapGenerator = []types.ConfigMapArgs{inputs}
+		before[benchAppPackage] = manifesttest.YAML(app)
 		for _, mode := range []string{"logical-edit-many-files", "one-edited-file"} {
 			after := maps.Clone(before)
 			edited := count
@@ -527,6 +491,7 @@ func requireWorkBenchPersistence(b *testing.B, seed string) {
 func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 	b.Helper()
 	root := testutil.WriteTree(b, tc.files)
+	b.Setenv(envKey("registry-config"), testutil.AnonymousRegistry(b, "localhost"))
 	repo := testutil.GitInit(b, root)
 	cache := b.TempDir()
 	seed := b.TempDir()
@@ -596,56 +561,51 @@ func prepareWorkBench(b *testing.B, tc *workBenchCase) workBenchPreparation {
 
 func workBenchRemoteServer(b *testing.B, cleanup func(func())) string {
 	b.Helper()
-	chart := testutil.TarGz(b, map[string]string{
-		"demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}', namespace: apps}\n",
-	}, 0o644, gzip.DefaultCompression)
-	blobs := map[string][]byte{}
-	descriptor := func(body []byte, mediaType string) ocispec.Descriptor {
-		d := digest.FromBytes(body)
-		blobs[d.String()] = body
-		return ocispec.Descriptor{MediaType: mediaType, Digest: d, Size: int64(len(body))}
+	metadata := &chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: benchChart, Version: benchVersion}
+	template := benchManifest(manifesttest.ConfigMap(benchNamespace, "{{ .Release.Name }}", nil)).MustString()
+	// Benchmark setup failures must remain attributed to their selected row, even with TMPDIR blocked.
+	const chartMode = 0o644
+	const filename = "chart.tgz"
+	archive := testutil.TarGz(b, map[string]string{
+		metadata.Name + "/" + chartutil.ChartfileName:             manifesttest.YAML(metadata),
+		metadata.Name + "/" + chartutil.TemplatesDir + "/cm.yaml": template,
+	}, chartMode, gzip.DefaultCompression)
+	image := testutil.PackImage(b, metadata, archive)
+	imageBytes, err := content.FetchAll(b.Context(), image.Store, image.Manifest)
+	assert.NoError(b, err)
+	blobs := make(map[string][]byte, len(image.Blobs))
+	for _, blob := range image.Blobs {
+		blobs[blob.Digest.String()], err = content.FetchAll(b.Context(), image.Store, blob)
+		assert.NoError(b, err)
 	}
-	image := ocispec.Manifest{
-		SchemaVersion: 2,
-		MediaType:     ocispec.MediaTypeImageManifest,
-		Config: descriptor(
-			[]byte(
-				`{}`,
-			),
-			"application/vnd.cncf.helm.config.v1+json",
-		),
-		Layers: []ocispec.Descriptor{
-			descriptor(
-				chart,
-				"application/vnd.cncf.helm.chart.content.v1.tar+gzip",
-			),
-		},
-	}
-	imageBytes, err := json.Marshal(image)
-	if err != nil {
-		b.Fatal(err)
-	}
-	var index strings.Builder
-	index.WriteString("apiVersion: v1\nentries:\n  demo:\n")
+	index := repov1.NewIndexFile()
 	for i := range 1000 {
-		fmt.Fprintf(
-			&index,
-			"    - apiVersion: v2\n      name: demo\n      version: 1.0.%d\n      urls: [chart.tgz]\n",
-			i,
-		)
+		version := *metadata
+		version.Version = fmt.Sprintf("1.0.%d", i)
+		assert.NoError(b, index.MustAdd(&version, filename, "", ""))
 	}
+	// Timestamp fields are absent from this metadata-only index workload.
+	var view kyaml.RNode
+	assert.NoError(b, view.UnmarshalJSON(manifesttest.JSON(index).Raw))
+	assert.NoError(b, view.PipeE(kyaml.Clear("generated")))
+	entries, err := view.Pipe(kyaml.Lookup("entries", benchChart))
+	assert.NoError(b, err)
+	assert.NoError(b, entries.VisitElements(func(entry *kyaml.RNode) error {
+		entry.Field("urls").Value.YNode().Style = kyaml.FlowStyle
+		return entry.PipeE(kyaml.Clear("created"))
+	}))
+	indexBytes := view.MustString()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/index.yaml":
-			_, _ = io.WriteString(w, index.String())
-		case r.URL.Path == "/chart.tgz":
-			_, _ = w.Write(chart)
+		case r.URL.Path == "/"+helmpath.CacheIndexFile(""):
+			_, _ = io.WriteString(w, indexBytes)
+		case r.URL.Path == "/"+filename:
+			_, _ = w.Write(archive)
 		case r.URL.Path == "/v2/":
 		case strings.Contains(r.URL.Path, "/manifests/"):
-			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
-			w.Header().Set("Docker-Content-Digest", digest.FromBytes(imageBytes).String())
-			w.Header().Set("Content-Length", strconv.Itoa(len(imageBytes)))
+			w.Header().Set("Content-Type", image.Manifest.MediaType)
+			w.Header().Set("Docker-Content-Digest", image.Manifest.Digest.String())
+			w.Header().Set("Content-Length", strconv.FormatInt(image.Manifest.Size, 10))
 			if r.Method != http.MethodHead {
 				_, _ = w.Write(imageBytes)
 			}
@@ -702,14 +662,4 @@ func (tc *workBenchCase) benchmarkArms(b *testing.B, run func(*testing.B, bool))
 	}
 	b.Run(tc.name+"/"+regime+"/allocations", func(row *testing.B) { run(row, false) })
 	b.Run(tc.name+"/"+regime+"/peak", func(row *testing.B) { run(row, true) })
-}
-
-func countKustomizeBuildPath(paths []string, want string) int {
-	count := 0
-	for _, path := range paths {
-		if path == want {
-			count++
-		}
-	}
-	return count
 }

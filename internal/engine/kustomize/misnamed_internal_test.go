@@ -5,10 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 // TestRender_MisnamedKustomization confirms a misspelled kustomization file
@@ -18,10 +21,19 @@ import (
 func TestRender_MisnamedKustomization(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomzation.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- cm.yaml\n")
-	testutil.WriteFile(t, root, "app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\ndata: {k: v}\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"app/kustomzation.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"cm.yaml"},
+			},
+		),
+	)
+	testutil.WriteManifests(t, root, "app/cm.yaml", manifesttest.ConfigMap("", "x", map[string]string{"k": "v"}))
 
 	_, _, err := testutil.RenderMaps(
 		Render(

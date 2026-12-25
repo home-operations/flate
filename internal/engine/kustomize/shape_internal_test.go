@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/fluxcd/pkg/envsubst"
@@ -29,6 +34,31 @@ import (
 
 func TestSubstituteDoc_PrecheckEquivalence(t *testing.T) {
 	t.Parallel()
+	clusterStore := func(vault string, level any) map[string]any {
+		doc := manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "external-secrets.io/v1", Kind: "ClusterSecretStore"},
+		)
+		doc["spec"] = map[string]any{
+			"provider": map[string]any{"onepassword": map[string]any{"vaults": map[string]any{vault: level}}},
+		}
+		return doc
+	}
+	number2 := manifesttest.Document(
+		&corev1.ConfigMap{Data: map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"}},
+	)
+	number2["value"] = float64(9007199254740992)
+	number := manifesttest.Document(
+		&corev1.ConfigMap{Data: map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"}},
+	)
+	number["value"] = int64(9007199254740993)
+	timestamp2 := manifesttest.Document(
+		&corev1.ConfigMap{Data: map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"}},
+	)
+	timestamp2["value"] = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	timestamp3 := manifesttest.Document(
+		&corev1.ConfigMap{Data: map[string]string{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"}},
+	)
+	timestamp3["value"] = "2001-01-01T00:00:00Z"
 	for _, tc := range []struct {
 		name   string
 		doc    map[string]any
@@ -44,33 +74,17 @@ func TestSubstituteDoc_PrecheckEquivalence(t *testing.T) {
 		{"timestamp", map[string]any{"value": time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}, map[string]string{"VAR": "example"}, true, nil},
 		{
 			"opaque dollar preserves int64 conversion",
-			map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": int64(9007199254740993),
-			},
+			number,
 			map[string]string{"VAR": "example"},
 			true,
-			map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": float64(9007199254740992),
-			},
+			number2,
 		},
 		{
 			"opaque dollar preserves timestamp conversion",
-			map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC),
-			},
+			timestamp2,
 			map[string]string{"VAR": "example"},
 			true,
-			map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data":  map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"value": "2001-01-01T00:00:00Z",
-			},
+			timestamp3,
 		},
 		{"bare dollars", map[string]any{"$PID": []any{"$", "echo $PID", "$- $9", "cost $5"}}, map[string]string{"VAR": "example"}, true, nil},
 		{"key reference", map[string]any{"${VAR}": 1}, map[string]string{"VAR": "example"}, true, nil},
@@ -121,13 +135,7 @@ func TestSubstituteDoc_PrecheckEquivalence(t *testing.T) {
 			true,
 			map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"command": "echo $PID"}}}},
 		},
-		{"substituted map key", map[string]any{
-			"apiVersion": "external-secrets.io/v1", "kind": "ClusterSecretStore",
-			"spec": map[string]any{"provider": map[string]any{"onepassword": map[string]any{"vaults": map[string]any{"${OP_VAULT}": 1}}}},
-		}, map[string]string{"OP_VAULT": "homelab"}, false, map[string]any{
-			"apiVersion": "external-secrets.io/v1", "kind": "ClusterSecretStore",
-			"spec": map[string]any{"provider": map[string]any{"onepassword": map[string]any{"vaults": map[string]any{"homelab": float64(1)}}}},
-		}},
+		{"substituted map key", clusterStore("${OP_VAULT}", 1), map[string]string{"OP_VAULT": "homelab"}, false, clusterStore("homelab", float64(1))},
 		{
 			"key collision last wins",
 			map[string]any{"${OP_VAULT}": 1, "homelab": 2},
@@ -300,12 +308,9 @@ func testRenderRequestContentUnprovedAlwaysCase(
 	ks := &manifest.Kustomization{Name: "app", Namespace: "apps", PostBuild: testCaseInput.postBuild}
 	docs := []manifest.DocOccurrence{
 		{
-			Document: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "result"},
-				"data":       map[string]any{"value": "${ARR[@]}"},
-			},
+			Document: manifesttest.Document(
+				manifesttest.ConfigMap("", "result", map[string]string{"value": "${ARR[@]}"}),
+			),
 		},
 	}
 	var preparation Preparation
@@ -343,38 +348,27 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 		t.Run(map[bool]string{false: "unchanged", true: "sanitized"}[sanitize], func(t *testing.T) {
 			t.Parallel()
 			encodings := 0
-			doc := map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"metadata": map[string]any{"name": "input-aaaaaaaaaa"},
-				"data":     map[string]any{"value": "${VALUE}", "counted": countedYAML{count: &encodings}},
-			}
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("", "input-aaaaaaaaaa", map[string]string{"value": "${VALUE}"}),
+			)
+			doc["data"].(map[string]any)["counted"] = countedYAML{count: &encodings}
 			if sanitize {
 				doc["sops"] = map[string]any{"mac": "unreadable"}
 			}
-			plain := map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"metadata": map[string]any{"name": "plain-bbbbbbbbbb"},
-				"data":     map[string]any{"value": "plain"},
-			}
+			plain := manifesttest.Document(
+				manifesttest.ConfigMap("", "plain-bbbbbbbbbb", map[string]string{"value": "plain"}),
+			)
 			excluded := manifest.DeepCopyMap(plain)
 			excluded["metadata"].(map[string]any)["name"] = "excluded-cccccccccc"
 			excluded["metadata"].(map[string]any)["labels"] = map[string]any{
 				"kustomize.toolkit.fluxcd.io/substitute": "disabled",
 			}
 			excluded["data"].(map[string]any)["value"] = "${VALUE}"
-			otherKind := map[string]any{
-				"apiVersion": "v1", "kind": "Service",
-				"metadata": map[string]any{"name": "${VALUE}-dddddddddd"},
-			}
-			secret := map[string]any{
-				"apiVersion": "v1", "kind": "Secret",
-				"metadata": map[string]any{"name": "secret-eeeeeeeeee", "namespace": "${VALUE}"},
-			}
-			ordinary := map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"metadata": map[string]any{"name": "ordinary"},
-				"data":     map[string]any{"value": "${VALUE}"},
-			}
+			otherKind := manifesttest.Document(&corev1.Service{Name: "${VALUE}-dddddddddd"})
+			secret := manifesttest.Document(&corev1.Secret{Name: "secret-eeeeeeeeee", Namespace: "${VALUE}"})
+			ordinary := manifesttest.Document(
+				manifesttest.ConfigMap("", "ordinary", map[string]string{"value": "${VALUE}"}),
+			)
 			short := manifest.DeepCopyMap(ordinary)
 			short["metadata"].(map[string]any)["name"] = "short-fffffffff"
 			docs := []manifest.DocOccurrence{
@@ -434,27 +428,27 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 func TestShaping_DependencySubstitutionInputs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, inline, childInline, wantName, wantNamespace string
-		references                                         bool
+		name, wantName, wantNamespace string
+		inline, childInline           *kustomizev1.PostBuild
+		references                    bool
 	}{
-		{name: "parent inline", inline: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", wantName: "ready", wantNamespace: "shared"},
+		{name: "parent inline", inline: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, wantName: "ready", wantNamespace: "shared"},
 		{name: "parent references", references: true, wantName: "reference-ready", wantNamespace: "reference-shared"},
-		{name: "inline precedence", references: true, inline: "  postBuild: {substitute: {DEP: ready, TEAM: shared}}\n", wantName: "ready", wantNamespace: "shared"},
-		{name: "child values excluded", childInline: "  postBuild: {substitute: {DEP: child-ready, TEAM: child-shared}}\n", wantName: "${DEP}", wantNamespace: "${TEAM}"},
+		{name: "inline precedence", references: true, inline: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready", "TEAM": "shared"}}, wantName: "ready", wantNamespace: "shared"},
+		{name: "child values excluded", childInline: &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "child-ready", "TEAM": "child-shared"}}, wantName: "${DEP}", wantNamespace: "${TEAM}"},
 		{name: "unrelated values excluded", wantName: "${DEP}", wantNamespace: "${TEAM}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
-			decode := func(name, spec string) manifest.ParsedDoc {
+			decode := func(name string, spec kustomizev1.KustomizationSpec) manifest.ParsedDoc {
 				t.Helper()
-				docs, err := testutil.SplitDocs([]byte(testutil.KustomizationYAML(name, "apps", spec)))
-				assert.NoError(t, err)
-				parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
+				doc := manifesttest.Document(&kustomizev1.Kustomization{Namespace: "apps", Name: name, Spec: spec})
+				parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 				assert.NoError(t, err)
 				return parsed
 			}
-			parsedParent := decode("parent", tc.inline)
+			parsedParent := decode("parent", kustomizev1.KustomizationSpec{PostBuild: tc.inline})
 			parent := parsedParent.Object.(*manifest.Kustomization).Clone()
 			if tc.references {
 				if parent.PostBuild == nil {
@@ -483,12 +477,22 @@ func TestShaping_DependencySubstitutionInputs(t *testing.T) {
 			st.AddObject(
 				decode(
 					"unrelated",
-					"  postBuild: {substitute: {DEP: unrelated-ready, TEAM: unrelated-shared}}\n",
+					kustomizev1.KustomizationSpec{
+						PostBuild: &kustomizev1.PostBuild{
+							Substitute: map[string]string{"DEP": "unrelated-ready", "TEAM": "unrelated-shared"},
+						},
+					},
 				).Object,
 			)
 			parsedChild := decode(
 				"child",
-				"  path: ./leaf\n  dependsOn: [{name: '${DEP}', namespace: '${TEAM}', readyExpr: 'true'}]\n"+tc.childInline,
+				kustomizev1.KustomizationSpec{
+					PostBuild: tc.childInline,
+					Path:      "./leaf",
+					DependsOn: []kustomizev1.DependencyReference{
+						{Name: "${DEP}", Namespace: "${TEAM}", ReadyExpr: "true"},
+					},
+				},
 			)
 			original := parsedChild.Object.(*manifest.Kustomization)
 			childBefore := original.Clone()

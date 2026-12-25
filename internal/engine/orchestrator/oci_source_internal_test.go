@@ -8,6 +8,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
 	src "github.com/home-operations/flate/internal/engine/source"
@@ -19,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -111,51 +119,58 @@ func testRenderDeferredOCIArtifactRootCase(t *testing.T, testCaseInput *struct {
 ) {
 	t.Helper()
 
-	root, artifact := t.TempDir(), t.TempDir()
-	testutil.WriteFile(
+	root, artifact := testutil.TempDir(t), t.TempDir()
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/ks.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: app}\n",
+			"consumer",
+			"./payload",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "app"},
 		),
 	)
 	var sourceRoots []string
-	ref := "tag: latest"
+	ref := &sourcev1.OCIRepositoryRef{Tag: "latest"}
 	if testCaseInput.badRoot || testCaseInput.name == "digest_with_source_root" {
 		sourceRoots = []string{"app=missing"}
 	}
 	if directory := testCaseInput.rootPath; directory != "" {
 		sourceRoots = []string{"app=" + directory}
-		testutil.WriteFile(t, root, directory+"/payload/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t, root, directory+"/payload/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: checkout-output}\n")
+		testutil.WriteFile(t, root, directory+"/payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			directory+"/payload/cm.yaml",
+			manifesttest.ConfigMap("", "checkout-output", nil),
+		)
 	}
 	if testCaseInput.digest {
-		ref = "digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		ref = &sourcev1.OCIRepositoryRef{Digest: "sha256:" + strings.Repeat("a", 64)}
 	}
 	if testCaseInput.producer {
-		testutil.WriteFile(t, root, "flux/rs.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: flux-system}
-spec:
-  inputs: [{name: app}]
-  resourcesTemplate: |
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: << inputs.name >>, namespace: flux-system}
-    spec: {url: oci://fixture.invalid/app, interval: 1h, ref: {%s}}
-`, ref))
+		repo := &sourcev1.OCIRepository{
+			Name:      "<< inputs.name >>",
+			Namespace: "flux-system",
+			Spec: sourcev1.OCIRepositorySpec{
+				URL:       "oci://fixture.invalid/app",
+				Interval:  &metav1.Duration{Duration: time.Hour},
+				Reference: ref,
+			},
+		}
+		testutil.WriteManifests(
+			t,
+			root,
+			"flux/rs.yaml",
+			&fluxopv1.ResourceSet{Name: "producer", Namespace: repo.Namespace, Spec: fluxopv1.ResourceSetSpec{
+				Inputs:            []fluxopv1.ResourceSetInput{manifesttest.SetInput(map[string]any{"name": "app"})},
+				ResourcesTemplate: manifesttest.YAML(repo),
+			}},
+		)
 	}
-	testutil.WriteFile(t, artifact, "payload/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		artifact,
-		"payload/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: artifact-output}\n",
-	)
+	testutil.WriteFile(t, artifact, "payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, artifact, "payload/cm.yaml", manifesttest.ConfigMap("", "artifact-output", nil))
 	retry := sourcecache.RetryConfig{Attempts: 2}
 	o, err := newTestOrchestrator(
 		t,

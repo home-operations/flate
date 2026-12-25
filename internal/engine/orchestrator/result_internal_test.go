@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -26,11 +28,7 @@ func TestResult_CloseAfterFinalProjection(t *testing.T) {
 			physical.Index = index
 			catalog := physical.DetachCatalog()
 			physical.Close()
-			document := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "result"},
-			}
+			document := manifesttest.Document(manifesttest.ConfigMap("", "result", nil))
 			completed := &Result{
 				catalog:   catalog,
 				Manifests: []manifest.DocumentBatch{testutil.DocumentBatch(owner, []map[string]any{document})},

@@ -3,6 +3,8 @@ package diff
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/homeport/dyff/pkg/dyff"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -11,10 +13,7 @@ import (
 func TestClusterReport_NativeAggregateIndexes(t *testing.T) {
 	t.Parallel()
 	doc := func(name, value string) Doc {
-		return Doc{Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": map[string]any{"name": name}, "data": map[string]any{"value": value},
-		}}
+		return Doc{Manifest: manifesttest.Document(manifesttest.ConfigMap("", name, map[string]string{"value": value}))}
 	}
 	groups := make([]dyff.Report, 2)
 	var err error

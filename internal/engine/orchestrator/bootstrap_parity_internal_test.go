@@ -6,7 +6,18 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/go-git/go-git/v6"
 	gitconfig "github.com/go-git/go-git/v6/config"
@@ -20,32 +31,42 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRenderTrees_BootstrapDeclaredSelfSource(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml, consumer.yaml]\n")
-	testutil.WriteFile(t, root, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: theshire, namespace: flux-system}
-spec:
-  url: https://fixture.invalid/theshire.git
-  ref: {branch: main}
-  ignore: |
-    /*
-    !/flux
-    !/apps
-`)
-	testutil.WriteFile(t, root, "flux/consumer.yaml", testutil.KustomizationYAML("cluster-apps", "flux-system",
-		"  path: ./apps\n  sourceRef: {kind: GitRepository, name: theshire}\n"))
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [hello.yaml]\n")
+	root := testutil.TempDir(t)
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("source.yaml", "consumer.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
+		"flux/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "theshire",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "https://fixture.invalid/theshire.git",
+					Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+					Ignore:    new("/*\n!/flux\n!/apps\n"),
+				},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/consumer.yaml",
+		manifesttest.KustomizationFrom("flux-system", "cluster-apps", "./apps", manifesttest.GitSource("", "theshire")),
+	)
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
 		"apps/hello.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: committed}\n",
+		manifesttest.ConfigMap("", "hello", map[string]string{"value": "committed"}),
 	)
 	repository := testutil.GitInit(t, root)
 	testutil.GitCommitAll(
@@ -54,11 +75,11 @@ spec:
 		"source",
 		&git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/hello.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: dirty}\n",
+		manifesttest.ConfigMap("", "hello", map[string]string{"value": "dirty"}),
 	)
 	o, err := newTestOrchestrator(t, Tree{
 		Path: filepath.Join(root, "flux"), RepoRoot: root, SelfURLs: []string{"https://fixture.invalid/theshire"},
@@ -72,47 +93,73 @@ spec:
 	assert.Equal(t, fetcher.calls.Load(), int64(0))
 	assert.NoError(t, err)
 	owner := testutil.KustomizationID("flux-system", "cluster-apps")
-	assert.Diff(t, outputByParent(result.Manifests)[owner], []map[string]any{{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{
-			"name": "hello", "labels": map[string]any{
-				"kustomize.toolkit.fluxcd.io/name":      "cluster-apps",
-				"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
-			},
-		}, "data": map[string]any{"value": "dirty"},
-	}})
+	assert.Diff(
+		t,
+		outputByParent(result.Manifests)[owner],
+		[]map[string]any{
+			manifesttest.Document(
+				&corev1.ConfigMap{
+					Data: map[string]string{"value": "dirty"},
+					Labels: map[string]string{
+						"kustomize.toolkit.fluxcd.io/name":      "cluster-apps",
+						"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
+					},
+					Name: "hello",
+				},
+			),
+		},
+	)
 }
 
 func TestRenderTrees_ChangedOnlyAndDiff_BootstrapPinnedIgnore(t *testing.T) {
 	t.Parallel()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	trees := make([]Tree, len(roots))
 	for side, root := range roots {
-		testutil.WriteFile(t, root, "flux/config/kustomization.yaml", "resources: [source.yaml, consumer.yaml]\n")
-		testutil.WriteFile(t, root, "flux/config/source.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: flux-system}
-spec:
-  sync:
-    name: cluster-repository
-    kind: GitRepository
-    url: https://fixture.invalid/cluster.git
-    ref: refs/tags/production
-    path: flux/config
-`)
 		testutil.WriteFile(
+			t,
+			root,
+			"flux/config/kustomization.yaml",
+			manifesttest.Resources("source.yaml", "consumer.yaml"),
+		)
+		testutil.WriteFile(
+			t,
+			root,
+			"flux/config/source.yaml",
+			manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name:      "flux",
+					Namespace: "flux-system",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Name: "cluster-repository",
+							Kind: sourcev1.GitRepositoryKind,
+							URL:  "https://fixture.invalid/cluster.git",
+							Ref:  "refs/tags/production",
+							Path: "flux/config",
+						},
+					},
+				},
+			),
+		)
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/config/consumer.yaml",
-			testutil.KustomizationYAML("cluster-apps", "flux-system",
-				"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster-repository}\n"),
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"cluster-apps",
+				"./apps",
+				manifesttest.GitSource("", "cluster-repository"),
+			),
 		)
 		testutil.WriteFile(t, root, "apps/.krmignore", "ignored.yaml\n")
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [hello.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/hello.yaml",
-			fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: '%d'}\n", side),
+			manifesttest.ConfigMap("", "hello", map[string]string{"value": strconv.Itoa(side)}),
 		)
 		repository := testutil.GitInit(t, root)
 		hash := testutil.GitCommitAll(
@@ -178,42 +225,50 @@ spec:
 
 func TestRenderTrees_BootstrapAliasEntryFailure(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(
 		t,
 		root,
 		"entry/kustomization.yaml",
-		"resources: [consumer.yaml, platform.yaml, independent.yaml]\nconfigMapGenerator:\n- name: cluster-vars\n  envs: [.cluster-vars.env]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{"consumer.yaml", "platform.yaml", "independent.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "cluster-vars", EnvSources: []string{".cluster-vars.env"}},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/consumer.yaml",
-		testutil.KustomizationYAML("cluster-config", "flux-system", `  path: ./payload
-  sourceRef: {kind: OCIRepository, name: flux-system}
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: cluster-vars}]}
-`),
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-config",
+		"./payload",
+		kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/platform.yaml",
-		testutil.KustomizationYAML("platform", "flux-system", `  path: ./payload
-  sourceRef: {kind: OCIRepository, name: flux-system}
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: cluster-vars}]}
-`),
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-vars")
+	testutil.WriteManifests(t, root, "entry/consumer.yaml", owner)
+	platformOwner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"platform",
+		"./payload",
+		kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
 	)
-	testutil.WriteFile(
+	platformOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-vars")
+	testutil.WriteManifests(t, root, "entry/platform.yaml", platformOwner)
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/independent.yaml",
-		testutil.KustomizationYAML("velero-restore", "flux-system", `  path: ./empty
-  sourceRef: {kind: OCIRepository, name: flux-system}
-`),
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"velero-restore",
+			"./empty",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
+		),
 	)
-	testutil.WriteFile(t, root, "empty/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: [hello.yaml]\n")
-	testutil.WriteFile(t, root, "payload/hello.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\n")
+	testutil.WriteFile(t, root, "empty/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+	testutil.WriteManifests(t, root, "payload/hello.yaml", manifesttest.ConfigMap("", "hello", nil))
 	runs, err := renderTreesForTest(
 		t.Context(),
 		t,
@@ -243,7 +298,7 @@ func TestRenderTrees_BootstrapAliasEntryFailure(t *testing.T) {
 	assert.Equal(t, artifact.Reads.Valid(), true)
 	payload, readErr := fs.ReadFile(artifact.FS, "payload/hello.yaml")
 	assert.NoError(t, readErr)
-	assert.Equal(t, string(payload), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\n")
+	assert.Equal(t, string(payload), manifesttest.YAML(manifesttest.ConfigMap("", "hello", nil)))
 	assert.FatalIf(t, runs[0].entryBinding.Failure == nil, "entry lost the missing generator input failure")
 	assert.Equal(
 		t,
@@ -274,32 +329,30 @@ func TestRenderTrees_BootstrapAliasEntryFailure(t *testing.T) {
 
 func TestRenderTrees_BootstrapInferredRemote(t *testing.T) {
 	t.Parallel()
-	root, remote := t.TempDir(), t.TempDir()
+	root, remote := testutil.TempDir(t), t.TempDir()
 	remoteURL := "https://fixture.invalid/theshire.git"
 	for _, path := range []string{root, remote} {
-		testutil.WriteFile(t, path, "flux/kustomization.yaml", "resources: [source.yaml, consumer.yaml]\n")
-		testutil.WriteFile(
-			t,
-			path,
-			"flux/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: theshire, namespace: flux-system}\nspec: {url: '"+remoteURL+"', ref: {branch: main}}\n",
-		)
-		testutil.WriteFile(
+		testutil.WriteFile(t, path, "flux/kustomization.yaml", manifesttest.Resources("source.yaml", "consumer.yaml"))
+		theshire := manifesttest.GitRepository("flux-system", "theshire", remoteURL)
+		theshire.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: "main"}
+		testutil.WriteManifests(t, path, "flux/source.yaml", theshire)
+		testutil.WriteManifests(
 			t,
 			path,
 			"flux/consumer.yaml",
-			testutil.KustomizationYAML(
-				"cluster-apps",
+			manifesttest.KustomizationFrom(
 				"flux-system",
-				"  path: ./apps\n  sourceRef: {kind: GitRepository, name: theshire}\n",
+				"cluster-apps",
+				"./apps",
+				manifesttest.GitSource("", "theshire"),
 			),
 		)
-		testutil.WriteFile(t, path, "apps/kustomization.yaml", "resources: [hello.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, path, "apps/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+		testutil.WriteManifests(
 			t,
 			path,
 			"apps/hello.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: remote}\n",
+			manifesttest.ConfigMap("", "hello", map[string]string{"value": "remote"}),
 		)
 		repository := testutil.GitInit(t, path)
 		hash := testutil.GitCommitAll(
@@ -317,11 +370,11 @@ func TestRenderTrees_BootstrapInferredRemote(t *testing.T) {
 			assert.NoError(t, err)
 		}
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/hello.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: dirty}\n",
+		manifesttest.ConfigMap("", "hello", map[string]string{"value": "dirty"}),
 	)
 	runs, err := renderTreesForTest(
 		t.Context(),
@@ -346,34 +399,43 @@ func TestRenderTrees_BootstrapInferredRemote(t *testing.T) {
 func TestRenderTrees_BootstrapDeclaredSourceChartAuthority(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, ref, version string
-		inputAlias         bool
+		name, version string
+		ref           sourcev1.GitRepositoryRef
+		inputAlias    bool
 	}{
-		{name: "branch", ref: "{branch: main}", version: "5.2.1", inputAlias: true},
-		{name: "tag", ref: "{tag: production}", version: "5.3.0"},
-		{name: "tag before semver", ref: "{tag: production, semver: '>=6.0.0'}", version: "5.3.0"},
+		{name: "branch", ref: sourcev1.GitRepositoryRef{Branch: "main"}, version: "5.2.1", inputAlias: true},
+		{name: "tag", ref: sourcev1.GitRepositoryRef{Tag: "production"}, version: "5.3.0"},
+		{name: "tag before semver", ref: sourcev1.GitRepositoryRef{Tag: "production", SemVer: ">=6.0.0"}, version: "5.3.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			const remoteURL = "https://fixture.invalid/theshire.git"
-			testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml, consumer.yaml]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"flux/source.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster-repository, namespace: flux-system}\nspec: {url: '"+remoteURL+"', ref: "+tc.ref+"}\n",
+				"flux/kustomization.yaml",
+				manifesttest.Resources("source.yaml", "consumer.yaml"),
 			)
-			testutil.WriteFile(
-				t, root, "flux/consumer.yaml",
-				testutil.KustomizationYAML("cluster-apps", "flux-system",
-					"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster-repository}\n"),
+			source := manifesttest.GitRepository("flux-system", "cluster-repository", remoteURL)
+			source.Spec.Reference = &tc.ref
+			testutil.WriteManifests(t, root, "flux/source.yaml", source)
+			testutil.WriteManifests(
+				t,
+				root,
+				"flux/consumer.yaml",
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"cluster-apps",
+					"./apps",
+					manifesttest.GitSource("", "cluster-repository"),
+				),
 			)
-			testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [helmrelease.yaml]\n")
-			const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: apache-musicindex, namespace: apache-musicindex}\nspec:\n  suspend: true\n  chart:\n    spec:\n      chart: app-template\n      version: %s\n      sourceRef: {kind: HelmRepository, name: bjw-s, namespace: flux-system}\n"
+			testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("helmrelease.yaml"))
+
 			repository := testutil.GitInit(t, root)
 			options := &git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}}
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "5.3.0"))
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("5.3.0")))
 			tag := testutil.GitCommitAll(t, repository, "production tag", options)
 			assert.NoError(
 				t,
@@ -381,7 +443,7 @@ func TestRenderTrees_BootstrapDeclaredSourceChartAuthority(t *testing.T) {
 					plumbing.NewHashReference(plumbing.NewTagReferenceName("production"), tag),
 				),
 			)
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "6.0.0"))
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("6.0.0")))
 			semver := testutil.GitCommitAll(t, repository, "semver match", options)
 			assert.NoError(
 				t,
@@ -397,7 +459,7 @@ func TestRenderTrees_BootstrapDeclaredSourceChartAuthority(t *testing.T) {
 			)
 			_, err := repository.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{remoteURL}})
 			assert.NoError(t, err)
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "5.2.1"))
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("5.2.1")))
 			runs, err := renderTreesForTest(t.Context(), t, []Tree{{
 				Path: filepath.Join(root, "flux"), RepoRoot: root,
 				ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
@@ -410,29 +472,53 @@ func TestRenderTrees_BootstrapDeclaredSourceChartAuthority(t *testing.T) {
 			assert.Equal(t, material.Provider == store.ProviderAlias, tc.inputAlias)
 			owner := testutil.KustomizationID("flux-system", "cluster-apps")
 			assert.Diff(t, outputByParent(runs[0].Result.Manifests)[owner], []map[string]any{
-				{
-					"apiVersion": "helm.toolkit.fluxcd.io/v2",
-					"kind":       "HelmRelease",
-					"metadata": map[string]any{
-						"name":      "apache-musicindex",
-						"namespace": "apache-musicindex",
-						"labels": map[string]any{
+				manifesttest.Document(
+					&helmv2.HelmRelease{
+						Labels: map[string]string{
 							"kustomize.toolkit.fluxcd.io/name":      "cluster-apps",
 							"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
 						},
-					},
-					"spec": map[string]any{"suspend": true, "chart": map[string]any{"spec": map[string]any{
-						"chart":   "app-template",
-						"version": tc.version,
-						"sourceRef": map[string]any{
-							"kind":      "HelmRepository",
-							"name":      "bjw-s",
-							"namespace": "flux-system",
+						Name:      "apache-musicindex",
+						Namespace: "apache-musicindex",
+						Spec: helmv2.HelmReleaseSpec{
+							Chart: &helmv2.HelmChartTemplate{
+								Spec: helmv2.HelmChartTemplateSpec{
+									Chart: "app-template",
+									SourceRef: &helmv2.CrossNamespaceObjectReference{
+										Kind:      sourcev1.HelmRepositoryKind,
+										Name:      "bjw-s",
+										Namespace: "flux-system",
+									},
+									Version: tc.version,
+								},
+							},
+							Suspend: true,
 						},
-					}}},
-				},
+					},
+				),
 			})
 		})
+	}
+}
+
+func bootstrapRelease(version string) *helmv2.HelmRelease {
+	return &helmv2.HelmRelease{
+		Name:      "apache-musicindex",
+		Namespace: "apache-musicindex",
+		Spec: helmv2.HelmReleaseSpec{
+			Suspend: true,
+			Chart: &helmv2.HelmChartTemplate{
+				Spec: helmv2.HelmChartTemplateSpec{
+					Chart:   "app-template",
+					Version: version,
+					SourceRef: &helmv2.CrossNamespaceObjectReference{
+						Kind:      sourcev1.HelmRepositoryKind,
+						Name:      "bjw-s",
+						Namespace: "flux-system",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -447,40 +533,58 @@ func TestRenderTrees_BootstrapSyncChartAuthority(t *testing.T) {
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			testutil.WriteFile(t, root, "flux/config/kustomization.yaml", "resources: [sync.yaml, consumer.yaml]\n")
-			testutil.WriteFile(t, root, "flux/config/sync.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: flux-system}
-spec:
-  sync:
-    name: cluster-repository
-    kind: GitRepository
-    url: https://fixture.invalid/cluster.git
-    ref: `+tc.ref+`
-    path: flux/config
-`)
+			root := testutil.TempDir(t)
 			testutil.WriteFile(
 				t,
 				root,
-				"flux/config/consumer.yaml",
-				testutil.KustomizationYAML("cluster-apps", "flux-system",
-					"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster-repository}\n"),
+				"flux/config/kustomization.yaml",
+				manifesttest.Resources("sync.yaml", "consumer.yaml"),
 			)
-			testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [helmrelease.yaml]\n")
-			release := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: apache-musicindex, namespace: apache-musicindex}\nspec:\n  suspend: true\n  chart:\n    spec:\n      chart: app-template\n      version: %s\n      sourceRef: {kind: HelmRepository, name: bjw-s, namespace: flux-system}\n"
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "5.2.1"))
+			testutil.WriteFile(
+				t,
+				root,
+				"flux/config/sync.yaml",
+				manifesttest.YAML(
+					&fluxopv1.FluxInstance{
+						Name:      "flux",
+						Namespace: "flux-system",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Sync: &fluxopv1.Sync{
+								Name: "cluster-repository",
+								Kind: sourcev1.GitRepositoryKind,
+								URL:  "https://fixture.invalid/cluster.git",
+								Ref:  tc.ref,
+								Path: "flux/config",
+							},
+						},
+					},
+				),
+			)
+			testutil.WriteManifests(
+				t,
+				root,
+				"flux/config/consumer.yaml",
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"cluster-apps",
+					"./apps",
+					manifesttest.GitSource("", "cluster-repository"),
+				),
+			)
+			testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("helmrelease.yaml"))
+
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("5.2.1")))
 			repository := testutil.GitInit(t, root)
 			options := &git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}}
 			checkout := testutil.GitCommitAll(t, repository, "checkout", options)
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "5.3.0"))
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("5.3.0")))
 			selected := testutil.GitCommitAll(t, repository, "authored reference", options)
 			assert.NoError(
 				t,
 				repository.Storer.SetReference(plumbing.NewHashReference(plumbing.ReferenceName(tc.ref), selected)),
 			)
 			assert.NoError(t, repository.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, checkout)))
-			testutil.WriteFile(t, root, "apps/helmrelease.yaml", fmt.Sprintf(release, "5.2.1"))
+			testutil.WriteFile(t, root, "apps/helmrelease.yaml", manifesttest.YAML(bootstrapRelease("5.2.1")))
 			_, err := repository.CreateRemote(
 				&gitconfig.RemoteConfig{Name: "origin", URLs: []string{"https://fixture.invalid/cluster.git"}},
 			)
@@ -501,30 +605,33 @@ spec:
 				assert.Equal(t, (material.Provider == store.ProviderAlias), tc.inputAlias)
 				body, err := fs.ReadFile(material.FS, "apps/helmrelease.yaml")
 				assert.NoError(t, err)
-				assert.Equal(t, string(body), fmt.Sprintf(release, tc.version))
+				assert.Equal(t, string(body), manifesttest.YAML(bootstrapRelease(tc.version)))
 				owner := testutil.KustomizationID("flux-system", "cluster-apps")
 				assert.Diff(t, outputByParent(runs[0].Result.Manifests)[owner], []map[string]any{
-					{
-						"apiVersion": "helm.toolkit.fluxcd.io/v2",
-						"kind":       "HelmRelease",
-						"metadata": map[string]any{
-							"name":      "apache-musicindex",
-							"namespace": "apache-musicindex",
-							"labels": map[string]any{
+					manifesttest.Document(
+						&helmv2.HelmRelease{
+							Labels: map[string]string{
 								"kustomize.toolkit.fluxcd.io/name":      "cluster-apps",
 								"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
 							},
-						},
-						"spec": map[string]any{"suspend": true, "chart": map[string]any{"spec": map[string]any{
-							"chart":   "app-template",
-							"version": tc.version,
-							"sourceRef": map[string]any{
-								"kind":      "HelmRepository",
-								"name":      "bjw-s",
-								"namespace": "flux-system",
+							Name:      "apache-musicindex",
+							Namespace: "apache-musicindex",
+							Spec: helmv2.HelmReleaseSpec{
+								Chart: &helmv2.HelmChartTemplate{
+									Spec: helmv2.HelmChartTemplateSpec{
+										Chart: "app-template",
+										SourceRef: &helmv2.CrossNamespaceObjectReference{
+											Kind:      sourcev1.HelmRepositoryKind,
+											Name:      "bjw-s",
+											Namespace: "flux-system",
+										},
+										Version: tc.version,
+									},
+								},
+								Suspend: true,
 							},
-						}}},
-					},
+						},
+					),
 				})
 			}
 		})
@@ -533,46 +640,60 @@ spec:
 
 func TestRenderTrees_BootstrapAliasesExcludeUnrelatedGit(t *testing.T) {
 	t.Parallel()
-	root, remote := t.TempDir(), t.TempDir()
+	root, remote := testutil.TempDir(t), t.TempDir()
 	const remoteURL = "https://github.com/alex1989hu/kubelet-serving-cert-approver"
 	options := &git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}}
-	testutil.WriteFile(t, remote, "apps/kustomization.yaml", "resources: [config.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, remote, "apps/kustomization.yaml", manifesttest.Resources("config.yaml"))
+	testutil.WriteManifests(
 		t,
 		remote,
 		"apps/config.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: witness}\ndata: {value: upstream}\n",
+		manifesttest.ConfigMap("", "witness", map[string]string{"value": "upstream"}),
 	)
 	remoteRepo := testutil.GitInit(t, remote)
 	testutil.GitCommitAll(t, remoteRepo, "upstream", options)
 	server := file.NewTransport(file.Options{Loader: &includeRepository{repository: remoteRepo}})
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [config.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("config.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/config.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: witness}\ndata: {value: checkout}\n",
+		manifesttest.ConfigMap("", "witness", map[string]string{"value": "checkout"}),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/kustomization.yaml",
-		"resources: [remote.yaml, upstream.yaml, first.yaml, second.yaml]\n",
+		manifesttest.Resources("remote.yaml", "upstream.yaml", "first.yaml", "second.yaml"),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/remote.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: kubelet-serving-cert-approver, namespace: flux-system}\nspec: {url: "+remoteURL+"}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository(
+				"flux-system",
+				"kubelet-serving-cert-approver",
+				"https://github.com/alex1989hu/kubelet-serving-cert-approver",
+			),
+		),
 	)
 	for _, consumer := range []struct{ name, source string }{
 		{"upstream", "kubelet-serving-cert-approver"},
 		{"first", "alpha"},
 		{"second", "beta"},
 	} {
-		testutil.WriteFile(t, root, "flux/"+consumer.name+".yaml",
-			testutil.KustomizationYAML(consumer.name, "flux-system",
-				"  path: ./apps\n  sourceRef: {kind: GitRepository, name: "+consumer.source+"}\n"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"flux/"+consumer.name+".yaml",
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				consumer.name,
+				"./apps",
+				manifesttest.GitSource("", consumer.source),
+			),
+		)
 	}
 	repository := testutil.GitInit(t, root)
 	testutil.GitCommitAll(t, repository, "checkout", options)

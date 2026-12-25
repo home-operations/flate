@@ -1,3 +1,0 @@
-namespace: cert-manager
-resources:
-- application.yaml

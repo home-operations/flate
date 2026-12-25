@@ -6,10 +6,14 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,21 +21,20 @@ func TestAdvance_RepeatedProducerPreparation(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	root, err := filepath.Abs("../../../testdata/issue-1680-advance-loop/repo")
-	assert.NoError(t, err)
+	root := producerPreparationTree(t)
 	input := &store.SourceArtifact{
 		Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: os.DirFS(root),
 	}
 	st := store.New()
 	l := loader.New(st)
 	t.Cleanup(l.Close)
-	edited := "kubernetes/apps/demo/app/manifests/kustomization.yaml"
+	edited := "releases/kustomization.yaml"
 	l.Options.Changes = detectChanges(t, []string{edited}, []string{edited})
 	request := selection.Request{Changed: true}
 	configureSelection(t, l, request)
 	d, err := beginTest(ctx, testConfig(t, Config{
 		Input:     input,
-		Path:      filepath.Join(root, "kubernetes", "flux", "cluster"),
+		Path:      filepath.Join(root, "entry"),
 		Store:     st,
 		Loader:    l,
 		Selection: request,
@@ -39,9 +42,9 @@ func TestAdvance_RepeatedProducerPreparation(t *testing.T) {
 	assert.NoError(t, err)
 	defer d.Close()
 	st.SetDiscoveryIndex(l.Index)
-	owner := (&manifest.Kustomization{Name: "cluster-apps", Namespace: "flux-system"}).Named()
-	child := (&manifest.Kustomization{Name: "demo", Namespace: "demo"}).Named()
-	consumer := (&manifest.HelmRelease{Name: "demo", Namespace: "demo"}).Named()
+	owner := testutil.KustomizationID("flux-system", "cluster-apps")
+	child := testutil.KustomizationID("demo", "demo")
+	consumer := testutil.HelmReleaseID("demo", "demo")
 
 	var reads store.ReadSet
 	reads.Init(st, manifest.NamedResource{}, nil)
@@ -51,7 +54,7 @@ func TestAdvance_RepeatedProducerPreparation(t *testing.T) {
 	indexed, _ := l.Index.Lookup(consumer)
 	production := manifest.Production{
 		Owner: owner, Declaration: owner, Authored: consumer,
-		Source: (&manifest.GitRepository{Name: "flux-system", Namespace: "flux-system"}).Named(),
+		Source: manifest.BootstrapSourceID,
 		File:   indexed.File,
 	}
 	// Keep the pending HelmRelease relation from the paired comparison census.
@@ -171,4 +174,33 @@ func TestRegisterProducer_KeepsReusedDeclarations(t *testing.T) {
 				"pass %d: prepared child %s does not use the indexed declaration", pass+1, id)
 		}
 	}
+}
+
+// The substituted settings must come from outside the owner package so admission
+// invalidates the first preparation when the imported ConfigMap becomes readable.
+func producerPreparationTree(t *testing.T) string {
+	t.Helper()
+	source := manifest.BootstrapSourceID
+	ref := manifesttest.GitSource(source.Namespace, source.Name)
+	owner := manifesttest.KustomizationFrom(source.Namespace, "cluster-apps", "./apps", ref)
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, "cluster-settings")
+	child := manifesttest.KustomizationFrom("", "demo", "./releases", ref)
+	child.Spec.TargetNamespace = "demo"
+	release := testutil.HelmRelease("demo", "demo", "./chart", source)
+	settings := manifesttest.ConfigMap("", "cluster-settings", map[string]string{"key": "value"})
+	return testutil.WriteTree(t, map[string]string{
+		"entry/owner.yaml":        manifesttest.YAML(owner),
+		"apps/kustomization.yaml": manifesttest.Resources("settings", "child"),
+		"apps/settings/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Namespace: source.Namespace, Resources: []string{"../../vars"}},
+		),
+		"vars/kustomization.yaml": manifesttest.Resources("settings.yaml"),
+		"vars/settings.yaml":      manifesttest.YAML(settings),
+		"apps/child/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Namespace: child.Spec.TargetNamespace, Resources: []string{"child.yaml"}},
+		),
+		"apps/child/child.yaml":       manifesttest.YAML(child),
+		"releases/kustomization.yaml": manifesttest.Resources("release.yaml"),
+		"releases/release.yaml":       manifesttest.YAML(release),
+	})
 }

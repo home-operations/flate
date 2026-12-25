@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -420,7 +422,7 @@ func TestSet_WithReaders(t *testing.T) {
 		name, file, body string
 		before           bool
 	}{
-		{"before", "templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data}\n", true},
+		{"before", "templates/cm.yaml", manifesttest.YAML(manifesttest.ConfigMap("", "data", nil)), true},
 		{"after", "templates/cm.yaml", "{{ template }}", false},
 		{"binary", "charts/child.tgz", "archive", false},
 	} {
@@ -440,7 +442,9 @@ func TestSet_WithReadersBuildInputs(t *testing.T) {
 	for side := range inputs {
 		inputs[side] = &store.SourceArtifact{
 			LocalPath: t.TempDir(),
-			FS:        fstest.MapFS{"control.yaml": {Data: fmt.Appendf(nil, "resources: [side-%d.yaml]\n", side)}},
+			FS: fstest.MapFS{
+				"control.yaml": {Data: []byte(manifesttest.Resources("side-" + strconv.Itoa(side) + ".yaml"))},
+			},
 		}
 		indexes[side] = &manifest.DiscoveryIndex{
 			Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
@@ -617,7 +621,7 @@ func testSetWithReadersCase(t *testing.T, testCaseInput *string,
 	var indexes [2]*manifest.DiscoveryIndex
 	inputs := [2]*store.SourceArtifact{}
 	for side, file := range []string{"old.yaml", "new.yaml"} {
-		body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {value: same}\n"
+		body := manifesttest.YAML(manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "same"}))
 		object := *declaration
 		if (*testCaseInput) == "changed" && side == 1 {
 			body = strings.ReplaceAll(body, "same", "different")

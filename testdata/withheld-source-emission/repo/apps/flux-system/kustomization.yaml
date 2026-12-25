@@ -1,2 +1,0 @@
-namespace: flux-system
-resources: [./flux-operator/ks.yaml, ./cluster-secrets.sops.yaml]

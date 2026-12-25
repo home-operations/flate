@@ -1,3 +1,0 @@
-namespace: rook-ceph
-resources:
-- application.yaml

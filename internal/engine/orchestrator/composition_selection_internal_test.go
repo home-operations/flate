@@ -5,14 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -20,6 +22,8 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/protocol"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/plumbing/transport/file"
+	"sigs.k8s.io/kustomize/api/resource"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -36,26 +40,173 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 const authoredIncludeValue = "localx"
 
+func backupValues(value string) *corev1.ConfigMap {
+	return manifesttest.ConfigMap("apps", "backup-values", map[string]string{"value": value})
+}
+
+const (
+	includeComponent  = "kubernetes/components/cnpg-common/"
+	includeInputURL   = "git://input.invalid/repo"
+	includeRootURL    = "git://cluster.invalid/repo"
+	backupFile        = "backup-values.yaml"
+	componentDefaults = "db-default-values.yaml"
+)
+
 type includeClosureCase struct {
-	name, prior, baseOutput, headOutput, baseValue, headValue, baseFile, headFile string
-	filtered, overwrite                                                           bool
+	name, baseValue, headValue, baseFile, headFile string
+	filtered, overwrite                            bool
 }
 
 type includeClosureExpectation struct {
-	value, output, selectedFile string
+	value, selectedFile string
+}
+
+type includeTrees struct {
+	current, original, previous string
+	upstream                    *includeRepository
+}
+
+func includeCheckouts(t *testing.T, tc *includeClosureCase, indexed bool) *includeTrees {
+	t.Helper()
+	author := &object.Signature{Name: "test", Email: "test@example.invalid", When: time.Unix(0, 0)}
+	remote, source := testutil.TaggedTree(t, includeInputURL, "v1", map[string]string{
+		includeComponent + backupFile:         manifesttest.YAML(backupValues("before")),
+		includeComponent + "alternative.yaml": manifesttest.YAML(backupValues("alternate")),
+		"unselected.txt":                      "before",
+	})
+	if !tc.filtered {
+		testutil.WriteFile(t, remote, includeComponent+backupFile, manifesttest.YAML(backupValues("after")))
+	}
+	testutil.WriteFile(t, remote, "unselected.txt", "after")
+	after := testutil.GitCommitAll(t, source, "after", &gogit.CommitOptions{Author: author})
+	_, err := source.CreateTag("v2", after, nil)
+	assert.NoError(t, err)
+	trees := &includeTrees{upstream: &includeRepository{repository: source}}
+	initial := tc.includeFiles(manifest.TreeBase, indexed)
+	for _, dir := range []*string{&trees.original, &trees.current} {
+		root, repo := testutil.TaggedTree(t, includeRootURL, "base", initial)
+		*dir = root
+		before, err := repo.Head()
+		assert.NoError(t, err)
+		if tc.name == "shallow-authored-pin" {
+			assert.NoError(t, repo.Storer.SetShallow([]plumbing.Hash{before.Hash()}))
+			cluster := manifesttest.GitRepository("apps", "cluster", includeRootURL)
+			cluster.Spec.Reference = &sourcev1.GitRepositoryRef{Tag: "base"}
+			cluster.Spec.Include = []sourcev1.GitRepositoryInclude{includeFile("input", backupFile, backupFile)}
+			testutil.WriteFile(t, root, "entry/cluster.yaml", manifesttest.YAML(cluster))
+			testutil.GitCommitAll(t, repo, "pinned", &gogit.CommitOptions{Author: author})
+			before, err = repo.Head()
+			assert.NoError(t, err)
+		}
+		if dir == &trees.current {
+			trees.previous = before.Hash().String()
+			for file, body := range tc.includeFiles(manifest.TreeHead, indexed) {
+				if initial[file] != body {
+					testutil.WriteFile(t, root, file, body)
+				}
+			}
+			testutil.GitCommitAll(t, repo, "current", &gogit.CommitOptions{Author: author})
+		}
+	}
+	return trees
+}
+
+func includeFile(source, from, to string) sourcev1.GitRepositoryInclude {
+	return sourcev1.GitRepositoryInclude{
+		GitRepositoryRef: fluxmeta.LocalObjectReference{Name: source},
+		FromPath:         includeComponent + from, ToPath: includeComponent + to,
+	}
+}
+
+func (tc *includeClosureCase) includeFiles(side manifest.TreeSide, indexed bool) map[string]string {
+	cluster := manifesttest.GitRepository("apps", "cluster", includeRootURL)
+	input := manifesttest.GitRepository("apps", "input", includeInputURL)
+	input.Spec.Reference = &sourcev1.GitRepositoryRef{Tag: "v1"}
+	if side == manifest.TreeHead {
+		input.Spec.Reference.Tag = "v2"
+	}
+	selected := tc.expectation(side)
+	if selected.value != "" {
+		cluster.Spec.Include = []sourcev1.GitRepositoryInclude{
+			includeFile(input.Name, backupFile, selected.selectedFile),
+		}
+	}
+	index := []string{"cluster.yaml", "consumer.yaml", "unrelated.yaml"}
+	sourceFile := "declarations/input.yaml"
+	if !indexed {
+		sourceFile = "entry/input.yaml"
+		index = append(index, "input.yaml")
+	}
+	files := make(map[string]string)
+	switch tc.name {
+	case "nested-includes":
+		leaf := input.DeepCopy()
+		leaf.Name = "leaf"
+		files["entry/leaf.yaml"] = manifesttest.YAML(leaf)
+		index = append(index, "leaf.yaml")
+		input.Spec.Reference.Tag = "v1"
+		input.Spec.Include = []sourcev1.GitRepositoryInclude{includeFile(leaf.Name, backupFile, backupFile)}
+	case "include-reordered":
+		cluster.Spec.Include = append(cluster.Spec.Include, includeFile(input.Name, "alternative.yaml", backupFile))
+		if side == manifest.TreeHead {
+			slices.Reverse(cluster.Spec.Include)
+		}
+		input.Spec.Reference.Tag = "v1"
+	case "include-added", "include-removed", "include-destination":
+		input.Spec.Reference.Tag = "v1"
+	case "filtered-input-change":
+		cluster.Spec.Ignore = new("ignored.txt")
+		cluster.Spec.Include = []sourcev1.GitRepositoryInclude{
+			{
+				GitRepositoryRef: fluxmeta.LocalObjectReference{Name: input.Name},
+				FromPath:         "unselected.txt",
+				ToPath:           "ignored.txt",
+			},
+		}
+	}
+	files[sourceFile] = manifesttest.YAML(input)
+	files["entry/kustomization.yaml"] = manifesttest.Resources(index...)
+	files["entry/cluster.yaml"] = manifesttest.YAML(cluster)
+	files["entry/consumer.yaml"] = manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"apps",
+			"consumer",
+			"./kubernetes/apps/db",
+			manifesttest.GitSource("", cluster.Name),
+		),
+	)
+	files["entry/unrelated.yaml"] = manifesttest.YAML(manifesttest.Kustomization("apps", "unrelated", "./unrelated"))
+	files["unrelated/kustomization.yaml"] = manifesttest.Resources("cm.yaml")
+	files["unrelated/cm.yaml"] = manifesttest.YAML(manifesttest.ConfigMap("apps", "unrelated", nil))
+	files["kubernetes/apps/db/kustomization.yaml"] = manifesttest.YAML(
+		types.Kustomization{Components: []string{"../../components/cnpg-common"}},
+	)
+	component := types.Kustomization{
+		APIVersion: types.ComponentVersion,
+		Kind:       types.ComponentKind,
+		Resources:  []string{componentDefaults},
+	}
+	if selected.value != "" {
+		component.Resources = append(component.Resources, selected.selectedFile)
+	}
+	files[includeComponent+"kustomization.yaml"] = manifesttest.YAML(component)
+	files[includeComponent+componentDefaults] = manifesttest.YAML(
+		manifesttest.ConfigMap("apps", "db-default-values", map[string]string{"value": "default"}),
+	)
+	return files
 }
 
 func (tc *includeClosureCase) expectation(side manifest.TreeSide) includeClosureExpectation {
-	expected := includeClosureExpectation{value: tc.baseValue, output: tc.baseOutput, selectedFile: tc.baseFile}
+	expected := includeClosureExpectation{value: tc.baseValue, selectedFile: tc.baseFile}
 	if side == manifest.TreeHead {
-		expected = includeClosureExpectation{value: tc.headValue, output: tc.headOutput, selectedFile: tc.headFile}
+		expected = includeClosureExpectation{value: tc.headValue, selectedFile: tc.headFile}
 	}
 	if expected.selectedFile == "" {
 		expected.selectedFile = "backup-values.yaml"
@@ -67,19 +218,19 @@ func (tc *includeClosureCase) expectation(side manifest.TreeSide) includeClosure
 func TestChangedOnly_IndexedIncludeClosure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []includeClosureCase{
-		{name: "independent-diff", prior: "current-before", baseOutput: "before", headOutput: "after", baseValue: "before", headValue: "after"},
-		{name: "outside-copied-path", prior: "current-before", baseOutput: "before", headOutput: "before", baseValue: "before", headValue: "before", filtered: true},
-		{name: "include-added", prior: "current-noinclude", baseOutput: "no-include", headOutput: "before", headValue: "before"},
-		{name: "include-removed", prior: "current-before", baseOutput: "before", headOutput: "no-include", baseValue: "before"},
-		{name: "include-destination", prior: "current-destination-before", baseOutput: "before", headOutput: "destination", baseValue: "before", headValue: "before", baseFile: "previous.yaml", headFile: "renamed.yaml"},
-		{name: "include-reordered", prior: "current-order-before", baseOutput: "before", headOutput: "before", baseValue: "alternate", headValue: "before"},
-		{name: "shallow-authored-pin", prior: "current-pin-before", baseOutput: "before", headOutput: "after", baseValue: "before", headValue: "after"},
-		{name: "nested-includes", prior: "current-nested-before", baseOutput: "before", headOutput: "after", baseValue: "before", headValue: "after"},
-		{name: "filtered-input-change", prior: "current-filtered-before", baseOutput: "no-include", headOutput: "no-include", filtered: true},
+		{name: "independent-diff", baseValue: "before", headValue: "after"},
+		{name: "outside-copied-path", baseValue: "before", headValue: "before", filtered: true},
+		{name: "include-added", headValue: "before"},
+		{name: "include-removed", baseValue: "before"},
+		{name: "include-destination", baseValue: "before", headValue: "before", baseFile: "previous.yaml", headFile: "renamed.yaml"},
+		{name: "include-reordered", baseValue: "alternate", headValue: "before"},
+		{name: "shallow-authored-pin", baseValue: "before", headValue: "after"},
+		{name: "nested-includes", baseValue: "before", headValue: "after"},
+		{name: "filtered-input-change", filtered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "artifact-composition", tc.name)
+			fixture := includeCheckouts(t, &tc, false)
 			for _, route := range []string{"path-orig", "base"} {
 				t.Run(route, func(t *testing.T) { testChangedOnlyIncludeClosure(t, fixture, &tc, route) })
 			}
@@ -97,11 +248,11 @@ func TestChangedOnly_IndexedIncludeClosure(t *testing.T) {
 	}
 }
 
-func testChangedOnlyIncludeClosure(t *testing.T, fixture *testfixture.Fixture, tc *includeClosureCase, route string) {
+func testChangedOnlyIncludeClosure(t *testing.T, fixture *includeTrees, tc *includeClosureCase, route string) {
 	t.Helper()
 	owner := cachetest.New(t, "", cache.New)
 	network := networktest.New(t)
-	server := file.NewTransport(file.Options{Loader: fixture})
+	server := file.NewTransport(file.Options{Loader: fixture.upstream})
 	transports := sourcegit.Transports{
 		"git": func(ctx context.Context, request sourcegit.TransportRequest) (sourcegit.Connection, error) {
 			return server.Connect(
@@ -114,15 +265,18 @@ func testChangedOnlyIncludeClosure(t *testing.T, fixture *testfixture.Fixture, t
 			)
 		},
 	}
-	root := fixture.Repo
-	original := fixture.Resolve(t, "@@baseline@@", "")
+	root := fixture.current
+	original := fixture.original
 	if tc.overwrite {
 		const component = "kubernetes/components/cnpg-common/"
-		const values = "apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: backup-values, namespace: apps}\n" +
-			"data: {value: " + authoredIncludeValue + "}\n"
-		const builder = "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n" +
-			"resources: [db-default-values.yaml, backup-values.yaml]\n"
+		values := manifesttest.YAML(backupValues(authoredIncludeValue))
+		builder := manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"db-default-values.yaml", "backup-values.yaml"},
+			},
+		)
 		for _, repo := range []string{root, original} {
 			testutil.WriteFile(t, repo, component+"backup-values.yaml", values)
 			testutil.WriteFile(t, repo, component+"kustomization.yaml", builder)
@@ -133,13 +287,13 @@ func testChangedOnlyIncludeClosure(t *testing.T, fixture *testfixture.Fixture, t
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeBase},
 			RepoRoot: original,
 			Path:     filepath.Join(original, "entry"),
-			SelfURLs: []string{"git://cluster.fixture.invalid/repo"},
+			SelfURLs: []string{includeRootURL},
 		},
 		{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
 			RepoRoot: root,
 			Path:     filepath.Join(root, "entry"),
-			SelfURLs: []string{"git://cluster.fixture.invalid/repo"},
+			SelfURLs: []string{includeRootURL},
 		},
 	}
 	if route == "base" {
@@ -147,7 +301,7 @@ func testChangedOnlyIncludeClosure(t *testing.T, fixture *testfixture.Fixture, t
 			t.Context(),
 			baseline.Config{
 				Path:          trees[1].Path,
-				Base:          fixture.Resolve(t, "@@commit:"+tc.prior+"@@", ""),
+				Base:          fixture.previous,
 				Cache:         owner,
 				Network:       network,
 				GitTransports: transports,
@@ -175,7 +329,7 @@ func testChangedOnlyIncludeClosure(t *testing.T, fixture *testfixture.Fixture, t
 	assert.NoError(t, err)
 	assert.Equal(t, len(results), 2)
 	for i := range results {
-		testIncludeClosureResult(t, fixture, tc, &results[i])
+		testIncludeClosureResult(t, tc, &results[i])
 	}
 
 	assert.Diff(t, includeSnapshot(t, root), before)
@@ -189,9 +343,7 @@ const (
 
 func testBootstrapOverwrite(t *testing.T, tc *includeClosureCase) {
 	t.Helper()
-	const bootstrapRef = "  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
-	const copiedYAML = "apiVersion: v1\nkind: ConfigMap\n" +
-		"metadata: {name: backup-values, namespace: apps}\ndata: {value: %s}\n"
+	bootstrapRef := manifesttest.GitSource("flux-system", "flux-system")
 	changes := detectChanges(t, []string{bootstrapDeclaration}, []string{bootstrapDeclaration})
 	assert.Diff(t, changes.Paths(), []string{bootstrapDeclaration})
 	owner := cachetest.New(t, "", cache.New)
@@ -200,21 +352,19 @@ func testBootstrapOverwrite(t *testing.T, tc *includeClosureCase) {
 		treeSide := manifest.TreeSide(side)
 		included := tc.expectation(treeSide).value
 		files := fstest.MapFS{
-			"entry/consumer.yaml": {
-				Data: []byte(testutil.KustomizationYAML("consumer", "apps", "  path: ./apps\n"+bootstrapRef)),
-			},
-			"entry/unrelated.yaml": {
-				Data: []byte(testutil.KustomizationYAML("unrelated", "apps", "  path: ./unrelated\n"+bootstrapRef)),
-			},
+			"entry/consumer.yaml": manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "consumer", "./apps", bootstrapRef),
+			),
+			"entry/unrelated.yaml": manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "unrelated", "./unrelated", bootstrapRef),
+			),
 			"entry/kustomization.yaml": {
-				Data: []byte("resources: [consumer.yaml, unrelated.yaml]\n"),
+				Data: []byte(manifesttest.Resources("consumer.yaml", "unrelated.yaml")),
 			},
-			"apps/kustomization.yaml":      {Data: []byte("resources: [copied.yaml]\n")},
-			bootstrapCopy:                  {Data: fmt.Appendf(nil, copiedYAML, authoredIncludeValue)},
-			"unrelated/kustomization.yaml": {Data: []byte("resources: [untouched.yaml]\n")},
-			"unrelated/untouched.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: untouched}\n"),
-			},
+			"apps/kustomization.yaml":      {Data: []byte(manifesttest.Resources("copied.yaml"))},
+			bootstrapCopy:                  manifesttest.ManifestFile(backupValues(authoredIncludeValue)),
+			"unrelated/kustomization.yaml": {Data: []byte(manifesttest.Resources("untouched.yaml"))},
+			"unrelated/untouched.yaml":     manifesttest.ManifestFile(manifesttest.ConfigMap("", "untouched", nil)),
 		}
 		root := t.TempDir()
 		input := &store.SourceArtifact{LocalPath: root}
@@ -225,7 +375,7 @@ func testBootstrapOverwrite(t *testing.T, tc *includeClosureCase) {
 			assert.NoError(t, err)
 			input.FS, input.Content = view, identity
 		} else {
-			dependency := fstest.MapFS{"included.yaml": {Data: fmt.Appendf(nil, copiedYAML, included)}}
+			dependency := fstest.MapFS{"included.yaml": manifesttest.ManifestFile(backupValues(included))}
 			view, _, key, err := owner.Compose(t.Context(), cache.Composition{
 				Base:   cache.CompositionInput{FS: files, Content: "authored"},
 				Inputs: []cache.CompositionInput{{FS: dependency, Content: included}},
@@ -290,7 +440,7 @@ func assertIncludeClosureMembership(t *testing.T, result *Rendered, want []manif
 	assert.Diff(t, got, want)
 }
 
-func testIncludeClosureResult(t *testing.T, fixture *testfixture.Fixture, tc *includeClosureCase, result *Rendered) {
+func testIncludeClosureResult(t *testing.T, tc *includeClosureCase, result *Rendered) {
 	t.Helper()
 	input := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
@@ -348,7 +498,7 @@ func testIncludeClosureResult(t *testing.T, fixture *testfixture.Fixture, tc *in
 		changes, _, _ := result.cfg.ExternalChanges.ForSource(including)
 		assert.ErrorIf(t, !changes.Contains(selected), "changed paths %v omit %s", changes.Paths(), selected)
 		if !hasInclude {
-			expectation.value, expectation.output = authoredIncludeValue, "before"
+			expectation.value = authoredIncludeValue
 		}
 	}
 	value := expectation.value
@@ -359,31 +509,23 @@ func testIncludeClosureResult(t *testing.T, fixture *testfixture.Fixture, tc *in
 	data, readErr := fs.ReadFile(artifact.FS, selected)
 	if value != "" {
 		assert.NoError(t, readErr)
-		assert.Equal(
-			t,
-			string(data),
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: backup-values, namespace: apps}\ndata: {value: %s}\n",
-				value,
-			),
-		)
+		assert.Equal(t, string(data), manifesttest.YAML(backupValues(value)))
 	} else {
 		assert.Equal(t, errors.Is(readErr, fs.ErrNotExist), true)
 	}
-	assertIncludeClosureDocuments(t, fixture, result, expectation)
+	assertIncludeClosureDocuments(t, result, expectation)
 	if tc.name == "independent-diff" {
-		assertIncludeAcceptedHistory(t, result, artifact, expectation)
+		expectation.assertAcceptedHistory(t, result, artifact)
 	}
 }
 
 func assertIncludeClosureDocuments(
 	t *testing.T,
-	fixture *testfixture.Fixture,
 	result *Rendered,
 	expectation includeClosureExpectation,
 ) {
 	t.Helper()
-	value, expected, selectedFile := expectation.value, expectation.output, expectation.selectedFile
+	value, selectedFile := expectation.value, expectation.selectedFile
 	var documents []map[string]any
 	for _, batch := range result.Result.Manifests {
 		for _, document := range batch.Documents {
@@ -395,37 +537,26 @@ func assertIncludeClosureDocuments(
 	slices.SortFunc(documents, func(a, b map[string]any) int {
 		return manifest.DocIdentity(a).Compare(manifest.DocIdentity(b))
 	})
-	var expectedBytes string
-	if expected != "" {
-		expectedBytes = fixture.Read(t, "expect/"+expected+".stdout", "")
+	var want []map[string]any
+	owner := testutil.KustomizationID("apps", "consumer")
+	add := func(cm *corev1.ConfigMap, file string) {
+		origin := resource.Resource{RNode: *kyaml.NewMapRNode(nil)}
+		assert.NoError(t, origin.SetOrigin(&resource.Origin{Path: "../../components/cnpg-common/" + file}))
+		cm.Annotations = origin.GetAnnotations()
+		cm.Labels = map[string]string{owner.Group + "/name": owner.Name, owner.Group + "/namespace": owner.Namespace}
+		want = append(want, manifesttest.Document(cm))
 	}
-	if value == "alternate" || value == authoredIncludeValue {
-		expectedBytes = strings.ReplaceAll(expectedBytes, "value: before", "value: "+value)
+	if value != "" {
+		add(backupValues(value), selectedFile)
 	}
-	if selectedFile == "previous.yaml" {
-		expectedBytes = strings.ReplaceAll(
-			expectedBytes,
-			"cnpg-common/backup-values.yaml",
-			"cnpg-common/previous.yaml",
-		)
-	}
-	parsed, parseErr := manifest.DecodeDocs(
-		strings.NewReader(expectedBytes),
-		manifest.RequiredDocuments,
-	)
-	assert.NoError(t, parseErr)
-	want := make([]map[string]any, len(parsed))
-	for i := range parsed {
-		want[i] = parsed[i].Document
-	}
+	add(manifesttest.ConfigMap("apps", "db-default-values", map[string]string{"value": "default"}), componentDefaults)
 	assert.Diff(t, documents, want)
 }
 
-func assertIncludeAcceptedHistory(
+func (ex includeClosureExpectation) assertAcceptedHistory(
 	t *testing.T,
 	result *Rendered,
 	artifact *store.SourceArtifact,
-	expectation includeClosureExpectation,
 ) {
 	t.Helper()
 	input := manifest.NamedResource{
@@ -437,8 +568,8 @@ func assertIncludeAcceptedHistory(
 	including := input
 	including.Name = "cluster"
 	consumer := testutil.KustomizationID("apps", "consumer")
-	value := expectation.value
-	selected := "kubernetes/components/cnpg-common/" + expectation.selectedFile
+	value := ex.value
+	selected := "kubernetes/components/cnpg-common/" + ex.selectedFile
 	previous, ok := result.store.GetArtifact(consumer, store.ArtifactContent).(*store.Emission)
 	assert.FatalIf(t, !ok || !previous.Complete, "consumer has no complete accepted emission")
 	var retained store.ReadSet
@@ -505,14 +636,7 @@ func assertIncludeAcceptedHistory(
 	assert.Diff(t, accepted.SourcePaths(), paths)
 	data, err := fs.ReadFile(next.FS, selected)
 	assert.NoError(t, err)
-	assert.Equal(
-		t,
-		string(data),
-		fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: backup-values, namespace: apps}\ndata: {value: %s}\n",
-			value,
-		),
-	)
+	assert.Equal(t, string(data), manifesttest.YAML(backupValues(value)))
 }
 
 func TestChangedOnly_IncludeAdmissionBeforePruning(t *testing.T) {
@@ -520,59 +644,20 @@ func TestChangedOnly_IncludeAdmissionBeforePruning(t *testing.T) {
 	for _, scenario := range []string{"independent-diff", "shallow-authored-pin"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "artifact-composition", scenario)
-			baseCommit := prepareIncludeAdmission(t, fixture)
+			tc := includeClosureCase{name: scenario, baseValue: "before", headValue: "after"}
+			fixture := includeCheckouts(t, &tc, true)
 			for _, route := range []string{"path-orig", "base"} {
-				t.Run(route, func(t *testing.T) { testIncludeAdmissionBeforePruning(t, fixture, baseCommit, route) })
+				t.Run(route, func(t *testing.T) { testIncludeAdmissionBeforePruning(t, fixture, route) })
 			}
 		})
 	}
 }
 
-func prepareIncludeAdmission(t *testing.T, fixture *testfixture.Fixture) string {
+func testIncludeAdmissionBeforePruning(t *testing.T, fixture *includeTrees, route string) {
 	t.Helper()
-	root, original := fixture.Repo, fixture.Resolve(t, "@@baseline@@", "")
-	var baseCommit string
-	for _, path := range []string{root, original} {
-		declaration, err := os.ReadFile(filepath.Join(path, "entry", "input.yaml"))
-		assert.NoError(t, err)
-		testutil.WriteFile(
-			t,
-			path,
-			"declarations/input.yaml",
-			strings.ReplaceAll(string(declaration), "tag: v2", "tag: v1"),
-		)
-		assert.NoError(t, os.Remove(filepath.Join(path, "entry", "input.yaml")))
-		testutil.WriteFile(
-			t,
-			path,
-			"entry/kustomization.yaml",
-			"resources: [cluster.yaml, consumer.yaml, unrelated.yaml]\n",
-		)
-		repository, err := gogit.PlainOpen(path)
-		assert.NoError(t, err)
-		options := &gogit.CommitOptions{
-			Author: &object.Signature{
-				Name:  "fixture",
-				Email: "fixture@example.invalid",
-				When:  time.Unix(0, 0),
-			},
-		}
-		before := testutil.GitCommitAll(t, repository, "indexed include before", options)
-		if path == root {
-			baseCommit = before.String()
-			testutil.WriteFile(t, path, "declarations/input.yaml", string(declaration))
-			testutil.GitCommitAll(t, repository, "indexed include after", options)
-		}
-	}
-	return baseCommit
-}
-
-func testIncludeAdmissionBeforePruning(t *testing.T, fixture *testfixture.Fixture, baseCommit, route string) {
-	t.Helper()
-	root, original := fixture.Repo, fixture.Resolve(t, "@@baseline@@", "")
+	root, original := fixture.current, fixture.original
 	owner := cachetest.New(t, "", cache.New)
-	server := file.NewTransport(file.Options{Loader: fixture})
+	server := file.NewTransport(file.Options{Loader: fixture.upstream})
 	cfg := Config{
 		Cache:       owner,
 		Network:     networktest.New(t),
@@ -596,13 +681,13 @@ func testIncludeAdmissionBeforePruning(t *testing.T, fixture *testfixture.Fixtur
 			ID:       manifest.TreeID{Side: manifest.TreeBase},
 			RepoRoot: original,
 			Path:     filepath.Join(original, "entry"),
-			SelfURLs: []string{"git://cluster.fixture.invalid/repo"},
+			SelfURLs: []string{includeRootURL},
 		},
 		{
 			ID:       manifest.TreeID{Side: manifest.TreeHead},
 			RepoRoot: root,
 			Path:     filepath.Join(root, "entry"),
-			SelfURLs: []string{"git://cluster.fixture.invalid/repo"},
+			SelfURLs: []string{includeRootURL},
 		},
 	}
 	if route == "base" {
@@ -610,7 +695,7 @@ func testIncludeAdmissionBeforePruning(t *testing.T, fixture *testfixture.Fixtur
 			t.Context(),
 			baseline.Config{
 				Path:          trees[1].Path,
-				Base:          baseCommit,
+				Base:          fixture.previous,
 				Cache:         owner,
 				Network:       cfg.Network,
 				GitTransports: cfg.GitTransports,
@@ -678,11 +763,7 @@ func testIncludeAdmissionSide(t *testing.T, tree *Tree, cfg *Config) {
 		"kubernetes/components/cnpg-common/backup-values.yaml",
 	)
 	assert.NoError(t, err)
-	assert.Equal(
-		t,
-		string(data),
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: backup-values, namespace: apps}\ndata: {value: "+value+"}\n",
-	)
+	assert.Equal(t, string(data), manifesttest.YAML(backupValues(value)))
 	assert.NoError(t, o.prepareBootstrap(t.Context()))
 	snapshot := o.selection.Snapshot()
 	assert.Equal(t, snapshot.Reconcile(input), true)

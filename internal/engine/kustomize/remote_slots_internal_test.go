@@ -15,6 +15,7 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -85,8 +86,8 @@ func testRenderRemoteValidationSlotsCase(t *testing.T, testCaseInput *string,
 			entered <- name
 		}
 		gitInput := memoryTree(t, map[string]string{
-			"app/kustomization.yaml": "resources: [git.yaml]\n",
-			"app/git.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: git}\n",
+			"app/kustomization.yaml": manifesttest.Resources("git.yaml"),
+			"app/git.yaml":           manifesttest.YAML(manifesttest.ConfigMap("", "git", nil)),
 		})
 		newCache := func() *TreeCache {
 			return newRemoteSlotCache(t, &remoteSlotCacheInputs{
@@ -188,9 +189,9 @@ func newRemoteSlotCache(t *testing.T, inputs *remoteSlotCacheInputs) *TreeCache 
 
 	c := newTestTreeCacheWithTasks(t, *inputs.owner, *inputs.tasks)
 	stubHTTPTransport(t, remoteRoundTrip(func(r *http.Request) (*http.Response, error) {
-		body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\n"
+		body := manifesttest.YAML(manifesttest.ConfigMap("", "input", nil))
 		if r.URL.Path == "/shared" {
-			body = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\n"
+			body = manifesttest.YAML(manifesttest.ConfigMap("", "shared", nil))
 		}
 		if !inputs.exercise.Load() {
 			return &http.Response{
@@ -262,9 +263,10 @@ func executeRemoteSlotRender(ctx context.Context, t *testing.T, inputs *remoteSl
 		path = "/b"
 	}
 	input := memoryTree(t, map[string]string{
-		"kustomization.yaml": fmt.Sprintf(
-			"resources:\n- https://example.invalid%s\n- git::https://example.invalid/base.git//app?ref=main\n- https://example.invalid/shared\n",
-			path,
+		"kustomization.yaml": manifesttest.Resources(
+			"https://example.invalid"+path,
+			"git::https://example.invalid/base.git//app?ref=main",
+			"https://example.invalid/shared",
 		),
 	})
 	out, _, err := testutil.RenderMaps(Render(ctx, *inputs.cache, RenderRequest{

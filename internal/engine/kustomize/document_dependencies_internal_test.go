@@ -14,14 +14,14 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func parsedDependency(t *testing.T, name, spec string) *manifest.Kustomization {
+func parsedDependency(t *testing.T, name string, spec *kustomizev1.KustomizationSpec) *manifest.Kustomization {
 	t.Helper()
-	docs, err := testutil.SplitDocs([]byte(testutil.KustomizationYAML(name, "apps", spec)))
-	assert.NoError(t, err)
-	parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
+	doc := manifesttest.Document(&kustomizev1.Kustomization{Namespace: "apps", Name: name, Spec: *spec})
+	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj := parsed.Object
 	assert.NoError(t, err)
 	return obj.(*manifest.Kustomization)
@@ -66,7 +66,11 @@ func TestDocumentDependencies_ZeroValue(t *testing.T) {
 	t.Parallel()
 	for _, expression := range []string{"${PREFIX:-dev-}config", "${PREFIX:-}config", "${PREFIX}config"} {
 		parent := &manifest.Kustomization{}
-		original := parsedDependency(t, "consumer", fmt.Sprintf("  dependsOn: [{name: %q}]\n", expression))
+		original := parsedDependency(
+			t,
+			"consumer",
+			&kustomizev1.KustomizationSpec{DependsOn: []kustomizev1.DependencyReference{{Name: expression}}},
+		)
 		resolved := shapeDependency(t, parent, original).Object.(*manifest.Kustomization)
 		assert.Equal(t, resolved.DependsOn[0].Name, expression)
 	}
@@ -74,7 +78,11 @@ func TestDocumentDependencies_ZeroValue(t *testing.T) {
 
 //nolint:paralleltest // testing.AllocsPerRun changes process-global state.
 func TestDocumentDependencies_NoOpAllocations(t *testing.T) {
-	original := parsedDependency(t, "plain", "  dependsOn: [{name: config}]\n")
+	original := parsedDependency(
+		t,
+		"plain",
+		&kustomizev1.KustomizationSpec{DependsOn: []kustomizev1.DependencyReference{{Name: "config"}}},
+	)
 	occurrence := manifest.DocOccurrence{Document: testutil.ObjectDocument(original)}
 	before := original
 	allocs := testing.AllocsPerRun(100, func() {
@@ -106,15 +114,17 @@ func testDocumentDependenciesCase(
 			parsedDependency(
 				t,
 				fmt.Sprintf("supplier-%d", i),
-				fmt.Sprintf("  postBuild: {substitute: {PREFIX: %q, NS: shared}}\n", value),
+				&kustomizev1.KustomizationSpec{
+					PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": value, "NS": "shared"}},
+				},
 			),
 		)
 	}
-	spec := fmt.Sprintf(
-		"  dependsOn: [{name: %q, namespace: %q}]\n",
-		testCaseInput.expression,
-		testCaseInput.namespace,
-	)
+	spec := &kustomizev1.KustomizationSpec{
+		DependsOn: []kustomizev1.DependencyReference{
+			{Name: testCaseInput.expression, Namespace: testCaseInput.namespace},
+		},
+	}
 	original := parsedDependency(t, "consumer", spec)
 	before := original.Clone()
 	st.AddObject(original)
@@ -151,7 +161,7 @@ func testDocumentDependenciesCase(
 		if testCaseInput.wantNamespace != "" {
 			ns = testCaseInput.wantNamespace
 		}
-		target := parsedDependency(t, testCaseInput.want, "  path: ./target\n")
+		target := parsedDependency(t, testCaseInput.want, &kustomizev1.KustomizationSpec{Path: "./target"})
 		st.AddObject(target.WithNamespace(ns))
 		for ref := range manifest.References(resolved, manifest.ReferenceRelations) {
 			assert.FatalIf(

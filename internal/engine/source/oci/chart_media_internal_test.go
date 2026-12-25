@@ -2,19 +2,17 @@ package oci
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
-	"github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"helm.sh/helm/v4/pkg/registry"
 
 	"github.com/home-operations/flate/internal/engine/source"
@@ -25,13 +23,20 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func helmChartArtifact(t *testing.T) fakeOCIArtifact {
+	t.Helper()
+	meta := chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "app", Version: "1.0.0"}
+	art := newFakeOCIArtifact(t, map[string]string{"Chart.yaml": manifesttest.YAML(meta)})
+	art.config = manifesttest.JSON(meta).Raw
+	return art
+}
+
 func TestFetcher_ChartMediaSelector(t *testing.T) {
 	t.Parallel()
-	for _, media := range []string{registry.ChartLayerMediaType, "application/tar+gzip"} {
+	for _, media := range []string{registry.ChartLayerMediaType, registry.LegacyChartLayerMediaType} {
 		t.Run(media, func(t *testing.T) {
 			t.Parallel()
-			art := newFakeOCIArtifact(t, map[string]string{"Chart.yaml": "apiVersion: v2\nname: app\nversion: 1.0.0\n"})
-			art.config = []byte(`{"name":"app","version":"1.0.0","apiVersion":"v2"}`)
+			art := helmChartArtifact(t)
 			data := mustManifestJSON(t,
 				manifestBlob{data: art.config, mediaType: registry.ConfigMediaType},
 				manifestBlob{data: art.layer, mediaType: media},
@@ -84,7 +89,7 @@ func TestFetcher_ChartMediaSelector(t *testing.T) {
 
 func TestFetcher_ChartMediaAfterProvenance(t *testing.T) {
 	t.Parallel()
-	for _, media := range []string{registry.ChartLayerMediaType, "application/tar+gzip"} {
+	for _, media := range []string{registry.ChartLayerMediaType, registry.LegacyChartLayerMediaType} {
 		t.Run(media, func(t *testing.T) {
 			t.Parallel()
 			testFetcherChartMediaAfterProvenanceCase(t, &media)
@@ -139,37 +144,14 @@ func testFetcherChartMediaAfterProvenanceCase(
 ) {
 	t.Helper()
 
-	art := newFakeOCIArtifact(t, map[string]string{"Chart.yaml": "apiVersion: v2\nname: app\nversion: 1.0.0\n"})
-	art.config = []byte(`{"name":"app","version":"1.0.0","apiVersion":"v2"}`)
-	data := mustManifestJSON(
-		t,
-		manifestBlob{data: art.config, mediaType: registry.ConfigMediaType},
-		manifestBlob{data: art.layer, mediaType: (*media)},
-	)
+	art := helmChartArtifact(t)
 	prov := []byte("plain provenance")
-	var m ocispec.Manifest
-	{
-		err := json.Unmarshal(data, &m)
-		assert.NoError(t, err)
-	}
-
-	m.Layers = append(
-		[]ocispec.Descriptor{
-			{MediaType: registry.ProvLayerMediaType, Digest: digest.FromBytes(prov), Size: int64(len(prov))},
-		},
-		m.Layers...)
-	data, err := json.Marshal(m)
-	assert.NoError(t, err)
-
-	upstream := startFakeRegistry(t, data, art.config, art.layer)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/blobs/"+digest.FromBytes(prov).String()) {
-			_, _ = w.Write(prov)
-			return
-		}
-		upstream.Config.Handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
+	data := mustManifestJSON(t,
+		manifestBlob{data: art.config, mediaType: registry.ConfigMediaType},
+		manifestBlob{data: prov, mediaType: registry.ProvLayerMediaType},
+		manifestBlob{data: art.layer, mediaType: *media},
+	)
+	srv := startFakeRegistry(t, data, art.config, art.layer, prov)
 	url := "oci://" + mustURL(t, srv.URL).Host
 	repo := &manifest.OCIRepository{
 		Name:      "app",
@@ -237,7 +219,7 @@ func testFetcherChartMediaAfterProvenanceCase(
 	)
 	{
 		got := mustReadFile(t, chart.FS, "Chart.yaml")
-		assert.FatalIf(t, got != "apiVersion: v2\nname: app\nversion: 1.0.0\n", "chart content=%q", got)
+		assert.FatalIf(t, got != manifesttest.ChartMetadata(hc.Chart, hc.Version), "chart content=%q", got)
 	}
 	if chart.Kind != manifest.KindHelmChart {
 		t.Fatalf("chart kind=%s", chart.Kind)

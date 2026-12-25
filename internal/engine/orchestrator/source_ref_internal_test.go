@@ -7,6 +7,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/go-git/go-git/v6"
@@ -17,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -54,12 +59,12 @@ func testRunDefaultGitCacheCase(t *testing.T, testCaseInput *string,
 
 	remote := t.TempDir()
 	repo := testutil.GitInit(t, remote)
-	testutil.WriteFile(t, remote, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, remote, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		remote,
 		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\ndata: {value: committed}\n",
+		manifesttest.ConfigMap("", "remote", map[string]string{"value": "committed"}),
 	)
 	testutil.GitCommitAll(
 		t,
@@ -72,20 +77,23 @@ func testRunDefaultGitCacheCase(t *testing.T, testCaseInput *string,
 		t,
 		root,
 		"source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: remote, namespace: flux-system}\nspec:\n  url: file://"+filepath.ToSlash(
-			remote,
-		)+"\n  interval: 10m\n",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "remote",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:      "file://" + filepath.ToSlash(remote),
+					Interval: metav1.Duration{Duration: 10 * time.Minute},
+				},
+			},
+		),
 	)
 	for _, name := range []string{"first", "second"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				"flux-system",
-				"  {path: ./app, sourceRef: {kind: GitRepository, name: remote}}\n",
-			),
+			manifesttest.KustomizationFrom("flux-system", name, "./app", manifesttest.GitSource("", "remote")),
 		)
 	}
 	cfg := treeConfig{Concurrency: 2, Path: root}
@@ -123,13 +131,21 @@ func testBootstrapLocalSourceUsesSelectedCacheCase(
 
 	root := t.TempDir()
 	repo := testutil.GitInit(t, root)
-	testutil.WriteFile(t, root, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec:
-  url: git://fixture.invalid/cluster
-  ref: {tag: v1.0.0}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "git://fixture.invalid/cluster",
+					Reference: &sourcev1.GitRepositoryRef{Tag: "v1.0.0"},
+				},
+			},
+		),
+	)
 	for i, value := range []string{"A", "B"} {
 		testutil.WriteFile(t, root, "value.txt", value)
 		hash := testutil.GitCommitAll(
@@ -185,7 +201,7 @@ spec:
 		)
 	}
 	id := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "flux-system",
 		Name:      "cluster",

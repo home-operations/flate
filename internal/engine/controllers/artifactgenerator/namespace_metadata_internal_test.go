@@ -7,6 +7,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -73,7 +77,11 @@ func TestNamespaceTargets_ValidationOrder(t *testing.T) {
 
 func TestNamespaceMetadata_ReadSource(t *testing.T) {
 	t.Parallel()
-	const metadata = "metadata: {labels: {team: platform}}"
+	metadata := manifesttest.YAML(
+		sourcewatcherv1.NamespaceMetadata{
+			Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "platform"}},
+		},
+	)
 	for _, tc := range []struct {
 		name, path, want, cause string
 		err                     error
@@ -130,38 +138,38 @@ func TestNamespaceMetadata_DecodeAndFilter(t *testing.T) {
 		want             namespaceMetadataValues
 	}{
 		{
-			name: "yaml_ignores_unlisted_keys", doc: "metadata: {labels: {team: platform, ignored: no}, annotations: {owner: platform-a, ignored: no}}",
+			name: "yaml_ignores_unlisted_keys", doc: manifesttest.YAML(sourcewatcherv1.NamespaceMetadata{Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "platform", "ignored": "no"}, Annotations: map[string]string{"owner": "platform-a", "ignored": "no"}}}),
 			want: namespaceMetadataValues{
 				Labels: map[string]string{"team": "platform"}, Annotations: map[string]string{"owner": "platform-a"},
 			},
 		},
 		{
 			name: "json_with_type_fields",
-			doc:  `{"apiVersion":"source.extensions.fluxcd.io/v1beta1","kind":"NamespaceMetadata","metadata":{"labels":{"team":"platform"}}}`,
+			doc:  string(manifesttest.JSON(&sourcewatcherv1.NamespaceMetadata{Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "platform"}}}).Raw),
 			want: namespaceMetadataValues{Labels: map[string]string{"team": "platform"}},
 		},
 		{
-			name: "parse_first", doc: "apiVersion: v1\nkind: Secret\nmetadata: [",
+			name: "parse_first", doc: strings.Replace(manifesttest.YAML(&corev1.Secret{}), "metadata: {}", "metadata: [", 1),
 			cause: `failed to parse namespace metadata file "@repo/metadata.yaml": error converting YAML to JSON: yaml: line 3: did not find expected node content`,
 		},
 		{
-			name: "version_before_kind", doc: "apiVersion: v1\nkind: Secret",
+			name: "version_before_kind", doc: manifesttest.YAML(&corev1.Secret{}),
 			cause: `namespace metadata file "@repo/metadata.yaml" has unsupported apiVersion "v1"`,
 		},
 		{
-			name: "wrong_kind", doc: "kind: Secret",
+			name: "wrong_kind", doc: manifesttest.YAML(metav1.TypeMeta{Kind: "Secret"}),
 			cause: `namespace metadata file "@repo/metadata.yaml" has unsupported kind "Secret"`,
 		},
 		{
-			name: "label_before_annotation", doc: "metadata: {labels: {team: other}, annotations: {owner: other}}",
+			name: "label_before_annotation", doc: manifesttest.YAML(sourcewatcherv1.NamespaceMetadata{Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "other"}, Annotations: map[string]string{"owner": "other"}}}),
 			cause: `namespace metadata file "@repo/metadata.yaml": label "team" with value "other" is rejected by the allowed expression "value == 'platform'"`,
 		},
 		{
-			name: "annotation_rejected", doc: "metadata: {labels: {team: platform}, annotations: {owner: other}}",
+			name: "annotation_rejected", doc: manifesttest.YAML(sourcewatcherv1.NamespaceMetadata{Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "platform"}, Annotations: map[string]string{"owner": "other"}}}),
 			cause: `namespace metadata file "@repo/metadata.yaml": annotation "owner" with value "other" is rejected by the allowed expression "value.startsWith('platform')"`,
 		},
 		{
-			name: "eval_error_in_key_order", doc: "metadata: {labels: {team: other, rank: invalid}, annotations: {owner: other}}",
+			name: "eval_error_in_key_order", doc: manifesttest.YAML(sourcewatcherv1.NamespaceMetadata{Metadata: sourcewatcherv1.NamespaceMetadataMetadata{Labels: map[string]string{"team": "other", "rank": "invalid"}, Annotations: map[string]string{"owner": "other"}}}),
 			cause: `namespace metadata file "@repo/metadata.yaml": failed to evaluate the allowed label expression for key "rank": failed to evaluate the CEL expression 'int(value) > 0': type conversion error from 'string' to 'int'`,
 		},
 	} {

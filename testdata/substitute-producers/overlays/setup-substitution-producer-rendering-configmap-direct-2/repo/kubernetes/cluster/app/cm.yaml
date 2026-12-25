@@ -1,4 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: output, labels: {changed: consumer}}
-data: {version: '${VERSION:=empty}'}

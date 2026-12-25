@@ -1,3 +1,0 @@
-namespace: system-upgrade
-resources:
-- application.yaml

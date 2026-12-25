@@ -4,29 +4,26 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPreparation_EntryMembershipContributors(t *testing.T) {
 	t.Parallel()
-	const localDocument = `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: local
-  annotations: {config.kubernetes.io/local-config: 'true'}
-`
-	const list = `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: inside}
-  data: {k: v}
-`
+	inside := manifesttest.ConfigMap("", "inside", map[string]string{"k": "v"})
+	local := &corev1.ConfigMap{
+		Name:        "local",
+		Annotations: map[string]string{"config.kubernetes.io/local-config": "true"},
+	}
+	list := manifesttest.YAML(&corev1.List{Items: []runtime.RawExtension{{Raw: manifesttest.JSON(inside).Raw}}})
 	for _, tc := range []struct {
 		name, inside, extra string
 		allInside           bool
@@ -34,11 +31,11 @@ items:
 		want                map[string]bool
 	}{
 		{name: "flat files", inside: cmYAML("inside"), count: 2, want: map[string]bool{"inside": true, "outside": false}},
-		{name: "multiple documents", inside: cmYAML("inside") + localDocument, count: 2},
+		{name: "multiple documents", inside: manifesttest.Manifests(inside, local), count: 2},
 		{name: "list", inside: list, count: 2},
 		{
 			name: "generator beside inside files", inside: cmYAML("inside"), allInside: true, count: 3,
-			extra: "configMapGenerator: [{name: generated, literals: [k=v]}]\n",
+			extra: manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", LiteralSources: []string{"k=v"}}}}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,13 +73,17 @@ func TestPreparation_EntryMembershipReadSupport(t *testing.T) {
 	for _, tc := range []string{"missing preflight read", "changed observation header"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
-			recipe := existingKustomization("outside.yaml", "inside.yaml")
+			recipe := types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"outside.yaml", "inside.yaml"},
+			}
 			if tc == "missing preflight read" {
-				recipe += "sortOptions: {order: fifo}\n"
+				recipe.SortOptions = &types.SortOptions{Order: types.FIFOSortOrder}
 			}
 			outside := cmYAML("outside")
 			root := testutil.WriteTree(t, map[string]string{
-				"kustomization.yaml": recipe,
+				"kustomization.yaml": manifesttest.YAML(recipe),
 				"inside.yaml":        cmYAML("inside"),
 				"outside.yaml":       outside,
 			})
@@ -130,13 +131,13 @@ func TestPairEntryDocuments_RejectsUnmatchedSlots(t *testing.T) {
 	t.Parallel()
 	docs := make([]manifest.DocOccurrence, 0, 2)
 	for i, name := range []string{"inside", "outside"} {
-		docs = append(docs, manifest.DocOccurrence{Ordinal: i, Document: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name}, "data": "original",
-		}})
+		original2 := manifesttest.Document(&corev1.ConfigMap{Name: name})
+		original2["data"] = "original"
+		docs = append(docs, manifest.DocOccurrence{Ordinal: i, Document: original2})
 	}
-	changed := manifest.DocOccurrence{Ordinal: 0, Document: map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "inside"}, "data": "changed",
-	}}
+	changed2 := manifesttest.Document(&corev1.ConfigMap{Name: "inside"})
+	changed2["data"] = "changed"
+	changed := manifest.DocOccurrence{Ordinal: 0, Document: changed2}
 	for _, tc := range []struct {
 		name          string
 		raw, observed []manifest.DocOccurrence

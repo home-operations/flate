@@ -45,6 +45,7 @@ func TestDecision_IndexedAssessments(t *testing.T) {
 				orderingDeclarations: map[manifest.NamedResource]orderingDeclaration{id: {
 					object:              reader,
 					source:              manifest.BootstrapSourceID,
+					sourceView:          mount,
 					declarationIdentity: declarationIdentity{artifact: mount},
 				}},
 			}, session.Snapshot().version())

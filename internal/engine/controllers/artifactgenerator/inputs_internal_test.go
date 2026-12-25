@@ -5,9 +5,16 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	yaml "go.yaml.in/yaml/v4"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	"github.com/home-operations/flate/internal/core/artifactsyntax"
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -15,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -44,7 +52,7 @@ func TestEvaluate_ExportedInputs(t *testing.T) {
 			got, err := e.exportedInputs(
 				t.Context(),
 				artifactsyntax.ParseSelector(tc.selector),
-				fstest.MapFS{"values": {Data: []byte("from: artifact\n")}},
+				fstest.MapFS{"values": {Data: []byte(manifesttest.YAML(map[string]string{"from": "artifact"}))}},
 			)
 			if tc.cause != "" {
 				assert.FatalIf(
@@ -62,7 +70,9 @@ func TestEvaluate_ExportedInputs(t *testing.T) {
 
 	t.Run("read_error", func(t *testing.T) {
 		t.Parallel()
-		repo := inputsReadErrorFS{MapFS: fstest.MapFS{"values.yaml": {Data: []byte("from: repo\n")}}}
+		repo := inputsReadErrorFS{
+			MapFS: fstest.MapFS{"values.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"from": "repo"}))}},
+		}
 		e := evaluation{inputs: map[string]fs.FS{"repo": repo}}
 		got, err := e.exportedInputs(t.Context(), artifactsyntax.ParseSelector("@repo/values.yaml"), nil)
 		assert.ErrorIf(t, got != nil, "exported inputs = %v, want nil", got)
@@ -121,8 +131,12 @@ func testArtifactGeneratorExportedInputs(t *testing.T) {
 	supplier := func(content, values string) {
 		t.Helper()
 		st.SetArtifact(repo, &store.SourceArtifact{Content: content, FS: fstest.MapFS{
-			"apps/One/API/file": {Data: []byte("one")}, "apps/Two/API/file": {Data: []byte("two")},
-			"inputs/One.yaml": {Data: []byte(values)}, "inputs/Two.yaml": {Data: []byte("from: two")},
+			"apps/One/API/file": {Data: []byte("one")},
+			"apps/Two/API/file": {Data: []byte("two")},
+			"inputs/One.yaml": {
+				Data: []byte(values),
+			},
+			"inputs/Two.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"from": "two"}))},
 		}})
 		runForTest(t, c, parsed.Object.Named())
 		status, _ := st.GetStatus(parsed.Object.Named())
@@ -137,7 +151,10 @@ func testArtifactGeneratorExportedInputs(t *testing.T) {
 		assert.Equal(t, obj.SourceRef.Namespace, "apps")
 		assert.Equal(t, manifest.DocIdentity(doc), target)
 	}
-	supplier("first", "from: one\nlist: [true, {key: value}]")
+	supplier(
+		"first",
+		manifesttest.YAML(map[string]any{"from": "one", "list": []any{true, map[string]string{"key": "value"}}}),
+	)
 	verify(
 		first,
 		map[string]any{
@@ -155,7 +172,7 @@ func testArtifactGeneratorExportedInputs(t *testing.T) {
 	assert.Diff(t, replay.Children[0].Doc, emission.Children[0].Doc)
 	assert.Equal(t, st.GetArtifact(first, store.ArtifactContent) == asset, true)
 
-	supplier("next", "from: updated")
+	supplier("next", manifesttest.YAML(map[string]string{"from": "updated"}))
 	verify(first, map[string]any{"exportedInputs": map[string]any{"from": "updated"}})
 	updated := st.GetArtifact(first, store.ArtifactContent).(*store.SourceArtifact)
 	assert.Equal(t, updated.Digest, asset.Digest)
@@ -176,8 +193,19 @@ func testArtifactGeneratorExportedDocuments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const values = "nested: [4, 1.25, -0.0, {missing: null, 'yes': true}]\nempty: null\nlarge: 9007199254740993\n"
-			copyInput := &observedFS{FS: fstest.MapFS{"apps/Prod/file": {Data: []byte(values)}}}
+			raw, err := yaml.Marshal(map[string]any{
+				"nested": []any{
+					4,
+					1.25,
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: "-0.0"},
+					map[string]any{"missing": nil, "yes": true},
+				},
+				"empty": nil,
+				"large": int64(9007199254740993),
+			})
+			assert.NoError(t, err)
+
+			copyInput := &observedFS{FS: fstest.MapFS{"apps/Prod/file": {Data: raw}}}
 			owner := cachetest.New(t, "", cache.New)
 			fixture := generatorForTest(t, []any{
 				map[string]any{
@@ -188,8 +216,8 @@ func testArtifactGeneratorExportedDocuments(t *testing.T) {
 			})
 			spec := fixture.document["spec"].(map[string]any)
 			spec["sources"] = []any{
-				map[string]any{"alias": "artifact", "kind": "GitRepository", "name": "repo"},
-				map[string]any{"alias": "repo", "kind": "GitRepository", "name": "config"},
+				map[string]any{"alias": "artifact", "kind": sourcev1.GitRepositoryKind, "name": "repo"},
+				map[string]any{"alias": "repo", "kind": sourcev1.GitRepositoryKind, "name": "config"},
 			}
 			spec["pathPattern"] = "@artifact/apps/{App}"
 			parsed, err := manifest.ParseDoc(fixture.document, manifest.ParseDocOptions{})
@@ -200,12 +228,27 @@ func testArtifactGeneratorExportedDocuments(t *testing.T) {
 			}
 			config := repo
 			config.Name = "config"
-			const expected = `{"apiVersion":"source.toolkit.fluxcd.io/v1","kind":"ExternalArtifact",` +
-				`"metadata":{"labels":{"App":"prod","app.kubernetes.io/managed-by":"source-watcher",` +
-				`"source.extensions.fluxcd.io/generator":"authored"},"name":"prod","namespace":"apps"},` +
-				`"spec":{"sourceRef":{"apiVersion":"source.extensions.fluxcd.io/v1beta1","kind":"ArtifactGenerator",` +
-				`"name":"generator","namespace":"apps"}},"status":{"exportedInputs":` +
-				`{"empty":null,"large":9007199254740992,"nested":[4,1.25,-0,{"missing":null,"yes":true}]}}}`
+			artifact := &sourcev1.ExternalArtifact{Name: "prod", Namespace: "apps", Labels: map[string]string{
+				"App":                                   "prod",
+				"app.kubernetes.io/managed-by":          "source-watcher",
+				"source.extensions.fluxcd.io/generator": "authored",
+			}, Spec: sourcev1.ExternalArtifactSpec{SourceRef: &fluxmeta.NamespacedObjectKindReference{
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
+				Name:       "generator",
+				Namespace:  "apps",
+			}}}
+			artifact.Status.ExportedInputs = map[string]*apix.JSON{
+				"empty": nil,
+				"large": manifesttest.JSON(9007199254740992),
+				"nested": manifesttest.JSON(
+					[]any{4, 1.25, math.Copysign(0, -1), map[string]any{"missing": nil, "yes": true}},
+				),
+			}
+			// JSON decoding must retain the sign of negative zero in exported inputs.
+			var document map[string]any
+			assert.NoError(t, json.Unmarshal(manifesttest.JSON(artifact).Raw, &document))
+			expected := string(manifesttest.JSON(document).Raw)
 			var firstOpens int64
 			for round := range 2 {
 				st := store.New()
@@ -215,7 +258,7 @@ func testArtifactGeneratorExportedDocuments(t *testing.T) {
 					Metadata: map[string]string{"org.opencontainers.image.revision": "repo-origin"},
 				})
 				st.SetArtifact(config, &store.SourceArtifact{
-					FS: fstest.MapFS{"values.yaml": {Data: []byte(values)}}, Content: "config",
+					FS: fstest.MapFS{"values.yaml": {Data: raw}}, Content: "config",
 					Metadata: map[string]string{"org.opencontainers.image.revision": "config-origin"},
 				})
 				c := New(st, task.NewBounded(2), owner)
@@ -284,8 +327,11 @@ func testArtifactGeneratorLateInputs(t *testing.T) {
 	var firstDigest string
 	for _, region := range []string{"east", "west"} {
 		st.SetArtifact(repo, &store.SourceArtifact{Content: region, FS: fstest.MapFS{
-			"good.yaml": {Data: []byte("from: artifact\n")}, "broken.yaml": {Data: []byte("from: [\n")},
-			"staged.yaml": {Data: []byte("region: " + region + "\n")},
+			"good.yaml": {
+				Data: []byte(manifesttest.YAML(map[string]string{"from": "artifact"})),
+			},
+			"broken.yaml": {Data: []byte("from: [\n")},
+			"staged.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"region": region}))},
 		}})
 		runForTest(t, c, fixture.object.Named())
 		status, _ := st.GetStatus(fixture.object.Named())
@@ -299,7 +345,7 @@ func testArtifactGeneratorLateInputs(t *testing.T) {
 		assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
 		data, err := fs.ReadFile(payload.FS, "values.yaml")
 		assert.NoError(t, err)
-		assert.Equal(t, string(data), "from: artifact\n")
+		assert.Equal(t, string(data), manifesttest.YAML(map[string]string{"from": "artifact"}))
 		if firstDigest == "" {
 			firstDigest = payload.Digest
 		}

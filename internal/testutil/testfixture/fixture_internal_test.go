@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/go-git/go-git/v6"
@@ -15,50 +14,13 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	filetransport "github.com/go-git/go-git/v6/plumbing/transport/file"
 
-	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
-func TestFixture_PersistenceExpectationTokens(t *testing.T) {
-	t.Parallel()
-	reason := sourcecache.RenderPersistenceDisabledReason()
-	t.Logf("render persistence: backing=disk disabled reason=%q", reason)
-	for _, tc := range []struct{ name, input, enabled, disabled string }{
-		{"count", "warnings (<PERSISTENCE:2|3>)", "warnings (2)", "warnings (3)"},
-		{"notice", "before<PERSISTENCE:|\nnotice: <PERSISTENCE_REASON>\n>after", "beforeafter", "before\nnotice: " + reason + "\nafter"},
-		{"enabled only", "<PERSISTENCE:cached\n|>", "cached\n", ""},
-		{"adjacent", "<PERSISTENCE:1|2><PERSISTENCE:3|4>", "13", "24"},
-		{"unknown", "<UNKNOWN>", "<UNKNOWN>", "<UNKNOWN>"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			want := tc.enabled
-			if reason != "" {
-				want = tc.disabled
-			}
-			assert.Equal(t, new(Fixture).Resolve(t, tc.input, ""), want)
-		})
-	}
-}
-
-func fixtureSource(t *testing.T, repeat string) string {
-	t.Helper()
-	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "repo/value", "before")
-	testutil.WriteFile(t, dir, "baseline/value", "independent")
-	testutil.WriteFile(t, dir, "inputs/supplied", "input")
-	testutil.WriteFile(t, dir, "overlays/after/repo/value", "after")
-	testutil.WriteFile(t, dir, "expect/empty.stdout", "")
-	testutil.WriteFile(t, dir, "expect/empty.stderr", "")
-	zero := 0
+func fixtureSource() *Generated {
 	s := Schema{
-		Source: Provenance{
-			Repository: "authored",
-			Revision:   strings.Repeat("0", 40),
-			Paths:      []string{"value"},
-			Reductions: "Fixture engine witness.",
-		},
+		Source: Provenance{Seed: new(uint64), Choices: json.RawMessage("{}")},
 		Repositories: []Repository{
 			{Name: "repo", Directory: "repo", Remotes: []Remote{{Name: "origin", URL: "https://fixture.invalid/repo"}}},
 			{Name: "baseline", Directory: "baseline"},
@@ -91,40 +53,33 @@ func fixtureSource(t *testing.T, repeat string) string {
 			},
 		},
 		Overlays: []Overlay{{Name: "after", Directory: "overlays/after"}},
-		Cases: []Case{
-			{
-				Name:        "sequence",
-				Description: "Engine sequence",
-				Setup:       []Operation{{Commit: "base"}},
-				Cache:       ReplayCache{Repeat: repeat},
-				Steps: []Step{
-					{ID: "edit", Edit: &Operation{Overlay: "after"}},
-					{
-						ID: "invoke",
-						Invoke: &Invocation{
-							Argv: []string{"build"},
-							Expect: Expectation{
-								Stdout: "expect/empty.stdout",
-								Stderr: "expect/empty.stderr",
-								Code:   &zero,
-							},
-						},
+		Case: Case{
+			Setup: []Operation{{Commit: "base"}},
+			Steps: []Step{
+				{ID: "edit", Edit: &Operation{Overlay: "after"}},
+				{
+					ID: "invoke",
+					Invoke: &Invocation{
+						Argv: []string{"build"},
+						Code: new(0),
 					},
 				},
 			},
 		},
 	}
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-	return dir
+	return &Generated{Schema: s, Files: map[string]string{
+		"repo/value":                "before",
+		"baseline/value":            "independent",
+		"inputs/supplied":           "input",
+		"overlays/after/repo/value": "after",
+	}}
 }
 
 func TestFixture_SequenceReplay(t *testing.T) {
 	t.Parallel()
-	scenario := prepare(t, fixtureSource(t, "reset"), authored)
-	f := scenario.Materialize(t, "sequence")
-	other := scenario.Materialize(t, "sequence")
+	scenario := PrepareGenerated(t, fixtureSource())
+	f := scenario.Materialize(t)
+	other := scenario.Materialize(t)
 	assert.FatalIf(t, f.prepared == nil || f.prepared != other.prepared, "cases must share one prepared history tree")
 	root, inputs := f.Repo, f.Inputs
 	hashes := f.Resolve(t, "@@commit:base@@ @@commit:head@@", "")
@@ -181,23 +136,20 @@ func TestFixture_CommitTokens(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureSource(t, "reset")
-			s, err := load(dir, authored)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, dir, "repo/token", "parent: SENTINEL")
-			testutil.WriteFile(t, dir, "baseline/token", "BASELINE")
+			plan := fixtureSource()
+			s := &plan.Schema
+			plan.Files["repo/token"] = "parent: SENTINEL"
+			plan.Files["baseline/token"] = "BASELINE"
 			if tc.replace {
-				testutil.WriteFile(t, dir, "overlays/after/repo/token", "child: SENTINEL")
+				plan.Files["overlays/after/repo/token"] = "child: SENTINEL"
 			}
-			s.Tokens = []token{
+			s.Tokens = []Token{
 				{File: "repo/token", Sentinel: "SENTINEL", Value: "@@repo@@"},
 				{File: "baseline/token", Sentinel: "BASELINE", Value: "independent"},
 			}
-			data, err := json.Marshal(s)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, dir, "scenario.json", string(data))
-			scenario := prepare(t, dir, authored)
-			for _, f := range []*Fixture{scenario.Materialize(t, "sequence"), scenario.Materialize(t, "sequence")} {
+
+			scenario := PrepareGenerated(t, plan)
+			for _, f := range []*Fixture{scenario.Materialize(t), scenario.Materialize(t)} {
 				prefix := "parent: "
 				if tc.replace {
 					prefix = "child: "
@@ -226,16 +178,12 @@ func TestFixture_CommitTokens(t *testing.T) {
 
 func TestFixture_CaseLocalRemote(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir, authored)
-	assert.NoError(t, err)
+	plan := fixtureSource()
+	s := &plan.Schema
 	s.Repositories[0].Remotes[0].URL = "file://@@baseline@@"
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
 
-	scenario := prepare(t, dir, authored)
-	cases := []*Fixture{scenario.Materialize(t, "sequence"), scenario.Materialize(t, "sequence")}
+	scenario := PrepareGenerated(t, plan)
+	cases := []*Fixture{scenario.Materialize(t), scenario.Materialize(t)}
 	for i, f := range cases {
 		for range 2 {
 			f.StartReplay(t)
@@ -259,7 +207,10 @@ func TestFixture_CacheOwnership(t *testing.T) {
 	for _, repeat := range []string{"reset", "reuse"} {
 		t.Run(repeat, func(t *testing.T) {
 			t.Parallel()
-			f := materialize(t, fixtureSource(t, repeat), "sequence")
+			plan := fixtureSource()
+			plan.Schema.Case.ReuseCache = repeat == "reuse"
+			standalone := Scenario{schema: &plan.Schema, dir: testutil.WriteTree(t, plan.Files)}
+			f := standalone.Materialize(t)
 			shareable := len(f.schema.Commits) > 0 && f.schema.canShareHistory()
 			assert.FatalIf(t, !shareable, "fixture history must be shareable")
 			assert.FatalIf(t, f.prepared != nil, "standalone fixture allocated a prepared history tree")
@@ -299,11 +250,11 @@ func TestFixture_CacheOwnership(t *testing.T) {
 
 func TestFixture_GitFaultsAndFileOperations(t *testing.T) {
 	t.Parallel()
-	scenario := prepare(t, fixtureSource(t, "reset"), authored)
-	f := scenario.Materialize(t, "sequence")
-	other := scenario.Materialize(t, "sequence")
-	f.apply(t, &Operation{Rename: &rename{From: "repo/value", To: "repo/renamed"}})
-	f.apply(t, &Operation{Chmod: &mode{Path: "repo/renamed", Mode: 0o755}})
+	scenario := PrepareGenerated(t, fixtureSource())
+	f := scenario.Materialize(t)
+	other := scenario.Materialize(t)
+	f.apply(t, &Operation{Rename: &Rename{From: "repo/value", To: "repo/renamed"}})
+	f.apply(t, &Operation{Chmod: &Mode{Path: "repo/renamed", Mode: 0o755}})
 	info, err := os.Stat(filepath.Join(f.Repo, "renamed"))
 	assert.NoError(t, err)
 	assert.Equal(t, info.Mode().Perm(), os.FileMode(0o755))
@@ -323,11 +274,11 @@ func TestFixture_GitFaultsAndFileOperations(t *testing.T) {
 	shallow, err := f.repositories["repo"].Storer.Shallow()
 	assert.NoError(t, err)
 	assert.Diff(t, shallow, []plumbing.Hash{f.commits["head"]})
-	f.apply(t, &Operation{Ref: &reference{Repository: "repo", Name: "refs/heads/custom", Commit: "head"}})
+	f.apply(t, &Operation{Ref: &Reference{Repository: "repo", Name: "refs/heads/custom", Commit: "head"}})
 	ref, err := f.repositories["repo"].Reference("refs/heads/custom", true)
 	assert.NoError(t, err)
 	assert.Equal(t, ref.Hash(), f.commits["head"])
-	f.apply(t, &Operation{MissingBlob: &blob{Commit: "head", Path: "value"}})
+	f.apply(t, &Operation{MissingBlob: &Blob{Commit: "head", Path: "value"}})
 	commit, err := f.repositories["repo"].CommitObject(f.commits["head"])
 	assert.NoError(t, err)
 	tree, err := commit.Tree()
@@ -356,18 +307,15 @@ func TestFixture_GitFaultsAndFileOperations(t *testing.T) {
 
 	t.Run("commit permissions", func(t *testing.T) {
 		t.Parallel()
-		dir := fixtureSource(t, "reset")
-		s, err := load(dir, authored)
-		assert.NoError(t, err)
-		s.Overlays[0].Operations = []Operation{{Chmod: &mode{Path: "repo/value", Mode: 0o640}}}
-		s.Cases[0].Setup = nil
-		data, err := json.Marshal(s)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, dir, "scenario.json", string(data))
-		scenario := prepare(t, dir, authored)
+		plan := fixtureSource()
+		s := &plan.Schema
+		s.Overlays[0].Operations = []Operation{{Chmod: &Mode{Path: "repo/value", Mode: 0o640}}}
+		s.Case.Setup = nil
+
+		scenario := PrepareGenerated(t, plan)
 		assert.Equal(t, scenario.prepared == nil, true)
-		f := scenario.Materialize(t, "sequence")
-		other := scenario.Materialize(t, "sequence")
+		f := scenario.Materialize(t)
+		other := scenario.Materialize(t)
 		for range 2 {
 			f.StartReplay(t)
 			for _, fixture := range []*Fixture{f, other} {
@@ -375,7 +323,7 @@ func TestFixture_GitFaultsAndFileOperations(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, info.Mode().Perm(), os.FileMode(0o640))
 			}
-			f.Edit(t, Step{Edit: &Operation{Chmod: &mode{Path: "repo/value", Mode: 0o600}}})
+			f.Edit(t, Step{Edit: &Operation{Chmod: &Mode{Path: "repo/value", Mode: 0o600}}})
 		}
 	})
 }
@@ -383,88 +331,47 @@ func TestFixture_GitFaultsAndFileOperations(t *testing.T) {
 func TestScenario_RejectsInvalidDeclarations(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
-		"unknown field", "unknown overlay", "unknown edit commit", "overlay and commit", "escape",
-		"duplicate id", "both operations", "missing exit code", "missing stdout", "missing stderr",
-		"generated provenance in authored mode", "cache policy", "submodule escape",
-		"submodule commit", "submodule overlay", "registry overlay missing sentinel", "registry chart escape",
-		"registry missing files", "registry missing sentinel", "registry source escape",
+		"unknown seed", "invalid choices", "unknown overlay", "unknown edit commit", "overlay and commit", "escape",
+		"duplicate id", "both operations", "missing exit code",
+		"submodule escape",
+		"submodule commit", "submodule overlay",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureSource(t, "reset")
-			path := filepath.Join(dir, "scenario.json")
-			data, err := os.ReadFile(path)
-			assert.NoError(t, err)
-			var s Schema
-			assert.NoError(t, json.Unmarshal(data, &s))
+			plan := fixtureSource()
+			s := &plan.Schema
 			var diagnostic string
-			inv := s.Cases[0].Steps[1].Invoke
+			inv := s.Case.Steps[1].Invoke
 			switch name {
-			case "unknown field":
-				data = []byte(strings.Replace(string(data), `"source":`, `"unknown":true,"source":`, 1))
+			case "unknown seed":
+				s.Source.Seed = nil
+			case "invalid choices":
+				s.Source.Choices = nil
 			case "unknown overlay":
-				s.Cases[0].Steps[0].Edit.Overlay = "missing"
+				s.Case.Steps[0].Edit.Overlay = "missing"
 			case "unknown edit commit":
-				s.Cases[0].Steps[0].Edit = &Operation{Commit: "missing"}
+				s.Case.Steps[0].Edit = &Operation{Commit: "missing"}
 				diagnostic = "edit edit: unknown commit \"missing\""
 			case "overlay and commit":
-				s.Cases[0].Steps[0].Edit.Commit = "head"
+				s.Case.Steps[0].Edit.Commit = "head"
 				diagnostic = "edit edit: setup operation requires exactly one action"
 			case "escape":
-				s.Cases[0].Setup = []Operation{{Delete: "../outside"}}
+				s.Case.Setup = []Operation{{Delete: "../outside"}}
 			case "duplicate id":
-				s.Cases[0].Steps[1].ID = "edit"
+				s.Case.Steps[1].ID = "edit"
 			case "both operations":
-				s.Cases[0].Steps[1].Edit = &Operation{Overlay: "after"}
+				s.Case.Steps[1].Edit = &Operation{Overlay: "after"}
 			case "missing exit code":
-				inv.Expect.Code = nil
+				inv.Code = nil
 				diagnostic = "invocation requires argv and an exit code"
-			case "missing stdout":
-				inv.Expect.Stdout = ""
-				diagnostic = "authored invocation requires stdout and stderr expectations"
-			case "missing stderr":
-				inv.Expect.Stderr = ""
-				diagnostic = "authored invocation requires stdout and stderr expectations"
-			case "generated provenance in authored mode":
-				s.Source = Provenance{Seed: new(uint64), Choices: json.RawMessage(`{"tier":0}`)}
-				inv.Expect = Expectation{Code: inv.Expect.Code}
-				diagnostic = "scenario requires pinned source provenance"
 			case "submodule escape":
-				s.Cases[0].Setup = []Operation{{Submodule: &blob{Commit: "base", Path: "../module"}}}
+				s.Case.Setup = []Operation{{Submodule: &Blob{Commit: "base", Path: "../module"}}}
 			case "submodule commit":
-				s.Cases[0].Setup = []Operation{{Submodule: &blob{Commit: "missing", Path: "module"}}}
+				s.Case.Setup = []Operation{{Submodule: &Blob{Commit: "missing", Path: "module"}}}
 			case "submodule overlay":
-				s.Overlays[0].Operations = []Operation{{Submodule: &blob{Commit: "base", Path: "module"}}}
-			case "cache policy":
-				s.Cases[0].Cache.Repeat = ""
-			case "registry overlay missing sentinel":
-				s.Overlays[0].Operations = []Operation{{Registry: &registry{
-					Chart: "charts/reach", Files: []string{"repo/value"},
-				}}}
-				diagnostic = "registry requires a local chart, source files and a sentinel"
-			case "registry chart escape", "registry missing files",
-				"registry missing sentinel", "registry source escape":
-				declaration := &registry{Chart: "charts/reach", Files: []string{"repo/value"}, Sentinel: "before"}
-				s.Cases[0].Setup = []Operation{{Registry: declaration}}
-				diagnostic = "registry requires a local chart, source files and a sentinel"
-				switch name {
-				case "registry chart escape":
-					declaration.Chart = "../outside"
-				case "registry missing files":
-					declaration.Files = nil
-				case "registry missing sentinel":
-					declaration.Sentinel = ""
-				case "registry source escape":
-					declaration.Files = []string{"../outside"}
-					diagnostic = "operation path escapes fixture"
-				}
+				s.Overlays[0].Operations = []Operation{{Submodule: &Blob{Commit: "base", Path: "module"}}}
 			}
-			if name != "unknown field" {
-				data, err = json.Marshal(s)
-				assert.NoError(t, err)
-			}
-			assert.NoError(t, os.WriteFile(path, data, 0o600))
-			_, err = load(dir, authored)
+			err := plan.validate()
 			if err == nil {
 				t.Fatal("invalid scenario accepted")
 			}
@@ -481,54 +388,42 @@ func TestPrepareGenerated_Invocations(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		argv       []string
-		expect     Expectation
+		code       *int
 		diagnostic string
 	}{
-		{name: "exit code only", argv: argv, expect: Expectation{Code: exit}},
-		{
-			name: "missing argv", expect: Expectation{Code: exit},
-			diagnostic: "invocation requires argv and an exit code",
-		},
-		{
-			name: "missing exit code", argv: argv,
-			diagnostic: "invocation requires argv and an exit code",
-		},
-		{
-			name: "stdout", argv: argv, expect: Expectation{Code: exit, Stdout: "expect/empty.stdout"},
-			diagnostic: "generated invocation permits no stream expectations",
-		},
-		{
-			name: "stderr", argv: argv, expect: Expectation{Code: exit, Stderr: "expect/empty.stderr"},
-			diagnostic: "generated invocation permits no stream expectations",
-		},
+		{"success", argv, exit, ""},
+		{"failure", argv, new(1), ""},
+		{"missing argv", nil, exit, "invocation requires argv and an exit code"},
+		{"missing exit code", argv, nil, "invocation requires argv and an exit code"},
+		{"invalid exit code", argv, new(2), "invalid invocation exit 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureSource(t, "reset")
-			data, err := os.ReadFile(filepath.Join(dir, "scenario.json"))
-			assert.NoError(t, err)
-			s := Schema{mode: generated}
-			assert.NoError(t, json.Unmarshal(data, &s))
-			s.Source = Provenance{Seed: new(uint64), Choices: json.RawMessage(`{"tier":0}`)}
-			s.Cases[0].Steps[1].Invoke.Argv = tc.argv
-			s.Cases[0].Steps[1].Invoke.Expect = tc.expect
-			data, err = json.Marshal(s)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, dir, "scenario.json", string(data))
-
-			if tc.diagnostic != "" {
-				_, err := load(dir, generated)
-				assert.FatalIf(t, err == nil, "invalid generated scenario accepted")
-				assert.Equal(t, err.Error(), tc.diagnostic)
+			err := validateInvocation(&Invocation{Argv: tc.argv, Code: tc.code})
+			if tc.diagnostic == "" {
+				assert.NoError(t, err)
 				return
 			}
+			assert.FatalIf(t, err == nil, "invalid invocation accepted")
+			assert.Equal(t, err.Error(), tc.diagnostic)
+		})
+	}
+}
 
-			assert.Equal(t, strings.Contains(string(data), `"stdout":`), false)
-			assert.Equal(t, strings.Contains(string(data), `"stderr":`), false)
-			assert.NoError(t, s.validate(dir))
-			fixture := PrepareGenerated(t, dir).Materialize(t, "sequence")
-			assert.Equal(t, fixture.Generated(), true)
-			assert.Equal(t, *fixture.Plan.Steps[1].Invoke.Expect.Code, 0)
+func TestPrepareGenerated_InputBoundary(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{".", "../escape", "repo/../injected", "/repo/absolute", "repo\\injected"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			plan := Generated{
+				Schema: Schema{
+					Source:       Provenance{Seed: new(uint64), Choices: json.RawMessage(`{}`)},
+					Repositories: []Repository{{Name: "repo"}},
+				},
+				Files: map[string]string{file: "input"},
+			}
+			err := plan.validate()
+			assert.FatalIf(t, err == nil, "accepted generated path %s", file)
 		})
 	}
 }
@@ -544,7 +439,7 @@ func TestCopyTree_RejectsSymlink(t *testing.T) {
 
 func TestFixture_DeclaredGitStores(t *testing.T) {
 	t.Parallel()
-	f := materialize(t, fixtureSource(t, "reset"), "sequence")
+	f := PrepareGenerated(t, fixtureSource()).Materialize(t)
 	endpoint, err := transport.ParseURL("https://fixture.invalid/repo")
 	assert.NoError(t, err)
 	for range 2 {
@@ -576,21 +471,15 @@ func TestFixture_SymlinkReplay(t *testing.T) {
 	for _, target := range []string{"../value", "missing.yaml"} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureSource(t, "reset")
-			s, err := load(dir, authored)
-			assert.NoError(t, err)
-			s.Overlays[0].Operations = []Operation{{Symlink: &symlink{Path: "repo/nested/link", Target: target}}}
-			committed := s.Cases[0]
-			committed.Name = "committed-link"
-			committed.Setup = nil
-			s.Cases = append(s.Cases, committed)
-			data, err := json.Marshal(s)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, dir, "scenario.json", string(data))
-			scenario := prepare(t, dir, authored)
+			plan := fixtureSource()
+			s := &plan.Schema
+			s.Overlays[0].Operations = []Operation{{Symlink: &Symlink{Path: "repo/nested/link", Target: target}}}
+			committed := *plan
+			committed.Schema.Case.Setup = nil
+			scenario := PrepareGenerated(t, &committed)
 			assert.Equal(t, scenario.prepared != nil, true)
-			first := scenario.Materialize(t, committed.Name)
-			second := scenario.Materialize(t, committed.Name)
+			first := scenario.Materialize(t)
+			second := scenario.Materialize(t)
 			for range 2 {
 				first.StartReplay(t)
 				for _, fixture := range []*Fixture{first, second} {
@@ -605,7 +494,7 @@ func TestFixture_SymlinkReplay(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, got, target)
 			}
-			f := scenario.Materialize(t, "sequence")
+			f := PrepareGenerated(t, plan).Materialize(t)
 			for range 2 {
 				f.Restore(t)
 				_, err := os.Lstat(filepath.Join(f.Repo, "nested", "link"))
@@ -630,15 +519,15 @@ func TestScenario_SymlinkBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		link  symlink
+		link  Symlink
 		valid bool
 	}{
-		{"dangling", symlink{Path: "repo/link", Target: "missing"}, true},
-		{"parent", symlink{Path: "repo/nested/link", Target: "../value"}, true},
-		{"absolute", symlink{Path: "repo/link", Target: "/tmp/outside"}, false},
-		{"escape", symlink{Path: "repo/link", Target: "../../outside"}, false},
-		{"git", symlink{Path: "repo/link", Target: ".git/HEAD"}, false},
-		{"link escape", symlink{Path: "../link", Target: "repo/value"}, false},
+		{"dangling", Symlink{Path: "repo/link", Target: "missing"}, true},
+		{"parent", Symlink{Path: "repo/nested/link", Target: "../value"}, true},
+		{"absolute", Symlink{Path: "repo/link", Target: "/tmp/outside"}, false},
+		{"escape", Symlink{Path: "repo/link", Target: "../../outside"}, false},
+		{"git", Symlink{Path: "repo/link", Target: ".git/HEAD"}, false},
+		{"link escape", Symlink{Path: "../link", Target: "repo/value"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -650,14 +539,11 @@ func TestScenario_SymlinkBoundary(t *testing.T) {
 
 func TestFixture_EmptyRepositoryReplay(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir, authored)
-	assert.NoError(t, err)
+	plan := fixtureSource()
+	s := &plan.Schema
 	s.Repositories[0].Directory = ""
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-	f := materialize(t, dir, "sequence")
+
+	f := PrepareGenerated(t, plan).Materialize(t)
 	for range 2 {
 		f.Restore(t)
 		_, err := os.Stat(filepath.Join(f.Repo, "value"))
@@ -671,8 +557,9 @@ func TestFixture_EmptyRepositoryReplay(t *testing.T) {
 
 func TestFixture_SourceOriginsReplay(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	f := materialize(t, dir, "sequence")
+	plan := fixtureSource()
+	f := PrepareGenerated(t, plan).Materialize(t)
+	dir := f.dir
 	value := filepath.Join(f.Repo, "value")
 	for range 2 {
 		f.Restore(t)
@@ -680,7 +567,7 @@ func TestFixture_SourceOriginsReplay(t *testing.T) {
 		f.Edit(t, f.Plan.Steps[0])
 		after := filepath.Join(dir, "overlays", "after", "repo", "value")
 		assert.Equal(t, f.origins[value], after)
-		f.apply(t, &Operation{Rename: &rename{From: "repo/value", To: "repo/moved"}})
+		f.apply(t, &Operation{Rename: &Rename{From: "repo/value", To: "repo/moved"}})
 		assert.Equal(t, f.origins[filepath.Join(f.Repo, "moved")], after)
 		_, exists := f.origins[value]
 		assert.Equal(t, exists, false)
@@ -691,21 +578,18 @@ func TestFixture_SourceOriginsReplay(t *testing.T) {
 		assert.Equal(t, f.origins[value], after)
 		f.checkout(t, "base")
 		assert.Equal(t, f.origins[value], filepath.Join(dir, "repo", "value"))
-		f.apply(t, &Operation{Symlink: &symlink{Path: "repo/link", Target: "missing"}})
+		f.apply(t, &Operation{Symlink: &Symlink{Path: "repo/link", Target: "missing"}})
 		assert.Equal(t, f.origins[filepath.Join(f.Repo, "link")], filepath.Join(dir, "repo", "link"))
 	}
 }
 
 func TestFixture_NoGitReplay(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir, authored)
-	assert.NoError(t, err)
-	s.Cases[0].Setup = append(s.Cases[0].Setup, Operation{NoGit: "repo"})
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-	f := materialize(t, dir, "sequence")
+	plan := fixtureSource()
+	s := &plan.Schema
+	s.Case.Setup = append(s.Case.Setup, Operation{NoGit: "repo"})
+
+	f := PrepareGenerated(t, plan).Materialize(t)
 	for range 2 {
 		f.Restore(t)
 		_, err := git.PlainOpenWithOptions(f.Repo, &git.PlainOpenOptions{DetectDotGit: true})
@@ -730,28 +614,24 @@ func TestScenario_TransportOverrides(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := fixtureSource(t, "reset")
-			s, err := load(dir, authored)
-			assert.NoError(t, err)
-			s.Cases[0].Steps[1].Invoke.Transport = []Response{tc.response}
-			assert.Equal(t, s.validate(dir) == nil, tc.valid)
+			plan := fixtureSource()
+			s := &plan.Schema
+			s.Case.Steps[1].Invoke.Transport = []Response{tc.response}
+			assert.Equal(t, s.validate() == nil, tc.valid)
 		})
 	}
 }
 
 func TestFixture_Submodule(t *testing.T) {
 	t.Parallel()
-	dir := fixtureSource(t, "reset")
-	s, err := load(dir, authored)
-	assert.NoError(t, err)
-	s.Cases[0].Setup = []Operation{
-		{Submodule: &blob{Commit: "base", Path: "module"}},
-		{Ref: &reference{Repository: "repo", Name: "refs/tags/pinned", Commit: "base"}},
+	plan := fixtureSource()
+	s := &plan.Schema
+	s.Case.Setup = []Operation{
+		{Submodule: &Blob{Commit: "base", Path: "module"}},
+		{Ref: &Reference{Repository: "repo", Name: "refs/tags/pinned", Commit: "base"}},
 	}
-	data, err := json.Marshal(s)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, dir, "scenario.json", string(data))
-	f := materialize(t, dir, "sequence")
+
+	f := PrepareGenerated(t, plan).Materialize(t)
 	pinned := f.commits["base"]
 	for range 2 {
 		commit, commitErr := f.repositories["repo"].CommitObject(f.commits["base"])

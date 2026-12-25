@@ -14,6 +14,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	controllerbase "github.com/home-operations/flate/internal/engine/controllers/base"
@@ -24,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -199,18 +205,21 @@ func TestFinalize_DebugSummary(t *testing.T) {
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 		t.Cleanup(func() { slog.SetDefault(previous) })
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [ks.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"ks.yaml",
-			testutil.KustomizationYAML("parent", "flux-system", "  path: ./app\n  targetNamespace: apps\n"),
-		)
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("ks.yaml"))
+		owner := manifesttest.Kustomization("flux-system", "parent", "./app")
+		owner.Spec.TargetNamespace = "apps"
+		testutil.WriteManifests(t, root, "ks.yaml", owner)
+		testutil.WriteManifests(
 			t,
 			root,
 			"app/hr.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: child}\nspec: {suspend: true, chartRef: {kind: OCIRepository, name: missing}}\n",
+			&helmv2.HelmRelease{
+				Name: "child",
+				Spec: helmv2.HelmReleaseSpec{
+					Suspend:  true,
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "missing"},
+				},
+			},
 		)
 		o, err := newTestOrchestrator(t, Tree{Path: root, RepoRoot: root}, Config{Concurrency: 2})
 		assert.NoError(t, err)
@@ -418,7 +427,9 @@ func testReportOwnershipFreshPassesCase(t *testing.T, testCaseInput *struct {
 						LocalRoot: root,
 						FS: fstest.MapFS{
 							"apps/kustomization.yaml": &fstest.MapFile{
-								Data: []byte("components:\n- ../components\n"),
+								Data: []byte(
+									manifesttest.YAML(types.Kustomization{Components: []string{"../components"}}),
+								),
 							},
 						},
 					},

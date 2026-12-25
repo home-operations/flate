@@ -13,6 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/home-operations/flate/internal/testutil/filtertest"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -33,6 +35,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -192,20 +195,24 @@ func TestController_ShortCircuitsToReady(t *testing.T) {
 func TestController_AllowMissingSecretsOmitsUnavailableValuesFrom(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "required: valid\n")
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", `apiVersion: v2
-name: mychart
-version: 0.1.0
-`)
-	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-data:
-  required: {{ required "missing required value" .Values.required | quote }}
-  kept: {{ .Values.kept | quote }}
-  fallback: {{ .Values.missing | default "fallback" | quote }}
-`)
+	testutil.WriteFile(t, dir, "mychart/values.yaml", manifesttest.YAML(map[string]string{"required": "valid"}))
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{
+					"required": "{{ required \"missing required value\" .Values.required }}",
+					"kept":     "{{ .Values.kept }}",
+					"fallback": "{{ .Values.missing | default \"fallback\" }}",
+				},
+			),
+		),
+	)
 
 	c, st := newTestControllerWithOptions(
 		t,
@@ -220,7 +227,7 @@ data:
 	st.AddObject(&manifest.ConfigMap{
 		Name:      "present-values",
 		Namespace: "default",
-		Data:      map[string]any{"values.yaml": "kept: kept-value\n"},
+		Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"kept": "kept-value"})},
 	})
 	publishRawFixture(t, c, &manifest.RawObject{
 		Kind:       "ExternalSecret",
@@ -478,16 +485,28 @@ func runSharedChartSource(t *testing.T, inputs *testReconcileSharedChartSourceCo
 				if inputs.tc.status == store.StatusReady {
 					st.SetArtifact(id, &store.SourceArtifact{FS: fstest.MapFS{
 						"chart/Chart.yaml": &fstest.MapFile{
-							Data: []byte("apiVersion: v2\nname: redis\nversion: 1.0.0\n"),
+							Data: []byte(manifesttest.ChartMetadata("redis", "1.0.0")),
 						},
-						"chart/templates/output.yaml": &fstest.MapFile{
-							Data: []byte(
-								"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}'}\ndata: {value: complete}\n",
-							),
-						},
+						"chart/templates/output.yaml": manifesttest.ManifestFile(
+							manifesttest.ConfigMap("", "{{ .Release.Name }}", map[string]string{"value": "complete"}),
+						),
 						"chart/templates/authored.yaml": &fstest.MapFile{
 							Data: []byte(
-								"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata: {name: 'authored-{{ .Release.Name }}', namespace: flux-system}\nspec: {chart: redis, version: 1.0.0, interval: 1m, sourceRef: {kind: HelmRepository, name: bitnami}}\n",
+								manifesttest.YAML(
+									&sourcev1.HelmChart{
+										Name:      "authored-{{ .Release.Name }}",
+										Namespace: "flux-system",
+										Spec: sourcev1.HelmChartSpec{
+											Chart:    "redis",
+											Version:  "1.0.0",
+											Interval: metav1.Duration{Duration: time.Minute},
+											SourceRef: sourcev1.LocalHelmChartSourceReference{
+												Kind: sourcev1.HelmRepositoryKind,
+												Name: "bitnami",
+											},
+										},
+									},
+								),
 							),
 						},
 					}})

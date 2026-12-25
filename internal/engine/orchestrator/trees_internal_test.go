@@ -16,6 +16,8 @@ import (
 	"testing/fstest"
 	"testing/synctest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -23,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,24 +34,14 @@ func TestConstructTrees_CancellationDuringRound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		roots := [2]string{t.TempDir(), t.TempDir()}
 		for _, root := range roots {
-			testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [owner.yaml, ../peer]\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/owner.yaml",
-				testutil.KustomizationYAML("owner", "apps", "  path: ./peer\n"),
-			)
-			testutil.WriteFile(t, root, "peer/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(t, root, "peer/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n")
+			testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("owner.yaml", "../peer"))
+			testutil.WriteManifests(t, root, "flux/owner.yaml", manifesttest.Kustomization("apps", "owner", "./peer"))
+			testutil.WriteFile(t, root, "peer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(t, root, "peer/cm.yaml", manifesttest.ConfigMap("", "output", nil))
 		}
-		testutil.WriteFile(t, roots[0], "peer/kustomization.yaml", "resources: [child.yaml]\n")
-		testutil.WriteFile(
-			t,
-			roots[0],
-			"peer/child.yaml",
-			testutil.KustomizationYAML("child", "apps", "  path: ./work\n"),
-		)
-		testutil.WriteFile(t, roots[0], "work/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, roots[0], "peer/kustomization.yaml", manifesttest.Resources("child.yaml"))
+		testutil.WriteManifests(t, roots[0], "peer/child.yaml", manifesttest.Kustomization("apps", "child", "./work"))
+		testutil.WriteFile(t, roots[0], "work/kustomization.yaml", manifesttest.Resources())
 		peer := &admissionPeerFS{FS: os.DirFS(roots[1]), entered: make(chan struct{}), release: make(chan struct{})}
 		r := Invocation{Config: &Config{Concurrency: 2}, byID: map[manifest.TreeID]int{}}
 		for side, root := range roots {
@@ -112,9 +105,9 @@ func TestRenderTrees_FullDiscoveryOnce(t *testing.T) {
 
 	root := t.TempDir()
 	input := &discoveryWalkFS{FS: fstest.MapFS{
-		"object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\ndata: {value: kept}\n"),
-		},
+		"object.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "payload", map[string]string{"value": "kept"}),
+		),
 	}}
 	results, err := renderTreesForTest(t.Context(), t, []Tree{{
 		ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, Path: root,
@@ -254,21 +247,29 @@ func TestWithReaders_PreservesSideEvidence(t *testing.T) {
 // ConfigMap cfg-a (data k=aVal), app-b renders ConfigMap cfg-b (data
 // k=bVal). The two per-app Kustomizations are independent, so a change to
 // one's rendered output must not pull the other into changed-only scope.
+func writeClusterOwner(t *testing.T, dir, suffix, source string) {
+	t.Helper()
+	name := "app-" + suffix
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		name,
+		"./apps/"+name,
+		manifesttest.GitSource("flux-system", source),
+	)
+	testutil.WriteFile(t, dir, "ks-"+suffix+".yaml", manifesttest.YAML(owner))
+}
+
 func writeCluster(t *testing.T, dir, aVal, bVal string) {
 	t.Helper()
-	ks := func(name string) string {
-		return testutil.KustomizationYAML(name, "flux-system", "  path: ./apps/"+name+"\n"+
-			"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n")
-	}
 	cm := func(name, val string) string {
-		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\ndata: {k: " + val + "}\n"
+		return manifesttest.YAML(manifesttest.ConfigMap("", name, map[string]string{"k": val}))
 	}
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [ks-a.yaml, ks-b.yaml]\n")
-	testutil.WriteFile(t, dir, "ks-a.yaml", ks("app-a"))
-	testutil.WriteFile(t, dir, "ks-b.yaml", ks("app-b"))
-	testutil.WriteFile(t, dir, "apps/app-a/kustomization.yaml", "resources:\n- cm.yaml\n")
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("ks-a.yaml", "ks-b.yaml"))
+	writeClusterOwner(t, dir, "a", "flux-system")
+	writeClusterOwner(t, dir, "b", "flux-system")
+	testutil.WriteFile(t, dir, "apps/app-a/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	testutil.WriteFile(t, dir, "apps/app-a/cm.yaml", cm("cfg-a", aVal))
-	testutil.WriteFile(t, dir, "apps/app-b/kustomization.yaml", "resources:\n- cm.yaml\n")
+	testutil.WriteFile(t, dir, "apps/app-b/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	testutil.WriteFile(t, dir, "apps/app-b/cm.yaml", cm("cfg-b", bVal))
 }
 
@@ -349,10 +350,8 @@ func testQualifyReadersCompletionFailure(t *testing.T, phase, cancellation strin
 	defer cancel()
 	cause := errors.New("declaration bytes unavailable")
 	failing := &completionFailureFS{FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: []\n")},
-		"outside/input.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unseen}\n"),
-		},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+		"outside/input.yaml":       manifesttest.ManifestFile(manifesttest.ConfigMap("", "unseen", nil)),
 	}, cause: cause}
 	if cancellation == "binding" {
 		failing.cancel = cancel
@@ -362,7 +361,7 @@ func testQualifyReadersCompletionFailure(t *testing.T, phase, cancellation strin
 	var owners [2]*Orchestrator
 	for side := range pair {
 		root := t.TempDir()
-		input := fs.FS(fstest.MapFS{"entry/kustomization.yaml": {Data: []byte("resources: []\n")}})
+		input := fs.FS(fstest.MapFS{"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())}})
 		if side == 0 {
 			input = failing
 		}
@@ -533,24 +532,42 @@ func prepareCompletionHealthyPairs(t *testing.T, r *Invocation) [2]completionHea
 			files := fstest.MapFS{
 				"entry/kustomization.yaml": {
 					Data: []byte(
-						"resources: [source.yaml, changed-reader.yaml, unchanged-reader.yaml, settings.yaml]\n",
+						manifesttest.Resources(
+							"source.yaml",
+							"changed-reader.yaml",
+							"unchanged-reader.yaml",
+							"settings.yaml",
+						),
 					),
 				},
-				"entry/source.yaml": {Data: []byte("apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-					"metadata: {name: self, namespace: apps}\nspec: {url: " + url + "}\n")},
-				"entry/settings.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-					"metadata: {name: settings-changed, namespace: apps}\ndata: {NAME: " + name + "}\n---\n" +
-					"apiVersion: v1\nkind: ConfigMap\n" +
-					"metadata: {name: settings-unchanged, namespace: apps}\ndata: {NAME: unchanged}\n")},
+				"entry/source.yaml": manifesttest.ManifestFile(manifesttest.GitRepository("apps", "self", url)),
+				"entry/settings.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("apps", "settings-changed", map[string]string{"NAME": name}),
+					manifesttest.ConfigMap("apps", "settings-unchanged", map[string]string{"NAME": "unchanged"}),
+				),
 			}
 			for _, reader := range []string{"changed", "unchanged"} {
-				files["entry/"+reader+"-reader.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-					reader+"-reader", "apps", "  path: ./"+reader+"\n  sourceRef: {kind: GitRepository, name: self}\n"+
-						"  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings-"+reader+"}]}\n",
-				))}
-				files[reader+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
-				files[reader+"/cm.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-					"metadata: {name: '${NAME}', namespace: apps}\n")}
+				files["entry/"+reader+"-reader.yaml"] = &fstest.MapFile{
+					Data: []byte(
+						manifesttest.YAML(
+							&kustomizev1.Kustomization{
+								Name:      reader + "-reader",
+								Namespace: "apps",
+								Spec: kustomizev1.KustomizationSpec{
+									Path:      "./" + reader,
+									SourceRef: manifesttest.GitSource("", "self"),
+									PostBuild: &kustomizev1.PostBuild{
+										SubstituteFrom: []kustomizev1.SubstituteReference{
+											{Kind: "ConfigMap", Name: "settings-" + reader},
+										},
+									},
+								},
+							},
+						),
+					),
+				}
+				files[reader+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
+				files[reader+"/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "${NAME}", nil))
 			}
 			id := manifest.TreeID{Cluster: cluster, Side: manifest.TreeSide(side)}
 			o, setupErr := newTestOrchestrator(t, Tree{

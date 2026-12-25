@@ -4,9 +4,13 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,69 +41,49 @@ func TestRender_ScanAndPathWarnings(t *testing.T) {
 func TestRender_StaleValuesWarning(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [hr.yaml]\n")
-	testutil.WriteFile(t, dir, "hr.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: flux-system
-  namespace: flux-system
-spec:
-  url: https://example.test/cluster.git
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: app
-  namespace: apps
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/app
-      sourceRef:
-        kind: GitRepository
-        name: flux-system
-        namespace: flux-system
-  values:
-    greeting: hi
-    oldUnusedKey: true
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: opaque
-  namespace: apps
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/opaque
-      sourceRef:
-        kind: GitRepository
-        name: flux-system
-        namespace: flux-system
-  values:
-    greeting: hi
-    oldUnusedKey: true
-`)
+	dir := testutil.TempDir(t)
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("hr.yaml"))
+	release := testutil.HelmRelease("app", "apps", "charts/app", manifest.BootstrapSourceID)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	release.Spec.Values = manifesttest.JSON(map[string]any{"greeting": "hi", "oldUnusedKey": true})
+	opaqueRelease := testutil.HelmRelease("opaque", "apps", "charts/opaque", manifest.BootstrapSourceID)
+	opaqueRelease.Spec.Interval.Duration = 10 * time.Minute
+	opaqueRelease.Spec.Values = manifesttest.JSON(map[string]any{"greeting": "hi", "oldUnusedKey": true})
+	testutil.WriteFile(
+		t,
+		dir,
+		"hr.yaml",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+			release,
+			opaqueRelease,
+		),
+	)
 	// appchart names .Values.greeting → flate flags the unreferenced oldUnusedKey.
-	testutil.WriteFile(t, dir, "charts/app/Chart.yaml", "apiVersion: v2\nname: app\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "charts/app/values.yaml", "greeting: hi\n")
+	testutil.WriteFile(t, dir, "charts/app/Chart.yaml", manifesttest.ChartMetadata("app", "0.1.0"))
+	testutil.WriteFile(t, dir, "charts/app/values.yaml", manifesttest.YAML(map[string]string{"greeting": "hi"}))
 	testutil.WriteFile(
 		t,
 		dir,
 		"charts/app/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  g: {{ .Values.greeting | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("", "{{ .Release.Name }}-cm", map[string]string{"g": "{{ .Values.greeting }}"}),
+		),
 	)
 	// opaquechart dumps .Values wholesale → detection must stay silent.
-	testutil.WriteFile(t, dir, "charts/opaque/Chart.yaml", "apiVersion: v2\nname: opaque\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "charts/opaque/values.yaml", "greeting: hi\n")
+	testutil.WriteFile(t, dir, "charts/opaque/Chart.yaml", manifesttest.ChartMetadata("opaque", "0.1.0"))
+	testutil.WriteFile(t, dir, "charts/opaque/values.yaml", manifesttest.YAML(map[string]string{"greeting": "hi"}))
 	testutil.WriteFile(
 		t,
 		dir,
 		"charts/opaque/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  v: |\n    {{- toYaml .Values | nindent 4 }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{"v": "{{- toYaml .Values | nindent 4 }}\n"},
+			),
+		),
 	)
 
 	renderedSingleton1, err := renderTreesForTest(
@@ -144,39 +128,42 @@ spec:
 
 func TestRender_UnresolvedSubstitutionWarning(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/flux/cluster-apps.yaml",
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  path: ./kubernetes/apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substituteFrom:
-      - kind: Secret
-        name: cluster-secrets
-`),
+	dir := testutil.TempDir(t)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/flux/other-apps.yaml",
-		testutil.KustomizationYAML("other-apps", "flux-system", `  path: ./kubernetes/apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substituteFrom:
-      - kind: Secret
-        name: cluster-secrets
-`),
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "cluster-secrets")
+	testutil.WriteManifests(t, dir, "kubernetes/flux/cluster-apps.yaml", owner)
+	ownerOwner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"other-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
+	ownerOwner.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "cluster-secrets")
+	testutil.WriteManifests(t, dir, "kubernetes/flux/other-apps.yaml", ownerOwner)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources:\n  - ./cm.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Resources:  []string{"./cm.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  k: v\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/apps/cm.yaml",
+		manifesttest.ConfigMap("", "app", map[string]string{"k": "v"}),
+	)
 
 	renderedSingleton2, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -217,17 +204,24 @@ func TestRender_UnresolvedSubstitutionWarning(t *testing.T) {
 		Count: 2,
 	}
 	assert.Diff(t, warnings, []manifest.Warning{want})
-	testutil.WriteFile(t, dir, "kubernetes/apps/external-secret.yaml", `apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: cluster-secrets, namespace: flux-system}
-spec:
-  target: {name: cluster-secrets}
-`)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/apps/external-secret.yaml",
+		manifesttest.ExternalSecret("flux-system", "cluster-secrets", "cluster-secrets"),
+	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources:\n  - ./cm.yaml\n  - ./external-secret.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Resources:  []string{"./cm.yaml", "./external-secret.yaml"},
+			},
+		),
 	)
 	renderedSingleton2, err = renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -256,7 +250,7 @@ func testRenderScanAndPathWarningsCase(t *testing.T, testCaseInput *struct {
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	cfg := treeConfig{CacheDir: t.TempDir(), Concurrency: 2, Path: root}
 	if testCaseInput.sameRoot {
 		cfg.Input = testDirectoryInput(t, root)

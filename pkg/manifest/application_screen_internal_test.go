@@ -1,100 +1,116 @@
 package manifest
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	appsv1 "k8s.io/api/apps/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestProjectProducer_EntryPrecondition(t *testing.T) {
 	t.Parallel()
+	kustomization := manifesttest.Kustomization("apps", "owner", "./entry")
+	kustomization.APIVersion, kustomization.Kind = "<< inputs.group >>.toolkit.fluxcd.io/v1", KindKustomization
+	template := &fluxopv1.FluxInstance{
+		APIVersion: "{{ printf \"%s.%s\" \"fluxcd\" \"controlplane.io/v1\" }}",
+		Kind:       fluxopv1.FluxInstanceKind,
+		Name:       "owner",
+		Namespace:  "apps",
+		Spec: fluxopv1.FluxInstanceSpec{
+			Sync: &fluxopv1.Sync{
+				Kind: sourcev1.GitRepositoryKind,
+				URL:  "https://fixture.invalid/repo",
+				Ref:  "main",
+				Path: "./entry",
+			},
+		},
+	}
+	set := func(template string, inputs ...fluxopv1.ResourceSetInput) *fluxopv1.ResourceSet {
+		return &fluxopv1.ResourceSet{
+			Name: "producer", Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{Inputs: inputs, ResourcesTemplate: template},
+		}
+	}
+	release := &helmv2.HelmRelease{
+		Name:      "producer",
+		Namespace: "apps",
+		Spec: helmv2.HelmReleaseSpec{
+			ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: KindOCIRepository, Name: "chart"},
+		},
+	}
+	withValue := release.DeepCopy()
+	withValue.Spec.Values = manifesttest.JSON(map[string]string{"api": FluxKustomizeDomain})
 	for _, tc := range []struct {
 		name     string
-		kind     string
-		spec     map[string]any
+		producer runtime.Object
 		content  [][]byte
 		complete bool
 		possible bool
 	}{
-		{name: "ResourceSet envelope alone", kind: KindResourceSet, complete: true},
-		{name: "ResourceSet unknown inputs", kind: KindResourceSet, possible: true},
+		{name: "ResourceSet envelope alone", producer: set(""), complete: true},
+		{name: "ResourceSet unknown inputs", producer: set(""), possible: true},
 		{
-			name: "ResourceSet literal group", kind: KindResourceSet, complete: true,
-			spec: map[string]any{"resourcesTemplate": "apiVersion: kustomize.toolkit.fluxcd.io/v9\n"}, possible: true,
+			name: "ResourceSet literal group", producer: set(manifesttest.YAML(metav1.TypeMeta{APIVersion: "kustomize.toolkit.fluxcd.io/v9"})),
+			complete: true, possible: true,
 		},
 		{
-			name: "ResourceSet templated group", kind: KindResourceSet, complete: true,
-			spec: map[string]any{
-				"inputs":            []any{map[string]any{"group": "kustomize"}},
-				"resourcesTemplate": "apiVersion: << inputs.group >>.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner, namespace: apps}\nspec: {path: ./entry}\n",
-			}, possible: true,
+			name:     "ResourceSet templated group",
+			producer: set(manifesttest.YAML(kustomization), manifesttest.SetInput(map[string]any{"group": "kustomize"})),
+			complete: true, possible: true,
 		},
 		{
-			name: "HelmRelease templated group", kind: KindHelmRelease, complete: true,
-			content: [][]byte{[]byte(`apiVersion: {{ printf "%s.%s" "fluxcd" "controlplane.io/v1" }}
-kind: FluxInstance
-metadata: {name: owner, namespace: apps}
-spec: {sync: {kind: GitRepository, url: https://fixture.invalid/repo, ref: main, path: ./entry}}
-`)},
-			possible: true,
+			name: "HelmRelease templated group", producer: release, complete: true,
+			content: [][]byte{[]byte(manifesttest.YAML(template))}, possible: true,
 		},
 		{
-			name: "ResourceSet resolved input", kind: KindResourceSet, complete: true,
-			content: [][]byte{[]byte(`{"api":"fluxcd.controlplane.io"}`)}, possible: true,
+			name: "ResourceSet resolved input", producer: set(""), complete: true,
+			content: [][]byte{manifesttest.JSON(map[string]string{"api": FluxOperatorDomain}).Raw}, possible: true,
 		},
 		{
-			name: "ResourceSet inline input", kind: KindResourceSet, complete: true,
-			spec: map[string]any{"inputs": []any{map[string]any{"api": FluxKustomizeDomain}}}, possible: true,
+			name: "ResourceSet inline input", producer: set("", manifesttest.SetInput(map[string]any{"api": FluxKustomizeDomain})),
+			complete: true, possible: true,
 		},
 		{
-			name: "HelmRelease nested continuation", kind: KindHelmRelease, complete: true,
-			content: [][]byte{[]byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n")}, possible: true,
+			name: "HelmRelease nested continuation", producer: release, complete: true,
+			content: [][]byte{[]byte(manifesttest.YAML(&helmv2.HelmRelease{}))}, possible: true,
 		},
 		{
-			name: "ResourceSet nested continuation", kind: KindResourceSet, complete: true,
-			spec: map[string]any{"resourcesTemplate": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n"}, possible: true,
+			name: "ResourceSet nested continuation", producer: set(manifesttest.YAML(&helmv2.HelmRelease{})),
+			complete: true, possible: true,
 		},
 		{
-			name: "HelmRelease nested ResourceSet", kind: KindHelmRelease, complete: true,
-			content: [][]byte{[]byte("apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\n")}, possible: true,
+			name: "HelmRelease nested ResourceSet", producer: release, complete: true,
+			content: [][]byte{[]byte(manifesttest.YAML(&fluxopv1.ResourceSet{}))}, possible: true,
 		},
 		{
-			name: "HelmRelease unrelated workload", kind: KindHelmRelease, complete: true,
-			content: [][]byte{[]byte("apiVersion: apps/v1\nkind: Deployment\n")},
+			name: "HelmRelease unrelated workload", producer: release, complete: true,
+			content: [][]byte{[]byte(manifesttest.YAML(&appsv1.Deployment{}))},
 		},
-		{name: "HelmRelease negative", kind: KindHelmRelease, complete: true},
-		{name: "HelmRelease unknown chart", kind: KindHelmRelease, possible: true},
+		{name: "HelmRelease negative", producer: release, complete: true},
+		{name: "HelmRelease unknown chart", producer: release, possible: true},
 		{
-			name: "HelmRelease resolved value", kind: KindHelmRelease, complete: true,
+			name: "HelmRelease resolved value", producer: release, complete: true,
 			content: [][]byte{[]byte(FluxOperatorDomain)}, possible: true,
 		},
-		{
-			name: "HelmRelease declaration value", kind: KindHelmRelease, complete: true,
-			spec: map[string]any{"values": map[string]any{"api": FluxKustomizeDomain}}, possible: true,
-		},
+		{name: "HelmRelease declaration value", producer: withValue, complete: true, possible: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			group := FluxOperatorDomain
-			if tc.kind == KindHelmRelease {
-				group = HelmReleaseDomain
-			}
-			version := "/v1"
-			if tc.kind == KindHelmRelease {
-				version = "/v2"
-			}
-			spec := map[string]any{}
-			maps.Copy(spec, tc.spec)
-			if tc.kind == KindHelmRelease {
-				spec["chartRef"] = map[string]any{"kind": KindOCIRepository, "name": "chart"}
-			}
-			parsed, err := ParseDoc(map[string]any{
-				"apiVersion": group + version, "kind": tc.kind,
-				"metadata": map[string]any{"name": "producer", "namespace": "apps"}, "spec": spec,
-			}, ParseDocOptions{})
+			parsed, err := ParseDoc(manifesttest.Document(tc.producer), ParseDocOptions{})
 			assert.NoError(t, err)
 			object := parsed.Object
 			content := slices.Values(tc.content)
@@ -109,29 +125,34 @@ spec: {sync: {kind: GitRepository, url: https://fixture.invalid/repo, ref: main,
 
 func TestDecodeDocs_ApplicationProjection(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, document string
-	}{
-		{"Kustomization", `apiVersion: "kustomize.toolkit.fluxcd.io/v\x31"
-kind: Kustomization
-metadata: {name: owner, namespace: apps}
-spec:
-  path: ./clusters/test
-  sourceRef: {apiVersion: source.toolkit.fluxcd.io/v1, kind: GitRepository, name: content, namespace: sources}
-  dependsOn: [{name: prerequisite}]
-  postBuild: {substitute: {ignored: !!int invalid}}
-`},
-		{"FluxInstance", `apiVersion: "fluxcd.controlplane.io/v\x31"
-kind: FluxInstance
-metadata: {name: flux, namespace: apps}
-spec:
-  sync: {kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./clusters/test}
-  distribution: {version: 2.x, registry: !!int invalid}
-`},
+	owner := manifesttest.KustomizationFrom(
+		"apps",
+		"owner",
+		"./clusters/test",
+		manifesttest.GitSource("sources", "content"),
+	)
+	owner.Spec.SourceRef.APIVersion = sourcev1.GroupVersion.String()
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "prerequisite"}}
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"ignored": "invalid"}}
+	instance := &fluxopv1.FluxInstance{Name: "flux", Namespace: "apps", Spec: fluxopv1.FluxInstanceSpec{
+		Sync: &fluxopv1.Sync{
+			Kind: sourcev1.GitRepositoryKind,
+			URL:  "https://fixture.invalid/repo",
+			Ref:  "refs/heads/main",
+			Path: "./clusters/test",
+		},
+		Distribution: fluxopv1.Distribution{Version: "2.x", Registry: "invalid"},
+	}}
+	for _, tc := range []struct{ name, document string }{
+		{KindKustomization, manifesttest.YAML(owner)},
+		{fluxopv1.FluxInstanceKind, manifesttest.YAML(instance)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			docs, err := DecodeDocs(strings.NewReader(tc.document), ApplicationDocuments)
+			version, rest, _ := strings.Cut(tc.document, "\n")
+			escaped := strings.TrimSuffix(strings.TrimPrefix(version, "apiVersion: "), "1") + "\\x31"
+			content := "apiVersion: \"" + escaped + "\"\n" + strings.Replace(rest, ": invalid", ": !!int invalid", 1)
+			docs, err := DecodeDocs(strings.NewReader(content), ApplicationDocuments)
 			assert.NoError(t, err)
 			assert.NoError(t, DocumentFailure(docs))
 			assert.Equal(t, len(docs), 1)
@@ -151,33 +172,34 @@ spec:
 
 func TestDecodeDocs_ApplicationProjectionRetainsLists(t *testing.T) {
 	t.Parallel()
-	input := `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: List
-  items:
-  - apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: one, namespace: apps}
-    spec:
-      path: ./one
-      sourceRef: {kind: GitRepository, name: one, namespace: sources}
-      dependsOn: [{name: prerequisite}]
-  - apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: two, namespace: apps}
-    spec: {path: ./two, sourceRef: {kind: GitRepository, name: two}}
-- apiVersion: fluxcd.controlplane.io/v1
-  kind: FluxInstance
-  metadata: {name: flux, namespace: apps}
-  spec:
-    sync: {kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./three}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: absent, namespace: apps}
-`
+	one := manifesttest.KustomizationFrom("apps", "one", "./one", manifesttest.GitSource("sources", "one"))
+	one.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: "prerequisite"}}
+	input := manifesttest.Manifests(
+		manifesttest.List(
+			manifesttest.List(
+				one,
+				manifesttest.KustomizationFrom("apps", "two", "./two", manifesttest.GitSource("", "two")),
+			),
+			&fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://fixture.invalid/repo",
+						Ref:  "refs/heads/main",
+						Path: "./three",
+					},
+				},
+			},
+		),
+		&metav1.PartialObjectMetadata{
+			APIVersion: fluxopv1.GroupVersion.String(),
+			Kind:       fluxopv1.FluxInstanceKind,
+			Name:       "absent",
+			Namespace:  "apps",
+		},
+	)
 	docs, err := DecodeDocs(strings.NewReader(input), ApplicationDocuments)
 	assert.NoError(t, err)
 	assert.NoError(t, DocumentFailure(docs))

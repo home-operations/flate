@@ -6,6 +6,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"github.com/google/go-cmp/cmp"
@@ -15,132 +23,126 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-const issueResourceSet = `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata:
-  name: flux-operator
-  namespace: flux-system
-spec:
-  serviceAccountName: flux-operator
-  dependsOn:
-    - apiVersion: apiextensions.k8s.io/v1
-      kind: CustomResourceDefinition
-      name: helmreleases.helm.toolkit.fluxcd.io
-  resources:
-    - apiVersion: source.toolkit.fluxcd.io/v1
-      kind: OCIRepository
-      metadata:
-        name: flux-operator
-        namespace: flux-system
-      spec:
-        interval: 1h
-        url: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator
-        ref:
-          semver: '*'
-        verify:
-          provider: cosign
-          matchOIDCIdentity:
-          - issuer: ^https://token\.actions\.githubusercontent\.com$
-            subject: ^https://github\.com/controlplaneio-fluxcd/charts/\.github/workflows/release\.yml@refs/tags/v\d+\.\d+\.\d+$
-    - apiVersion: helm.toolkit.fluxcd.io/v2
-      kind: HelmRelease
-      metadata:
-        name: flux-operator
-        namespace: flux-system
-      spec:
-        interval: 1h
-        releaseName: flux-operator
-        serviceAccountName: flux-operator
-        chartRef:
-          kind: OCIRepository
-          name: flux-operator
-        values:
-          multitenancy:
-            enabled: true
-            defaultServiceAccount: default
-          reporting:
-            interval: 5m
-`
+func operatorResourceSet(suspend bool) *fluxopv1.ResourceSet {
+	const name, ns = "flux-operator", "flux-system"
+	hour := metav1.Duration{Duration: time.Hour}
+	source := &sourcev1.OCIRepository{Name: name, Namespace: ns, Spec: sourcev1.OCIRepositorySpec{
+		Suspend:   suspend,
+		Interval:  &hour,
+		URL:       "oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator",
+		Reference: &sourcev1.OCIRepositoryRef{SemVer: "*"},
+		Verify: &sourcev1.OCIRepositoryVerification{
+			Provider: "cosign",
+			MatchOIDCIdentity: []sourcev1.OIDCIdentityMatch{
+				{
+					Issuer:  `^https://token\.actions\.githubusercontent\.com$`,
+					Subject: `^https://github\.com/controlplaneio-fluxcd/charts/\.github/workflows/release\.yml@refs/tags/v\d+\.\d+\.\d+$`,
+				},
+			},
+		},
+	}}
+	release := testutil.HelmRelease(name, ns, "", manifest.NamedResource{Kind: sourcev1.OCIRepositoryKind, Name: name})
+	release.Spec.Interval = hour
+	release.Spec.ServiceAccountName, release.Spec.ReleaseName, release.Spec.Suspend = name, name, suspend
+	release.Spec.Values = manifesttest.JSON(map[string]any{
+		"multitenancy": map[string]any{"enabled": true, "defaultServiceAccount": "default"},
+		"reporting":    map[string]string{"interval": "5m"},
+	})
+	return &fluxopv1.ResourceSet{Name: name, Namespace: ns, Spec: fluxopv1.ResourceSetSpec{
+		ServiceAccountName: name,
+		DependsOn: []fluxopv1.Dependency{
+			{
+				APIVersion: apix.SchemeGroupVersion.String(),
+				Kind:       manifest.KindCustomResourceDefinition,
+				Name:       helmReleaseCRD().Name,
+			},
+		},
+		Resources: []*apix.JSON{manifesttest.JSON(source), manifesttest.JSON(release)},
+	}}
+}
 
-const helmReleaseCRD = `apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata: {name: helmreleases.helm.toolkit.fluxcd.io}
-spec:
- group: helm.toolkit.fluxcd.io
- names: {kind: HelmRelease, plural: helmreleases, singular: helmrelease}
- scope: Namespaced
- versions:
- - name: v2
-   served: true
-   storage: true
-   schema:
-    openAPIV3Schema:
-     type: object
-     x-kubernetes-preserve-unknown-fields: true
-`
+func helmReleaseCRD() *apix.CustomResourceDefinition {
+	const plural = "helmreleases"
+	return &apix.CustomResourceDefinition{
+		Name: plural + "." + helmv2.GroupVersion.Group,
+		Spec: apix.CustomResourceDefinitionSpec{
+			Group: helmv2.GroupVersion.Group,
+			Names: apix.CustomResourceDefinitionNames{
+				Kind:     helmv2.HelmReleaseKind,
+				Plural:   plural,
+				Singular: "helmrelease",
+			},
+			Scope: apix.NamespaceScoped,
+			Versions: []apix.CustomResourceDefinitionVersion{
+				{
+					Name:    helmv2.GroupVersion.Version,
+					Served:  true,
+					Storage: true,
+					Schema: &apix.CustomResourceValidation{
+						OpenAPIV3Schema: &apix.JSONSchemaProps{Type: "object", XPreserveUnknownFields: new(true)},
+					},
+				},
+			},
+		},
+	}
+}
 
 func crdFixture(t *testing.T, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
 	testutil.GitInit(t, dir)
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [flux/ks.yaml]\n")
-	testutil.WriteFile(t, dir, "flux/ks.yaml", ksYAML("apps", "apps", ""))
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- rs.yaml\n")
-	rs := strings.ReplaceAll(
-		issueResourceSet,
-		"        interval: 1h\n",
-		"        suspend: true\n        interval: 1h\n",
-	)
-	testutil.WriteFile(t, dir, "apps/rs.yaml", rs)
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("flux/ks.yaml"))
+	testutil.WriteFile(t, dir, "flux/ks.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("rs.yaml"))
+	rs := operatorResourceSet(true)
+	if mode == "helm produced" {
+		rs.Spec.DependsOn = append(
+			[]fluxopv1.Dependency{
+				{APIVersion: helmv2.GroupVersion.String(), Kind: manifest.KindHelmRelease, Name: "crd-producer"},
+			},
+			rs.Spec.DependsOn...)
+	}
+	testutil.WriteManifests(t, dir, "apps/rs.yaml", rs)
 	switch mode {
 	case "supplied":
-		testutil.WriteFile(t, dir, "apps/crd.yaml", helmReleaseCRD)
-		testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- rs.yaml\n- crd.yaml\n")
+		testutil.WriteManifests(t, dir, "apps/crd.yaml", helmReleaseCRD())
+		testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("rs.yaml", "crd.yaml"))
 	case "indexed", "unreferenced":
-		testutil.WriteFile(t, dir, "indexed/crd.yaml", helmReleaseCRD)
+		testutil.WriteManifests(t, dir, "indexed/crd.yaml", helmReleaseCRD())
 		if mode == "indexed" {
-			testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- rs.yaml\n- ../indexed/crd.yaml\n")
+			testutil.WriteFile(
+				t,
+				dir,
+				"apps/kustomization.yaml",
+				manifesttest.Resources("rs.yaml", "../indexed/crd.yaml"),
+			)
 		}
 	case "produced", "unordered":
 		dependency := ""
 		if mode == "produced" {
 			dependency = "crds"
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"flux/ks.yaml",
-			ksYAML("apps", "apps", dependency)+"---\n"+ksYAML("crds", "crds", ""),
+			dagOwner("apps", "apps", dependency),
+			dagOwner("crds", "crds", ""),
 		)
-		testutil.WriteFile(t, dir, "crds/kustomization.yaml", "resources:\n- crd.yaml\n")
-		testutil.WriteFile(t, dir, "crds/crd.yaml", helmReleaseCRD)
+		testutil.WriteFile(t, dir, "crds/kustomization.yaml", manifesttest.Resources("crd.yaml"))
+		testutil.WriteManifests(t, dir, "crds/crd.yaml", helmReleaseCRD())
 	case "helm produced", "sibling hr":
-		testutil.WriteFile(t, dir, "flux/ks.yaml", ksYAML("apps", "apps", ""))
-		if mode == "helm produced" {
-			rs = strings.Replace(
-				rs,
-				"  dependsOn:\n",
-				"  dependsOn:\n    - apiVersion: helm.toolkit.fluxcd.io/v2\n      kind: HelmRelease\n      name: crd-producer\n",
-				1,
-			)
-		}
-		testutil.WriteFile(t, dir, "apps/rs.yaml", rs)
-		testutil.WriteFile(t, dir, "apps/producer.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: crd-producer, namespace: flux-system}
-spec:
- interval: 1h
- chart:
-  spec:
-   chart: charts/crds
-   sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`)
-		testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- rs.yaml\n- producer.yaml\n")
-		testutil.WriteFile(t, dir, "charts/crds/Chart.yaml", "apiVersion: v2\nname: crds\nversion: 0.1.0\n")
-		testutil.WriteFile(t, dir, "charts/crds/templates/crd.yaml", helmReleaseCRD)
+		testutil.WriteFile(t, dir, "flux/ks.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+		release := testutil.HelmRelease("crd-producer", "flux-system", "charts/crds", manifest.BootstrapSourceID)
+		release.Spec.Interval.Duration = time.Hour
+		testutil.WriteManifests(t, dir, "apps/producer.yaml", release)
+		testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("rs.yaml", "producer.yaml"))
+		testutil.WriteFile(t, dir, "charts/crds/Chart.yaml", manifesttest.ChartMetadata("crds", "0.1.0"))
+		testutil.WriteManifests(t, dir, "charts/crds/templates/crd.yaml", helmReleaseCRD())
 	}
 	return dir
 }
@@ -148,7 +150,7 @@ spec:
 func assertIssueChildren(t *testing.T, o *Orchestrator) {
 	t.Helper()
 	id := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "flux-operator",
@@ -165,9 +167,7 @@ func assertIssueChildren(t *testing.T, o *Orchestrator) {
 			o.store.HasInventory(id),
 		)
 	}
-	docs, err := testutil.DecodeDocs(strings.NewReader(issueResourceSet))
-	assert.FatalIf(t, err != nil, "%v", err)
-	spec := docs[0]["spec"].(map[string]any)
+	spec := manifesttest.Document(operatorResourceSet(false))["spec"].(map[string]any)
 	children := spec["resources"].([]any)
 	want := make([]map[string]any, 0, len(children))
 	for _, child := range children {
@@ -270,7 +270,7 @@ func TestWarnMissingCRDs_NoAcceptedInputs(t *testing.T) {
 }
 
 func BenchmarkWarnMissingCRDs_NoAcceptedInputs(b *testing.B) {
-	manifest.KindOf(&manifest.RawObject{APIVersion: "apiextensions.k8s.io/v1", Kind: manifest.KindCustomResourceDefinition}).
+	manifest.KindOf(&manifest.RawObject{APIVersion: apix.SchemeGroupVersion.String(), Kind: manifest.KindCustomResourceDefinition}).
 		Namespaced()
 	var allocations [2]float64
 	for i, repeats := range []int{1, 32} {
@@ -293,7 +293,7 @@ func missingCRDsWithoutAcceptedInputs(repeats int) *Orchestrator {
 	for range repeats {
 		for _, name := range []string{"a.example.com", "b.example.com"} {
 			rs.DependsOn = append(rs.DependsOn, fluxopv1.Dependency{
-				APIVersion: "apiextensions.k8s.io/v1",
+				APIVersion: apix.SchemeGroupVersion.String(),
 				Kind:       manifest.KindCustomResourceDefinition,
 				Name:       name,
 			})
@@ -321,12 +321,12 @@ func TestWarnMissingCRDs_FinalEligibilityAndOrdering(t *testing.T) {
 		},
 	}
 	crdA := manifest.NamedResource{
-		Group: "apiextensions.k8s.io",
+		Group: apix.GroupName,
 		Kind:  manifest.KindCustomResourceDefinition,
 		Name:  "a.example.com",
 	}
 	crdB := manifest.NamedResource{
-		Group: "apiextensions.k8s.io",
+		Group: apix.GroupName,
 		Kind:  manifest.KindCustomResourceDefinition,
 		Name:  "b.example.com",
 	}
@@ -360,7 +360,7 @@ func TestWarnMissingCRDs_FinalEligibilityAndOrdering(t *testing.T) {
 		}
 		rs.DependsOn = append(rs.DependsOn,
 			fluxopv1.Dependency{APIVersion: "example.test/v1", Kind: crdA.Kind, Name: crdA.Name},
-			fluxopv1.Dependency{APIVersion: "v1", Kind: crdB.Kind, Name: crdB.Name})
+			fluxopv1.Dependency{APIVersion: corev1.SchemeGroupVersion.String(), Kind: crdB.Kind, Name: crdB.Name})
 		for _, dep := range rs.DependsOn {
 			manifest.KindOf(&manifest.RawObject{APIVersion: dep.APIVersion, Kind: dep.Kind}).Namespaced()
 		}
@@ -428,8 +428,8 @@ func testWarnMissingCRDsFinalEligibilityAndOrderingTail(
 				Resource: crd,
 				Subject:  manifest.DiagnosticFor(crd, nil),
 				Related: []manifest.NamedResource{
-					{Group: "fluxcd.controlplane.io", Kind: manifest.KindResourceSet, Namespace: "ns", Name: "a"},
-					{Group: "fluxcd.controlplane.io", Kind: manifest.KindResourceSet, Namespace: "ns", Name: "z"},
+					{Group: fluxopv1.GroupVersion.Group, Kind: manifest.KindResourceSet, Namespace: "ns", Name: "a"},
+					{Group: fluxopv1.GroupVersion.Group, Kind: manifest.KindResourceSet, Namespace: "ns", Name: "z"},
 				},
 				Category: manifest.WarnMissingCRD,
 				Count:    1,
@@ -511,98 +511,6 @@ func testWarnMissingCRDsFinalEligibilityAndOrderingTail(
 			)
 		},
 		)
-	}
-}
-
-func testMissingCRDsChildrenAndProducersCase(
-	t *testing.T,
-	testCaseInput *struct {
-		mode string
-
-		enabled bool
-	},
-) {
-	t.Helper()
-
-	dir := crdFixture(t, testCaseInput.mode)
-	var allowed []string
-	if testCaseInput.enabled {
-		allowed = []string{manifest.KindCustomResourceDefinition}
-	}
-	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
-		[]Tree{{Path: dir, RepoRoot: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
-		Config{CacheDir: t.TempDir(), Concurrency: 2, AllowMissingKinds: allowed},
-	)
-	assert.FatalIf(t, len(renderedSingleton1) != 1, "missing render: %v", err)
-	o := renderedSingleton1[0].Orchestrator
-	res := renderedSingleton1[0].Result
-	if (testCaseInput.mode == "absent" || testCaseInput.mode == "unreferenced") &&
-		!testCaseInput.enabled {
-		assert.FatalIf(
-			t,
-			err == nil || !strings.Contains(err.Error(), "dependency not found"),
-			"strict absent error=%v",
-			err,
-		)
-		assert.Equal(
-			t,
-			o.store.GetArtifact(
-				manifest.NamedResource{
-					Group:     "fluxcd.controlplane.io",
-					Kind:      manifest.KindResourceSet,
-					Namespace: "flux-system",
-					Name:      "flux-operator",
-				},
-				store.ArtifactContent,
-			) == nil,
-			true,
-		)
-		return
-	}
-	assert.FatalIf(t, err != nil, "%v", err)
-	assertIssueChildren(t, o)
-	crd := manifest.NamedResource{
-		Group: "apiextensions.k8s.io",
-		Kind:  manifest.KindCustomResourceDefinition,
-		Name:  "helmreleases.helm.toolkit.fluxcd.io",
-	}
-	var warnings []manifest.Warning
-	{
-		wValues := res.Warnings
-		for wIndex := range wValues {
-			w := wValues[wIndex]
-
-			if w.Category == manifest.WarnMissingCRD {
-				warnings = append(warnings, w)
-			}
-		}
-	}
-	if testCaseInput.mode == "absent" || testCaseInput.mode == "unreferenced" {
-		assert.Diff(
-			t,
-			warnings,
-			[]manifest.Warning{
-				{
-					Resource: crd,
-					Subject:  manifest.DiagnosticFor(crd, nil),
-					Related: []manifest.NamedResource{
-						{
-							Group:     "fluxcd.controlplane.io",
-							Kind:      manifest.KindResourceSet,
-							Namespace: "flux-system",
-							Name:      "flux-operator",
-						},
-					},
-					Category: manifest.WarnMissingCRD,
-					Count:    1,
-					Message:  "CRD " + crd.String() + " absent from offline inputs; accepted for ResourceSet.fluxcd.controlplane.io/flux-system/flux-operator",
-				},
-			},
-		)
-		assert.Equal(t, o.store.GetObject(crd) == nil, true)
-	} else {
-		assert.Equal(t, len(warnings), 0)
-		assert.Equal(t, o.store.GetObject(crd) != nil, true)
 	}
 }
 

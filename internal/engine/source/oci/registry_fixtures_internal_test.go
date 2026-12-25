@@ -2,8 +2,6 @@ package oci
 
 import (
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -15,6 +13,8 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"oras.land/oras-go/v2/content"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -136,18 +136,10 @@ func mustManifestJSON(t *testing.T, config manifestBlob, layers ...manifestBlob)
 	m := ocispec.Manifest{
 		SchemaVersion: 2,
 		MediaType:     ocispec.MediaTypeImageManifest,
-		Config: ocispec.Descriptor{
-			MediaType: config.mediaType,
-			Digest:    digest.Digest(sha256Digest(config.data)),
-			Size:      int64(len(config.data)),
-		},
+		Config:        content.NewDescriptorFromBytes(config.mediaType, config.data),
 	}
 	for _, layer := range layers {
-		m.Layers = append(m.Layers, ocispec.Descriptor{
-			MediaType: layer.mediaType,
-			Digest:    digest.Digest(sha256Digest(layer.data)),
-			Size:      int64(len(layer.data)),
-		})
+		m.Layers = append(m.Layers, content.NewDescriptorFromBytes(layer.mediaType, layer.data))
 	}
 	b, err := json.Marshal(m)
 	assert.NoError(t, err)
@@ -156,8 +148,7 @@ func mustManifestJSON(t *testing.T, config manifestBlob, layers ...manifestBlob)
 }
 
 func sha256Digest(b []byte) string {
-	sum := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(sum[:])
+	return digest.FromBytes(b).String()
 }
 
 func mustURL(t *testing.T, raw string) *url.URL {

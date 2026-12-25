@@ -11,12 +11,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -583,7 +586,7 @@ func TestAdmission_Warnings(t *testing.T) {
 func testDiscardPinnedWorkingTreeFilesPreservesSourcesRuntimeAlias(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "nested/dirty.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dirty}\n")
+	testutil.WriteManifests(t, root, "nested/dirty.yaml", manifesttest.ConfigMap("", "dirty", nil))
 	st := store.New()
 	d := Session{cfg: Config{Path: root, Store: st}, loader: loader.New(st)}
 	t.Cleanup(d.loader.Close)
@@ -779,7 +782,7 @@ func addSourceAuthority(t *testing.T, st *store.Store, id manifest.NamedResource
 	st.AddObject(owner)
 	producer := &manifest.RawObject{
 		APIVersion: manifest.FluxOperatorDomain + "/v1",
-		Kind:       "FluxInstance",
+		Kind:       fluxopv1.FluxInstanceKind,
 		Name:       "flux",
 		Namespace:  id.Namespace,
 		Spec: map[string]any{

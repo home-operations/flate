@@ -1,1 +1,0 @@
-flate error: invalid argument "unsupported" for "-o, --output" flag: must be one of: table, yaml, json, name

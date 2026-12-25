@@ -13,6 +13,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -54,13 +55,8 @@ func testLoaderIndependentRootsCase(t *testing.T, testCaseInput *string,
 
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "plain/empty.txt", "")
-	testutil.WriteFile(t, root, "builder/kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"builder/ks.yaml",
-		testutil.KustomizationYAML("child", "apps", "  path: ./leaf\n"),
-	)
+	testutil.WriteFile(t, root, "builder/kustomization.yaml", manifesttest.Resources("ks.yaml"))
+	testutil.WriteManifests(t, root, "builder/ks.yaml", manifesttest.Kustomization("apps", "child", "./leaf"))
 	l := New(store.New())
 	l.SourceRoot = root
 	l.Store.AddObject(&manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./builder"})
@@ -101,9 +97,9 @@ func testLoaderIndependentRootsCase(t *testing.T, testCaseInput *string,
 func testLoaderIndependentRootsRetainedNativeViews(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, name := range []string{"first", "second"} {
-		testutil.WriteFile(t, root, name+"/ks.yaml", testutil.KustomizationYAML(name, "apps", "  {path: ./apps}\n"))
+		testutil.WriteManifests(t, root, name+"/ks.yaml", manifesttest.Kustomization("apps", name, "./apps"))
 	}
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
@@ -125,12 +121,7 @@ func testLoaderIndependentRootsRetainedNativeViews(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = fs.Stat(view, "second/late.yaml")
 	assert.FatalIf(t, !errors.Is(err, fs.ErrNotExist), "uncreated file error = %v, want not exist", err)
-	testutil.WriteFile(
-		t,
-		root,
-		"second/late.yaml",
-		testutil.KustomizationYAML("late", "apps", "  {path: ./apps}\n"),
-	)
+	testutil.WriteManifests(t, root, "second/late.yaml", manifesttest.Kustomization("apps", "late", "./apps"))
 	n, err = loadForTest(t.Context(), t, l, filepath.Join(root, "second"))
 	assert.NoError(t, err)
 	assert.FatalIf(
@@ -186,8 +177,8 @@ func testLoaderIndependentRootsRetainedNativeViews(t *testing.T) {
 func testLoaderIndependentRootsAdmittedMembership(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "first.yaml", testutil.KustomizationYAML("first", "apps", "  {path: ./apps}\n"))
+	root := testutil.TempDir(t)
+	testutil.WriteManifests(t, root, "first.yaml", manifesttest.Kustomization("apps", "first", "./apps"))
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
 	admittedDirectory2, err := gittree.OpenDirectory(t.Context(), location)
@@ -201,7 +192,7 @@ func testLoaderIndependentRootsAdmittedMembership(t *testing.T) {
 		gittree.ViewOptions{Mode: gittree.Source, Current: admitted.FS},
 	)
 	assert.NoError(t, err)
-	testutil.WriteFile(t, root, "second.yaml", testutil.KustomizationYAML("second", "apps", "  {path: ./apps}\n"))
+	testutil.WriteManifests(t, root, "second.yaml", manifesttest.Kustomization("apps", "second", "./apps"))
 	s := store.New()
 	s.SetArtifact(
 		manifest.BootstrapSourceID,
@@ -237,12 +228,7 @@ func testLoaderIndependentRootsCase2(t *testing.T, testCaseInput *struct {
 		testutil.KustomizationID("apps", "second"),
 	}
 	for i, root := range roots {
-		testutil.WriteFile(
-			t,
-			root,
-			"ks.yaml",
-			testutil.KustomizationYAML(ids[i].Name, ids[i].Namespace, "  {path: ./apps}\n"),
-		)
+		testutil.WriteManifests(t, root, "ks.yaml", manifesttest.Kustomization(ids[i].Namespace, ids[i].Name, "./apps"))
 	}
 	l := New(store.New())
 	if testCaseInput.bounded {

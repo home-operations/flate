@@ -129,7 +129,12 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 		if relErr != nil {
 			return nil, fmt.Errorf("entry path: %w", relErr)
 		}
-		authored, err := d.hasEntryBuilder(d.cfg.Input)
+		authored, err := d.hasEntryBuilder(input)
+		// A source filter may hide an authored builder. A synthetic one must not replace it.
+		if err == nil && !authored && input.Extent == store.ExtentFiltered &&
+			!gittree.PreservesFiles(d.bootstrapInput, input) {
+			authored, err = d.hasEntryBuilder(d.bootstrapInput)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -366,23 +371,20 @@ func (d *Session) loadPlan(ctx context.Context) error {
 
 func (d *Session) clusterEntries(roots []clusterRoot, input *store.SourceArtifact, scan string) ([]Entry, error) {
 	owned := ownedRoots(roots)
-	entries := map[string]Entry{}
+	entries := map[manifest.ClusterID]Entry{}
 	for i := range roots {
 		root := &roots[i]
 		if len(root.qualifying) == 0 || owned[i] {
 			continue
 		}
-		anchor := root.clusterAnchor(input.LocalPath, scan)
-		coordinate := anchor.target
-		entry := entries[coordinate]
-		entry.ID = manifest.ClusterID(coordinate)
-		entry.Path = filepath.Join(input.LocalPath, filepath.FromSlash(coordinate))
+		id, target := root.clusterEntryPaths(input.LocalPath, scan)
+		entry := entries[id]
+		entry.ID = id
+		entry.Path = filepath.Join(input.LocalPath, filepath.FromSlash(string(id)))
 		entry.Input = input
-		if anchor.source != (manifest.NamedResource{}) {
-			entry.target = entry.Path
-		}
+		entry.target = cmp.Or(target, entry.target)
 		entry.roots = append(entry.roots, i)
-		entries[coordinate] = entry
+		entries[id] = entry
 	}
 	if len(entries) == 0 {
 		coordinate, _ := filepath.Rel(input.LocalPath, scan)
@@ -396,8 +398,8 @@ func (d *Session) clusterEntries(roots []clusterRoot, input *store.SourceArtifac
 		}}, nil
 	}
 	result := make([]Entry, 0, len(entries))
-	for _, coordinate := range slices.Sorted(maps.Keys(entries)) {
-		entry := entries[coordinate]
+	for _, id := range slices.Sorted(maps.Keys(entries)) {
+		entry := entries[id]
 		inventory := entry.Path
 		if len(entries) == 1 {
 			inventory = scan
@@ -409,12 +411,14 @@ func (d *Session) clusterEntries(roots []clusterRoot, input *store.SourceArtifac
 		entry.Path = inventory
 		entry.partitioned = entry.Path != scan
 		if entry.target != "" {
-			file, err := d.lookupEntryBuilder(input, entry.target, coordinate)
+			target := entry.target
+			entry.target = filepath.Join(input.LocalPath, filepath.FromSlash(target))
+			file, err := d.lookupEntryBuilder(input, entry.target, target)
 			if err != nil {
 				return nil, err
 			}
 			entry.builder = &file
-			entry.packagePath = entry.plannedBootstrapPath(coordinate, roots, file)
+			entry.packagePath = entry.plannedBootstrapPath(target, roots, file)
 		}
 		result = append(result, entry)
 	}
@@ -474,15 +478,33 @@ func (r *clusterRoot) partitionAnchors(input *store.SourceArtifact) []clusterRoo
 	return slices.DeleteFunc(roots, func(part clusterRoot) bool { return len(part.seeds) == 0 })
 }
 
-func (r *clusterRoot) clusterAnchor(inputRoot, scan string) bootstrapAnchor {
-	if len(r.anchors) == 1 {
-		anchor := r.anchors[0]
-		absolute := filepath.Join(inputRoot, filepath.FromSlash(anchor.target))
-		if safepath.Contains(scan, absolute) {
-			return anchor
+//nolint:gocritic // Nested workload targets need not coincide with the cluster's inventory coordinate.
+func (r *clusterRoot) clusterEntryPaths(inputRoot, scan string) (manifest.ClusterID, string) {
+	id := manifest.ClusterID(r.Path)
+	if len(r.anchors) == 0 {
+		return id, ""
+	}
+	anchor := r.anchors[0]
+	for _, other := range r.anchors[1:] {
+		if anchor.source == (manifest.NamedResource{}) || anchor.source != other.source {
+			return id, ""
+		}
+		if safepath.Contains(other.target, anchor.target) {
+			anchor = other
 		}
 	}
-	return bootstrapAnchor{target: r.Path}
+	outside := func(other bootstrapAnchor) bool { return !safepath.Contains(anchor.target, other.target) }
+	if !safepath.Contains(scan, filepath.Join(inputRoot, filepath.FromSlash(anchor.target))) ||
+		slices.ContainsFunc(r.anchors, outside) {
+		return id, ""
+	}
+	if len(r.anchors) == 1 {
+		id = manifest.ClusterID(anchor.target)
+	}
+	if anchor.source == (manifest.NamedResource{}) {
+		return id, ""
+	}
+	return id, anchor.target
 }
 
 func ownedRoots(roots []clusterRoot) []bool {

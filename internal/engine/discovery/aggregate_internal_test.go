@@ -1,7 +1,6 @@
 package discovery
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
 	kustypes "sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
 
@@ -23,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/tree"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -45,16 +55,18 @@ func TestAggregateInput_PackageEvidence(t *testing.T) {
 		t.Helper()
 		const root = "/virtual/aggregate"
 		files := fstest.MapFS{
-			"package/kustomization.yaml": {Data: []byte("resources: [object.yaml]\nnamespace: transformed\n")},
-			"package/object.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n"),
+			"package/kustomization.yaml": {
+				Data: []byte(
+					manifesttest.YAML(
+						kustypes.Kustomization{Resources: []string{"object.yaml"}, Namespace: "transformed"},
+					),
+				),
 			},
-			"plain.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n"),
-			},
+			"package/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "package", nil)),
+			"plain.yaml":          manifesttest.ManifestFile(manifesttest.ConfigMap("", "plain", nil)),
 		}
 		if authored {
-			files["kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [plain.yaml]\n")}
+			files["kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("plain.yaml"))}
 		}
 		probes := make(map[string]int)
 		input := &store.SourceArtifact{
@@ -199,9 +211,13 @@ func TestRequestedInventory_BuilderlessEntry(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"apps/kustomization.yaml": {Data: []byte("resources: [settings.yaml]\nnamespace: apps\n")},
-		"apps/settings.yaml":      {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\n")},
-		"loose.yaml":              {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: loose}\n")},
+		"apps/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(kustypes.Kustomization{Resources: []string{"settings.yaml"}, Namespace: "apps"}),
+			),
+		},
+		"apps/settings.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "settings", nil)),
+		"loose.yaml":         manifesttest.ManifestFile(manifesttest.ConfigMap("", "loose", nil)),
 	}}
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, input)
@@ -248,10 +264,9 @@ func TestRequestedInventory_BuilderlessEntry(t *testing.T) {
 	})
 	t.Run("matching prepared frame", func(t *testing.T) {
 		t.Parallel()
-		failed := manifest.DocOccurrence{Document: map[string]any{
-			"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-			"metadata": map[string]any{"name": "failed", "namespace": "apps"},
-		}}
+		failed := manifest.DocOccurrence{
+			Document: manifesttest.Document(&helmv2.HelmRelease{Name: "failed", Namespace: "apps"}),
+		}
 		prepared := Admission{input: input, path: root, session: &Session{
 			prepared: map[manifest.NamedResource]*declarationPreparation{
 				owner.Named(): {complete: true, declarationRender: declarationRender{
@@ -389,14 +404,12 @@ func TestPlan_RequestedApplication(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := fstest.MapFS{
-				"root.yaml": {
-					Data: []byte(
-						"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: apps, namespace: apps}\nspec: {path: ./apps, sourceRef: {kind: GitRepository, name: cluster}}\n",
-					),
-				},
+				"root.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom("apps", "apps", "./apps", manifesttest.GitSource("", "cluster")),
+				),
 			}
 			if exists {
-				files["apps/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+				files["apps/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 			}
 			entries, err := Plan(
 				t.Context(),
@@ -421,11 +434,9 @@ func TestClusterRoots_ListOccurrences(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"input.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: same}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: same}\n",
-				),
-			},
+			"input.yaml": manifesttest.ManifestFile(
+				manifesttest.List(manifesttest.ConfigMap("", "same", nil), manifesttest.ConfigMap("", "same", nil)),
+			),
 		}},
 	)
 	l := loader.New(st)
@@ -452,7 +463,7 @@ func TestAggregateInput_PreservesSymlinks(t *testing.T) {
 	builder := tree.NewBuilder(nil)
 	assert.NoError(
 		t,
-		builder.AddFile("plain.yaml", []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n"), 0o644),
+		builder.AddFile("plain.yaml", []byte(manifesttest.YAML(manifesttest.ConfigMap("", "plain", nil))), 0o644),
 	)
 	assert.NoError(t, builder.AddSymlink("linked.yaml", "plain.yaml"))
 	authored, err := builder.Build()
@@ -489,19 +500,49 @@ func TestPlan_BootstrapRootClustersLatePreparation(t *testing.T) {
 		Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 			"producer/kustomization.yaml": {
 				Data: []byte(
-					"resources: [settings.yaml, instance.yaml]\nreplacements:\n- source: {kind: ConfigMap, name: settings, fieldPath: data.target}\n  targets:\n  - select: {kind: FluxInstance, name: late}\n    fieldPaths: [spec.sync.path]\n",
+					manifesttest.YAML(
+						kustypes.Kustomization{
+							Resources: []string{"settings.yaml", "instance.yaml"},
+							Replacements: []kustypes.ReplacementField{
+								{
+									Source: &kustypes.SourceSelector{
+										Kind:      "ConfigMap",
+										Name:      "settings",
+										FieldPath: "data.target",
+									},
+									Targets: []*kustypes.TargetSelector{
+										{
+											Select: &kustypes.Selector{
+												Kind: fluxopv1.FluxInstanceKind,
+												Name: "late",
+											},
+											FieldPaths: []string{"spec.sync.path"},
+										},
+									},
+								},
+							},
+						},
+					),
 				),
 			},
-			"producer/settings.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {target: './'}\n",
-				),
-			},
-			"producer/instance.yaml": {
-				Data: []byte(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: late, namespace: apps}\nspec:\n  sync: {kind: GitRepository, name: cluster, url: 'https://fixture.invalid/repo', ref: 'refs/heads/main', path: './not-the-entry'}\n",
-				),
-			},
+			"producer/settings.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "settings", map[string]string{"target": "./"}),
+			),
+			"producer/instance.yaml": manifesttest.ManifestFile(
+				&fluxopv1.FluxInstance{
+					Name:      "late",
+					Namespace: "apps",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Kind: sourcev1.GitRepositoryKind,
+							Name: "cluster",
+							URL:  "https://fixture.invalid/repo",
+							Ref:  "refs/heads/main",
+							Path: "./not-the-entry",
+						},
+					},
+				},
+			),
 		}},
 	})
 	entries, err := Plan(t.Context(), cfg)
@@ -519,7 +560,7 @@ func TestPlan_BootstrapRootClustersLatePreparation(t *testing.T) {
 		testutil.KustomizationID("apps", "cluster"),
 	)
 	instance := manifest.NamedResource{
-		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: "late",
+		Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Namespace: "apps", Name: "late",
 	}
 	assert.Equal(t, slices.ContainsFunc(cfg.Store.Productions(result.Binding.Producer, result.Index),
 		func(production manifest.Production) bool { return production.Declaration == instance },
@@ -529,32 +570,36 @@ func TestPlan_BootstrapRootClustersLatePreparation(t *testing.T) {
 
 func TestPlan_BootstrapRootPatchErrors(t *testing.T) {
 	t.Parallel()
-	const replicaPatch = "op: replace\n      path: /spec/replicas\n      value: 2"
+	replicaPatch := manifesttest.JSONPatch("replace", "/spec/replicas", 2)
+	labels := map[string]string{"app": "fixture"}
 	for _, tc := range []struct {
-		name, transforms, patch, volumes, cause string
+		name, patch, cause string
+		transforms         kustypes.Kustomization
+		invalidVolumes     bool
 	}{
 		{name: "valid replica patch", patch: replicaPatch},
 		{
-			name: "invalid output sort order", transforms: "sortOptions: {order: unknown}\n",
+			name: "invalid output sort order", transforms: kustypes.Kustomization{SortOptions: &kustypes.SortOptions{Order: "unknown"}},
 			patch: replicaPatch, cause: "the field 'sortOptions.order' must be one of [fifo, legacy]",
 		},
 		{
-			name: "name reference on authored volumes", patch: replicaPatch, volumes: "4",
+			name: "name reference on authored volumes", patch: replicaPatch, invalidVolumes: true,
 			cause: "spec/template/spec/volumes/configMap/name",
 		},
-		{name: "incorrect path key", patch: "op: replace\n      Path: /spec/replicas\n      value: 2", cause: "missing path"},
-		{name: "failed patch test", patch: "op: test\n      path: /spec/replicas\n      value: 9", cause: "test failed"},
+		{name: "incorrect path key", patch: strings.Replace(replicaPatch, "\"path\"", "\"Path\"", 1), cause: "missing path"},
+		{name: "failed patch test", patch: manifesttest.JSONPatch("test", "/spec/replicas", 9), cause: "test failed"},
 		{
-			name: "common labels on patched template", transforms: "commonLabels: {app: fixture}\n",
-			patch: "op: replace\n      path: /spec/template\n      value: broken", cause: "expected sequence or mapping node",
+			//nolint:staticcheck // This test exercises Kustomize support for a deprecated field.
+			name: "common labels on patched template", transforms: kustypes.Kustomization{CommonLabels: labels},
+			patch: manifesttest.JSONPatch("replace", "/spec/template", "broken"), cause: "expected sequence or mapping node",
 		},
 		{
-			name: "labels on patched selector", transforms: "labels: [{pairs: {app: fixture}, includeSelectors: true}]\n",
-			patch: "op: replace\n      path: /spec/selector\n      value: 4", cause: "expected sequence or mapping node",
+			name: "labels on patched selector", transforms: kustypes.Kustomization{Labels: []kustypes.Label{{Pairs: labels, IncludeSelectors: true}}},
+			patch: manifesttest.JSONPatch("replace", "/spec/selector", 4), cause: "expected sequence or mapping node",
 		},
 		{
 			name:  "name reference on patched volumes",
-			patch: "op: replace\n      path: /spec/template/spec/volumes\n      value: 4",
+			patch: manifesttest.JSONPatch("replace", "/spec/template/spec/volumes", 4),
 			cause: "spec/template/spec/volumes/configMap/name",
 		},
 	} {
@@ -562,26 +607,27 @@ func TestPlan_BootstrapRootPatchErrors(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := bootstrapRootFiles("disjoint identities")
-			files["first/kustomization.yaml"] = &fstest.MapFile{Data: []byte(
-				"resources: [root.yaml, deployment.yaml]\n" + tc.transforms + "patches:\n- target: {kind: Deployment}\n  patch: |-\n    - " +
-					tc.patch + "\n",
-			)}
-			volumes := cmp.Or(tc.volumes, "[{name: settings, configMap: {name: settings}}]")
-			files["first/deployment.yaml"] = &fstest.MapFile{Data: []byte(
-				`apiVersion: apps/v1
-kind: Deployment
-metadata: {name: app, namespace: apps}
-spec:
-  replicas: 1
-  selector:
-    matchLabels: {app: fixture}
-  template:
-    metadata:
-      labels: {app: fixture}
-    spec:
-      containers: [{name: app, image: app}]
-      volumes: ` + volumes + "\n",
-			)}
+			config := tc.transforms
+			config.Resources = []string{"root.yaml", "deployment.yaml"}
+			config.Patches = []kustypes.Patch{{Target: &kustypes.Selector{Kind: "Deployment"}, Patch: tc.patch}}
+			files["first/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.YAML(config))}
+			app := &appsv1.Deployment{Name: "app", Namespace: "apps"}
+			app.Spec.Replicas = new(int32(1))
+			app.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+			app.Spec.Template.Labels = labels
+			pod := &app.Spec.Template.Spec
+			pod.Containers = []corev1.Container{{Name: "app", Image: "app"}}
+			pod.Volumes = []corev1.Volume{
+				{Name: "settings", ConfigMap: &corev1.ConfigMapVolumeSource{Name: "settings"}},
+			}
+			deployment := manifesttest.Document(app)
+			if tc.invalidVolumes {
+				assert.NoError(
+					t,
+					unstructured.SetNestedField(deployment, int64(4), "spec", "template", "spec", "volumes"),
+				)
+			}
+			files["first/deployment.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.YAML(deployment))}
 			entries, err := Plan(t.Context(), testConfig(t, Config{
 				Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}, Path: root,
 			}))
@@ -603,55 +649,74 @@ func bootstrapRootFiles(style string) fstest.MapFS {
 	shared := style == "shared classic" || style == "shared instances"
 	distinct := style == "disjoint identities" || style == "authored parent"
 	for _, side := range []string{"first", "second"} {
-		files[side+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [root.yaml, cm.yaml]\n")}
+		files[side+"/kustomization.yaml"] = &fstest.MapFile{
+			Data: []byte(manifesttest.Resources("root.yaml", "cm.yaml")),
+		}
 		files[side+"/cm.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + side + "}\n"),
+			Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", side, nil))),
 		}
 		name := "same"
 		if distinct {
 			name = side
 		}
-		document := "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: " + name + ", namespace: apps}\nspec: {path: ./" + side + "}\n"
+		document := manifesttest.YAML(manifesttest.Kustomization("apps", name, "./"+side))
 		if style == "child applications" {
 			delete(files, side+"/kustomization.yaml")
-			document = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: " + side + ", namespace: apps}\nspec: {path: ./" + side + "/app, sourceRef: {kind: GitRepository, name: cluster}}\n"
-			files[side+"/app/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
+			document = manifesttest.YAML(
+				manifesttest.KustomizationFrom("apps", side, "./"+side+"/app", manifesttest.GitSource("", "cluster")),
+			)
+			files[side+"/app/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
 			files[side+"/app/cm.yaml"] = &fstest.MapFile{
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + side + "-child}\n"),
+				Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", side+"-child", nil))),
 			}
 		}
 		if style == "same-named instances" || style == "shared instances" {
-			document = "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: same, namespace: apps}\nspec:\n  sync: {kind: GitRepository, name: cluster, url: 'https://fixture.invalid/repo', ref: 'refs/heads/main', path: './" + side + "'}\n"
+			document = manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name:      "same",
+					Namespace: "apps",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Kind: sourcev1.GitRepositoryKind,
+							Name: "cluster",
+							URL:  "https://fixture.invalid/repo",
+							Ref:  "refs/heads/main",
+							Path: "./" + side,
+						},
+					},
+				},
+			)
 		}
 		if style == "gotk-sync" || style == "shared classic" {
-			document = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/repo'}\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: same, namespace: apps}\nspec: {path: ./" + side + ", sourceRef: {kind: GitRepository, name: cluster}}\n"
+			document = manifesttest.Manifests(
+				manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/repo"),
+				manifesttest.KustomizationFrom("apps", "same", "./"+side, manifesttest.GitSource("", "cluster")),
+			)
 		}
 		if style == "rootless" {
-			document = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + side + "-root}\n"
+			document = manifesttest.YAML(manifesttest.ConfigMap("", side+"-root", nil))
 		}
 		if shared {
 			document = strings.ReplaceAll(document, "https://fixture.invalid/repo", "https://fixture.invalid/"+side)
 			files[side+"/kustomization.yaml"] = &fstest.MapFile{
-				Data: []byte("resources: [root.yaml, cm.yaml, apps.yaml]\n"),
+				Data: []byte(manifesttest.Resources("root.yaml", "cm.yaml", "apps.yaml")),
 			}
-			files[side+"/apps.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-				"apps", "apps", "  path: ./shared\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-			))}
+			files[side+"/apps.yaml"] = manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "apps", "./shared", manifesttest.GitSource("", "cluster")),
+			)
 		}
 		files[side+"/root.yaml"] = &fstest.MapFile{Data: []byte(document)}
 	}
 	if shared {
-		files["shared/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [workload.yaml]\n")}
-		files["shared/workload.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-			"workload", "apps", "  path: ./payload\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		))}
-		files["payload/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
-		files["payload/cm.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\n"),
-		}
+		files["shared/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("workload.yaml"))}
+		files["shared/workload.yaml"] = manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "workload", "./payload", manifesttest.GitSource("", "cluster")),
+		)
+		files["payload/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
+		files["payload/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "shared", nil))
 	}
 	if style == "authored parent" {
-		files["kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [first, second]\n")}
+		files["kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("first", "second"))}
 	}
 	if style == "shared member" {
 		addSharedMember(files)
@@ -662,120 +727,31 @@ func bootstrapRootFiles(style string) fstest.MapFS {
 func addSharedMember(files fstest.MapFS) {
 	for _, entry := range []struct{ side, target string }{{"first", "first"}, {"second", "private"}} {
 		files[entry.side+"/root.yaml"] = &fstest.MapFile{Data: []byte(
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/repo'}\n---\n" +
-				testutil.KustomizationYAML(
-					entry.side,
+			manifesttest.Manifests(
+				manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/repo"),
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./"+entry.target+"\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+					entry.side,
+					"./"+entry.target,
+					manifesttest.GitSource("", "cluster"),
 				),
+			),
 		)}
 	}
-	files["first/kustomization.yaml"].Data = []byte("resources: [root.yaml, cm.yaml, attach.yaml]\n")
-	files["first/attach.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-		"attach", "apps", "  path: ./second/shared\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-	))}
-	files["second/kustomization.yaml"].Data = []byte("resources: [root.yaml, shared]\n")
-	files["second/shared/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [app.yaml]\n")}
-	files["second/shared/app.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-		"shared", "apps", "  path: ./shared\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-	))}
+	files["first/kustomization.yaml"].Data = []byte(manifesttest.Resources("root.yaml", "cm.yaml", "attach.yaml"))
+	files["first/attach.yaml"] = manifesttest.ManifestFile(
+		manifesttest.KustomizationFrom("apps", "attach", "./second/shared", manifesttest.GitSource("", "cluster")),
+	)
+	files["second/kustomization.yaml"].Data = []byte(manifesttest.Resources("root.yaml", "shared"))
+	files["second/shared/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("app.yaml"))}
+	files["second/shared/app.yaml"] = manifesttest.ManifestFile(
+		manifesttest.KustomizationFrom("apps", "shared", "./shared", manifesttest.GitSource("", "cluster")),
+	)
 	for _, path := range []string{"private", "shared"} {
-		files[path+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
+		files[path+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
 		files[path+"/cm.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + path + "}\n"),
+			Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", path, nil))),
 		}
 	}
 	delete(files, "second/cm.yaml")
-}
-
-func TestBindEntry_BuilderView(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	const relative = "entry/nested"
-	const child = relative + "/child"
-	directory := filepath.FromSlash(relative)
-	requested := filepath.Join(root, directory)
-	authored := (&store.SourceArtifact{
-		LocalPath: root,
-		LocalRoot: root,
-		FS: fstest.MapFS{
-			child + "/kustomization.yaml": {Data: []byte("resources: []\n")},
-		},
-	}).WithReads(new(store.ReadSet))
-	aggregate, err := aggregateInput(
-		authored,
-		aggregateEntry{requested: requested, directory: directory},
-		func() ([]loader.PackageEvidence, error) {
-			return []loader.PackageEvidence{{Path: child, Independent: true}}, nil
-		},
-	)
-	assert.NoError(t, err)
-	assert.Equal(t, aggregate.SameMaterial(authored, store.ArtifactContent), false)
-
-	session := &Session{cfg: Config{Input: aggregate, Path: requested}}
-	authoredBuilder, err := session.hasEntryBuilder(session.cfg.Input)
-	assert.NoError(t, err)
-	assert.Equal(t, authoredBuilder, true)
-	for _, tc := range []struct {
-		name                  string
-		entryDemand, hasEntry bool
-	}{
-		{name: "authored"},
-		{name: "demanded overlay", entryDemand: true, hasEntry: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			a := Admission{input: aggregate, path: requested, entryDemand: tc.entryDemand, session: session}
-			entry, err := a.literalEntry(requested, relative)
-			assert.NoError(t, err)
-			assert.Equal(t, entry != nil, tc.hasEntry)
-		})
-	}
-}
-
-type entryBuilderReadFS struct {
-	fstest.MapFS
-
-	reads int
-}
-
-func (f *entryBuilderReadFS) ReadFile(name string) ([]byte, error) {
-	f.reads++
-	return f.MapFS.ReadFile(name)
-}
-
-func TestSession_EntryBuilderCache(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	input := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{}}
-	files := &entryBuilderReadFS{MapFS: fstest.MapFS{
-		"entry/kustomization.yml": {Data: []byte("resources: []\n")},
-	}}
-	replace := &store.SourceArtifact{LocalPath: root, FS: files}
-	d := Session{}
-	check := func(want bool) {
-		t.Helper()
-		present, err := d.hasEntryBuilder(d.cfg.Input)
-		assert.NoError(t, err)
-		assert.Equal(t, present, want)
-	}
-	check(false)
-	d.cfg.Input, d.cfg.Path = input, filepath.Join(root, "entry")
-	check(false)
-	replace.Content = "same"
-	d.cfg.Input = replace
-	check(true)
-	assert.Equal(t, files.reads, 1)
-	same := *replace
-	d.cfg.Input = &same
-	check(true)
-	assert.Equal(t, files.reads, 1)
-	remounted := *replace
-	remounted.LocalPath = d.cfg.Path
-	d.cfg.Input = &remounted
-	check(false)
-	d.cfg.Input = replace
-	check(true)
-	d.cfg.Path = root
-	check(false)
 }

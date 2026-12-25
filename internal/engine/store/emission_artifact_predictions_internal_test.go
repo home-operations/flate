@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -55,8 +57,8 @@ func TestRecordEmitted_ArtifactPredictions(t *testing.T) {
 	generator := func(template string) Child {
 		return Child{
 			Obj: &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
-				Kind:       "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
 				Name:       "generator",
 				Namespace:  "apps",
 				Spec: map[string]any{
@@ -173,8 +175,8 @@ func TestRecordEmitted_IdenticalArtifactEmission(t *testing.T) {
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 	s.AddObject(owner)
 	generator := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 		Spec: map[string]any{

@@ -98,7 +98,7 @@ func (d *diffInvocation) projectSuppressedImages(
 		return nil
 	}
 	var renders [2][]renderGroup[document]
-	command := append([]string{buildVerb, "all"}, d.renderFlags...)
+	command := append([]string{buildVerb, allTarget}, d.renderFlags...)
 	for side, path := range d.paths {
 		result := d.render(t, command, path, "")
 		if err := requireProbeExit(result, side, d.step.Invoke.ProbeExits[side]); err != nil {

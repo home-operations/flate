@@ -4,59 +4,76 @@ import (
 	"bytes"
 	"testing"
 
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	corev1 "k8s.io/api/core/v1"
+
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/krusty"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRender_AnnotationPatchesMatchFlux(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, metadata string }{
+	for _, tc := range []struct {
+		name     string
+		metadata []string
+	}{
 		{name: "without annotations"},
-		{name: "with annotations", metadata: "buildMetadata: [originAnnotations]\n"},
+		{name: "with annotations", metadata: []string{types.OriginAnnotations}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
-				"kustomization.yaml": tc.metadata + `resources: [media, copy.yaml]
-configMapGenerator:
-- name: settings
-  behavior: merge
-  literals: [FROM_ROOT=on]
-generatorOptions:
-  disableNameSuffixHash: true
-patches:
-- target:
-    kind: ConfigMap
-    name: copy
-    annotationSelector: '!config.kubernetes.io/origin'
-  patch: |-
-    - op: add
-      path: /data/selector
-      value: matched
-- target: {kind: ConfigMap, name: copy}
-  patch: |-
-    - op: copy
-      from: /metadata/annotations
-      path: /data/copied
-`,
-				"media/kustomization.yaml": `configMapGenerator:
-- name: settings
-  literals: [FROM_MEDIA=on]
-generatorOptions:
-  disableNameSuffixHash: true
-`,
-				"copy.yaml": `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: copy
-  annotations: {example.com/kept: "true"}
-data: {}
-`,
+				"kustomization.yaml": manifesttest.YAML(types.Kustomization{
+					BuildMetadata: tc.metadata,
+					Resources: []string{
+						"media",
+						"copy.yaml",
+					},
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{Name: "settings", Behavior: "merge", LiteralSources: []string{"FROM_ROOT=on"}},
+					},
+					GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{
+								Kind:               manifest.KindConfigMap,
+								Name:               "copy",
+								AnnotationSelector: "!config.kubernetes.io/origin",
+							},
+							Patch: manifesttest.JSONPatch("add", "/data/selector", "matched"),
+						},
+						{
+							Target: &types.Selector{Kind: manifest.KindConfigMap, Name: "copy"},
+							Patch: manifesttest.YAML(
+								[]fluxpatch.JSON6902{{Op: "copy", From: "/metadata/annotations", Path: "/data/copied"}},
+							),
+						},
+					},
+				}),
+				"media/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "settings", LiteralSources: []string{"FROM_MEDIA=on"}},
+						},
+						GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+					},
+				),
+				"copy.yaml": manifesttest.YAML(
+					&corev1.ConfigMap{
+						Name:        "copy",
+						Data:        map[string]string{"existing": "kept"},
+						Annotations: map[string]string{"example.com/kept": "true"},
+					},
+				),
 			})
 			krusty.BuildMutex.Lock()
 			upstream, err := fluxkustomize.SecureBuild(root, root, false)

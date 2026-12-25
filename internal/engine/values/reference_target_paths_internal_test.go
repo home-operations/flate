@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	yaml "go.yaml.in/yaml/v4"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -58,6 +61,17 @@ func TestExpandValueReferences_TargetPathOrdering(t *testing.T) {
 		path, body string
 		literal    bool
 	}
+	var include yaml.Node
+	assert.NoError(t, include.Encode([]string{"prometheus", "health"}))
+	include.Style = yaml.FlowStyle
+	for _, item := range include.Content {
+		item.Style = yaml.DoubleQuotedStyle
+	}
+	application, err := yaml.Marshal(map[string]any{
+		"server":     map[string]int{"port": 8080},
+		"management": map[string]yaml.Node{"include": include},
+	})
+	assert.NoError(t, err)
 	for _, tc := range []struct {
 		name    string
 		inline  map[string]any
@@ -73,19 +87,19 @@ func TestExpandValueReferences_TargetPathOrdering(t *testing.T) {
 		{
 			name:   "root merges remain ordered",
 			inline: map[string]any{"other": "values"},
-			refs:   []reference{{body: "flat: value\nnested:\n  configuration: value\n"}, {body: "flat:\n  nested: value\nnested: value\n"}},
+			refs:   []reference{{body: manifesttest.YAML(map[string]any{"flat": "value", "nested": map[string]string{"configuration": "value"}})}, {body: manifesttest.YAML(map[string]any{"flat": map[string]string{"nested": "value"}, "nested": "value"})}},
 			want:   map[string]any{"flat": map[string]any{"nested": "value"}, "nested": "value", "other": "values"},
 		},
 		{
 			name:   "target path precedence over all",
 			inline: map[string]any{"nested": map[string]any{"configuration": []any{"list", "item", "option"}}},
-			refs:   []reference{{path: "nested.configuration[0]", body: "value"}, {body: "flat: value\nnested:\n  configuration: [one, two, three]\n"}},
+			refs:   []reference{{path: "nested.configuration[0]", body: "value"}, {body: manifesttest.YAML(map[string]any{"flat": "value", "nested": map[string]any{"configuration": []string{"one", "two", "three"}}})}},
 			want:   map[string]any{"flat": "value", "nested": map[string]any{"configuration": []any{"value", "item", "option"}}},
 		},
 		{
 			name:   "target path for string type array item",
 			inline: map[string]any{"other": "values"},
-			refs:   []reference{{body: "flat: value\nnested:\n  configuration: [list, item, option]\n"}, {path: "nested.configuration[1]", body: "foo"}},
+			refs:   []reference{{body: manifesttest.YAML(map[string]any{"flat": "value", "nested": map[string]any{"configuration": []string{"list", "item", "option"}}})}, {path: "nested.configuration[1]", body: "foo"}},
 			want:   map[string]any{"flat": "value", "nested": map[string]any{"configuration": []any{"list", "foo", "option"}}, "other": "values"},
 		},
 		{
@@ -109,7 +123,7 @@ func TestExpandValueReferences_TargetPathOrdering(t *testing.T) {
 		{
 			name:   "scalar with preceding root map",
 			inline: map[string]any{"image": map[string]any{"tag": "inline"}},
-			refs:   []reference{{body: "image:\n  repository: nginx\n  tag: root\n"}, {path: "image.tag", body: "referenced"}},
+			refs:   []reference{{body: manifesttest.YAML(map[string]any{"image": map[string]string{"repository": "nginx", "tag": "root"}})}, {path: "image.tag", body: "referenced"}},
 			want:   map[string]any{"image": map[string]any{"repository": "nginx", "tag": "inline"}},
 		},
 		{
@@ -127,18 +141,18 @@ func TestExpandValueReferences_TargetPathOrdering(t *testing.T) {
 		{
 			name:   "inline map root target interleaving",
 			inline: map[string]any{"image": map[string]any{"tag": "inline"}},
-			refs:   []reference{{path: "image.tag", body: "first"}, {body: "image:\n  repository: nginx\n  tag: root\n"}, {path: "image.tag", body: "second"}},
+			refs:   []reference{{path: "image.tag", body: "first"}, {body: manifesttest.YAML(map[string]any{"image": map[string]string{"repository": "nginx", "tag": "root"}})}, {path: "image.tag", body: "second"}},
 			want:   map[string]any{"image": map[string]any{"repository": "nginx", "tag": "first"}},
 		},
 		{
 			name:    "non-literal comma input",
-			refs:    []reference{{path: `externalConfig.application\.yml.content`, body: "endpoints: [a,b,c]"}},
+			refs:    []reference{{path: `externalConfig.application\.yml.content`, body: string(application)}},
 			wantErr: true,
 		},
 		{
 			name: "literal metacharacters",
-			refs: []reference{{path: `externalConfig.application\.yml.content`, body: "server:\n  port: 8080\nmanagement:\n  endpoints:\n    web:\n      exposure:\n        include: [ \"prometheus\", \"health\" ]\n", literal: true}},
-			want: map[string]any{"externalConfig": map[string]any{"application.yml": map[string]any{"content": "server:\n  port: 8080\nmanagement:\n  endpoints:\n    web:\n      exposure:\n        include: [ \"prometheus\", \"health\" ]\n"}}},
+			refs: []reference{{path: `externalConfig.application\.yml.content`, body: string(application), literal: true}},
+			want: map[string]any{"externalConfig": map[string]any{"application.yml": map[string]any{"content": string(application)}}},
 		},
 		{
 			name: "literal multiline HOCON",
@@ -147,7 +161,7 @@ func TestExpandValueReferences_TargetPathOrdering(t *testing.T) {
 		},
 		{
 			name: "literal without target",
-			refs: []reference{{body: "flat: value\n", literal: true}},
+			refs: []reference{{body: manifesttest.YAML(map[string]string{"flat": "value"}), literal: true}},
 			want: map[string]any{"flat": "value"},
 		},
 		{

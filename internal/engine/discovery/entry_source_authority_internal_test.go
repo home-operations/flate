@@ -11,12 +11,20 @@ import (
 	"testing"
 	"testing/fstest"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,21 +34,45 @@ func TestAdmission_EntrySourceAuthority(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [source.yaml, cluster.yaml]\n")
-			url := "https://declared.invalid/source"
-			if kind == manifest.KindOCIRepository {
-				url = "oci://declared.invalid/source"
+			testutil.WriteFile(
+				t,
+				root,
+				"entry/kustomization.yaml",
+				manifesttest.Resources("source.yaml", "cluster.yaml"),
+			)
+			id := manifest.NamedResource{
+				Group:     sourcev1.GroupVersion.Group,
+				Kind:      kind,
+				Namespace: "apps",
+				Name:      "entry",
 			}
-			testutil.WriteFile(t, root, "entry/source.yaml", fmt.Sprintf(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: %s\nmetadata: {name: entry, namespace: apps}\nspec: {url: '%s', endpoint: declared.invalid, bucketName: entry, ref: {branch: main}}\n",
-				kind,
-				url,
-			))
-			testutil.WriteFile(t, root, "entry/cluster.yaml", testutil.KustomizationYAML("cluster", "apps",
-				"  path: ./entry\n  sourceRef: {kind: "+kind+", name: entry}\n"))
+			url := "https://declared.invalid/source"
+			switch kind {
+			case sourcev1.OCIRepositoryKind:
+				url = "oci://declared.invalid/source"
+			case sourcev1.BucketKind:
+				url = "declared.invalid"
+			}
+			testutil.WriteManifests(
+				t,
+				root,
+				"entry/source.yaml",
+				declaredSource(id, url, &sourcev1.GitRepositoryRef{Branch: "main"}),
+			)
+			testutil.WriteManifests(
+				t,
+				root,
+				"entry/cluster.yaml",
+				manifesttest.KustomizationFrom(
+					"apps",
+					"cluster",
+					"./entry",
+					kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "entry"},
+				),
+			)
 			testutil.WriteFile(t, root, "payload/file", "selected local material")
 			st := store.New()
-			id := manifest.NamedResource{Group: manifest.SourceDomain, Kind: kind, Namespace: "apps", Name: "entry"}
+
 			st.SetArtifact(id, &store.SourceArtifact{
 				Kind: kind, LocalPath: root, LocalRoot: root, FS: os.DirFS(root), Provider: store.ProviderAlias,
 			})
@@ -69,13 +101,16 @@ func TestAdmission_EntrySourceAuthority(t *testing.T) {
 func TestAdmission_EntryReplacementRequiresAuthority(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [sync.yaml]\n")
-	testutil.WriteFile(t, root, "entry/sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: entry, namespace: apps}
-spec: {url: https://mirror.invalid/source}
----
-`+testutil.KustomizationYAML("cluster", "apps", "  path: ./entry\n  sourceRef: {kind: GitRepository, name: entry}\n"))
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("sync.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/sync.yaml",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("apps", "entry", "https://mirror.invalid/source"),
+			manifesttest.KustomizationFrom("apps", "cluster", "./entry", manifesttest.GitSource("", "entry")),
+		),
+	)
 	st := store.New()
 	result, err := Run(t.Context(), testConfig(t, Config{
 		Path: filepath.Join(root, "entry"), RepoRoot: root, Store: st,
@@ -110,15 +145,20 @@ func TestAdmission_OCIEntryReference(t *testing.T) {
 			root := t.TempDir()
 			st := store.New()
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
-			parsed, err := manifest.ParseDoc(map[string]any{
-				"apiVersion": manifest.SourceDomain + "/v1",
-				"kind":       manifest.KindOCIRepository,
-				"metadata":   map[string]any{"name": "fleet", "namespace": "apps"},
-				"spec": map[string]any{
-					"url": "oci://registry.invalid/fleet",
-					"ref": map[string]any{tc.name: tc.ref},
-				},
-			}, manifest.ParseDocOptions{})
+			ref := &sourcev1.OCIRepositoryRef{Tag: tc.ref}
+			if tc.name == "digest" {
+				ref = &sourcev1.OCIRepositoryRef{Digest: tc.ref}
+			}
+			parsed, err := manifest.ParseDoc(
+				manifesttest.Document(
+					&sourcev1.OCIRepository{
+						Name:      "fleet",
+						Namespace: "apps",
+						Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/fleet", Reference: ref},
+					},
+				),
+				manifest.ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			a := &Admission{input: input, store: st}
 			decision, err := a.resolve(t.Context(), parsed.Object.Named(), &sourceRequest{
@@ -219,16 +259,10 @@ func TestAdmission_IndexOnlyProducerAuthority(t *testing.T) {
 			})
 			t.Run("independent declaration replacement", func(t *testing.T) {
 				t.Parallel()
-				actual, parseErr := manifest.ParseDoc(map[string]any{
-					"apiVersion": manifest.SourceDomain + "/v1",
-					"kind":       kind,
-					"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"spec": map[string]any{
-						"url":        "https://independent.invalid/source",
-						"endpoint":   "independent.invalid",
-						"bucketName": "independent",
-					},
-				}, manifest.ParseDocOptions{})
+				actual, parseErr := manifest.ParseDoc(
+					declaredSource(id, "https://independent.invalid/source", nil).Object,
+					manifest.ParseDocOptions{},
+				)
 				assert.NoError(t, parseErr)
 				replacementStore := store.New()
 				replacementStore.AddObject(actual.Object)
@@ -349,29 +383,49 @@ func TestPlan_ProducedSourceEvidenceTransfer(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			entryPath := filepath.Join(root, "kubernetes", "clusters", "cluster-00")
-			testutil.WriteFile(t, root, "kubernetes/clusters/cluster-00/cluster/ks.yaml",
-				testutil.KustomizationYAML("cluster", "flux-system",
-					"  path: ./apps/overlays/cluster-00\n  sourceRef: {kind: OCIRepository, name: flux-system}\n"))
-			document := `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  sync:
-    kind: OCIRepository
-    name: flux-system
-    url: oci://registry.invalid/cluster
-    ref: latest
-    path: ./clusters/cluster-00
-`
+			testutil.WriteManifests(
+				t,
+				root,
+				"kubernetes/clusters/cluster-00/cluster/ks.yaml",
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"cluster",
+					"./apps/overlays/cluster-00",
+					kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
+				),
+			)
+			document := manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name:      "flux-system",
+					Namespace: "flux-system",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "flux-system",
+							URL:  "oci://registry.invalid/cluster",
+							Ref:  "latest",
+							Path: "./clusters/cluster-00",
+						},
+					},
+				},
+			)
 			if producer != "direct" {
 				if producer == "target only" {
-					document = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: flux-system, namespace: flux-system}\nspec: {url: oci://registry.invalid/cluster}\n"
+					document = manifesttest.YAML(
+						&sourcev1.OCIRepository{
+							Name:      "flux-system",
+							Namespace: "flux-system",
+							Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/cluster"},
+						},
+					)
 				}
-				document = "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: sync-producer, namespace: flux-system}\nspec:\n  resourcesTemplate: |\n    " + strings.ReplaceAll(
-					strings.TrimSuffix(document, "\n"),
-					"\n",
-					"\n    ",
-				) + "\n"
+				document = manifesttest.YAML(
+					&fluxopv1.ResourceSet{
+						Name:      "sync-producer",
+						Namespace: "flux-system",
+						Spec:      fluxopv1.ResourceSetSpec{ResourcesTemplate: document},
+					},
+				)
 			}
 			testutil.WriteFile(t, root, "kubernetes/clusters/cluster-00/flux-instance/app/producer.yaml", document)
 			entries, err := Plan(t.Context(), Config{Path: entryPath, RepoRoot: root})
@@ -424,11 +478,11 @@ func TestPlan_GroupedProducerEvidence(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			for _, cluster := range []string{"a", "b"} {
-				testutil.WriteFile(
+				testutil.WriteManifests(
 					t,
 					root,
 					cluster+"/root.yaml",
-					testutil.KustomizationYAML("root", "apps", "  path: ./"+cluster+"\n"),
+					manifesttest.Kustomization("apps", "root", "./"+cluster),
 				)
 			}
 			producer, consumer := "a/01-producer", "a/99-consumer"
@@ -436,21 +490,40 @@ func TestPlan_GroupedProducerEvidence(t *testing.T) {
 				producer, consumer = "a/99-producer", "a/01-consumer"
 			}
 			for _, dir := range []string{consumer, "b/consumer"} {
-				testutil.WriteFile(t, root, dir+"/kustomization.yaml", "resources: [consumer.yaml]\n")
-				testutil.WriteFile(t, root, dir+"/consumer.yaml", testutil.KustomizationYAML("consumer", "apps",
-					"  path: ./workload\n  sourceRef: {kind: OCIRepository, name: content}\n"))
+				testutil.WriteFile(t, root, dir+"/kustomization.yaml", manifesttest.Resources("consumer.yaml"))
+				testutil.WriteManifests(
+					t,
+					root,
+					dir+"/consumer.yaml",
+					manifesttest.KustomizationFrom(
+						"apps",
+						"consumer",
+						"./workload",
+						kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "content"},
+					),
+				)
 			}
-			testutil.WriteFile(t, root, producer+"/producer.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: content, namespace: apps}
-    spec: {url: oci://registry.invalid/content}
-`)
-			testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(
+				t,
+				root,
+				producer+"/producer.yaml",
+				manifesttest.YAML(
+					&fluxopv1.ResourceSet{
+						Name:      "producer",
+						Namespace: "apps",
+						Spec: fluxopv1.ResourceSetSpec{
+							ResourcesTemplate: manifesttest.Manifests(
+								&sourcev1.OCIRepository{
+									Name:      "content",
+									Namespace: "apps",
+									Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/content"},
+								},
+							),
+						},
+					},
+				),
+			)
+			testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources())
 			entries, err := Plan(t.Context(), Config{Path: root})
 			assert.NoError(t, err)
 			assert.Equal(t, len(entries), 2)
@@ -483,21 +556,32 @@ spec:
 func TestPlan_ProducerRemovalAndUnmatchedInput(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	consumer := testutil.KustomizationYAML("consumer", "apps",
-		"  path: ./workload\n  sourceRef: {kind: OCIRepository, name: content}\n")
+	consumer := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"apps",
+			"consumer",
+			"./workload",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "content"},
+		),
+	)
 	files := fstest.MapFS{
 		"entry/consumer.yaml": {Data: []byte(consumer)},
-		"entry/producer.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: content, namespace: apps}
-    spec: {url: oci://registry.invalid/content}
-`)},
-		"workload/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"entry/producer.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{
+				Name:      "producer",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					ResourcesTemplate: manifesttest.Manifests(
+						&sourcev1.OCIRepository{
+							Name:      "content",
+							Namespace: "apps",
+							Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/content"},
+						},
+					),
+				},
+			},
+		),
+		"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 	entries, err := Plan(t.Context(), Config{Path: filepath.Join(root, "entry"), Input: input})
@@ -551,16 +635,8 @@ func TestPlan_RetainedObjectEvidenceReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, declaration string
 	}{
-		{"structural", `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: owner, namespace: apps}
-spec: {path: ./leaf, sourceRef: {kind: GitRepository, name: cluster}}
-`},
-		{"source only", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: owner, namespace: apps}
-spec: {chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}}}
-`},
+		{"structural", manifesttest.YAML(manifesttest.KustomizationFrom("apps", "owner", "./leaf", manifesttest.GitSource("", "cluster")))},
+		{"source only", manifesttest.YAML(&helmv2.HelmRelease{Name: "owner", Namespace: "apps", Spec: helmv2.HelmReleaseSpec{Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Chart: "app", SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "charts"}}}}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -569,7 +645,7 @@ spec: {chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts
 				Provider:  store.ProviderInput,
 				LocalPath: root,
 				FS: fstest.MapFS{
-					"kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
+					"kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
 					"owner.yaml":         {Data: []byte(tc.declaration)},
 				},
 			}
@@ -610,16 +686,20 @@ func TestPlan_ObjectMaterialReplacement(t *testing.T) {
 	planner := entryPlanner{session: d, inputs: map[string]*store.SourceArtifact{}}
 	var occurrence selection.OccurrenceFacts
 	for _, content := range []string{"initial", "replacement"} {
-		document := map[string]any{
-			"apiVersion": manifest.FluxOperatorDomain + "/v1",
-			"kind":       "ResourceSet",
-			"metadata":   map[string]any{"name": "producer", "namespace": "apps"},
-			"spec": map[string]any{"resourcesTemplate": fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: %s}
-spec: {url: oci://registry.invalid/%s}
-`, content, content)},
-		}
+		document := manifesttest.Document(
+			&fluxopv1.ResourceSet{
+				Name:      "producer",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					ResourcesTemplate: manifesttest.YAML(
+						&sourcev1.OCIRepository{
+							Name: content,
+							Spec: sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/" + content},
+						},
+					),
+				},
+			},
+		)
 		parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
 		assert.NoError(t, err)
 		encoded, err := json.Marshal(document)
@@ -687,16 +767,22 @@ func TestPlan_ProjectionMaterialReplacement(t *testing.T) {
 	}
 	for _, content := range []string{"initial", "replacement"} {
 		material := &store.SourceArtifact{LocalPath: sourceRoot, Content: content, FS: fstest.MapFS{
-			"payload/producer.yaml": {Data: fmt.Appendf(nil, `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: %s, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: source.toolkit.fluxcd.io/v1
-    kind: OCIRepository
-    metadata: {name: %s}
-    spec: {url: oci://registry.invalid/%s}
-`, content, content, content)},
+			"payload/producer.yaml": {
+				Data: manifesttest.JSON(
+					&fluxopv1.ResourceSet{
+						Name:      content,
+						Namespace: "apps",
+						Spec: fluxopv1.ResourceSetSpec{
+							ResourcesTemplate: manifesttest.YAML(
+								&sourcev1.OCIRepository{
+									Name: content,
+									Spec: sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/" + content},
+								},
+							),
+						},
+					},
+				).Raw,
+			},
 		}}
 		d.cfg.Store.SetArtifact(application.Source, material)
 		d.cfg.Store.UpdateStatus(application.Source, store.StatusInfo{Status: store.StatusReady})

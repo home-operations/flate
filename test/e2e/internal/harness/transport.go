@@ -31,6 +31,18 @@ type fixtureTransport struct {
 	responses atomic.Pointer[[]testfixture.Response]
 }
 
+// ForbidGit requires the scenario to resolve its sources without a Git connection.
+func (c *Case) ForbidGit(t *testing.T) {
+	t.Helper()
+	reject := func(_ context.Context, req sourcegit.TransportRequest) (sourcegit.Connection, error) {
+		t.Errorf("unexpected fixture Git connection to %s", req.URL)
+		return nil, gittransport.ErrRepositoryNotFound
+	}
+	for scheme := range c.transport.git {
+		c.transport.git[scheme], c.transport.probeGit[scheme] = reject, reject
+	}
+}
+
 func (f *fixtureTransport) update(t *testing.T, changes []testfixture.Response) {
 	t.Helper()
 	var responses []testfixture.Response
@@ -107,10 +119,7 @@ func serve(t *testing.T, f *testfixture.Fixture) *fixtureTransport {
 			return nil, fmt.Errorf("fixture forbids plain HTTP and live endpoints")
 		},
 	}
-	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if conn, bound, err := f.DialRegistry(ctx, network, address); bound {
-			return conn, err
-		}
+	transport.DialTLSContext = func(_ context.Context, _, address string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, fmt.Errorf("fixture host: %w", err)

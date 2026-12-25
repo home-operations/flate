@@ -3,6 +3,8 @@ package store_test
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -96,7 +98,12 @@ func TestListAs_TypedSlice(t *testing.T) {
 		got := s.ListAs[manifest.BaseManifest]("", manifest.KindKustomization)
 		assert.FatalIf(t, len(got) != 0, "core collection borrowed noncore objects: %v", got)
 	}
-	core := &manifest.RawObject{APIVersion: "v1", Kind: manifest.KindKustomization, Namespace: "flux-system", Name: "a"}
+	core := &manifest.RawObject{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       manifest.KindKustomization,
+		Namespace:  "flux-system",
+		Name:       "a",
+	}
 	s.AddObject(core)
 	{
 		got := s.ListAs[*manifest.RawObject]("", manifest.KindKustomization)

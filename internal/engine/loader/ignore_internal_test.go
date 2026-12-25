@@ -14,6 +14,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -118,16 +119,19 @@ func TestLoader_KrmignoreEnvironmentAllowlist(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 		testutil.WriteFile(t, dir, ".krmignore", ignore)
-		testutil.WriteFile(t, dir, "common/settings.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: common-settings, namespace: default}
-`)
+		testutil.WriteManifests(
+			t,
+			dir,
+			"common/settings.yaml",
+			manifesttest.ConfigMap("default", "common-settings", nil),
+		)
 		for _, env := range []string{"production", "staging"} {
-			testutil.WriteFile(t, dir, "environments/"+env+"/app.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: app-config, namespace: default}
-data: {env: `+env+`}
-`)
+			testutil.WriteManifests(
+				t,
+				dir,
+				"environments/"+env+"/app.yaml",
+				manifesttest.ConfigMap("default", "app-config", map[string]string{"env": env}),
+			)
 		}
 		s := store.New()
 		admitForTest(s, dir)
@@ -213,11 +217,12 @@ func TestLoader_IgnoreFileOverride(t *testing.T) {
 	testutil.WriteFile(t, dir, ".krmignore", "/environments/staging/\n")
 	testutil.WriteFile(t, dir, "ignores/production.krmignore", "/environments/production/\n")
 	for _, env := range []string{"production", "staging"} {
-		testutil.WriteFile(t, dir, "environments/"+env+"/app.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: app-config, namespace: default}
-data: {env: `+env+`}
-`)
+		testutil.WriteManifests(
+			t,
+			dir,
+			"environments/"+env+"/app.yaml",
+			manifesttest.ConfigMap("default", "app-config", map[string]string{"env": env}),
+		)
 	}
 
 	envOf := func(t *testing.T, ignoreFile string) string {
@@ -440,12 +445,7 @@ func testLoaderKrmignoreNormalizationCase(t *testing.T, testCaseInput *struct {
 	root := t.TempDir()
 	testutil.WriteFile(t, root, ".krmignore", testCaseInput.rules)
 	for _, name := range []string{"secret", "keep"} {
-		testutil.WriteFile(
-			t,
-			root,
-			name+".yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"}\n",
-		)
+		testutil.WriteManifests(t, root, name+".yaml", manifesttest.ConfigMap("", name, nil))
 	}
 	st := store.New()
 	l := New(st)

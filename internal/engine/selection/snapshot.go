@@ -95,8 +95,18 @@ func (s *Snapshot) collectEmissions(other *Snapshot, reads *store.ReadSet, proje
 		paired:    s.pairsOutput(other),
 		project:   project,
 	}
+	changedOnly := project && other == nil && s.Decision != nil && s.Decision.changedOnly
 	for i := range s.Emissions {
-		s.collectEmission(&s.Emissions[i], reads, &collection)
+		emission := &s.Emissions[i]
+		scoped := documentScoped(emission.Emitter, emission.Parent, &s.Entry)
+		// An unchanged entry can be needed solely to publish the declarations of changed readers.
+		if changedOnly && scoped && emission.Emitter.Named().ReportHidden() {
+			roles := s.Decision.roles(emission.Emitter.Named())
+			if roles&selected == 0 && !contentChanged(roles) {
+				continue
+			}
+		}
+		s.collectEmission(emission, reads, &collection, scoped)
 	}
 }
 
@@ -201,10 +211,10 @@ func (s *Snapshot) collectEmission(
 	emission *EmissionFacts,
 	reads *store.ReadSet,
 	collection *emissionCollection,
+	scoped bool,
 ) {
 	id := emission.Emitter.Named()
 	subject := manifest.DiagnosticFor(id, emission.Emitter)
-	scoped := documentScoped(emission.Emitter, emission.Parent, &s.Entry)
 	var rootFacts projectionFacts
 	if collection.project && scoped && subject.Resource == (manifest.NamedResource{}) {
 		rootFacts = s.Facts

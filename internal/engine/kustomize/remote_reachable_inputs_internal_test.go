@@ -8,170 +8,249 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+type remoteInputCase struct {
+	name, control, subpath, want, wantErr string
+	files, replies, gitFiles              map[string]string
+}
+
 func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 	t.Parallel()
-	const base = "resources: [cm.yaml]\n"
-	const patch = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {marker: patched}\n"
-	const target = "target: {kind: ConfigMap, name: demo}\n"
-	const replacement = "source: {kind: ConfigMap, name: demo, fieldPath: metadata.name}\ntargets:\n- select: {kind: ConfigMap, name: demo}\n  fieldPaths: [data.marker]\n"
-	const plugin = "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [local.txt, $URL/file.txt]\n"
-	cases := []struct {
-		name, control, subpath, want, wantErr string
-		files, replies, gitFiles              map[string]string
-	}{
+	targets := &builtins.ValueAddTransformerPlugin{}
+	targets.Targets = slices.Grow(targets.Targets, 1)[:1]
+	targets.Targets[0].FieldPath = "metadata/namespace"
+	base := manifesttest.Resources("cm.yaml")
+	patch := manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"marker": "patched"}))
+	control := func(recipe *types.Kustomization) string {
+		recipe.Resources = []string{"cm.yaml"}
+		return manifesttest.YAML(recipe)
+	}
+	configMap := func(input types.KvPairSources) string {
+		arg := types.ConfigMapArgs{Name: "generated", KvPairSources: input}
+		return control(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{arg}})
+	}
+	secret := func(input types.KvPairSources) string {
+		arg := types.SecretArgs{Name: "generated", KvPairSources: input}
+		return control(&types.Kustomization{SecretGenerator: []types.SecretArgs{arg}})
+	}
+	generator := func(file string) string { return control(&types.Kustomization{Generators: []string{file}}) }
+	transformer := control(&types.Kustomization{Transformers: []string{"p.yaml"}})
+	target := &types.Selector{Kind: manifest.KindConfigMap, Name: "demo"}
+	replacement := types.Replacement{
+		Source:  &types.SourceSelector{Kind: manifest.KindConfigMap, Name: "demo", FieldPath: "metadata.name"},
+		Targets: []*types.TargetSelector{{Select: target, FieldPaths: []string{"data.marker"}}},
+	}
+	pluginInput := manifesttest.Builtin(
+		"generated",
+		&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"local.txt", "$URL/file.txt"}},
+	)
+	plugin := manifesttest.YAML(pluginInput)
+	mixed := manifesttest.Manifests(
+		pluginInput,
+		manifesttest.Builtin("other", &builtins.SecretGeneratorPlugin{EnvSources: []string{"$URL/env"}}),
+	)
+	aliased := kyaml.MustParse(control(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{
+		{Name: "first", FileSources: []string{"$URL/file.txt"}},
+		{Name: "second", FileSources: []string{"$URL/file.txt"}},
+	}}))
+	items, _ := aliased.Field("configMapGenerator").Value.Elements()
+	files := items[0].Field("files").Value.YNode()
+	files.Anchor = "files"
+	items[1].Field("files").Value.SetYNode(&kyaml.Node{Kind: kyaml.AliasNode, Alias: files, Value: files.Anchor})
+	externalPlugin := manifesttest.Builtin(
+		"external",
+		&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"$URL/data"}},
+	)
+	externalPlugin.SetAPIVersion("example.org/v1")
+	upper := func(resource string) string {
+		return strings.Replace(manifesttest.Resources(resource), "resources", "Resources", 1)
+	}
+	cases := []remoteInputCase{
 		{
 			name:    "resource",
-			control: "resources: [$URL/resource.yaml]\n",
+			control: manifesttest.Resources("$URL/resource.yaml"),
 			replies: map[string]string{"/resource.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
-			name:    "base",
-			control: "bases: [$URL/resource.yaml]\n",
+			name: "base",
+			//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+			control: manifesttest.YAML(types.Kustomization{Bases: []string{"$URL/resource.yaml"}}),
 			replies: map[string]string{"/resource.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
 			name:    "patch",
-			control: base + "patches: [{path: $URL/patch.yaml}]\n",
+			control: control(&types.Kustomization{Patches: []types.Patch{{Path: "$URL/patch.yaml"}}}),
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
-			name:    "json-patch",
-			control: base + "patchesJson6902:\n- " + target + "  path: $URL/patch.json\n",
-			replies: map[string]string{"/patch.json": `[{"op":"replace","path":"/data/marker","value":"patched"}]`},
+			name: "json-patch",
+			control: control(
+				//nolint:staticcheck // Deprecated JSON patch input.
+				&types.Kustomization{PatchesJson6902: []types.Patch{{Target: target, Path: "$URL/patch.json"}}},
+			),
+			replies: map[string]string{"/patch.json": manifesttest.JSONPatch("replace", "/data/marker", "patched")},
 			want:    "marker: patched",
 		},
 		{
-			name:    "strategic-patch",
-			control: base + "patchesStrategicMerge: [$URL/patch.yaml]\n",
+			name: "strategic-patch",
+			control: control(
+				//nolint:staticcheck // This test exercises Kustomize support for a deprecated field.
+				&types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{"$URL/patch.yaml"}},
+			),
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
-			name:    "replacement",
-			control: base + "replacements: [{path: $URL/replacement.yaml}]\n",
-			replies: map[string]string{"/replacement.yaml": replacement},
+			name: "replacement",
+			control: control(
+				&types.Kustomization{Replacements: []types.ReplacementField{{Path: "$URL/replacement.yaml"}}},
+			),
+			replies: map[string]string{"/replacement.yaml": manifesttest.YAML(replacement)},
 			want:    "marker: demo",
 		},
 		{
-			name:    "configuration",
-			control: base + "configurations: [$URL/config.yaml]\n",
-			replies: map[string]string{"/config.yaml": "nameReference: []\n"},
-			want:    "name: demo",
+			name: "configuration",
+			control: manifesttest.YAML(
+				types.Kustomization{Resources: []string{"cm.yaml"}, Configurations: []string{"$URL/config.yaml"}},
+			),
+			replies: map[string]string{
+				"/config.yaml": manifesttest.YAML(map[string][]types.FieldSpec{"nameReference": {}}),
+			},
+			want: "name: demo",
 		},
 		{
-			name:    "crd",
-			control: base + "crds: [$URL/crd.json]\n",
+			name: "crd",
+			control: manifesttest.YAML(
+				types.Kustomization{Resources: []string{"cm.yaml"}, Crds: []string{"$URL/crd.json"}},
+			),
 			replies: map[string]string{"/crd.json": "{}"},
 			want:    "name: demo",
 		},
 		{
 			name:    "openapi",
-			control: base + "openapi: {path: $URL/schema.json}\n",
+			control: control(&types.Kustomization{OpenAPI: map[string]string{"path": "$URL/schema.json"}}),
 			replies: map[string]string{"/schema.json": `{"swagger":"2.0","definitions":{}}`},
 			want:    "name: demo",
 		},
 		{
 			name:    "inferred-key",
-			control: base + "configMapGenerator: [{name: generated, files: [$URL/file.txt]}]\n",
+			control: configMap(types.KvPairSources{FileSources: []string{"$URL/file.txt"}}),
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
 		{
 			name:    "explicit-key",
-			control: base + "configMapGenerator: [{name: generated, files: [chosen=$URL/file.txt]}]\n",
+			control: configMap(types.KvPairSources{FileSources: []string{"chosen=$URL/file.txt"}}),
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "chosen: contents",
 		},
 		{
 			name:    "invalid-key-grammar",
-			control: base + "configMapGenerator: [{name: generated, files: ['key=$URL/file.txt=extra']}]\n",
+			control: configMap(types.KvPairSources{FileSources: []string{"key=$URL/file.txt=extra"}}),
 			wantErr: "key name or file path contains '='",
 		},
 		{
 			name:    "invalid-empty-key",
-			control: base + "configMapGenerator: [{name: generated, files: ['=$URL/file.txt']}]\n",
+			control: configMap(types.KvPairSources{FileSources: []string{"=$URL/file.txt"}}),
 			wantErr: "missing key name",
 		},
 		{
 			name:    "configmap-envs",
-			control: base + "configMapGenerator: [{name: generated, envs: [$URL/env]}]\n",
+			control: configMap(types.KvPairSources{EnvSources: []string{"$URL/env"}}),
 			replies: map[string]string{"/env": "marker=env-value\n"},
 			want:    "marker: env-value",
 		},
 		{
 			name:    "configmap-env",
-			control: base + "configMapGenerator: [{name: generated, env: $URL/env}]\n",
+			control: configMap(types.KvPairSources{EnvSource: "$URL/env"}),
 			replies: map[string]string{"/env": "marker=env-value\n"},
 			want:    "marker: env-value",
 		},
 		{
 			name:    "secret-files",
-			control: base + "secretGenerator: [{name: generated, files: [$URL/file.txt]}]\n",
+			control: secret(types.KvPairSources{FileSources: []string{"$URL/file.txt"}}),
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: Y29udGVudHM=",
 		},
 		{
 			name:    "secret-envs",
-			control: base + "secretGenerator: [{name: generated, envs: [$URL/env]}]\n",
+			control: secret(types.KvPairSources{EnvSources: []string{"$URL/env"}}),
 			replies: map[string]string{"/env": "marker=secret\n"},
 			want:    "marker: c2VjcmV0",
 		},
 		{
 			name:    "secret-env",
-			control: base + "secretGenerator: [{name: generated, env: $URL/env}]\n",
+			control: secret(types.KvPairSources{EnvSource: "$URL/env"}),
 			replies: map[string]string{"/env": "marker=secret\n"},
 			want:    "marker: c2VjcmV0",
 		},
 		{
 			name:    "case-shadowed-resource",
-			control: "resources: [child]\n",
+			control: manifesttest.Resources("child"),
 			files: map[string]string{
-				"child/kustomization.yaml": "Resources: [../cm.yaml]\nresources: [$URL/resource.yaml]\n",
+				"child/kustomization.yaml": upper("../cm.yaml") + manifesttest.Resources("$URL/resource.yaml"),
 			},
 			replies: map[string]string{"/resource.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
 			name:    "case-shadowed-data",
-			control: "resources: [child]\n",
-			files:   map[string]string{"child/kustomization.yaml": "resources: [../cm.yaml]\nResources: [$URL/data]\n"},
-			want:    "name: demo",
+			control: manifesttest.Resources("child"),
+			files: map[string]string{
+				"child/kustomization.yaml": manifesttest.Resources("../cm.yaml") + upper("$URL/data"),
+			},
+			want: "name: demo",
 		},
 		{
 			name:    "case-insensitive-control",
-			control: "resources: [child]\n",
-			files:   map[string]string{"child/kustomization.yaml": "Resources: [$URL/resource.yaml]\n"},
+			control: manifesttest.Resources("child"),
+			files:   map[string]string{"child/kustomization.yaml": upper("$URL/resource.yaml")},
 			replies: map[string]string{"/resource.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
 			name:    "local-parent-alternate-control",
-			control: "resources: [child]\n",
-			files:   map[string]string{"child/Kustomization": "resources: [$URL/resource.yaml]\n"},
+			control: manifesttest.Resources("child"),
+			files:   map[string]string{"child/Kustomization": manifesttest.Resources("$URL/resource.yaml")},
 			replies: map[string]string{"/resource.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
 			name:    "outside-component",
 			subpath: "selected",
-			control: "resources: [cm.yaml]\ncomponents: [../component]\n",
+			control: manifesttest.YAML(
+				types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../component"}},
+			),
 			files: map[string]string{
-				"component/kustomization.yml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches: [{path: $URL/patch.yaml}]\n",
+				"component/kustomization.yml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						Patches:    []types.Patch{{Path: "$URL/patch.yaml"}},
+					},
+				),
 			},
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
@@ -181,33 +260,59 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 			subpath: "selected",
 			control: base,
 			files: map[string]string{
-				"component/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches: [{path: $URL/patch.yaml}]\n",
+				"component/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						Patches:    []types.Patch{{Path: "$URL/patch.yaml"}},
+					},
+				),
 			},
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
-			name:    "coalesced-resource-patch",
-			control: "resources: [$URL/shared.yaml]\npatches: [{path: $URL/shared.yaml}]\n",
+			name: "coalesced-resource-patch",
+			control: manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"$URL/shared.yaml"},
+					Patches:   []types.Patch{{Path: "$URL/shared.yaml"}},
+				},
+			),
 			replies: map[string]string{"/shared.yaml": cmYAML("remote")},
 			want:    "name: remote",
 		},
 		{
 			name:    "fetched-git-input",
-			control: "resources: ['file:///example.invalid/o/r.git//selected?ref=main']\n",
+			control: manifesttest.Resources("file:///example.invalid/o/r.git//selected?ref=main"),
 			gitFiles: map[string]string{
-				"selected/kustomization.yaml":  base + "components: [../component]\n",
-				"selected/cm.yaml":             cmYAML("demo"),
-				"component/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nconfigMapGenerator: [{name: generated, files: [$URL/file.txt]}]\n",
+				"selected/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../component"}},
+				),
+				"selected/cm.yaml": cmYAML("demo"),
+				"component/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "generated", FileSources: []string{"$URL/file.txt"}},
+						},
+					},
+				),
 			},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
 		{
-			name:    "plugin-git-directory",
-			control: base + "generators: ['file:///example.invalid/o/r.git//plugins?ref=main']\n",
+			name: "plugin-git-directory",
+			control: manifesttest.YAML(
+				types.Kustomization{
+					Resources:  []string{"cm.yaml"},
+					Generators: []string{"file:///example.invalid/o/r.git//plugins?ref=main"},
+				},
+			),
 			gitFiles: map[string]string{
-				"plugins/kustomization.yaml": "resources: [g.yaml]\n",
+				"plugins/kustomization.yaml": manifesttest.Resources("g.yaml"),
 				"plugins/g.yaml":             plugin,
 			},
 			replies: map[string]string{"/file.txt": "contents"},
@@ -215,38 +320,34 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 		},
 		{
 			name:    "plugin-file",
-			control: base + "generators: [conf/g.yaml]\n",
+			control: generator("conf/g.yaml"),
 			files:   map[string]string{"conf/g.yaml": plugin},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
 		{
-			name: "plugin-inline-multidoc",
-			control: base + "generators:\n- |\n  " + strings.ReplaceAll(
-				plugin+"---\napiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: other}\nenvs: [$URL/env]\n",
-				"\n",
-				"\n  ",
-			),
+			name:    "plugin-inline-multidoc",
+			control: generator(mixed),
 			replies: map[string]string{"/file.txt": "contents", "/env": "marker=secret\n"},
 			want:    "marker: c2VjcmV0",
 		},
 		{
 			name:    "git-looking-file",
-			control: base + "patches: [{path: $URL/repo.git//patch.yaml}]\n",
+			control: control(&types.Kustomization{Patches: []types.Patch{{Path: "$URL/repo.git//patch.yaml"}}}),
 			replies: map[string]string{"/repo.git//patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
 			name:    "plugin-inline",
-			control: base + "generators:\n- |\n" + "  " + strings.ReplaceAll(plugin, "\n", "\n  "),
+			control: generator(plugin),
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
 		{
 			name:    "plugin-directory-owner",
-			control: base + "generators: [plugins]\n",
+			control: generator("plugins"),
 			files: map[string]string{
-				"plugins/kustomization.yaml": "resources: [conf/g.yaml]\n",
+				"plugins/kustomization.yaml": manifesttest.Resources("conf/g.yaml"),
 				"plugins/conf/g.yaml":        plugin,
 			},
 			replies: map[string]string{"/file.txt": "contents"},
@@ -254,9 +355,15 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 		},
 		{
 			name:    "plugin-multidoc",
-			control: base + "generators: [$URL/g.yaml]\n",
+			control: generator("$URL/g.yaml"),
 			replies: map[string]string{
-				"/g.yaml":   plugin + "---\napiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: other}\nenvs: [$URL/env]\n",
+				"/g.yaml": manifesttest.Manifests(
+					manifesttest.Builtin(
+						"generated",
+						&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"local.txt", "$URL/file.txt"}},
+					),
+					manifesttest.Builtin("other", &builtins.SecretGeneratorPlugin{EnvSources: []string{"$URL/env"}}),
+				),
 				"/file.txt": "contents",
 				"/env":      "marker=secret\n",
 			},
@@ -264,37 +371,51 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 		},
 		{
 			name:    "plugin-secret-files",
-			control: base + "generators: [g.yaml]\n",
+			control: generator("g.yaml"),
 			files: map[string]string{
-				"g.yaml": "apiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: generated}\nfiles: [$URL/file.txt]\n",
+				"g.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"generated",
+						&builtins.SecretGeneratorPlugin{FileSources: []string{"$URL/file.txt"}},
+					),
+				),
 			},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: Y29udGVudHM=",
 		},
 		{
 			name:    "plugin-case-insensitive-files",
-			control: base + "generators: [g.yaml]\n",
+			control: generator("g.yaml"),
 			files:   map[string]string{"g.yaml": strings.ReplaceAll(plugin, "files:", "Files:")},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
 		{
 			name:    "plugin-local-directory",
-			control: base + "generators: [plugins]\n",
+			control: generator("plugins"),
 			files: map[string]string{
-				"plugins/kustomization.yaml": "resources: [g.yaml]\n",
-				"plugins/g.yaml":             strings.ReplaceAll(plugin, ", $URL/file.txt", ""),
+				"plugins/kustomization.yaml": manifesttest.Resources("g.yaml"),
+				"plugins/g.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"generated",
+						&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"local.txt"}},
+					),
+				),
 			},
 			want: "local.txt: owner",
 		},
 		{
 			name:    "plugin-directory-two-owners",
-			control: "resources: [a, b]\n",
+			control: manifesttest.Resources("a", "b"),
 			files: map[string]string{
-				"a/kustomization.yaml":              "namePrefix: a-\ngenerators: [../plugins]\n",
-				"b/kustomization.yaml":              "namePrefix: b-\ngenerators: [../plugins]\n",
-				"plugins/kustomization.yaml":        "resources: [nested]\n",
-				"plugins/nested/kustomization.yaml": "resources: [../g.yaml]\n",
+				"a/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{NamePrefix: "a-", Generators: []string{"../plugins"}},
+				),
+				"b/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{NamePrefix: "b-", Generators: []string{"../plugins"}},
+				),
+				"plugins/kustomization.yaml":        manifesttest.Resources("nested"),
+				"plugins/nested/kustomization.yaml": manifesttest.Resources("../g.yaml"),
 				"plugins/g.yaml":                    plugin,
 				"a/local.txt":                       "owner-a",
 				"b/local.txt":                       "owner-b",
@@ -304,130 +425,208 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 		},
 		{
 			name:    "plugin-patch",
-			control: base + "transformers: [p.yaml]\n",
+			control: transformer,
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: PatchTransformer\nmetadata: {name: patch}\npath: $URL/patch.yaml\n",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin("patch", &builtins.PatchTransformerPlugin{Path: "$URL/patch.yaml"}),
+				),
 			},
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
 			name:    "plugin-json",
-			control: base + "transformers: [p.yaml]\n",
+			control: transformer,
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: PatchJson6902Transformer\nmetadata: {name: patch}\n" + target + "path: $URL/patch.json\n",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"patch",
+						&builtins.PatchJson6902TransformerPlugin{
+							Target: &types.Selector{Kind: "ConfigMap", Name: "demo"},
+							Path:   "$URL/patch.json",
+						},
+					),
+				),
 			},
-			replies: map[string]string{"/patch.json": `[{"op":"replace","path":"/data/marker","value":"patched"}]`},
+			replies: map[string]string{"/patch.json": manifesttest.JSONPatch("replace", "/data/marker", "patched")},
 			want:    "marker: patched",
 		},
 		{
 			name:    "plugin-strategic",
-			control: base + "transformers: [p.yaml]\n",
+			control: transformer,
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: PatchStrategicMergeTransformer\nmetadata: {name: patch}\npaths: [$URL/patch.yaml]\n",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"patch",
+						&builtins.PatchStrategicMergeTransformerPlugin{
+							Paths: []types.PatchStrategicMerge{"$URL/patch.yaml"},
+						},
+					),
+				),
 			},
 			replies: map[string]string{"/patch.yaml": patch},
 			want:    "marker: patched",
 		},
 		{
 			name:    "plugin-replacement-validator",
-			control: base + "validators: [p.yaml]\n",
+			control: control(&types.Kustomization{Validators: []string{"p.yaml"}}),
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: ReplacementTransformer\nmetadata: {name: replace}\nreplacements: [{path: $URL/replacement.yaml}]\n",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"replace",
+						&builtins.ReplacementTransformerPlugin{
+							ReplacementList: []types.ReplacementField{{Path: "$URL/replacement.yaml"}},
+						},
+					),
+				),
 			},
 			replies: map[string]string{
-				"/replacement.yaml": strings.ReplaceAll(replacement, "metadata.name", "data.marker"),
+				"/replacement.yaml": strings.ReplaceAll(manifesttest.YAML(replacement), "metadata.name", "data.marker"),
 			},
 			want: "marker: initial",
 		},
 		{
 			name:    "plugin-valueadd",
-			control: base + "transformers: [p.yaml]\n",
+			control: transformer,
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: ValueAddTransformer\nmetadata: {name: add}\nvalue: injected\ntargetFilePath: $URL/targets.yaml\n",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"add",
+						&builtins.ValueAddTransformerPlugin{Value: "injected", TargetFilePath: "$URL/targets.yaml"},
+					),
+				),
 			},
-			replies: map[string]string{"/targets.yaml": "targets: [{fieldPath: metadata/namespace}]\n"},
+			replies: map[string]string{"/targets.yaml": manifesttest.YAML(targets)},
 			want:    "namespace: injected",
 		},
 		{
-			name:    "directory-resource-and-plugin-role",
-			control: "resources: [plugins]\ngenerators: [plugins]\n",
-			files:   map[string]string{"plugins/kustomization.yaml": "resources: [g.yaml]\n", "plugins/g.yaml": plugin},
+			name: "directory-resource-and-plugin-role",
+			control: manifesttest.YAML(
+				types.Kustomization{Resources: []string{"plugins"}, Generators: []string{"plugins"}},
+			),
+			files: map[string]string{
+				"plugins/kustomization.yaml": manifesttest.Resources("g.yaml"),
+				"plugins/g.yaml":             plugin,
+			},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "files: $URL/file.txt",
 		},
 		{
-			name:    "resource-and-plugin-role",
-			control: "resources: [conf/g.yaml]\ngenerators: [conf/g.yaml]\n",
+			name: "resource-and-plugin-role",
+			control: manifesttest.YAML(
+				types.Kustomization{Resources: []string{"conf/g.yaml"}, Generators: []string{"conf/g.yaml"}},
+			),
 			files:   map[string]string{"conf/g.yaml": plugin},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "files: $URL/file.txt",
 		},
 		{
 			name:    "two-plugin-owners",
-			control: "resources: [a, b]\n",
+			control: manifesttest.Resources("a", "b"),
 			files: map[string]string{
-				"a/kustomization.yaml": "namePrefix: a-\ngenerators: [../g.yaml]\n",
-				"b/kustomization.yaml": "namePrefix: b-\ngenerators: [../g.yaml]\n",
-				"g.yaml":               plugin,
-				"a/local.txt":          "owner-a",
-				"b/local.txt":          "owner-b",
+				"a/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{NamePrefix: "a-", Generators: []string{"../g.yaml"}},
+				),
+				"b/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{NamePrefix: "b-", Generators: []string{"../g.yaml"}},
+				),
+				"g.yaml":      plugin,
+				"a/local.txt": "owner-a",
+				"b/local.txt": "owner-b",
 			},
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "local.txt: owner-b",
 		},
 		{
 			name:    "inline-plugin-strategic-data",
-			control: base + "transformers: [p.yaml]\n",
+			control: transformer,
 			files: map[string]string{
-				"p.yaml": "apiVersion: builtin\nkind: PatchStrategicMergeTransformer\nmetadata: {name: patch}\npaths:\n- |\n  " + strings.ReplaceAll(
-					strings.ReplaceAll(patch, "patched", "$URL/data"),
-					"\n",
-					"\n  ",
+				"p.yaml": manifesttest.YAML(
+					manifesttest.Builtin(
+						"patch",
+						&builtins.PatchStrategicMergeTransformerPlugin{
+							Paths: []types.PatchStrategicMerge{
+								types.PatchStrategicMerge(strings.ReplaceAll(patch, "patched", "$URL/data")),
+							},
+						},
+					),
 				),
 			},
 			want: "marker: $URL/data",
 		},
 		{
-			name:    "replacement-field-data",
-			control: base + "replacements: [{source: {kind: ConfigMap, name: demo, fieldPath: metadata.name}, targets: [{select: {kind: ConfigMap}, fieldPaths: ['data.[$URL/data]'], options: {create: true}}]}]\n",
-			want:    "$URL/data: demo",
+			name: "replacement-field-data",
+			control: control(
+				&types.Kustomization{
+					Replacements: []types.ReplacementField{
+						{
+							Source: replacement.Source,
+							Targets: []*types.TargetSelector{
+								{
+									Select:     &types.Selector{Kind: manifest.KindConfigMap},
+									FieldPaths: []string{"data.[$URL/data]"},
+									Options:    &types.FieldOptions{Create: true},
+								},
+							},
+						},
+					},
+				},
+			),
+			want: "$URL/data: demo",
 		},
 		{
 			name:    "unreachable-sibling",
 			control: base,
-			files:   map[string]string{"unused/kustomization.yaml": "resources: [$URL/unreachable]\n"},
+			files:   map[string]string{"unused/kustomization.yaml": manifesttest.Resources("$URL/unreachable")},
 			want:    "name: demo",
 		},
 		{
-			name:    "literal-and-inline-data",
-			control: base + "configMapGenerator: [{name: literal, literals: [website=$URL/data]}]\npatchesStrategicMerge:\n- |\n  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: demo}\n  data: {marker: $URL/data}\n",
-			want:    "website: $URL/data",
+			name: "literal-and-inline-data",
+			control: control(
+				&types.Kustomization{
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{Name: "literal", LiteralSources: []string{"website=$URL/data"}},
+					},
+					//nolint:staticcheck // This test exercises Kustomize support for a deprecated field.
+					PatchesStrategicMerge: []types.PatchStrategicMerge{
+						types.PatchStrategicMerge(
+							manifesttest.YAML(
+								manifesttest.ConfigMap("", "demo", map[string]string{"marker": "$URL/data"}),
+							),
+						),
+					},
+				},
+			),
+			want: "website: $URL/data",
 		},
 		{
 			name:    "unknown-plugin-data",
-			control: base + "generators: [g.yaml]\n",
+			control: generator("g.yaml"),
 			files: map[string]string{
-				"g.yaml": "apiVersion: example.org/v1\nkind: ConfigMapGenerator\nmetadata: {name: external}\nfiles: [$URL/data]\n",
+				"g.yaml": manifesttest.YAML(externalPlugin),
 			},
 			wantErr: "external plugins disabled",
 		},
 		{
 			name:    "malformed-plugin",
-			control: base + "generators: [g.yaml]\n",
-			files:   map[string]string{"g.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: [\n"},
+			control: generator("g.yaml"),
+			files: map[string]string{
+				"g.yaml": manifesttest.Truncated(manifesttest.Builtin("broken", &builtins.ConfigMapGeneratorPlugin{})),
+			},
 			wantErr: "kustomize build ",
 		},
 		{
 			name:    "malformed-remote-plugin",
-			control: base + "generators: [$URL/g.yaml]\n",
-			replies: map[string]string{"/g.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: [\n"},
+			control: generator("$URL/g.yaml"),
+			replies: map[string]string{
+				"/g.yaml": manifesttest.Truncated(manifesttest.Builtin("broken", &builtins.ConfigMapGeneratorPlugin{})),
+			},
 			wantErr: "preflight:",
 		},
 		{
 			name:    "plugin-directory-cycle",
-			control: base + "generators: [plugins]\n",
-			files:   map[string]string{"plugins/kustomization.yaml": "resources: [..]\n"},
+			control: generator("plugins"),
+			files:   map[string]string{"plugins/kustomization.yaml": manifesttest.Resources("..")},
 			wantErr: "cycle",
 		},
 		{
@@ -438,25 +637,25 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 		},
 		{
 			name:    "malformed-reachable-control",
-			control: "resources: [child]\n",
+			control: manifesttest.Resources("child"),
 			files:   map[string]string{"child/kustomization.yaml": "resources: [\n"},
 			wantErr: "kustomize build ",
 		},
 		{
 			name:    "cycle",
-			control: "resources: [child]\n",
-			files:   map[string]string{"child/kustomization.yaml": "resources: [..]\n"},
+			control: manifesttest.Resources("child"),
+			files:   map[string]string{"child/kustomization.yaml": manifesttest.Resources("..")},
 			wantErr: "cycle",
 		},
 		{
 			name:    "fetch-failure",
-			control: base + "patches: [{path: $URL/missing}]\n",
+			control: control(&types.Kustomization{Patches: []types.Patch{{Path: "$URL/missing"}}}),
 			replies: map[string]string{"/missing": "404"},
 			wantErr: ".patches[0].path",
 		},
 		{
 			name:    "aliased-operand",
-			control: base + "configMapGenerator:\n- name: first\n  files: &files [$URL/file.txt]\n- name: second\n  files: *files\n",
+			control: aliased.MustString(),
 			replies: map[string]string{"/file.txt": "contents"},
 			want:    "file.txt: contents",
 		},
@@ -475,16 +674,7 @@ func TestPreflightRemoteResources_ReachableInputs(t *testing.T) {
 
 func testPreflightRemoteResourcesReachableInputsCase(
 	t *testing.T,
-	testCaseInput *struct {
-		name     string
-		control  string
-		subpath  string
-		want     string
-		wantErr  string
-		files    map[string]string
-		replies  map[string]string
-		gitFiles map[string]string
-	},
+	testCaseInput *remoteInputCase,
 ) {
 	t.Helper()
 	var marked atomic.Int32
@@ -502,8 +692,10 @@ func testPreflightRemoteResourcesReachableInputsCase(
 	url = srv.URL
 	files := map[string]string{
 		filepath.Join(testCaseInput.subpath, "kustomization.yaml"): testCaseInput.control,
-		filepath.Join(testCaseInput.subpath, "cm.yaml"):            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata: {marker: initial}\n",
-		filepath.Join(testCaseInput.subpath, "local.txt"):          "owner",
+		filepath.Join(testCaseInput.subpath, "cm.yaml"): manifesttest.YAML(
+			manifesttest.ConfigMap("", "demo", map[string]string{"marker": "initial"}),
+		),
+		filepath.Join(testCaseInput.subpath, "local.txt"): "owner",
 	}
 	maps.Copy(files, testCaseInput.files)
 	for name, body := range files {
@@ -511,21 +703,13 @@ func testPreflightRemoteResourcesReachableInputsCase(
 	}
 	root := testutil.WriteTree(t, files)
 	cache := newTestTreeCache(t, "")
-	testPreflightRemoteResourcesReachableInputsCaseLoop(t, struct {
-		testCaseInput **struct {
-			name     string
-			control  string
-			subpath  string
-			want     string
-			wantErr  string
-			files    map[string]string
-			replies  map[string]string
-			gitFiles map[string]string
+	if testCaseInput.gitFiles != nil {
+		gitFiles := make(map[string]string, len(testCaseInput.gitFiles))
+		for name, body := range testCaseInput.gitFiles {
+			gitFiles[name] = strings.ReplaceAll(body, "$URL", url)
 		}
-		url   *string
-		cache **TreeCache
-	}{testCaseInput: &testCaseInput, url: &url, cache: &cache})
-
+		withFakeGitBase(t, cache, fakeWorktree(t, gitFiles), nil)
+	}
 	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}
 	if testCaseInput.name == "generated-component" {
 		spec.Components = []string{"../component"}
@@ -616,31 +800,5 @@ func testPreflightRemoteResourcesReachableInputsCase(
 	{
 		matches, _ := filepath.Glob(filepath.Join(root, remoteResourcePrefix+"*"))
 		assert.FatalIf(t, len(matches) != 0, "overlay escaped to disk: %v", matches)
-	}
-}
-
-func testPreflightRemoteResourcesReachableInputsCaseLoop(t *testing.T, loopInputs struct {
-	testCaseInput **struct {
-		name     string
-		control  string
-		subpath  string
-		want     string
-		wantErr  string
-		files    map[string]string
-		replies  map[string]string
-		gitFiles map[string]string
-	}
-	url   *string
-	cache **TreeCache
-},
-) {
-	t.Helper()
-
-	if (*loopInputs.testCaseInput).gitFiles != nil {
-		gitFiles := make(map[string]string, len((*loopInputs.testCaseInput).gitFiles))
-		for name, body := range (*loopInputs.testCaseInput).gitFiles {
-			gitFiles[name] = strings.ReplaceAll(body, "$URL", (*loopInputs.url))
-		}
-		withFakeGitBase(t, (*loopInputs.cache), fakeWorktree(t, gitFiles), nil)
 	}
 }

@@ -6,8 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
@@ -18,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -134,52 +141,63 @@ func assertFilterIndexForTest(t *testing.T, got, want *manifest.DiscoveryIndex) 
 func TestFinalizeIndex_StaticArtifactGeneratorConsumer(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/generator.yaml",
-		"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: apps, uid: authored}\nspec:\n  sources: [{alias: foreign, kind: OCIRepository, name: foreign, namespace: external}, {alias: repo, kind: GitRepository, name: input}]\n  pathPattern: '@repo/{app}'\n  artifacts: [{name: 'app-{app}'}]\n",
+		&watcherv1.ArtifactGenerator{
+			Name:      "generator",
+			Namespace: "apps",
+			UID:       "authored",
+			Spec: watcherv1.ArtifactGeneratorSpec{
+				Sources: []watcherv1.SourceReference{
+					{Alias: "foreign", Kind: sourcev1.OCIRepositoryKind, Name: "foreign", Namespace: "external"},
+					{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "input"},
+				},
+				PathPattern:     "@repo/{app}",
+				OutputArtifacts: []watcherv1.OutputArtifact{{Name: "app-{app}"}},
+			},
+		},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./leaf\n  sourceRef: {kind: ExternalArtifact, name: app-api}\n",
+			"consumer",
+			"./leaf",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "app-api"},
 		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/other.yaml",
-		testutil.KustomizationYAML(
+		manifesttest.KustomizationFrom(
 			"other",
 			"other",
-			"  path: ./leaf\n  sourceRef: {kind: ExternalArtifact, name: app-other}\n",
+			"./leaf",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "app-other"},
 		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/foreign-owner.yaml",
-		testutil.KustomizationYAML(
-			"foreign-owner",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: foreign}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "foreign-owner", "./apps", manifesttest.GitSource("", "foreign")),
 	)
 	view := filepath.Join(root, "views", "foreign")
-	testutil.WriteFile(t, view, "apps/kustomization.yaml", "resources: [consumer.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, view, "apps/kustomization.yaml", manifesttest.Resources("consumer.yaml"))
+	testutil.WriteManifests(
 		t,
 		view,
 		"apps/consumer.yaml",
-		testutil.KustomizationYAML(
-			"foreign",
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./leaf\n  sourceRef: {kind: ExternalArtifact, name: app-foreign}\n",
+			"foreign",
+			"./leaf",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "app-foreign"},
 		),
 	)
 	s := store.New()
@@ -211,8 +229,8 @@ func TestFinalizeIndex_StaticArtifactGeneratorConsumer(t *testing.T) {
 	}
 
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}
@@ -282,7 +300,8 @@ func testFinalizeIndexArtifactGeneratorsCase(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		"resources: ["+testCaseInput.resources+", routed.yaml, unrelated.yaml]\n",
+		manifesttest.Resources(
+			append(strings.Split(testCaseInput.resources, ", "), "routed.yaml", "unrelated.yaml")...),
 	)
 	generatorFile := "apps/generator.yaml"
 	if testCaseInput.component {
@@ -291,31 +310,65 @@ func testFinalizeIndexArtifactGeneratorsCase(
 			t,
 			root,
 			"shared/kustomization.yaml",
-			"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [generator.yaml]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.ComponentVersion,
+					Kind:       types.ComponentKind,
+					Resources:  []string{"generator.yaml"},
+				},
+			),
 		)
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		generatorFile,
-		"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: authored, uid: authored}\nspec:\n  sources: [{alias: foreign, kind: OCIRepository, name: foreign, namespace: external}, {alias: repo, kind: GitRepository, name: input}, {alias: bucket, kind: Bucket, name: bucket, namespace: storage}]\n  pathPattern: '@repo/apps/{app}'\n  artifacts: [{name: 'app-{app}', inputsFrom: '@repo/settings/{app}.yaml'}, {name: fixed, namespace: delivery}, {name: namespace-only, namespace: 'delivery-{app}'}]\n",
+		&watcherv1.ArtifactGenerator{
+			Name:      "generator",
+			Namespace: "authored",
+			UID:       "authored",
+			Spec: watcherv1.ArtifactGeneratorSpec{
+				Sources: []watcherv1.SourceReference{
+					{Alias: "foreign", Kind: sourcev1.OCIRepositoryKind, Name: "foreign", Namespace: "external"},
+					{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "input"},
+					{Alias: "bucket", Kind: sourcev1.BucketKind, Name: "bucket", Namespace: "storage"},
+				},
+				PathPattern: "@repo/apps/{app}",
+				OutputArtifacts: []watcherv1.OutputArtifact{
+					{Name: "app-{app}", InputsFrom: "@repo/settings/{app}.yaml"},
+					{Name: "fixed", Namespace: "delivery"},
+					{Name: "namespace-only", Namespace: "delivery-{app}"},
+				},
+			},
+		},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
+		manifesttest.KustomizationFrom(
 			"authored",
-			"  path: ./leaf\n  sourceRef: {kind: ExternalArtifact, name: app-api}\n",
+			"consumer",
+			"./leaf",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "app-api"},
 		),
 	)
 	for _, consumer := range []struct{ name, namespace string }{{"routed", "delivery-api"}, {"unrelated", "elsewhere"}} {
-		testutil.WriteFile(t, root, "apps/"+consumer.name+".yaml", testutil.KustomizationYAML(
-			consumer.name,
-			"authored",
-			"  path: ./leaf\n  sourceRef: {kind: ExternalArtifact, name: namespace-only, namespace: "+consumer.namespace+"}\n",
-		))
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/"+consumer.name+".yaml",
+			manifesttest.KustomizationFrom(
+				"authored",
+				consumer.name,
+				"./leaf",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind:      sourcev1.ExternalArtifactKind,
+					Name:      "namespace-only",
+					Namespace: consumer.namespace,
+				},
+			),
+		)
 	}
 
 	s := store.New()
@@ -370,8 +423,8 @@ func testFinalizeIndexArtifactGeneratorsCase(
 	idx := l.Index
 	for _, ns := range []string{"apps", "staging"} {
 		generator := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Namespace: ns,
 			Name:      "generator",
 		}
@@ -472,8 +525,8 @@ func testFinalizeIndexArtifactGeneratorsCase(
 		)
 
 		generator := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Namespace: ns,
 			Name:      "generator",
 		}

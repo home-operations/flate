@@ -4,6 +4,8 @@ import (
 	"hash/maphash"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -14,8 +16,8 @@ func TestCollectEmissions_EmitterMembership(t *testing.T) {
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	emitter := &manifest.HelmChartSource{Name: "driver", Namespace: "apps"}
 	documents := []map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "required", "namespace": "apps"}},
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "sibling", "namespace": "apps"}},
+		manifesttest.Document(manifesttest.ConfigMap("apps", "required", nil)),
+		manifesttest.Document(manifesttest.ConfigMap("apps", "sibling", nil)),
 	}
 	decision, _ := (&Decision{seed: maphash.MakeSeed()}).include(&Admission{
 		Needed:   []manifest.NamedResource{manifest.DocIdentity(documents[0])},
@@ -59,11 +61,13 @@ func TestCollectEmissions_EmitterMembership(t *testing.T) {
 				identity: {Declaration: child},
 			}}
 			fact := func(producer *manifest.Kustomization) DocumentFact {
-				doc := map[string]any{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": map[string]any{"name": identity.Name, "namespace": identity.Namespace},
-					"data":     map[string]any{"value": producer.Name},
-				}
+				doc := manifesttest.Document(
+					manifesttest.ConfigMap(
+						identity.Namespace,
+						identity.Name,
+						map[string]string{"value": producer.Name},
+					),
+				)
 				original := manifest.DeepCopyMap(doc)
 				original["data"].(map[string]any)["value"] = "${" + producer.Name + "}"
 				return DocumentFact{
@@ -75,11 +79,7 @@ func TestCollectEmissions_EmitterMembership(t *testing.T) {
 				}
 			}
 			authoredFact, generatedFact := fact(authored), fact(generated)
-			tail := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "tail", "namespace": "apps"},
-			}
+			tail := manifesttest.Document(manifesttest.ConfigMap("apps", "tail", nil))
 			tailID := manifest.DocIdentity(tail)
 			emissions := []EmissionFacts{
 				{Emitter: authored, Parent: authored, Documents: []DocumentFact{

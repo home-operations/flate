@@ -12,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"oras.land/oras-go/v2/content"
+
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -25,6 +29,8 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -49,22 +55,20 @@ func testControllerRenderedSecretWinsOverRegistryConfigCase(
 	t.Helper()
 	const user, pass = "alice", "hunter2"
 	configBytes := []byte(`{}`)
-	configDigest := digest.FromBytes(configBytes)
+	descriptor := content.NewDescriptorFromBytes("application/vnd.cncf.flux.config.v1+json", configBytes)
 	layerBytes := testutil.TarGz(
 		t,
-		map[string]string{"app.yaml": "kind: ConfigMap\n"},
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
 		0o644,
 		gzip.DefaultCompression,
 	)
-	layerDigest := digest.FromBytes(layerBytes)
-	manifestBytes := fmt.Appendf(
-		nil,
-		`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.cncf.flux.config.v1+json","digest":%q,"size":%d},"layers":[{"mediaType":"application/vnd.cncf.flux.content.v1.tar+gzip","digest":%q,"size":%d}]}`,
-		configDigest,
-		len(configBytes),
-		layerDigest,
-		len(layerBytes),
-	)
+	layer := content.NewDescriptorFromBytes("application/vnd.cncf.flux.content.v1.tar+gzip", layerBytes)
+	manifestBytes := manifesttest.JSON(ocispec.Manifest{
+		SchemaVersion: 2,
+		MediaType:     ocispec.MediaTypeImageManifest,
+		Config:        descriptor,
+		Layers:        []ocispec.Descriptor{layer},
+	}).Raw
 	manifestDigest := digest.FromBytes(manifestBytes)
 	var requests, wrongCredentials atomic.Int64
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +83,12 @@ func testControllerRenderedSecretWinsOverRegistryConfigCase(
 		}
 		switch {
 		case strings.Contains(r.URL.Path, "/manifests/"):
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 			w.Header().Set("Docker-Content-Digest", manifestDigest.String())
 			_, _ = w.Write(manifestBytes)
-		case strings.HasSuffix(r.URL.Path, "/blobs/"+configDigest.String()):
+		case strings.HasSuffix(r.URL.Path, "/blobs/"+descriptor.Digest.String()):
 			_, _ = w.Write(configBytes)
-		case strings.HasSuffix(r.URL.Path, "/blobs/"+layerDigest.String()):
+		case strings.HasSuffix(r.URL.Path, "/blobs/"+layer.Digest.String()):
 			_, _ = w.Write(layerBytes)
 		case r.URL.Path == "/v2/":
 		default:

@@ -8,9 +8,12 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,13 +34,25 @@ func testFinalizeIndexOwnersOfFileDanglingResourceCase(
 		t,
 		dir,
 		"apps/homelab/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [../base/postgres]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"../base/postgres"},
+			},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/base/postgres/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [cluster.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"cluster.yaml"},
+			},
+		),
 	)
 	s := store.New()
 	ks := &manifest.Kustomization{Name: "apps", Namespace: "flux-system", Path: "./apps/homelab"}
@@ -67,12 +82,7 @@ func testFinalizeIndexOwnersOfFileDanglingResourceCase(
 	l := loaderFixture(s, nil)
 	l.SourceRoot = dir
 	if testCaseInput.present {
-		testutil.WriteFile(
-			t,
-			dir,
-			input.missing,
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: postgres, namespace: authored}\n",
-		)
+		testutil.WriteManifests(t, dir, input.missing, manifesttest.ConfigMap("authored", "postgres", nil))
 	}
 	if testCaseInput.preload {
 		l.documents.mountSources(s, nil, nil)

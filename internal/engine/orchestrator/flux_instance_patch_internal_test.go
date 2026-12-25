@@ -2,23 +2,23 @@ package orchestrator
 
 import (
 	"cmp"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -217,18 +217,23 @@ func TestRender_FluxInstanceNamedDiffMatchesFull(t *testing.T) {
 	var pair [2]Tree
 	var full [2][]map[string]any
 	for side := range pair {
-		fixture := testfixture.Materialize(t, "flux-instance-root", "named")
+		mode := "patched"
 		if side == int(manifest.TreeHead) {
-			changed := slices.IndexFunc(fixture.Plan.Steps, func(step testfixture.Step) bool {
-				return step.ID == "changed"
-			})
-			fixture.Edit(t, fixture.Plan.Steps[changed])
+			mode = "changed"
 		}
+		root := newPlexCheckout(
+			t,
+			plexFiles(
+				plexApps,
+				plexInstance("sync", "media", manifesttest.UpgradePatches(map[string]string{"mode": mode}, 2)),
+				true,
+			),
+		)
 		tree := Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
-			RepoRoot: fixture.Repo,
-			Path:     fixture.Repo,
-			Input:    testDirectoryInput(t, fixture.Repo),
+			RepoRoot: root,
+			Path:     root,
+			Input:    testDirectoryInput(t, root),
 			SelfURLs: []string{"https://example.invalid/fixture"},
 		}
 		runs, err := renderTreesForTest(t.Context(), t, []Tree{tree}, Config{Concurrency: 2})
@@ -262,17 +267,16 @@ func TestRender_FluxInstanceNamedDisjointRootWithdrawal(t *testing.T) {
 	var pair [2]Tree
 	var full [2]Rendered
 	for side := range pair {
-		fixture := testfixture.Materialize(t, "flux-instance-root", "named")
-		root := fixture.Repo
-		encloseDisjointPlexPackages(t, root)
+		mode := "patched"
+		if side == int(manifest.TreeHead) {
+			mode = "revised"
+		}
+		instance := plexInstance("sync", "media", manifesttest.UpgradePatches(map[string]string{"mode": mode}, 2))
+		root := newPlexCheckout(t, plexFiles(plexApps, instance, true))
+		encloseDisjointPlexPackages(t, root, instance)
 		addSecondPlexRoot(t, root, "other-flux", "7m")
 		if side == int(manifest.TreeHead) {
 			assert.NoError(t, os.Remove(filepath.Join(root, "charts", "bootstrap", "templates", "other.yaml")))
-			const template = "charts/bootstrap/templates/instance.yaml"
-			body, err := os.ReadFile(filepath.Join(root, template))
-			assert.NoError(t, err)
-			patched := strings.Replace(string(body), "{mode: patched}", "{mode: revised}", 1)
-			testutil.WriteFile(t, root, template, patched)
 		}
 		pair[side] = Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
@@ -381,7 +385,7 @@ func TestRender_FluxInstanceOCINamedDiffMatchesFull(t *testing.T) {
 	var trees [4]Tree
 	var full [4][]map[string]any
 	for i, mode := range []string{"covered", "removed", "disjoint", "resolved-disjoint"} {
-		tree := ociPlexTree(t, registryURL, mode)
+		tree := ociPlexTree(t, registryURL, mode, originalStrategy)
 		if i != 0 {
 			origin := trees[0].Input
 			tree.Input.LocalPath, tree.Input.LocalRoot, tree.Input.URL = origin.LocalPath, origin.LocalRoot, origin.URL
@@ -447,8 +451,8 @@ func TestRender_FluxInstanceOCINamedDiffMatchesFull(t *testing.T) {
 
 func assertOCIUnpatchedInterval(t *testing.T, registryURL string) {
 	t.Helper()
-	base := ociPlexTree(t, registryURL, "unpatched")
-	head := ociPlexTree(t, registryURL, "unpatched-interval")
+	base := ociPlexTree(t, registryURL, "unpatched", originalStrategy)
+	head := ociPlexTree(t, registryURL, "unpatched-interval", originalStrategy)
 	head.Input.LocalPath, head.Input.LocalRoot, head.Input.URL = base.Input.LocalPath, base.Input.LocalRoot, base.Input.URL
 	head.Path, head.RepoRoot = base.Path, base.RepoRoot
 	base.ID.Side, head.ID.Side = manifest.TreeBase, manifest.TreeHead
@@ -464,7 +468,7 @@ func assertOCIUnpatchedInterval(t *testing.T, registryURL string) {
 				Concurrency: 2, RecordWork: true, Selection: request,
 			})
 			assert.NoError(t, err)
-			for i, interval := range []string{"1h", "2h"} {
+			for i, interval := range []time.Duration{time.Hour, 2 * time.Hour} {
 				var got []any
 				for _, doc := range outputByParent(runs[i].Result.Manifests)[root] {
 					if manifest.DocIdentity(doc) == app {
@@ -472,7 +476,7 @@ func assertOCIUnpatchedInterval(t *testing.T, registryURL string) {
 						got = append(got, spec["interval"])
 					}
 				}
-				assert.Diff(t, got, []any{interval})
+				assert.Diff(t, got, []any{interval.String()})
 				if mode == "named" {
 					attempts := plexApplicationAttempts(runs[i].Result.Work)
 					assert.Equal(t, attempts[testutil.KustomizationID("default", "sibling")], uint64(0))
@@ -482,77 +486,138 @@ func assertOCIUnpatchedInterval(t *testing.T, registryURL string) {
 	}
 }
 
-func ociPlexTree(t *testing.T, registryURL, mode string) Tree {
+const originalStrategy = string(helmv2.ActionStrategyRemediateOnFailure)
+
+func ociPlexTree(t *testing.T, registryURL, mode, strategy string) Tree {
 	t.Helper()
-	fixture := testfixture.Materialize(t, "flux-instance-root", "named-oci")
-	root := fixture.Repo
-	const app = "kubernetes/apps/flux-system/flux-instance/app/"
-	source, err := os.ReadFile(filepath.Join(root, app+"source.yaml"))
-	assert.NoError(t, err)
-	testutil.WriteFile(t, root, app+"source.yaml", strings.NewReplacer(
-		"oci://registry.invalid/flux-instance", registryURL+"\n  insecure: true",
-		"tag: 1.0.0", "tag: 0.1.0",
-	).Replace(string(source)))
+	const app = plexApps + "/flux-system/flux-instance/app/"
+	const sibling = plexApps + "/default/sibling"
+	const plex = plexApps + "/default/plex"
+	release := testutil.HelmRelease("plex", "default", "charts/plex", manifest.BootstrapSourceID)
+	release.Spec.Interval.Duration = 10 * time.Minute
+	src := &sourcev1.OCIRepository{Name: "flux-instance", Namespace: "flux-system", Spec: sourcev1.OCIRepositorySpec{
+		URL:       registryURL,
+		Insecure:  true,
+		Interval:  &release.Spec.Interval,
+		Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+		LayerSelector: &sourcev1.OCILayerSelector{
+			MediaType: helmregistry.ChartLayerMediaType,
+			Operation: sourcev1.OCILayerCopy,
+		},
+	}}
+	installer := testutil.HelmRelease(
+		src.Name,
+		"",
+		"",
+		manifest.NamedResource{Kind: sourcev1.OCIRepositoryKind, Name: src.Name},
+	)
+	installer.Spec.Interval = release.Spec.Interval
+	files := map[string]string{
+		plexApps + "/default/kustomization.yaml": manifesttest.Resources("plex/ks.yaml", "sibling/ks.yaml"),
+		plex + "/app/kustomization.yaml":         manifesttest.Resources("release.yaml"),
+		ociPlexReleaseFile:                       manifesttest.YAML(release),
+		sibling + "/app/kustomization.yaml":      manifesttest.Resources("config.yaml"),
+		sibling + "/app/config.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("default", "sibling", map[string]string{"scope": "sibling"}),
+		),
+		plexApps + "/flux-system/kustomization.yaml": manifesttest.Resources(src.Name + "/ks.yaml"),
+		app + "source.yaml":                          manifesttest.YAML(src),
+		"charts/plex/Chart.yaml":                     manifesttest.ChartMetadata("plex", "1.0.0"),
+		"charts/plex/templates/config.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"default",
+				"plex",
+				map[string]string{"strategy": "{{ .Values.strategy | default \"plain\" }}"},
+			),
+		),
+	}
+	for _, name := range []string{release.Name, "sibling", installer.Name} {
+		ns := release.Namespace
+		if name == installer.Name {
+			ns = src.Namespace
+		}
+		dir := plexApps + "/" + ns + "/" + name
+		owner := manifesttest.KustomizationFrom(
+			ns,
+			name,
+			"./"+dir+"/app",
+			manifesttest.GitSource(src.Namespace, src.Namespace),
+		)
+		owner.Spec.Interval.Duration = time.Hour
+		if name == installer.Name {
+			owner.Spec.TargetNamespace = ns
+			owner.Spec.SourceRef.Namespace = ""
+		} else if mode == "unpatched-interval" {
+			owner.Spec.Interval.Duration *= 2
+		}
+		files[dir+"/ks.yaml"] = manifesttest.YAML(owner)
+	}
+	if mode != "removed" {
+		owner := ociPlexInstaller(installer, files, mode, strategy)
+		files[app+"release.yaml"] = manifesttest.YAML(owner)
+	} else {
+		files[app+"kustomization.yaml"] = manifesttest.Resources("source.yaml")
+	}
+	root := newPlexCheckout(t, files)
+	return Tree{
+		ID:       manifest.TreeID{Cluster: "."},
+		RepoRoot: root,
+		Path:     root,
+		Input:    testDirectoryInput(t, root),
+		SelfURLs: []string{plexOrigin},
+	}
+}
+
+func ociPlexInstaller(hr *helmv2.HelmRelease, files map[string]string, mode, strategy string) *helmv2.HelmRelease {
+	const app = plexApps + "/flux-system/flux-instance/app/"
+	const sibling = plexApps + "/default/sibling"
+	patches := []fluxpatch.JSON6902{
+		manifesttest.AddSpec("upgrade", helmv2.Upgrade{Strategy: &helmv2.UpgradeStrategy{Name: strategy}}),
+		manifesttest.AddSpec("values", map[string]string{"strategy": strategy}),
+	}
+	spec := plexInstance("", "default", patches).Spec
+
+	resources := []string{"source.yaml", "release.yaml"}
 	switch mode {
-	case "removed":
-		assert.NoError(t, os.Remove(filepath.Join(root, app+"release.yaml")))
-		testutil.WriteFile(t, root, app+"kustomization.yaml", "resources: [source.yaml]\n")
 	case "unpatched", "unpatched-interval":
-		release, err := os.ReadFile(filepath.Join(root, app+"release.yaml"))
-		assert.NoError(t, err)
-		spec, _, found := strings.Cut(string(release), "      kustomize:\n")
-		assert.Equal(t, found, true)
-		testutil.WriteFile(t, root, app+"release.yaml", spec)
-		if mode == "unpatched-interval" {
-			for _, app := range []string{"plex", "sibling"} {
-				file := "kubernetes/apps/default/" + app + "/ks.yaml"
-				body, err := os.ReadFile(filepath.Join(root, file))
-				assert.NoError(t, err)
-				testutil.WriteFile(t, root, file, strings.Replace(string(body), "interval: 1h", "interval: 2h", 1))
+		spec.Kustomize = nil
+	case "disjoint", "resolved-disjoint":
+		files[sibling+"/kustomization.yaml"] = manifesttest.Resources("ks.yaml")
+		if mode == "disjoint" {
+			spec.Sync.Path = "./" + sibling
+		} else {
+			values := manifesttest.ConfigMap("flux-system", "sync-path", map[string]string{"path": "./" + sibling})
+			files[app+"values.yaml"] = manifesttest.YAML(values)
+			resources = append(resources, "values.yaml")
+			hr.Spec.ValuesFrom = []helmv2.ValuesReference{
+				{Kind: manifest.KindConfigMap, Name: values.Name, ValuesKey: "path", TargetPath: "instance.sync.path"},
 			}
 		}
-	case "disjoint", "resolved-disjoint":
-		const disjoint = "./kubernetes/apps/default/sibling"
-		release, err := os.ReadFile(filepath.Join(root, app+"release.yaml"))
-		assert.NoError(t, err)
-		if mode == "disjoint" {
-			release = []byte(strings.Replace(string(release), "path: ./kubernetes/apps}", "path: "+disjoint+"}", 1))
-		} else {
-			testutil.WriteFile(
-				t,
-				root,
-				app+"kustomization.yaml",
-				"resources: [source.yaml, release.yaml, values.yaml]\n",
-			)
-			testutil.WriteFile(t, root, app+"values.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
-				"metadata: {name: sync-path, namespace: flux-system}\ndata: {path: "+disjoint+"}\n")
-			release = []byte(strings.Replace(
-				string(release),
-				"  values:\n",
-				"  valuesFrom: [{kind: ConfigMap, name: sync-path, valuesKey: path, targetPath: instance.sync.path}]\n  values:\n",
-				1,
-			))
-		}
-		testutil.WriteFile(t, root, app+"release.yaml", string(release))
-		testutil.WriteFile(t, root, "kubernetes/apps/default/sibling/kustomization.yaml", "resources: [ks.yaml]\n")
 	}
-	return Tree{
-		ID: manifest.TreeID{Cluster: "."}, RepoRoot: root, Path: root, Input: testDirectoryInput(t, root),
-		SelfURLs: []string{"https://example.invalid/fixture"},
-	}
+	// The sync kind comes from the chart. Its upstream JSON field is required,
+	// so an empty string would override that default.
+	doc := manifesttest.Document(&fluxopv1.FluxInstance{Spec: spec})
+	unstructured.RemoveNestedField(doc, "spec", "sync", "kind")
+	hr.Spec.Values = manifesttest.JSON(map[string]any{"instance": doc["spec"]})
+	files[app+"kustomization.yaml"] = manifesttest.Resources(resources...)
+	return hr
 }
 
 func plexWithdrawalTrees(t *testing.T) ([2]Tree, [2]Rendered) {
 	t.Helper()
 	var trees [2]Tree
 	var full [2]Rendered
-	for side, edit := range []string{"", "control"} {
-		fixture := testfixture.Materialize(t, "flux-instance-root", "named")
-		if edit != "" {
-			step := slices.IndexFunc(fixture.Plan.Steps, func(step testfixture.Step) bool { return step.ID == edit })
-			fixture.Edit(t, fixture.Plan.Steps[step])
+	for side := range trees {
+		files := plexFiles(
+			plexApps,
+			plexInstance("sync", "media", manifesttest.UpgradePatches(map[string]string{"mode": "patched"}, 2)),
+			true,
+		)
+		if side != 0 {
+			files[plexTemplate] = ""
 		}
-		input := testDirectoryInput(t, fixture.Repo)
+		root := newPlexCheckout(t, files)
+		input := testDirectoryInput(t, root)
 		if side != 0 {
 			// Both snapshots use one checkout identity so the withdrawal can open the stored receipt.
 			before := trees[0].Input
@@ -637,193 +702,4 @@ func plexApplicationAttempts(work manifest.WorkSummary) map[manifest.NamedResour
 		}
 	}
 	return attempts
-}
-
-type plexSyncFixture struct {
-	authored, patched bool
-	request           selection.Request
-	overlay           string
-}
-
-func renderPlexSyncFixture(t *testing.T, fixture plexSyncFixture) (*Orchestrator, *Result) {
-	t.Helper()
-	root := t.TempDir()
-	assert.NoError(t, os.CopyFS(root, os.DirFS("../../../testdata/flux-instance-root/repo")))
-	if fixture.overlay != "" {
-		files := os.DirFS("../../../testdata/flux-instance-root/overlays/named/repo")
-		assert.NoError(t, fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			file, readErr := fs.ReadFile(files, path)
-			if readErr != nil {
-				return readErr
-			}
-			testutil.WriteFile(t, root, path, string(file))
-			return nil
-		}))
-	}
-	const template = "charts/bootstrap/templates/instance.yaml"
-	if fixture.overlay == "conditional" {
-		addPlexQualificationCandidates(t, root, template)
-	}
-	switch fixture.overlay {
-	case "namespaces":
-		encloseDisjointPlexPackages(t, root)
-		testutil.WriteFile(t, root, "kubernetes/apps/independent/kustomization.yaml", "resources: [plex.yaml]\n")
-		testutil.WriteFile(t, root, "kubernetes/apps/independent/plex.yaml", testutil.KustomizationYAML(
-			"plex", "other",
-			"  path: ./sibling\n  sourceRef: {kind: GitRepository, name: bootstrap, namespace: flux-system}\n",
-		))
-	case "disjoint":
-		encloseDisjointPlexPackages(t, root)
-		addSecondPlexRoot(t, root, "other-flux", "7m")
-	case "overlap":
-		addSecondPlexRoot(t, root, "a-other-flux", "1h")
-		testutil.WriteFile(t, root, "kubernetes/apps/kustomization.yaml",
-			"resources: [source.yaml, bootstrap/bootstrap.yaml, plex.yaml, sibling.yaml, independent]\n")
-	case "shared":
-		const packagePath = "kubernetes/apps/"
-		writeOtherPlex(t, root, packagePath+"other-plex.yaml")
-		resources := "resources: [source.yaml, bootstrap/bootstrap.yaml, plex.yaml, sibling.yaml, other-plex.yaml]\n"
-		testutil.WriteFile(t, root, packagePath+"kustomization.yaml", resources)
-	}
-	if fixture.authored || !fixture.patched {
-		document, err := os.ReadFile(filepath.Join(root, template))
-		assert.NoError(t, err)
-		spec := string(document)
-		if !fixture.patched {
-			spec, _, _ = strings.Cut(spec, "  kustomize:\n")
-		}
-		if fixture.authored {
-			testutil.WriteFile(t, root, "kubernetes/apps/instance.yaml", spec)
-			testutil.WriteFile(
-				t,
-				root,
-				"kubernetes/apps/kustomization.yaml",
-				"resources: [source.yaml, instance.yaml, plex.yaml]\n",
-			)
-		} else {
-			testutil.WriteFile(t, root, template, spec)
-		}
-	}
-	repo := testutil.GitInit(t, root)
-	hash := testutil.GitCommitAll(
-		t,
-		repo,
-		"fixture",
-		&git.CommitOptions{
-			Author: &object.Signature{Name: "fixture", Email: "fixture@example.invalid", When: time.Unix(0, 0)},
-		},
-	)
-	ref := plumbing.NewHashReference(plumbing.NewBranchReferenceName("main"), hash)
-	assert.NoError(t, repo.Storer.SetReference(ref))
-	path := filepath.Join(root, "kubernetes", "apps")
-	if fixture.overlay != "" {
-		path = root
-	}
-	o, err := newTestOrchestrator(t, Tree{
-		Path:     path,
-		RepoRoot: root,
-		SelfURLs: []string{"https://example.invalid/fixture"},
-	}, Config{CacheDir: t.TempDir(), Concurrency: 2, RecordWork: true, Selection: fixture.request})
-	assert.NoError(t, err)
-	result, err := o.render(t.Context(), t)
-	assert.NoError(t, err)
-	return o, result
-}
-
-func encloseDisjointPlexPackages(t *testing.T, root string) {
-	t.Helper()
-	const apps = "kubernetes/apps/"
-	testutil.WriteFile(t, root, apps+"primary/kustomization.yaml", "resources: [plex.yaml]\n")
-	assert.NoError(t, os.Rename(filepath.Join(root, apps+"plex.yaml"), filepath.Join(root, apps+"primary/plex.yaml")))
-	testutil.WriteFile(t, root, apps+"kustomization.yaml",
-		"resources: [source.yaml, bootstrap/bootstrap.yaml, primary, sibling.yaml, independent]\n")
-	const template = "charts/bootstrap/templates/instance.yaml"
-	body, err := os.ReadFile(filepath.Join(root, template))
-	assert.NoError(t, err)
-	testutil.WriteFile(t, root, template, strings.Replace(string(body),
-		"path: ./kubernetes/apps}", "path: ./kubernetes/apps/primary}", 1))
-}
-
-func addSecondPlexRoot(t *testing.T, root, instance, interval string) {
-	t.Helper()
-	const packagePath = "kubernetes/apps/independent"
-	testutil.WriteFile(t, root, packagePath+"/kustomization.yaml", "resources: [plex.yaml]\n")
-	writeOtherPlex(t, root, packagePath+"/plex.yaml")
-	testutil.WriteFile(t, root, "charts/bootstrap/templates/other.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: `+instance+`, namespace: flux-system}
-spec:
-  distribution: {version: 2.6.x}
-  sync: {name: other-sync, kind: GitRepository, url: https://example.invalid/fixture, ref: refs/heads/main, path: ./`+packagePath+`}
-  kustomize:
-    patches:
-      - target: {kind: Kustomization, name: other-sync, namespace: flux-system}
-        patch: |
-          - op: add
-            path: /spec/patches
-            value:
-              - target: {kind: Kustomization, name: plex, namespace: other}
-                patch: |
-                  - op: replace
-                    path: /spec/interval
-                    value: `+interval+`
-`)
-}
-
-func writeOtherPlex(t *testing.T, root, path string) {
-	t.Helper()
-	testutil.WriteFile(t, root, path, testutil.KustomizationYAML(
-		"plex", "other",
-		"  interval: 1h\n  path: ./second\n"+
-			"  sourceRef: {kind: GitRepository, name: bootstrap, namespace: flux-system}\n",
-	))
-	testutil.WriteFile(t, root, "second/kustomization.yaml", "resources: [config.yaml]\n")
-	testutil.WriteFile(t, root, "second/config.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second}\n")
-}
-
-func addPlexQualificationCandidates(t *testing.T, root, template string) {
-	t.Helper()
-	document, err := os.ReadFile(filepath.Join(root, template))
-	assert.NoError(t, err)
-	factory := "kubernetes/apps/bootstrap/factory"
-	testutil.WriteFile(t, root, factory+"/kustomization.yaml",
-		"resources: [release.yaml, a-ineligible.yaml, a-path.yaml, b-conditional.yaml, z-later.yaml]\n")
-	recipe, _, _ := strings.Cut(string(document), "  kustomize:\n")
-	const annotation = `  kustomize:
-    patches:
-      - target: {kind: Kustomization}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {review: annotation}
-`
-	for _, candidate := range []struct{ name, body string }{
-		{"a-ineligible", strings.ReplaceAll(recipe, "example.invalid/fixture", "unrelated.invalid/fixture") + annotation},
-		{"a-path", strings.ReplaceAll(recipe, "./kubernetes/apps", "./sibling") + annotation},
-		{"b-conditional", "{{ if .Values.emit }}\n---\n" + recipe + "---\n{{ end }}\n"},
-		{"z-later", recipe},
-	} {
-		testutil.WriteFile(
-			t,
-			root,
-			"charts/"+candidate.name+"/Chart.yaml",
-			"apiVersion: v2\nname: "+candidate.name+"\nversion: 1.0.0\n",
-		)
-		body := strings.NewReplacer("name: flux,", "name: "+candidate.name+",", "name: sync,", "name: "+candidate.name+",").
-			Replace(candidate.body)
-		testutil.WriteFile(t, root, "charts/"+candidate.name+"/templates/instance.yaml", body)
-		testutil.WriteFile(t, root, factory+"/"+candidate.name+".yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: `+candidate.name+`, namespace: flux-system}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/`+candidate.name+`
-      sourceRef: {kind: GitRepository, name: bootstrap}
-`)
-	}
 }

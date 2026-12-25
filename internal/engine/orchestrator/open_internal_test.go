@@ -13,6 +13,18 @@ import (
 	"testing"
 	"time"
 
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	corev1 "k8s.io/api/core/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/helm"
@@ -22,12 +34,16 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func (f *countedProducerFS) Open(name string) (fs.File, error) {
-	if name == "kubernetes/components/cluster-settings/cluster-settings.yaml" {
+	switch name {
+	case "kubernetes/components/cluster-settings/cluster-settings.yaml":
 		f.reads.Add(1)
+	case "kubernetes/components/cluster-settings/retained.yaml":
+		f.retained.Add(1)
 	}
 	return f.FS.Open(name)
 }
@@ -36,34 +52,45 @@ func (f *countedProducerFS) Open(name string) (fs.File, error) {
 func TestOrchestrator_ChangedOnlyKeepsResourcesEscapeOwner(t *testing.T) {
 	t.Parallel()
 	writeTree := func(dir, value string) {
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"apps",
+			"./apps/prod",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		)
+		owner.Spec.Interval.Duration = 10 * time.Minute
+		owner.Spec.Prune = true
+		testutil.WriteManifests(t, dir, "clusters/prod/flux-system/apps.yaml", owner)
 		testutil.WriteFile(
 			t,
 			dir,
-			"clusters/prod/flux-system/apps.yaml",
-			testutil.KustomizationYAML(
-				"apps",
-				"flux-system",
-				"  interval: 10m\n  path: ./apps/prod\n  prune: true\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps/prod/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.KustomizationVersion,
+					Kind:       types.KustomizationKind,
+					Resources:  []string{"../base/postgres"},
+				},
 			),
 		)
-		testutil.WriteFile(t, dir, "apps/prod/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../base/postgres
-`)
-		testutil.WriteFile(t, dir, "apps/base/postgres/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - cluster.yaml
-`)
-		testutil.WriteFile(t, dir, "apps/base/postgres/cluster.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: postgres
-  namespace: default
-data:
-  replicas: "`+value+`"
-`)
+		testutil.WriteFile(
+			t,
+			dir,
+			"apps/base/postgres/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.KustomizationVersion,
+					Kind:       types.KustomizationKind,
+					Resources:  []string{"cluster.yaml"},
+				},
+			),
+		)
+		testutil.WriteManifests(
+			t,
+			dir,
+			"apps/base/postgres/cluster.yaml",
+			manifesttest.ConfigMap("default", "postgres", map[string]string{"replicas": value}),
+		)
 	}
 	dir, origDir := t.TempDir(), t.TempDir()
 	writeTree(origDir, "1")
@@ -104,32 +131,29 @@ func TestRenderTrees_IndependentInvocations(t *testing.T) {
 
 	dir := t.TempDir()
 	origDir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps",
+			"./apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: hello
-data: {k: v}
-`)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "apps/cm.yaml", manifesttest.ConfigMap("", "hello", map[string]string{"k": "v"}))
 	// The baseline MUST differ to retain a restricted Session across both Bootstrap calls.
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		origDir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./other\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps",
+			"./other",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
 
@@ -175,44 +199,56 @@ data: {k: v}
 
 func writeDigestTrackingRelease(t *testing.T, root, rel, text string) {
 	t.Helper()
-	testutil.WriteFile(t, root, rel, `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: flux-instance, namespace: flux-system}
-spec:
-  suspend: true
-  chartRef: {kind: OCIRepository, name: fixture}
-  values:
-    instance:
-      kustomize:
-        patches:
-          - target: {name: helm-controller}
-            patch: "--feature-gates=DisableChartDigestTracking=`+text+`"
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		rel,
+		&helmv2.HelmRelease{
+			Name:      "flux-instance",
+			Namespace: "flux-system",
+			Spec: helmv2.HelmReleaseSpec{
+				Suspend:  true,
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "fixture"},
+				Values: manifesttest.JSON(
+					map[string]any{
+						"instance": map[string]any{
+							"kustomize": map[string]any{
+								"patches": []any{
+									map[string]any{
+										"target": map[string]any{"name": "helm-controller"},
+										"patch":  "--feature-gates=DisableChartDigestTracking=" + text,
+									},
+								},
+							},
+						},
+					},
+				),
+			},
+		},
+	)
 }
 
 func writeDigestTrackingTree(t *testing.T, root string) *store.SourceArtifact {
 	t.Helper()
+	apps := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system"))
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"GATE": "true"}}
+	testutil.WriteManifests(t, root, "flux/ks.yaml", apps)
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("hr.yaml"))
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n  postBuild:\n    substitute: {GATE: \"true\"}\n",
+		"chart/templates/cm.yaml",
+		manifesttest.YAML(
+			&corev1.ConfigMap{
+				Name: "active",
+				Labels: map[string]string{
+					"helm.sh/chart": "{{ printf \"%s-%s\" .Chart.Name .Chart.Version | replace \"+\" \"_\" }}",
+				},
+				Data: map[string]string{"marker": "{{ .Values.marker }}"},
+			},
 		),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [hr.yaml]\n")
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 0.1.0\n")
-	testutil.WriteFile(t, root, "chart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: active
-  labels:
-    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | quote }}
-data:
-  marker: {{ .Values.marker | quote }}
-`)
 	files := map[string]string{}
 	for _, file := range []string{"chart/Chart.yaml", "chart/templates/cm.yaml"} {
 		body, err := os.ReadFile(filepath.Join(root, file))
@@ -220,11 +256,23 @@ data:
 		files[file] = string(body)
 	}
 	registry := testutil.NewChartRegistry(t, []map[string]string{files}, false)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: fixture, namespace: flux-system}\nspec:\n  url: "+registry.URL+"\n  insecure: true\n  ref: {tag: 0.1.0}\n  layerSelector: {mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip, operation: copy}\n",
+		&sourcev1.OCIRepository{
+			Name:      "fixture",
+			Namespace: "flux-system",
+			Spec: sourcev1.OCIRepositorySpec{
+				URL:       registry.URL,
+				Insecure:  true,
+				Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+				LayerSelector: &sourcev1.OCILayerSelector{
+					MediaType: helmregistry.ChartLayerMediaType,
+					Operation: "copy",
+				},
+			},
+		},
 	)
 	writeDigestTrackingActive(t, root, "stable")
 	digest := "sha256:" + strings.Repeat("abcdef0123456789", 4)
@@ -233,13 +281,19 @@ data:
 
 func writeDigestTrackingActive(t *testing.T, root, marker string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "flux/active.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: active, namespace: flux-system}
-spec:
-  chartRef: {kind: OCIRepository, name: fixture}
-  values: {marker: `+marker+`}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/active.yaml",
+		&helmv2.HelmRelease{
+			Name:      "active",
+			Namespace: "flux-system",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "fixture"},
+				Values:   manifesttest.JSON(map[string]string{"marker": marker}),
+			},
+		},
+	)
 }
 
 func assertDigestTrackingOutput(t *testing.T, run Rendered, disabled bool, marker string) {
@@ -270,14 +324,14 @@ func TestOrchestrator_BootstrapChartDigestTracking(t *testing.T) {
 				rel := "apps/hr.yaml"
 				if !covered {
 					rel = "flux/hr.yaml"
-					testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: []\n")
+					testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources())
 				}
 				if !covered {
 					testutil.WriteFile(
 						t,
 						root,
 						"flux/kustomization.yaml",
-						"resources: [ks.yaml, hr.yaml, active.yaml, source.yaml]\n",
+						manifesttest.Resources("ks.yaml", "hr.yaml", "active.yaml", "source.yaml"),
 					)
 				}
 				writeDigestTrackingRelease(t, root, rel, "true")
@@ -430,12 +484,12 @@ func TestRenderTrees_InjectedCacheRemainsCallerOwned(t *testing.T) {
 			baseDir, headDir := t.TempDir(), t.TempDir()
 			for _, dir := range []string{baseDir, headDir} {
 				writeSubstitutionCluster(t, dir, "values", "value")
-				testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [flux.yaml, values.yaml]\n")
-				testutil.WriteFile(
+				testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("flux.yaml", "values.yaml"))
+				testutil.WriteManifests(
 					t,
 					dir,
 					"values.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata: {VALUE: stable}\n",
+					manifesttest.ConfigMap("apps", "values", map[string]string{"VALUE": "stable"}),
 				)
 			}
 			configuredRoot := t.TempDir()
@@ -536,24 +590,44 @@ func testOrchestratorChartDigestTrackingRenderedBoundaryCase(
 	case "kustomization":
 		writeDigestTrackingRelease(t, root, "apps/hr.yaml", "${GATE}")
 	default:
-		testutil.WriteFile(t, root, "apps/hr.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: instance, namespace: flux-system}
-spec:
-  inputs: [{gate: "true"}]
-  resourcesTemplate: |
-    apiVersion: helm.toolkit.fluxcd.io/v2
-    kind: HelmRelease
-    metadata: {name: flux-instance, namespace: flux-system}
-    spec:
-      suspend: true
-      chartRef: {kind: OCIRepository, name: fixture}
-      values:
-        instance:
-          kustomize:
-            patches:
-              - patch: "DisableChartDigestTracking=<< inputs.gate >>"
-`)
+		testutil.WriteManifests(
+			t,
+			root,
+			"apps/hr.yaml",
+			&fluxopv1.ResourceSet{
+				Name:      "instance",
+				Namespace: "flux-system",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{{"gate": manifesttest.JSON("true")}},
+					ResourcesTemplate: manifesttest.Manifests(
+						&helmv2.HelmRelease{
+							Name:      "flux-instance",
+							Namespace: "flux-system",
+							Spec: helmv2.HelmReleaseSpec{
+								Suspend: true,
+								ChartRef: &helmv2.CrossNamespaceSourceReference{
+									Kind: sourcev1.OCIRepositoryKind,
+									Name: "fixture",
+								},
+								Values: manifesttest.JSON(
+									map[string]any{
+										"instance": map[string]any{
+											"kustomize": map[string]any{
+												"patches": []any{
+													map[string]any{
+														"patch": "DisableChartDigestTracking=<< inputs.gate >>",
+													},
+												},
+											},
+										},
+									},
+								),
+							},
+						},
+					),
+				},
+			},
+		)
 	}
 	owner := cachetest.New(t, "", sourcecache.New)
 	for _, disabled := range []bool{false, true} {

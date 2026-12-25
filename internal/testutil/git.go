@@ -3,8 +3,10 @@ package testutil
 import (
 	"bytes"
 	"io"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -12,6 +14,8 @@ import (
 	formatcfg "github.com/go-git/go-git/v6/plumbing/format/config"
 	"github.com/go-git/go-git/v6/plumbing/object"
 )
+
+const gitAuthor = "fixture"
 
 // GitInit initializes a Git repository at dir.
 func GitInit(tb testing.TB, dir string) *git.Repository {
@@ -29,6 +33,35 @@ func GitInit(tb testing.TB, dir string) *git.Repository {
 		tb.Fatal(err)
 	}
 	return repo
+}
+
+// WriteLinkedWorktree directs Git to the common repository metadata.
+func WriteLinkedWorktree(tb testing.TB, root, common string) {
+	tb.Helper()
+	gitDir := filepath.Join(common, git.GitDirName, "worktrees", "baseline")
+	WriteFile(tb, root, git.GitDirName, "gitdir: "+gitDir+"\n")
+	WriteFile(tb, gitDir, "gitdir", filepath.Join(root, git.GitDirName)+"\n")
+	WriteFile(tb, gitDir, "commondir", "../..\n")
+	WriteFile(tb, gitDir, "HEAD", "ref: "+plumbing.Main.String()+"\n")
+}
+
+// TaggedTree creates a resolvable local pin before callers change the checkout.
+func TaggedTree(tb testing.TB, origin, tag string, files map[string]string) (string, *git.Repository) {
+	tb.Helper()
+	root := WriteTree(tb, files)
+	repo := GitInit(tb, root)
+	if _, err := repo.CreateRemote(
+		&config.RemoteConfig{Name: git.DefaultRemoteName, URLs: []string{origin}},
+	); err != nil {
+		tb.Fatal(err)
+	}
+	hash := GitCommitAll(tb, repo, tag, &git.CommitOptions{Author: &object.Signature{
+		Name: "test", Email: "test@example.invalid", When: time.Unix(0, 0),
+	}})
+	if _, err := repo.CreateTag(tag, hash, nil); err != nil {
+		tb.Fatal(err)
+	}
+	return root, repo
 }
 
 // GitCommitAll stages the entire worktree and commits it with the supplied options.

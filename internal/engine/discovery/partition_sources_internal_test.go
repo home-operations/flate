@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -19,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,25 +33,29 @@ func TestPlan_SourceOccurrenceIsolation(t *testing.T) {
 			root := t.TempDir()
 			files := fstest.MapFS{}
 			for _, side := range []string{"left", "right"} {
-				ref := map[string]string{"right": ", ref: {branch: right}"}[side]
+				repo := manifesttest.GitRepository("apps", "cluster", "https://example.invalid/"+side)
+				if side == "right" {
+					repo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: side}
+				}
 				files[side+"/kustomization.yaml"] = &fstest.MapFile{
-					Data: []byte("resources: [source.yaml, owner.yaml]\n"),
+					Data: []byte(manifesttest.Resources("source.yaml", "owner.yaml")),
 				}
-				files[side+"/source.yaml"] = &fstest.MapFile{
-					Data: []byte(
-						"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.invalid/" + side + ref + "}\n",
-					),
+				files[side+"/source.yaml"] = manifesttest.ManifestFile(repo)
+				files["workload/"+side+"/kustomization.yaml"] = &fstest.MapFile{
+					Data: []byte(manifesttest.Resources("cm.yaml")),
 				}
-				files["workload/"+side+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
 				files["workload/"+side+"/cm.yaml"] = &fstest.MapFile{
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + side + "-marker}\n"),
+					Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", side+"-marker", nil))),
 				}
 				files[side+"/owner.yaml"] = &fstest.MapFile{
 					Data: []byte(
-						testutil.KustomizationYAML(
-							"owner",
-							"apps",
-							"  path: ./workload/"+side+"\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+						manifesttest.YAML(
+							manifesttest.KustomizationFrom(
+								"apps",
+								"owner",
+								"./workload/"+side,
+								manifesttest.GitSource("", "cluster"),
+							),
 						),
 					),
 				}
@@ -86,13 +93,7 @@ func TestPlan_SourceOccurrenceIsolation(t *testing.T) {
 				occurrences, err := session.clusterRootsTest(t.Context())
 				assert.NoError(t, err)
 				assertSourceScopeMarkers(t, occurrences, side == "left")
-				var source *manifest.GitRepository
-				for child, sourceErr := range session.loader.Sources(t.Context()) {
-					assert.NoError(t, sourceErr)
-					source = child.Obj.(*manifest.GitRepository)
-				}
-				assert.FatalIf(t, source == nil, "%s source missing", side)
-				assert.Equal(t, source.URL, "https://example.invalid/"+side)
+				source := restoredSource(t, session, side)
 				artifact := cfg.Store.GetArtifact(source.Named(), store.ArtifactContent)
 				if side == "left" {
 					assert.FatalIf(
@@ -115,6 +116,19 @@ func TestPlan_SourceOccurrenceIsolation(t *testing.T) {
 	}
 }
 
+func restoredSource(t *testing.T, session *Session, side string) *manifest.GitRepository {
+	t.Helper()
+	var source *manifest.GitRepository
+	for child, sourceErr := range session.loader.Sources(t.Context()) {
+		assert.NoError(t, sourceErr)
+		source = child.Obj.(*manifest.GitRepository)
+	}
+	assert.FatalIf(t, source == nil, "%s source missing", side)
+	assert.Equal(t, source.URL, "https://example.invalid/"+side)
+
+	return source
+}
+
 func TestClusterRoots_SourceScope(t *testing.T) {
 	t.Parallel()
 
@@ -132,44 +146,49 @@ func TestClusterRoots_SourceScope(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := fstest.MapFS{
-				tt.localRoot + "/kustomization.yaml": {Data: []byte("resources: [owner.yaml, source.yaml]\n")},
-				tt.localRoot + "/source.yaml": {
-					Data: []byte(
-						"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.invalid/left}\n",
+				tt.localRoot + "/kustomization.yaml": {
+					Data: []byte(manifesttest.Resources("owner.yaml", "source.yaml")),
+				},
+				tt.localRoot + "/source.yaml": manifesttest.ManifestFile(
+					manifesttest.GitRepository("apps", "cluster", "https://example.invalid/left"),
+				),
+				tt.localRoot + "/owner.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"left",
+						"./workload/left",
+						manifesttest.GitSource("", "cluster"),
 					),
+				),
+				tt.externalRoot + "/kustomization.yaml": {
+					Data: []byte(manifesttest.Resources("owner.yaml", "source.yaml")),
 				},
-				tt.localRoot + "/owner.yaml": {
-					Data: []byte(
-						testutil.KustomizationYAML(
-							"left",
-							"apps",
-							"  path: ./workload/left\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-						),
+				tt.externalRoot + "/owner.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"right",
+						"./workload/right",
+						manifesttest.GitSource("", "cluster"),
 					),
-				},
-				tt.externalRoot + "/kustomization.yaml": {Data: []byte("resources: [owner.yaml, source.yaml]\n")},
-				tt.externalRoot + "/owner.yaml": {
-					Data: []byte(
-						testutil.KustomizationYAML(
-							"right",
-							"apps",
-							"  path: ./workload/right\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-						),
-					),
-				},
-				tt.externalRoot + "/source.yaml": {
-					Data: []byte(
-						"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://external.invalid/right, ref: {branch: right}}\n",
-					),
-				},
-				"workload/left/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				"workload/left/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: left-marker}\n"),
-				},
-				"workload/right/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				"workload/right/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: right-marker}\n"),
-				},
+				),
+				tt.externalRoot + "/source.yaml": manifesttest.ManifestFile(
+					&sourcev1.GitRepository{
+						Name:      "cluster",
+						Namespace: "apps",
+						Spec: sourcev1.GitRepositorySpec{
+							URL:       "https://external.invalid/right",
+							Reference: &sourcev1.GitRepositoryRef{Branch: "right"},
+						},
+					},
+				),
+				"workload/left/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"workload/left/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "left-marker", nil),
+				),
+				"workload/right/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"workload/right/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "right-marker", nil),
+				),
 			}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 			d := newDiscoverer(&Config{
@@ -219,37 +238,39 @@ func TestClusterRoots_SourceConstruction(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"left/kustomization.yaml": {Data: []byte("resources: [deferred.yaml, raw.yaml, owner.yaml, source.yaml]\n")},
-		"left/deferred.yaml": {Data: []byte(testutil.KustomizationYAML("deferred", "apps",
-			"  path: ./workload/right\n  sourceRef: {kind: GitRepository, name: raw}\n"))},
-		"left/raw.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: raw, namespace: apps}\nspec: {url: https://example.invalid/left}\n",
-			),
+		"left/kustomization.yaml": {
+			Data: []byte(manifesttest.Resources("deferred.yaml", "raw.yaml", "owner.yaml", "source.yaml")),
 		},
-		"left/owner.yaml": {Data: []byte(testutil.KustomizationYAML("left", "apps",
-			"  path: ./workload/left\n  sourceRef: {kind: GitRepository, name: cluster}\n"))},
-		"left/source.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.invalid/left}\n",
-			),
-		},
-		"right/kustomization.yaml": {Data: []byte("resources: [owner.yaml, source.yaml]\n")},
-		"right/owner.yaml": {Data: []byte(testutil.KustomizationYAML("right", "apps",
-			"  path: ./workload/right\n  sourceRef: {kind: GitRepository, name: cluster}\n"))},
-		"right/source.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://external.invalid/right, ref: {branch: right}}\n",
-			),
-		},
-		"workload/left/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"workload/left/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: left-marker}\n"),
-		},
-		"workload/right/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"workload/right/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: right-marker}\n"),
-		},
+		"left/deferred.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "deferred", "./workload/right", manifesttest.GitSource("", "raw")),
+		),
+		"left/raw.yaml": manifesttest.ManifestFile(
+			manifesttest.GitRepository("apps", "raw", "https://example.invalid/left"),
+		),
+		"left/owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "left", "./workload/left", manifesttest.GitSource("", "cluster")),
+		),
+		"left/source.yaml": manifesttest.ManifestFile(
+			manifesttest.GitRepository("apps", "cluster", "https://example.invalid/left"),
+		),
+		"right/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "source.yaml"))},
+		"right/owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "right", "./workload/right", manifesttest.GitSource("", "cluster")),
+		),
+		"right/source.yaml": manifesttest.ManifestFile(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "apps",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "https://external.invalid/right",
+					Reference: &sourcev1.GitRepositoryRef{Branch: "right"},
+				},
+			},
+		),
+		"workload/left/kustomization.yaml":  {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"workload/left/cm.yaml":             manifesttest.ManifestFile(manifesttest.ConfigMap("", "left-marker", nil)),
+		"workload/right/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"workload/right/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "right-marker", nil)),
 	}
 	st := store.New()
 	d, err := Begin(t.Context(), Config{
@@ -335,9 +356,9 @@ func TestLoadExpansions_SourceContent(t *testing.T) {
 				st.SetArtifact(
 					manifest.BootstrapSourceID,
 					&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-						"apps/b/child.yaml": {
-							Data: []byte(testutil.KustomizationYAML("local-only", "apps", "  path: ./payload\n")),
-						},
+						"apps/b/child.yaml": manifesttest.ManifestFile(
+							manifesttest.Kustomization("apps", "local-only", "./payload"),
+						),
 					}},
 				)
 				source := &manifest.OCIRepository{Name: "bundle", Namespace: "apps"}
@@ -354,9 +375,9 @@ func TestLoadExpansions_SourceContent(t *testing.T) {
 				var artifact *store.SourceArtifact
 				if fetched {
 					artifact = &store.SourceArtifact{LocalPath: mount, FS: fstest.MapFS{
-						"apps/b/child.yaml": {
-							Data: []byte(testutil.KustomizationYAML("remote-only", "apps", "  path: ./payload\n")),
-						},
+						"apps/b/child.yaml": manifesttest.ManifestFile(
+							manifesttest.Kustomization("apps", "remote-only", "./payload"),
+						),
 					}}
 					st.SetArtifact(source.Named(), artifact)
 				}

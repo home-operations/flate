@@ -12,6 +12,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -71,7 +73,7 @@ func TestController_OwnsExcludesForeignKind(t *testing.T) {
 	), "Owns = false for an absent id of a registered kind")
 	assert.ErrorIf(
 		t,
-		c.Owns(manifest.NamedResource{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "app"}),
+		c.Owns(manifest.NamedResource{Group: appsv1.GroupName, Kind: "Deployment", Namespace: "ns", Name: "app"}),
 		"Owns = true for a kind with no fetcher",
 	)
 }

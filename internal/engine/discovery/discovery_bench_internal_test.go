@@ -9,6 +9,15 @@ import (
 	"testing/fstest"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/assert"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -19,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,29 +63,35 @@ func BenchmarkRun_FollowedChain(b *testing.B) {
 
 func BenchmarkRun_StandaloneSecretProducer(b *testing.B) {
 	root := b.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		b,
 		root,
 		"flux/ks.yaml",
-		testutil.KustomizationYAML(
-			"owner",
-			"flux-system",
-			"  {path: ./apps, sourceRef: {kind: GitRepository, name: flux-system}}\n",
+		manifesttest.KustomizationFrom("flux-system", "owner", "./apps", manifesttest.GitSource("", "flux-system")),
+	)
+	testutil.WriteFile(
+		b,
+		root,
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "secure", Resources: []string{"producer.yaml"}}),
+	)
+	producer2 := manifesttest.ExternalSecret("secure", "producer", "app-secret")
+	assert.NoError(
+		b,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"secretKey": "HOST", "remoteRef": map[string]any{"key": "fixture"}}},
+			"spec",
+			"data",
 		),
 	)
-	testutil.WriteFile(b, root, "apps/kustomization.yaml", "namespace: secure\nresources: [producer.yaml]\n")
-	testutil.WriteFile(b, root, "apps/producer.yaml", `apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: producer, namespace: secure}
-spec:
- target: {name: app-secret}
- data: [{secretKey: HOST, remoteRef: {key: fixture}}]
-`)
-	testutil.WriteFile(b, root, "secret.yaml", `apiVersion: v1
-kind: Secret
-metadata: {name: app-secret, namespace: secure}
-stringData: {HOST: fixture-value}
-`)
+	testutil.WriteFile(b, root, "apps/producer.yaml", manifesttest.YAML(producer2))
+	testutil.WriteManifests(
+		b,
+		root,
+		"secret.yaml",
+		&corev1.Secret{Name: "app-secret", Namespace: "secure", StringData: map[string]string{"HOST": "fixture-value"}},
+	)
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := Run(
@@ -89,31 +105,25 @@ stringData: {HOST: fixture-value}
 
 func BenchmarkRun_WideDirectory(b *testing.B) {
 	root := b.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		b,
 		root,
 		"flux/ks.yaml",
-		testutil.KustomizationYAML(
-			"wide",
-			"flux-system",
-			"  {path: ./wide, sourceRef: {kind: GitRepository, name: flux-system}}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "wide", "./wide", manifesttest.GitSource("", "flux-system")),
 	)
-	var resources strings.Builder
-	for i := range 4000 {
+	const entries = 4000
+	resources := make([]string, 0, entries)
+	for i := range entries {
 		file := fmt.Sprintf("cm-%d.yaml", i)
-		fmt.Fprintf(&resources, "  - %s\n", file)
-		testutil.WriteFile(
+		resources = append(resources, file)
+		testutil.WriteManifests(
 			b,
 			root,
 			"wide/"+file,
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm-%d, namespace: default}\ndata: {value: fixture}\n",
-				i,
-			),
+			manifesttest.ConfigMap("default", "cm-"+strconv.Itoa(i), map[string]string{"value": "fixture"}),
 		)
 	}
-	testutil.WriteFile(b, root, "wide/kustomization.yaml", "resources:\n"+resources.String())
+	testutil.WriteFile(b, root, "wide/kustomization.yaml", manifesttest.Resources(resources...))
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := Run(
@@ -137,51 +147,42 @@ func benchmarkRunFollowedChain(b *testing.B, repo *struct{ name, url string }) {
 	b.Helper()
 	root := b.TempDir()
 	const depth, width = 8, 40
-	sourceName, ref := "flux-system", "{branch: main}"
+	sourceName, ref := "flux-system", &sourcev1.GitRepositoryRef{Branch: "main"}
 	if repo.name == "late_pin" {
-		sourceName, ref = "cluster", "{tag: fixture}"
+		sourceName, ref = "cluster", &sourcev1.GitRepositoryRef{Tag: "fixture"}
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		b,
 		root,
 		"flux/ks.yaml",
-		testutil.KustomizationYAML(
-			"top",
-			"flux-system",
-			"  {path: ./level0, sourceRef: {kind: GitRepository, name: "+sourceName+"}}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "top", "./level0", manifesttest.GitSource("", sourceName)),
 	)
 	for level := range depth {
-		var resources strings.Builder
+		resources := make([]string, 0, width)
 		for child := range width {
 			name := fmt.Sprintf("ks%d-%d", level, child)
-			fmt.Fprintf(&resources, "  - %s.yaml\n", name)
-			testutil.WriteFile(
+			resources = append(resources, name+".yaml")
+			testutil.WriteManifests(
 				b,
 				root,
 				fmt.Sprintf("level%d/%s.yaml", level, name),
-				testutil.KustomizationYAML(
-					name,
+				manifesttest.KustomizationFrom(
 					"",
-					"  {path: ./level"+strconv.Itoa(
-						level+1,
-					)+", sourceRef: {kind: GitRepository, name: "+sourceName+"}}\n",
+					name,
+					"./level"+strconv.Itoa(level+1),
+					manifesttest.GitSource("", sourceName),
 				),
 			)
 		}
 		testutil.WriteFile(b, root, fmt.Sprintf("level%d/kustomization.yaml", level),
-			"namespace: flux-system\nresources:\n"+resources.String())
+			manifesttest.YAML(types.Kustomization{Resources: resources, Namespace: "flux-system"}))
 	}
-	testutil.WriteFile(b, root, fmt.Sprintf("level%d/kustomization.yaml", depth), "resources: []\n")
+	testutil.WriteFile(b, root, fmt.Sprintf("level%d/kustomization.yaml", depth), manifesttest.Resources())
 	cfg := Config{Path: filepath.Join(root, "flux"), RepoRoot: root}
 	if repo.url != "" {
-		testutil.WriteFile(b, root, "flux/repo.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: %s, namespace: flux-system}
-spec:
-  url: %s
-  ref: %s
-`, sourceName, repo.url, ref))
+		source := manifesttest.GitRepository("flux-system", sourceName, repo.url)
+		source.Spec.Reference = ref
+		testutil.WriteManifests(b, root, "flux/repo.yaml", source)
 		cfg.SelfURLs = []string{"https://example.invalid/self.git"}
 	}
 	if repo.name == "pinned" || repo.name == "late_pin" {
@@ -222,20 +223,24 @@ func benchmarkRunBuiltPackage(b *testing.B, existing *bool) {
 	const count = 1000
 	var docs strings.Builder
 	for i := range count {
-		fmt.Fprintf(
+		fmt.Fprint(
 			&docs,
-			"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: config-%04d, namespace: apps}\ndata: {value: fixture}\n",
-			i,
+			"---\n"+manifesttest.Manifests(
+				manifesttest.ConfigMap("apps", "config-"+fmt.Sprintf("%04d", i), map[string]string{"value": "fixture"}),
+			),
 		)
 	}
 	input := fstest.MapFS{
-		"package/kustomization.yaml": {Data: []byte("resources: [objects.yaml, secret.yaml]\n")},
+		"package/kustomization.yaml": {Data: []byte(manifesttest.Resources("objects.yaml", "secret.yaml"))},
 		"package/objects.yaml":       {Data: []byte(docs.String())},
-		"package/secret.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: Secret\nmetadata: {name: credentials, namespace: apps}\ntype: Opaque\nstringData: {token: authored}\n",
-			),
-		},
+		"package/secret.yaml": manifesttest.ManifestFile(
+			&corev1.Secret{
+				Name:       "credentials",
+				Namespace:  "apps",
+				StringData: map[string]string{"token": "authored"},
+				Type:       "Opaque",
+			},
+		),
 	}
 	cacheOwner := cachetest.New(b, "", cache.New)
 	trees := kustomize.NewTreeCache(cacheOwner, nil, task.NewBounded(2))

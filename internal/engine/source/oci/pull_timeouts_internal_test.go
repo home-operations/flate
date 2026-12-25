@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,7 +70,10 @@ type testFetcherPullTimeoutCaseCallbackInputs struct {
 
 func testFetcherPullTimeoutCaseCallback(t *testing.T, testCaseInput testFetcherPullTimeoutCaseCallbackInputs) {
 	t.Helper()
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})},
+	)
 	root := t.TempDir()
 	f := &Fetcher{Network: newTestNetwork(t), Cache: cachetest.New(t, root, sourcecache.New)}
 	r := &manifest.OCIRepository{
@@ -197,7 +202,7 @@ func testFetcherPullTimeoutCaseCallbackCompletion(
 		body, readFileErr2 := fs.ReadFile(acquired.FS, "app.yaml")
 		assert.FatalIf(
 			t,
-			readFileErr2 != nil || string(body) != "version: v1\n",
+			readFileErr2 != nil || string(body) != manifesttest.YAML(map[string]string{"version": "v1"}),
 			"pull content=%q error=%v",
 			body,
 			readFileErr2,

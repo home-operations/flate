@@ -9,9 +9,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	corev1 "k8s.io/api/core/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -66,53 +72,59 @@ func testRenderTreesOCIInputCredentialPolicyCase(
 	t.Cleanup(server.Close)
 	host := strings.TrimPrefix(server.URL, "https://")
 	root := t.TempDir()
-	members := "providers.yaml, set.yaml"
+	members := []string{"providers.yaml", "set.yaml"}
 	if testCaseInput.secret {
-		members += ", secret.yaml"
+		members = append(members, "secret.yaml")
 		credentials := fmt.Sprintf(`{"auths":{%q:{"username":"fixture","password":"fixture"}}}`, host)
 		if testCaseInput.malformed {
 			credentials = `{"auths":`
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"secret.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: Secret\nmetadata: {name: registry-auth, namespace: apps}\nstringData:\n  .dockerconfigjson: %q\n",
-				credentials,
-			),
+			&corev1.Secret{
+				Name:       "registry-auth",
+				Namespace:  "apps",
+				StringData: map[string]string{".dockerconfigjson": credentials},
+			},
 		)
 	}
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: ["+members+"]\n")
-	ref := ""
-	if testCaseInput.secretRef {
-		ref = "  secretRef: {name: registry-auth}\n"
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources(members...))
+	static := &fluxopv1.ResourceSetInputProvider{
+		Name:      "a-static",
+		Namespace: "apps",
+		Spec: fluxopv1.ResourceSetInputProviderSpec{
+			Type:          fluxopv1.InputProviderStatic,
+			DefaultValues: fluxopv1.ResourceSetInput{"tag": manifesttest.JSON("available")},
+		},
 	}
-	testutil.WriteFile(t, root, "providers.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: a-static, namespace: apps}
-spec:
-  type: Static
-  defaultValues: {tag: available}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: b-registry, namespace: apps}
-spec:
-  type: OCIArtifactTag
-  url: oci://%s/images
-  insecure: true
-%s`, host, ref))
-	testutil.WriteFile(t, root, "set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: consumer, namespace: apps}
-spec:
-  inputsFrom: [{name: a-static}, {name: b-registry}]
-  resourcesTemplate: |
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: '<< inputs.tag >>'}
-`)
+	registry := &fluxopv1.ResourceSetInputProvider{
+		Name:      "b-registry",
+		Namespace: "apps",
+		Spec: fluxopv1.ResourceSetInputProviderSpec{
+			Type:     fluxopv1.InputProviderOCIArtifactTag,
+			URL:      "oci://" + host + "/images",
+			Insecure: true,
+		},
+	}
+	if testCaseInput.secretRef {
+		registry.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: "registry-auth"}
+	}
+	testutil.WriteManifests(t, root, "providers.yaml", static, registry)
+	testutil.WriteManifests(
+		t,
+		root,
+		"set.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "consumer",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				InputsFrom:        []fluxopv1.InputProviderReference{{Name: "a-static"}, {Name: "b-registry"}},
+				ResourcesTemplate: manifesttest.Manifests(manifesttest.ConfigMap("", "<< inputs.tag >>", nil)),
+			},
+		},
+	)
 	registryConfig := filepath.Join(t.TempDir(), "config.json")
 	testutil.WriteFileAt(t, registryConfig, `{}`)
 	cfg := Config{Concurrency: 2, RegistryConfig: registryConfig, CacheDir: t.TempDir()}

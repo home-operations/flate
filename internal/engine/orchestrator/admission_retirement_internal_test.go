@@ -9,6 +9,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -25,13 +26,13 @@ func TestRenderInvocation_AdmissionReclaimsRetiredCaptures(t *testing.T) {
 func testRenderInvocationAdmissionReclaimsRetiredCaptures(t *testing.T, phase string) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/owner.yaml", testutil.KustomizationYAML("owner", "apps", "  path: ./payload\n"))
-	testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: [output.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteManifests(t, root, "flux/owner.yaml", manifesttest.Kustomization("apps", "owner", "./payload"))
+	testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"payload/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: retained}\n",
+		manifesttest.ConfigMap("apps", "output", map[string]string{"value": "retained"}),
 	)
 	o, err := newTestOrchestrator(t, Tree{
 		Path: filepath.Join(root, "flux"), RepoRoot: root,

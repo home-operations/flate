@@ -222,9 +222,11 @@ type rootVisitState struct {
 }
 
 type rootRoute struct {
-	origin selection.OccurrenceID
-	source scopedSource
-	index  int
+	origin, declaration selection.OccurrenceID
+	material            store.MaterialKey
+	object              manifest.BaseManifest
+	index               int
+	entry               entryScope
 }
 
 type rootTarget struct {

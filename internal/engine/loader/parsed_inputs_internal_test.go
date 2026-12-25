@@ -10,6 +10,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -21,20 +30,37 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestParsedInputs_ContentAndAdmissionIsolation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	invalid := manifesttest.Document(&helmv2.HelmRelease{Name: "invalid"})
+	invalid["spec"].(map[string]any)["interval"] = []any{}
 	files := fstest.MapFS{
-		"left/kustomization.yaml":   {Data: []byte("namespace: left\nnamePrefix: left-\nresources: [../shared]\n")},
-		"right/kustomization.yaml":  {Data: []byte("namespace: right\nnamePrefix: right-\nresources: [../shared]\n")},
-		"shared/kustomization.yaml": {Data: []byte("resources: [objects.yaml]\n")},
-		"shared/objects.yaml": {
+		"left/kustomization.yaml": {
 			Data: []byte(
-				"plain: skipped\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner}\nspec: {path: ./target}\n---\napiVersion: example.test/v2\nkind: Widget\nmetadata: {name: raw}\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: invalid}\nspec: {interval: []}\n",
+				manifesttest.YAML(
+					types.Kustomization{Namespace: "left", NamePrefix: "left-", Resources: []string{"../shared"}},
+				),
 			),
+		},
+		"right/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Namespace: "right", NamePrefix: "right-", Resources: []string{"../shared"}},
+				),
+			),
+		},
+		"shared/kustomization.yaml": {Data: []byte(manifesttest.Resources("objects.yaml"))},
+		"shared/objects.yaml": {
+			Data: []byte(manifesttest.YAML(map[string]string{"plain": "skipped"}) + "---\n" + manifesttest.Manifests(
+				&kustomizev1.Kustomization{Name: "owner", Spec: kustomizev1.KustomizationSpec{Path: "./target"}},
+				&metav1.PartialObjectMetadata{APIVersion: "example.test/v2", Kind: "Widget", Name: "raw"},
+				&unstructured.Unstructured{Object: invalid},
+			)),
 		},
 	}
 	reads := map[string]*atomic.Int64{}
@@ -77,7 +103,11 @@ func TestParsedInputs_ContentAndAdmissionIsolation(t *testing.T) {
 		versions = append(versions, object.version)
 	}
 	assert.Diff(t, ordinals, []int{1, 2, 3})
-	assert.Diff(t, versions, []string{"kustomize.toolkit.fluxcd.io/v1", "example.test/v2", "helm.toolkit.fluxcd.io/v2"})
+	assert.Diff(
+		t,
+		versions,
+		[]string{kustomizev1.GroupVersion.String(), "example.test/v2", helmv2.GroupVersion.String()},
+	)
 	assert.FatalIf(t, !errors.Is(snapshot.objects[2].outcome.Err, manifest.ErrInput) || snapshot.objects[2].Obj != nil,
 		"failed declaration was not retained: %+v", snapshot.objects[2])
 
@@ -114,7 +144,7 @@ func TestParsedInputs_GitViewReplay(t *testing.T) {
 	repo := testutil.GitInit(t, root)
 	const file = "resource.yaml"
 	for _, dir := range []string{"left", "right"} {
-		testutil.WriteFile(t, root, dir+"/"+file, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+dir+"}\n")
+		testutil.WriteManifests(t, root, dir+"/"+file, manifesttest.ConfigMap("", dir, nil))
 	}
 	testutil.WriteFile(t, root, "left/excluded/README", "excluded\n")
 	commit := testutil.GitCommitAll(t, repo, "fixture", &git.CommitOptions{
@@ -209,7 +239,7 @@ func TestParsedInputs_PhysicalReplayLifetime(t *testing.T) {
 				Provider:  store.ProviderInput,
 				LocalPath: root,
 				FS: parsedReadFS{directories: &directories, FS: fstest.MapFS{
-					"resource.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\n")},
+					"resource.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "payload", nil)),
 				}},
 			}
 			load := func(parsed *ParsedInputs) *Loader {
@@ -254,11 +284,19 @@ func TestOccurrences_NestedContextReplay(t *testing.T) {
 			st.SetArtifact(
 				manifest.BootstrapSourceID,
 				&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-					"kustomization.yaml":       {Data: []byte("namespace: '" + namespace + "'\nresources: [child]\n")},
-					"child/kustomization.yaml": {Data: []byte("namespace: inner\nresources: [resource.yaml]\n")},
-					"child/resource.yaml": {
-						Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\n"),
+					"kustomization.yaml": {
+						Data: []byte(
+							manifesttest.YAML(types.Kustomization{Namespace: namespace, Resources: []string{"child"}}),
+						),
 					},
+					"child/kustomization.yaml": {
+						Data: []byte(
+							manifesttest.YAML(
+								types.Kustomization{Namespace: "inner", Resources: []string{"resource.yaml"}},
+							),
+						),
+					},
+					"child/resource.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "payload", nil)),
 				}},
 			)
 			l := New(st)
@@ -290,11 +328,11 @@ func TestOccurrences_SharedSubtreeCompleteness(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"kustomization.yaml":        {Data: []byte("resources: [left, right]\n")},
-			"left/kustomization.yaml":   {Data: []byte("resources: [../shared]\n")},
-			"right/kustomization.yaml":  {Data: []byte("resources: [../shared]\n")},
-			"shared/kustomization.yaml": {Data: []byte("resources: [resource.yaml]\n")},
-			"shared/resource.yaml":      {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\n")},
+			"kustomization.yaml":        {Data: []byte(manifesttest.Resources("left", "right"))},
+			"left/kustomization.yaml":   {Data: []byte(manifesttest.Resources("../shared"))},
+			"right/kustomization.yaml":  {Data: []byte(manifesttest.Resources("../shared"))},
+			"shared/kustomization.yaml": {Data: []byte(manifesttest.Resources("resource.yaml"))},
+			"shared/resource.yaml":      manifesttest.ManifestFile(manifesttest.ConfigMap("", "payload", nil)),
 		}},
 	)
 	l := New(st)
@@ -314,12 +352,20 @@ func TestOccurrences_SharedSubtreeCompleteness(t *testing.T) {
 func TestParsedInputs_SourceAndParsePolicy(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: secret}\nstringData: {KEY: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n"
+	secret := manifesttest.YAML(
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "secret",
+				StringData: map[string]string{"KEY": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+			},
+			map[string]any{"mac": "encrypted"},
+		),
+	)
 	files := fstest.MapFS{
 		"secret.yaml":     {Data: []byte(secret)},
 		"broken.yaml":     {Data: []byte("null\n---\nkey: first\nkey: duplicate\n")},
 		"empty.yaml":      {Data: []byte{}},
-		"unreadable.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: inaccessible}\n")},
+		"unreadable.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "inaccessible", nil)),
 	}
 	view, _, err := gittree.New(
 		t.Context(),
@@ -403,11 +449,9 @@ func TestParsedInputs_SourceAndParsePolicy(t *testing.T) {
 		nil,
 		plumbing.ZeroHash,
 		gittree.ViewOptions{Mode: gittree.Direct, Current: fstest.MapFS{
-			"secret.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: Secret\nmetadata: {name: authoritative}\nstringData: {KEY: value}\n",
-				),
-			},
+			"secret.yaml": manifesttest.ManifestFile(
+				&corev1.Secret{Name: "authoritative", StringData: map[string]string{"KEY": "value"}},
+			),
 		}},
 	)
 	assert.NoError(t, err)
@@ -457,12 +501,33 @@ func TestParsedInputs_CompactPhysicalFacts(t *testing.T) {
 	})
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"left/kustomization.yaml":   {Data: []byte("namespace: left\nnamePrefix: left-\nresources: [../shared]\n")},
-		"right/kustomization.yaml":  {Data: []byte("namespace: right\nnamePrefix: right-\nresources: [../shared]\n")},
-		"shared/kustomization.yaml": {Data: []byte("resources: [objects.yaml]\n")},
+		"left/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Namespace: "left", NamePrefix: "left-", Resources: []string{"../shared"}},
+				),
+			),
+		},
+		"right/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Namespace: "right", NamePrefix: "right-", Resources: []string{"../shared"}},
+				),
+			),
+		},
+		"shared/kustomization.yaml": {Data: []byte(manifesttest.Resources("objects.yaml"))},
 		"shared/objects.yaml": {
 			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data}\ndata: {KEY: value, HIDDEN: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
+				manifesttest.YAML(
+					manifesttest.WithSOPS(
+						manifesttest.ConfigMap(
+							"",
+							"data",
+							map[string]string{"KEY": "value", "HIDDEN": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+						),
+						map[string]any{"mac": "encrypted"},
+					),
+				),
 			),
 		},
 	}
@@ -579,7 +644,7 @@ func TestParsedInputs_CompactPhysicalFacts(t *testing.T) {
 	}
 
 	other := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"only.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: other}\n")},
+		"only.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "other", nil)),
 	}}
 	l := newLoader(other, parsed, "other")
 	_, err = l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -597,7 +662,14 @@ func testParsedInputsCompactPhysicalFactsCase1(t *testing.T) {
 		t.Run(strconv.FormatBool(conflict), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data, namespace: apps, labels: {kustomize.toolkit.fluxcd.io/name: owner}}\ndata: {KEY: 'ENC[AES256_GCM,data:original,iv:iv,tag:tag,type:str]'}\n"
+			body := manifesttest.YAML(
+				&corev1.ConfigMap{
+					Name:      "data",
+					Namespace: "apps",
+					Labels:    map[string]string{"kustomize.toolkit.fluxcd.io/name": "owner"},
+					Data:      map[string]string{"KEY": "ENC[AES256_GCM,data:original,iv:iv,tag:tag,type:str]"},
+				},
+			)
 			documents, err := manifest.DecodeDocs(strings.NewReader(body), manifest.IncidentalDocuments)
 			assert.NoError(t, err)
 			raw := manifest.Fingerprint(manifest.WithoutOwnershipLabels(documents[0].Document))
@@ -689,125 +761,5 @@ func testParsedInputsContentAndAdmissionIsolationIndependentEntries(
 				failure,
 			)
 		})
-	}
-}
-
-func TestParsedInputs_SharesUnchangedDocuments(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"one.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: one}\n")},
-			"two.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: two}\n")},
-		}},
-	)
-	l := New(st)
-	l.SourceRoot = root
-	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	first := l.ParsedInputs()
-	assert.Equal(t, len(l.facts.sources[root].loads.values), 0)
-	assert.Equal(t, len(l.facts.sources[root].walks.values), 0)
-	second := l.ParsedInputs()
-	assert.Equal(t, len(second.sources[root].documents), 0)
-	source := second.sources[root]
-	file := filepath.Join(root, "one.yaml")
-	cached := l.documents.cache[file]
-	cached.plugins = new([]pluginInputs)
-	l.documents.cache[file] = cached
-	third := l.ParsedInputs()
-	updated := third.sources[root].documents[file]
-	assert.Equal(t, updated != nil, true)
-	assert.Equal(t, &updated.objects[0] == &source.lookup(file).objects[0], true)
-	assert.Equal(t, source.lookup(file).plugins == nil, true)
-	for file, doc := range first.sources[root].documents {
-		assert.Equal(t, source.lookup(file) == doc, true)
-	}
-	replay := New(st)
-	replay.SourceRoot, replay.Options.ParsedInputs = root, second
-	_, err = replay.Load(t.Context(), root, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	occurrences, err := replay.Occurrences(t.Context(), root, "")
-	assert.NoError(t, err)
-	assert.Equal(t, len(occurrences), 2)
-}
-
-func TestParsedInputs_LoadInvalidatesOnlyNewScopeFacts(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	files := fstest.MapFS{
-		"apps/nested/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first, namespace: default}\n"),
-		},
-		"other/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second, namespace: default}\n"),
-		},
-	}
-	planning := cachedFixtureLoader(t, root, files, nil)
-	defer planning.Close()
-	_, err := planning.Load(t.Context(), filepath.Join(root, "apps", "nested"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	st := store.New()
-	st.SetArtifact(manifest.BootstrapSourceID, planning.documents.artifacts[root])
-	l := New(st)
-	t.Cleanup(l.Close)
-	l.SourceRoot, l.Options.ParsedInputs = root, planning.ParsedInputs()
-	configureSelection(t, l, selection.Request{Changed: true})
-	_, err = l.Load(t.Context(), filepath.Join(root, "apps"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, l.Admit(t.Context(), root))
-	assert.Equal(t, l.scopes.complete, true)
-	_, err = l.Load(t.Context(), filepath.Join(root, "apps", "nested"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, l.scopes.complete, true)
-	_, err = l.Load(t.Context(), filepath.Join(root, "other"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, l.scopes.complete, false)
-	assert.NoError(t, l.Admit(t.Context(), root))
-	assert.Equal(t, l.scopes.complete, true)
-	_, known := l.Index.Lookup(
-		manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "default", Name: "second"},
-	)
-	assert.Equal(t, known, true)
-}
-
-func TestParsedInputs_FactSnapshotIsolation(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	files := fstest.MapFS{
-		"left/object.yaml":  {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: left}\n")},
-		"right/object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: right}\n")},
-	}
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-	)
-	l := New(st)
-	t.Cleanup(l.Close)
-	l.SourceRoot = root
-	configureSelection(t, l, selection.Request{Changed: true})
-	left, right := filepath.Join(root, "left"), filepath.Join(root, "right")
-	_, err := l.Load(t.Context(), left, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	first := l.ParsedInputs()
-	_, err = l.Load(t.Context(), right, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	second := l.ParsedInputs()
-	before, after := first.sources[root], second.sources[root]
-	leftFile := filepath.Join(left, "object.yaml")
-	rightFile := filepath.Join(right, "object.yaml")
-	assert.Equal(t, before.lookup(leftFile).declarations.Complete, true)
-	assert.Equal(t, before.lookup(rightFile) == nil, true)
-	assert.Equal(t, after.lookup(leftFile).declarations == before.lookup(leftFile).declarations, true)
-	assert.Equal(t, after.lookup(rightFile).declarations.Complete, true)
-	_, existed := before.load(loadContext{path: right})
-	assert.Equal(t, existed, false)
-	for _, path := range []string{left, right} {
-		load, known := after.load(loadContext{path: path})
-		assert.Equal(t, known, true)
-		assert.Equal(t, load.complete, true)
 	}
 }

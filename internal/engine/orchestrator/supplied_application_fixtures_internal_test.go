@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -14,23 +17,19 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func testSuppliedApplication(t *testing.T, kind string, restricted, covering bool) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/literal.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: literal, namespace: apps}\n",
-	)
+	testutil.WriteManifests(t, root, "entry/literal.yaml", manifesttest.ConfigMap("apps", "literal", nil))
 	path := "./elsewhere"
 	if covering {
 		path = "./entry"
 	}
-	body := testutil.KustomizationYAML("supplied", "apps", "  path: "+path+"\n")
+	body := manifesttest.YAML(manifesttest.Kustomization("apps", "supplied", path))
 	if kind == "FluxInstance" {
 		repo := testutil.GitInit(t, root)
 		hash := testutil.GitCommitAll(t,
@@ -47,9 +46,21 @@ func testSuppliedApplication(t *testing.T, kind string, restricted, covering boo
 		); err != nil {
 			t.Fatal(err)
 		}
-		body = "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: supplied," +
-			" namespace: apps}\nspec:\n  sync: {name: self, kind: GitRepository, url: 'https://fix" +
-			"ture.invalid/self', ref: refs/heads/main, path: " + path + "}\n"
+		body = manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "supplied",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://fixture.invalid/self",
+						Ref:  "refs/heads/main",
+						Path: path,
+					},
+				},
+			},
+		)
 	}
 	inputs, err := loader.LoadDocuments(t.Context(), strings.NewReader(body), "supply.yaml")
 	if err != nil {

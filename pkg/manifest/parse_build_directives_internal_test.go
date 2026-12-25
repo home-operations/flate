@@ -3,6 +3,11 @@ package manifest
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -12,7 +17,9 @@ func TestParseDoc_BuildDirectives(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			parsed, err := ParseDoc(
-				map[string]any{"kind": kind, "apiVersion": "kustomize.config.k8s.io/v1beta1"},
+				manifesttest.Document(
+					&metav1.PartialObjectMetadata{Kind: kind, APIVersion: types.KustomizationVersion},
+				),
 				ParseDocOptions{DefaultNamespace: "apps"},
 			)
 			obj := parsed.Object

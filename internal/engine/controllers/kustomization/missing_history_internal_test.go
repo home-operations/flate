@@ -24,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -67,7 +68,9 @@ func TestPreviousRender_IndexedInputRequiresNormalRender(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fixture, st, root := newControllerWithFixture(t)
-			const document = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: '${VALUE:=fallback}'}\n"
+			document := manifesttest.YAML(
+				manifesttest.ConfigMap("apps", "output", map[string]string{"value": "${VALUE:=fallback}"}),
+			)
 			testutil.WriteFile(t, root, "apps/cm.yaml", document)
 			input := &manifest.ConfigMap{
 				Name:      "input",
@@ -261,11 +264,15 @@ func TestPreviousRender_UnreadableSecretMatchesNormalCapture(t *testing.T) {
 				sourcecache.RetryConfig{},
 			)
 			c.StartLifecycle()
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"apps/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '${PLAIN:=fallback}', missing: '${VALUE:=default}'}\n",
+				manifesttest.ConfigMap(
+					"",
+					"output",
+					map[string]string{"value": "${PLAIN:=fallback}", "missing": "${VALUE:=default}"},
+				),
 			)
 			freezeSourceForTest(t, st)
 			owner := &manifest.Kustomization{
@@ -479,11 +486,11 @@ func TestPreviousRender_CapturedSourceReplacementInvalidatesHistory(t *testing.T
 	c := New(st, fixture.Tasks, trees)
 	c.Configure(Options{Cache: cacheOwner}, sourcecache.RetryConfig{})
 	c.StartLifecycle()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '${VALUE}'}\n",
+		manifesttest.ConfigMap("", "output", map[string]string{"value": "${VALUE}"}),
 	)
 	freezeSourceForTest(t, st)
 	owner := &manifest.Kustomization{

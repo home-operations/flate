@@ -19,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,10 +28,19 @@ func TestCaptureChart_SiblingIdentity(t *testing.T) {
 	input := fstest.MapFS{
 		"parent/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  alias: renamed\n  version: ^1.0.0\n  repository: file://../child\n",
+				manifesttest.YAML(
+					chart.Metadata{
+						APIVersion: chart.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chart.Dependency{
+							{Name: "child", Alias: "renamed", Version: "^1.0.0", Repository: "file://../child"},
+						},
+					},
+				),
 			),
 		},
-		"child/Chart.yaml":        {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+		"child/Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
 		"child/templates/cm.yaml": {Data: []byte("before")},
 	}
 	captured, missing, err := captureChart(t.Context(), input, "parent", false)
@@ -84,12 +94,21 @@ func TestCaptureChart_DependencyFailures(t *testing.T) {
 				t,
 				root,
 				"parent/Chart.yaml",
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: "+tc.version+"\n  repository: "+tc.reference+"\n",
+				manifesttest.YAML(
+					chart.Metadata{
+						APIVersion: chart.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chart.Dependency{
+							{Name: "child", Version: tc.version, Repository: tc.reference},
+						},
+					},
+				),
 			)
-			testutil.WriteFile(t, root, "child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
+			testutil.WriteFile(t, root, "child/Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
 			if tc.name == "symlink" {
 				outside := t.TempDir()
-				testutil.WriteFile(t, outside, "Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
+				testutil.WriteFile(t, outside, "Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
 				assert.NoError(t, os.Symlink(outside, filepath.Join(root, "linked")))
 			}
 			_, _, err := captureChart(t.Context(), os.DirFS(root), "parent", false)
@@ -141,7 +160,7 @@ func TestCaptureChart_ArchiveCloseFailure(t *testing.T) {
 		"chart.tgz": {
 			Data: chartArchive(
 				t,
-				fstest.MapFS{"Chart.yaml": {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")}},
+				fstest.MapFS{"Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))}},
 			),
 		},
 	}
@@ -173,10 +192,17 @@ func TestCaptureChart_SymlinkDependency(t *testing.T) {
 				t,
 				root,
 				"parent/Chart.yaml",
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: "+tc.repository+"\n",
+				manifesttest.YAML(
+					chart.Metadata{
+						APIVersion:   chart.APIVersionV2,
+						Name:         "parent",
+						Version:      "1.0.0",
+						Dependencies: []*chart.Dependency{{Name: "child", Version: "1.0.0", Repository: tc.repository}},
+					},
+				),
 			)
 			testutil.WriteFile(t, root, "parent/.helmignore", "charts/child\n")
-			testutil.WriteFile(t, root, tc.chart+"/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
+			testutil.WriteFile(t, root, tc.chart+"/Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
 			link := filepath.Join(root, tc.link)
 			assert.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
 			assert.NoError(t, os.Symlink(tc.target, link))
@@ -200,23 +226,32 @@ func TestCaptureChart_DependencyAssembly(t *testing.T) {
 		want                           []string
 	}{
 		{name: "preserve_existing", repository: "file://../child", vendored: true, want: []string{"existing", "renamed"}},
-		{name: "lock_precedence", repository: "file://../wrong", lock: "dependencies:\n- name: child\n  alias: locked\n  version: ^1.0.0\n  repository: file://../child\n", want: []string{"locked"}},
-		{name: "empty_lock", repository: "file://../wrong", lock: "dependencies: []\n"},
+		{name: "lock_precedence", repository: "file://../wrong", lock: manifesttest.YAML(chart.Lock{Dependencies: []*chart.Dependency{{Name: "child", Alias: "locked", Version: "^1.0.0", Repository: "file://../child"}}}), want: []string{"locked"}},
+		{name: "empty_lock", repository: "file://../wrong", lock: manifesttest.YAML(chart.Lock{Dependencies: []*chart.Dependency{}})},
 		{name: "empty_repository", ignore: "charts/\n", want: []string{"renamed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parent := "apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  alias: renamed\n  version: ^1.0.0\n  repository: " + tc.repository + "\n"
+			parent := chart.Metadata{
+				APIVersion: chart.APIVersionV2,
+				Name:       "parent",
+				Version:    "1.0.0",
+				Dependencies: []*chart.Dependency{
+					{Name: "child", Alias: "renamed", Version: "^1.0.0", Repository: tc.repository},
+				},
+			}
 			input := fstest.MapFS{
-				"parent/Chart.yaml": {Data: []byte(parent)},
-				"child/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: child\nversion: 1.2.0\n")},
+				"parent/Chart.yaml": {Data: []byte(manifesttest.YAML(parent))},
+				"child/Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("child", "1.2.0"))},
 			}
 			if tc.vendored {
-				input["parent/Chart.yaml"].Data = []byte(
-					parent + "- name: existing\n  version: 1.0.0\n  repository: file://../absent\n",
+				parent.Dependencies = append(
+					parent.Dependencies,
+					&chart.Dependency{Name: "existing", Version: "1.0.0", Repository: "file://../absent"},
 				)
+				input["parent/Chart.yaml"].Data = []byte(manifesttest.YAML(parent))
 				input["parent/charts/existing/Chart.yaml"] = &fstest.MapFile{
-					Data: []byte("apiVersion: v2\nname: existing\nversion: 1.0.0\n"),
+					Data: []byte(manifesttest.ChartMetadata("existing", "1.0.0")),
 				}
 				input["parent/charts/existing/templates/cm.yaml"] = &fstest.MapFile{Data: []byte("existing bytes")}
 			}

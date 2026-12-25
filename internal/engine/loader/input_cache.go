@@ -483,15 +483,8 @@ func (l *Loader) restoreFrameFiles(state *inputCache, frame *inputFrame) error {
 			if err := l.restoreCachedBuilder(state.input.LocalPath, file, absolute); err != nil {
 				return err
 			}
-		} else {
-			doc := l.documents.cache[absolute]
-			// A deferred file MUST NOT retain consumed records through the frame's backing array.
-			doc.deferred, doc.sourceRoot = new(*file), state.input.LocalPath
-			doc.coverage, doc.possible = file.Coverage, file.Possible
-			if projection := file.Projection; projection != nil {
-				doc.projection = &projectionInputs{Known: projection.Known, payload: projection.payload}
-			}
-			l.documents.cache[absolute] = doc
+		} else if !l.restoreCachedDocument(state.input.LocalPath, file, absolute) {
+			continue
 		}
 		state.files[inputCoordinate{name: file.Name, builder: builder}] = inputEvidence{
 			digest:     file.Digest,
@@ -608,6 +601,27 @@ func (l *Loader) restoreCachedBuilder(root string, file *cachedInput, absolute s
 	doc.sourceRoot, doc.recipe = root, file.Recipe
 	l.documents.cache[key] = doc
 	return nil
+}
+
+func (l *Loader) restoreCachedDocument(root string, file *cachedInput, absolute string) bool {
+	doc := l.documents.cache[absolute]
+	if projection := file.Projection; projection != nil {
+		doc.projection = &projectionInputs{Known: projection.Known, payload: projection.payload}
+	}
+	// A scoped comparison can cache only declarations for a sibling that
+	// the current bootstrap scan has already parsed. Keep the richer census.
+	if doc.objects != nil && !doc.unprepared && (!file.Parsed || !covers(file.Coverage, doc.coverage)) {
+		if file.declarations != nil && doc.declarations == nil && doc.declarationsData == nil {
+			doc.declarationsData, doc.declarations = file.declarations.data, file.declarations.observation
+		}
+		l.documents.cache[absolute] = doc
+		return false
+	}
+	// A deferred file MUST NOT retain consumed records through the frame's backing array.
+	doc.deferred, doc.sourceRoot = new(*file), root
+	doc.coverage, doc.possible = file.Coverage, file.Possible
+	l.documents.cache[absolute] = doc
+	return true
 }
 
 func (l *Loader) restoreLoadDirectories(state *inputCache, load *cachedLoad) {

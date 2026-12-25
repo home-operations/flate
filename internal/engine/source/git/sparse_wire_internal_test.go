@@ -39,6 +39,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -478,8 +479,8 @@ func sparseWireWaiters(
 	assert.Equal(t, first.artifact.Key, second.artifact.Key)
 	assert.Equal(t, first.artifact.Content, second.artifact.Content)
 	assert.Equal(t, first.artifact.Revision, second.artifact.Revision)
-	assertWorktree(t, first.artifact.FS, "app/kustomization.yaml", "resources: [input.yaml]\n")
-	assertWorktree(t, second.artifact.FS, "app/kustomization.yaml", "resources: [input.yaml]\n")
+	assertWorktree(t, first.artifact.FS, "app/kustomization.yaml", manifesttest.Resources("input.yaml"))
+	assertWorktree(t, second.artifact.FS, "app/kustomization.yaml", manifesttest.Resources("input.yaml"))
 	return first.artifact
 }
 

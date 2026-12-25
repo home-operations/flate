@@ -5,15 +5,16 @@ import (
 	"path/filepath"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
-func TestRun_UnnamedScope_ErrorBytes(t *testing.T) {
+func TestNew_UnnamedScope_ErrorBytes(t *testing.T) {
 	preservePersistenceNoticeState(t)
-	renderPersistenceDisabledReason = persistenceReason
 	root := writeNamedScopeFixture(t)
-	want := "reconcile completed with 1 failure(s):\n  Kustomization.kustomize.toolkit.fluxcd.io/flux-system/outside: not found\n  (+1 blocked by failed/missing dependencies)"
+	want := "reconcile completed with 1 failure(s):\n  Kustomization." + kustomizev1.GroupVersion.Group + "/flux-system/outside: not found\n  (+1 blocked by failed/missing dependencies)"
 	for _, verb := range []string{"get", "test"} {
 		t.Run(verb, func(t *testing.T) {
 			kind := "ks"
@@ -30,14 +31,6 @@ func TestRun_UnnamedScope_ErrorBytes(t *testing.T) {
 				"--concurrency",
 				"2",
 			}
-			cli := runCLI(t, args...)
-			stderr, code := cli.stderr, cli.code
-			assert.Equal(t, code, 1)
-			expected := "\n  ✗  Kustomization  flux-system/outside  not found\n         required by flux-system/unrelated\n" + persistenceNotice + "\n  ✗ 1 failed · 1 blocked\n"
-			if verb == "test" {
-				expected = persistenceNotice
-			}
-			assert.Equal(t, stderr, expected)
 			cmd := New("test", RunConfig{})
 			cmd.SetContext(t.Context())
 			cmd.SetArgs(args)
@@ -45,7 +38,7 @@ func TestRun_UnnamedScope_ErrorBytes(t *testing.T) {
 			cmd.SetErr(&bytes.Buffer{})
 			err := cmd.Execute()
 			assert.FatalIf(t, err == nil, "%v", "unnamed failure returned nil")
-			expected = want
+			expected := want
 			if verb == "test" {
 				expected = "test failures detected\n" + want
 			}

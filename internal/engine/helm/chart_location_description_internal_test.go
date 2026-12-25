@@ -16,14 +16,15 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDescription_CurrentChartLocation(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"first/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: invalid\n")},
-		"second/Chart.yaml": {Data: []byte("apiVersion: v2\nname: demo\nversion: invalid\n")},
+		"first/Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("demo", "invalid"))},
+		"second/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("demo", "invalid"))},
 	}
 	root := t.TempDir()
 	for _, tc := range []struct {
@@ -83,14 +84,20 @@ func TestDescription_DependencyErrorLocation(t *testing.T) {
 		root := t.TempDir()
 		artifact := store.SourceArtifact{
 			FS: fstest.MapFS{
-				"parent/Chart.yaml": {Data: []byte(`apiVersion: v2
-name: parent
-version: 1.0.0
-dependencies:
-- name: child
-  version: 1.0.0
-  repository: file://../missing
-`)},
+				"parent/Chart.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							chart.Metadata{
+								APIVersion: chart.APIVersionV2,
+								Name:       "parent",
+								Version:    "1.0.0",
+								Dependencies: []*chart.Dependency{
+									{Name: "child", Version: "1.0.0", Repository: "file://../missing"},
+								},
+							},
+						),
+					),
+				},
 			},
 			Provider:  store.ProviderAlias,
 			LocalPath: filepath.Join(root, "mount"),

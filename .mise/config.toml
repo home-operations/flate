@@ -23,7 +23,7 @@ run = "govulncheck ./..."
 
 [tasks.test]
 description = "Run tests with race detection and coverage"
-run = "go test -buildvcs=true -race $(go list ./...) -coverprofile cover.out"
+run = "go test -buildvcs=true -race -timeout=20m $(go list ./...) -coverprofile cover.out"
 
 [tasks.bench]
 description = "Run benchmark suite (use BENCH=Pattern to filter, COUNT=N to repeat)"

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"io/fs"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -35,10 +36,14 @@ func gitCommitDir(acquisition string, commit plumbing.Hash) string {
 
 func gitStagingDir(acquisition string) string { return acquisition + "/" + gitStaging }
 
-func generationPath(id string) string      { return filepath.Join(ociDir, "git", filepath.FromSlash(id)) }
-func gitObjectsPath(path string) string    { return filepath.Join(path, "objects") }
-func gitObjectDataPath(path string) string { return filepath.Join(gitObjectsPath(path), "objects") }
-func gitWorktreePath(path string) string   { return filepath.Join(path, "worktree") }
+// Rooted filesystem walks require slash-separated names on Windows.
+func generationPath(id string) string { return path.Join(ociDir, "git", id) }
+
+func gitObjectsPath(generation string) string { return filepath.Join(generation, "objects") }
+func gitObjectDataPath(generation string) string {
+	return filepath.Join(gitObjectsPath(generation), "objects")
+}
+func gitWorktreePath(generation string) string { return filepath.Join(generation, "worktree") }
 
 func validGitAcquisition(id string) bool {
 	return digest.Digest("sha256:"+id).Validate() == nil

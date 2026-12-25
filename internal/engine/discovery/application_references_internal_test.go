@@ -6,10 +6,15 @@ import (
 	"slices"
 	"testing"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,28 +22,41 @@ func testEntryCaptureChartDependencies(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: consumer, namespace: flux-system}
-spec:
-  chart:
-    spec:
-      chart: parent
-      sourceRef: {kind: GitRepository, name: input, namespace: charts}
-`)
-	testutil.WriteFile(t, root, "flux/repository.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata: {name: child, namespace: charts}
-spec: {url: https://example.invalid/charts}
-`)
-	testutil.WriteFile(t, root, "parent/Chart.yaml", `apiVersion: v2
-name: parent
-version: 1.0.0
-dependencies:
-- name: child
-  version: 1.0.0
-  repository: https://example.invalid/charts
-`)
+	consumer := testutil.HelmRelease(
+		"consumer",
+		"flux-system",
+		"parent",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "input", Namespace: "charts"},
+	)
+	consumer.Spec.Interval.Duration = 0
+	testutil.WriteManifests(t, root, "flux/release.yaml", consumer)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/repository.yaml",
+		manifesttest.YAML(
+			&sourcev1.HelmRepository{
+				Name:      "child",
+				Namespace: "charts",
+				Spec:      sourcev1.HelmRepositorySpec{URL: "https://example.invalid/charts"},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"parent/Chart.yaml",
+		manifesttest.YAML(
+			chartv2.Metadata{
+				APIVersion: chartv2.APIVersionV2,
+				Name:       "parent",
+				Version:    "1.0.0",
+				Dependencies: []*chartv2.Dependency{
+					{Name: "child", Version: "1.0.0", Repository: "https://example.invalid/charts"},
+				},
+			},
+		),
+	)
 	st := store.New()
 	input := &store.SourceArtifact{
 		Provider: store.ProviderInput, Kind: manifest.KindGitRepository,

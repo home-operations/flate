@@ -4,7 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/home-operations/flate/internal/engine/diff"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -169,10 +174,11 @@ func TestImageSnapshots_EmptyImageList(t *testing.T) {
 
 func TestRenderedDocuments_ManifestWithGroupFields(t *testing.T) {
 	t.Parallel()
-	groups, err := renderedDocuments(`[{
-		"apiVersion":"example.test/v1","kind":"Catalog","metadata":{"name":"example"},
-		"cluster":"user-defined","documents":[]
-	}]`)
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "example.test", Version: "v1", Kind: "Catalog"})
+	obj.SetName("example")
+	obj.Object["cluster"], obj.Object["documents"] = "user-defined", []any{}
+	groups, err := renderedDocuments(string(manifesttest.JSON([]*unstructured.Unstructured{obj}).Raw))
 	expectComparison(t, err, "")
 	if len(groups) != 1 || groups[0].Cluster != "" || len(groups[0].Payload) != 1 {
 		t.Fatalf("expected one ungrouped manifest, got %+v", groups)
@@ -224,7 +230,7 @@ func TestLabelSingletons_UsesFixtureMembership(t *testing.T) {
 func TestSuppressionClaims_GroupedIdenticalProducer(t *testing.T) {
 	t.Parallel()
 	stderr := "[DiffSuppressed] east: HelmRelease apps/shared: 0 objects withheld; diff suppressed (failed)\n" +
-		"[DiffSuppressed] west: HelmRelease apps/shared: 0 objects withheld; diff suppressed (failed)"
+		"[DiffSuppressed] HelmRelease west: apps/shared: 0 objects withheld; diff suppressed (failed)"
 	invocation := &diffInvocation{}
 	notes, err := invocation.suppressionEvidence(t, stderr, [2][]renderGroup[document]{})
 	expectComparison(t, err, "")
@@ -239,6 +245,23 @@ func TestSuppressionClaims_GroupedIdenticalProducer(t *testing.T) {
 		if _, ok := notes[key]; !ok {
 			t.Errorf("missing suppression for %s", cluster)
 		}
+	}
+}
+
+func TestSuppressionEvidence_CrossNamespace(t *testing.T) {
+	t.Parallel()
+	owned := manifesttest.Document(manifesttest.ConfigMap("apps", "settings", nil))
+	foreign := manifesttest.Document(manifesttest.Kustomization("fleet", "child", "./child"))
+	cluster := manifesttest.Document(&corev1.Namespace{Name: "apps"})
+	docs := []renderGroup[document]{{Payload: []document{owned, foreign, cluster}}}
+	inv := diffInvocation{namespace: "apps"}
+	got := inv.suppressedOccurrences(docs, "", "fleet")
+	if len(got) != 2 || got[0].id != objectIdentity("", owned) || got[1].id != objectIdentity("", cluster) {
+		t.Fatalf("cross-namespace owner returned the wrong documents: %v", got)
+	}
+	inv.namespace = ""
+	if got := inv.suppressedOccurrences(docs, "", "fleet"); len(got) != 3 {
+		t.Fatalf("unrestricted owner returned %d documents, want 3", len(got))
 	}
 }
 
@@ -275,12 +298,7 @@ func TestCorrespondingProducer_ScopesMoveToCluster(t *testing.T) {
 }
 
 func comparisonDocument(name, value string) document {
-	return document{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   document{"name": name},
-		"data":       document{"value": value},
-	}
+	return manifesttest.Document(manifesttest.ConfigMap("", name, map[string]string{"value": value}))
 }
 
 func expectComparison(t *testing.T, err error, want string) {
@@ -290,5 +308,46 @@ func expectComparison(t *testing.T, err error, want string) {
 	}
 	if want == "" || err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestDiffInvocation_NamedSourceFailures(t *testing.T) {
+	t.Parallel()
+	missing := Result{Code: 1, Stderr: "no match"}
+	probe := Result{Code: 1, Stdout: "[]\n", Stderr: "source unavailable"}
+	invocation := testfixture.Invocation{
+		Code:       new(1),
+		ProbeExits: [2]int{1, 1},
+		RejectionBuilds: [2]testfixture.BuildReport{
+			{Stdout: probe.Stdout, Stderr: probe.Stderr},
+			{Stdout: probe.Stdout, Stderr: probe.Stderr},
+		},
+	}
+	d := diffInvocation{
+		step: &testfixture.Step{
+			Invoke: &invocation,
+		},
+		kind:      manifest.KindKustomization,
+		name:      "member",
+		rejection: missing,
+	}
+	for _, tc := range []struct {
+		name                      string
+		original, report, current Result
+		ok                        bool
+	}{
+		{"known rejection", missing, missing, probe, true},
+		{"different rejection", Result{Code: 1, Stderr: "other"}, missing, probe, false},
+		{"invalid report", missing, Result{Code: 1, Stdout: "{", Stderr: missing.Stderr}, probe, false},
+		{"unrelated failure", missing, missing, Result{Code: 1, Stdout: probe.Stdout, Stderr: "other"}, false},
+		{"invalid build", missing, missing, Result{Code: 1, Stdout: "[", Stderr: probe.Stderr}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := d.compareRejection(t, tc.original, tc.report, &[2]Result{probe, tc.current})
+			if (err == nil) != tc.ok {
+				t.Fatalf("wanted accepted=%t, got error %v", tc.ok, err)
+			}
+		})
 	}
 }

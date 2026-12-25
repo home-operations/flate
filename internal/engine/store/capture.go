@@ -30,6 +30,7 @@ type ReadSet struct {
 	localRegistration  registration
 	localRegistered    bool
 	spareRegistrations []registration
+	spareProductions   []manifest.Production
 	localDetails       inputDetails
 	spareDetails       []inputDetails
 	byID               map[manifest.NamedResource]*Input
@@ -124,7 +125,7 @@ func (r *ReadSet) Init(s *Store, id manifest.NamedResource, inputs []Input) {
 	r.local = Input{}
 	r.localRegistration = registration{}
 	r.localRegistered = false
-	r.spareRegistrations = nil
+	r.spareRegistrations, r.spareProductions = nil, nil
 	r.localDetails = inputDetails{}
 	r.local.details.Store(&r.localDetails)
 	r.local.productions.Store(&r.local.productionData)
@@ -158,8 +159,15 @@ func (r *ReadSet) observe(input *Input, kind facet, generation uint64) {
 }
 
 func (r *ReadSet) sample(id manifest.NamedResource, slot *producerSlot, record *Emission, watch bool) {
-	if id == r.id && slot.id == r.id {
-		return
+	if slot.id == r.id {
+		if id == r.id {
+			return
+		}
+		// A higher-ranked visible owner supplies this input. Its object registration tracks changes.
+		if input := r.findInput(id); input != nil && input.object.head != nil && input.view.owner != nil &&
+			PreferProducer(input.view.owner.id, r.id) {
+			return
+		}
 	}
 	r.sampleProducer(slot, record, watch)
 }
@@ -476,6 +484,15 @@ func (r *ReadSet) productions(input *Input, index *manifest.DiscoveryIndex) []ma
 		result := productionResult{reads: r, captureTarget: true, watch: true}
 		r.store.visitProductions(input.Ref.NamedResource, index, &result)
 		captured.items = result.out
+		// Construction can rebuild its records in place until the index is frozen.
+		if n := len(result.out); n != 0 && !result.owned && index != nil && index != r.store.index.Load() {
+			if n > len(r.spareProductions) {
+				r.spareProductions = make([]manifest.Production, n)
+			}
+			captured.items = r.spareProductions[:n:n]
+			r.spareProductions = r.spareProductions[n:]
+			copy(captured.items, result.out)
+		}
 		if captured.items == nil {
 			captured.items = []manifest.Production{}
 		}
@@ -796,7 +813,7 @@ const (
 
 const (
 	allocationGrowthFactor = 2
-	maxLinearInputBlocks   = 2
+	indexedInputBlock      = 64
 )
 
 func (r *ReadSet) captureSourceAuthorities(view *capture) {

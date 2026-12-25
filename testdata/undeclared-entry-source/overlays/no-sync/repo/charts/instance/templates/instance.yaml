@@ -1,4 +1,0 @@
-apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: flux-system}
-spec: {}

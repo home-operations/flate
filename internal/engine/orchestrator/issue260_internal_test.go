@@ -6,12 +6,20 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	sourcev1beta2 "github.com/fluxcd/source-controller/api/v1beta2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	src "github.com/home-operations/flate/internal/engine/source"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -47,41 +55,39 @@ func (f fakeOCIFetcher) Fetch(
 // A newly admitted emitted consumer MUST admit its source before publication.
 func TestIssue260_OCIRepoFetchedWhenConsumerJoinsKeepSetAtRuntime(t *testing.T) {
 	t.Parallel()
-	clusterKS := "---\n" +
-		`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: flux-system
-  namespace: flux-system
-spec:
-  url: https://example.test/cluster.git
-` + "---\n" +
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-  targetNamespace: default
-`)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
+	owner.Spec.Prune = true
+	owner.Spec.TargetNamespace = "default"
+	clusterKS := "---\n" + manifesttest.Manifests(
+		manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+		owner,
+	)
 
+	ownerOwner := manifesttest.KustomizationFrom(
+		"",
+		"homepage-config",
+		"./kubernetes/apps/default/homepage/config",
+		kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "homepage-config"},
+	)
+	ownerOwner.Spec.Interval.Duration = 10 * time.Minute
+	ownerOwner.Spec.Prune = true
+	homepage := manifesttest.KustomizationFrom(
+		"",
+		"homepage",
+		"./kubernetes/apps/default/homepage",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	homepage.Spec.Interval.Duration = 10 * time.Minute
+	homepage.Spec.Prune = true
 	homepageKS := "---\n" +
-		testutil.KustomizationYAML("homepage-config", "", `  interval: 10m
-  path: ./kubernetes/apps/default/homepage/config
-  prune: true
-  sourceRef:
-    kind: OCIRepository
-    name: homepage-config
-`) + "---\n" +
-		testutil.KustomizationYAML("homepage", "", `  interval: 10m
-  path: ./kubernetes/apps/default/homepage
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`)
+		manifesttest.YAML(ownerOwner) + "---\n" +
+		manifesttest.YAML(homepage)
 
 	dir := t.TempDir()
 	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "flux", "cluster", "ks.yaml"), clusterKS)
@@ -89,19 +95,32 @@ spec:
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "default", "homepage", "repos", "ocirepository.yaml"),
-		ociRepo,
+		manifesttest.YAML(
+			&sourcev1beta2.OCIRepository{
+				Name: "homepage-config",
+				Spec: sourcev1beta2.OCIRepositorySpec{
+					Interval:  metav1.Duration{Duration: 10 * time.Minute},
+					URL:       "oci://example.test/homepage-config",
+					Reference: &sourcev1beta2.OCIRepositoryRef{Tag: "v1.0.0"},
+				},
+			},
+		),
 	)
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "default", "homepage", "config", "kustomization.yaml"),
-		"resources: []\n",
+		manifesttest.Resources(),
 	)
 	testutil.WriteFileAt(
 		t,
 		filepath.Join(dir, "kubernetes", "apps", "default", "homepage", "app", "kustomization.yaml"),
-		"resources: []\n",
+		manifesttest.Resources(),
 	)
-	testutil.WriteFileAt(t, filepath.Join(dir, "kubernetes", "apps", "networking", "echo.yaml"), echoCM)
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(dir, "kubernetes", "apps", "networking", "echo.yaml"),
+		manifesttest.YAML(manifesttest.ConfigMap("", "echo", map[string]string{"msg": "hello"})),
+	)
 
 	o, err := newTestOrchestrator(t, Tree{
 		Path: dir,
@@ -123,24 +142,3 @@ spec:
 			"issue #260 regressed: %s reports %s", id, info.String())
 	}
 }
-
-const ociRepo = `---
-apiVersion: source.toolkit.fluxcd.io/v1beta2
-kind: OCIRepository
-metadata:
-  name: homepage-config
-spec:
-  interval: 10m
-  url: oci://example.test/homepage-config
-  ref:
-    tag: v1.0.0
-`
-
-const echoCM = `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: echo
-data:
-  msg: hello
-`

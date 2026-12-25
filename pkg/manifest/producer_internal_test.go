@@ -6,6 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/core/artifactsyntax"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -278,7 +282,7 @@ func TestProducerTargets_ForeignAPIGroup(t *testing.T) {
 		{"ExternalSecret", "external-secrets.io"},
 		{"SealedSecret", "bitnami.com"},
 		{"ObjectBucketClaim", "objectbucket.io"},
-		{"ArtifactGenerator", "source.extensions.fluxcd.io"},
+		{"ArtifactGenerator", watcherv1.GroupVersion.Group},
 	} {
 		for _, group := range []string{"example.com/v1", tc.group + ".example.com/v1", "", "v1"} {
 			t.Run(tc.kind+"/"+group, func(t *testing.T) {
@@ -349,8 +353,8 @@ func TestProducerTargets_ArtifactGenerator(t *testing.T) {
 			t.Parallel()
 			ea := ea
 			raw := &RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
-				Kind:       "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
 				Namespace:  "apps",
 				Name:       "generator",
 				Spec: map[string]any{
@@ -554,8 +558,8 @@ func TestProducerTargets_ArtifactCandidates(t *testing.T) {
 	})
 	ea := NamedResource{Group: SourceDomain, Kind: KindExternalArtifact, Namespace: "apps", Name: "api-prod"}
 	raw := &RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Namespace:  "apps",
 		Name:       "generator",
 		Spec: map[string]any{
@@ -627,10 +631,10 @@ func TestProducerTargets_CandidateRequirement(t *testing.T) {
 	}{
 		{name: "nil"},
 		{name: "typed", obj: &Kustomization{}},
-		{name: "fixed", obj: &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Spec: map[string]any{"artifacts": []any{map[string]any{"name": "literal"}}}}},
-		{name: "malformed_copy", obj: &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}", "copy": "invalid"}}}}, want: true},
-		{name: "dynamic", obj: &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}"}}}}, want: true},
-		{name: "foreign", obj: &RawObject{APIVersion: "example.com/v1", Kind: "ArtifactGenerator", Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}"}}}}},
+		{name: "fixed", obj: &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Spec: map[string]any{"artifacts": []any{map[string]any{"name": "literal"}}}}},
+		{name: "malformed_copy", obj: &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}", "copy": "invalid"}}}}, want: true},
+		{name: "dynamic", obj: &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}"}}}}, want: true},
+		{name: "foreign", obj: &RawObject{APIVersion: "example.com/v1", Kind: watcherv1.ArtifactGeneratorKind, Spec: map[string]any{"artifacts": []any{map[string]any{"name": "app-{app}"}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -652,15 +656,18 @@ func BenchmarkProducerTargets_ArtifactGenerator(b *testing.B) {
 		{"Incompatible", "app-{app}", "api"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			raw, err := parseRawObject(map[string]any{
-				"apiVersion": SourceExtensionsDomain + "/v1beta1",
-				"kind":       KindArtifactGenerator,
-				"metadata":   map[string]any{"name": "generator", "namespace": "apps"},
-				"spec": map[string]any{
-					"pathPattern": "@repo/{app}/{env}",
-					"artifacts":   []any{map[string]any{"name": tc.template}},
-				},
-			})
+			raw, err := parseRawObject(
+				manifesttest.Document(
+					&watcherv1.ArtifactGenerator{
+						Name:      "generator",
+						Namespace: "apps",
+						Spec: watcherv1.ArtifactGeneratorSpec{
+							OutputArtifacts: []watcherv1.OutputArtifact{{Name: tc.template}},
+							PathPattern:     "@repo/{app}/{env}",
+						},
+					},
+				),
+			)
 			if err != nil {
 				b.Fatal(err)
 			}

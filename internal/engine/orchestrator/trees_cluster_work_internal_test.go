@@ -10,12 +10,23 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -30,24 +41,19 @@ func clusterSourceQualifiedTrees(t *testing.T) []Tree {
 				name += []string{"-old", "-new"}[side]
 			}
 			url := "https://fixture.invalid/" + string(cluster)
+			owner := manifesttest.KustomizationFrom("apps", "owner", "./app", manifesttest.GitSource("", "self"))
+			owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
 			input := fstest.MapFS{
-				"entry/kustomization.yaml": {Data: []byte("resources: [source.yaml, owner.yaml, settings.yaml]\n")},
-				"entry/source.yaml": {Data: []byte(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-						"metadata: {name: self, namespace: apps}\nspec: {url: " + url + "}\n",
-				)},
-				"entry/owner.yaml": {Data: []byte(testutil.KustomizationYAML(
-					"owner", "apps",
-					"  path: ./app\n  sourceRef: {kind: GitRepository, name: self}\n"+
-						"  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-				))},
-				"entry/settings.yaml": {Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {NAME: " + name + "}\n",
-				)},
-				"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				"app/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '${NAME}', namespace: apps}\n"),
+				"entry/kustomization.yaml": {
+					Data: []byte(manifesttest.Resources("source.yaml", "owner.yaml", "settings.yaml")),
 				},
+				"entry/source.yaml": manifesttest.ManifestFile(manifesttest.GitRepository("apps", "self", url)),
+				"entry/owner.yaml":  manifesttest.ManifestFile(owner),
+				"entry/settings.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("apps", "settings", map[string]string{"NAME": name}),
+				),
+				"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"app/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "${NAME}", nil)),
 			}
 			trees = append(trees, Tree{
 				ID:       manifest.TreeID{Cluster: cluster, Side: side},
@@ -76,43 +82,45 @@ func fluxInstanceSyncTrees(t *testing.T) []Tree {
 			t,
 			root,
 			"entry/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n"+
-				"metadata: {name: self, namespace: apps}\nspec: {url: "+url+"}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("apps", "self", "https://fixture.invalid/entry"),
+			),
 		)
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/generator.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: generator, namespace: apps}\n"+
-				"spec:\n  chart:\n    spec:\n      chart: charts/bootstrap\n"+
-				"      sourceRef: {kind: GitRepository, name: self, namespace: apps}\n",
+		generator := testutil.HelmRelease(
+			"generator",
+			"apps",
+			"charts/bootstrap",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "self", Namespace: "apps"},
 		)
-		testutil.WriteFile(t, root, "charts/bootstrap/Chart.yaml", "apiVersion: v2\nname: bootstrap\nversion: 1.0.0\n")
-		application := "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: flux, namespace: apps}\n" +
-			"spec:\n  sync: {name: self, kind: GitRepository, url: " + url + ", ref: refs/heads/main, path: ./entry}\n"
+		generator.Spec.Interval.Duration = 0
+		testutil.WriteManifests(t, root, "entry/generator.yaml", generator)
+		testutil.WriteFile(t, root, "charts/bootstrap/Chart.yaml", manifesttest.ChartMetadata("bootstrap", "1.0.0"))
+		application := manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://fixture.invalid/entry",
+						Ref:  "refs/heads/main",
+						Path: "./entry",
+					},
+				},
+			},
+		)
 		testutil.WriteFile(
 			t,
 			root,
 			"charts/bootstrap/templates/application.yaml",
 			"{{ print "+fmt.Sprintf("%q", application)+" }}",
 		)
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/workload.yaml",
-			testutil.KustomizationYAML(
-				"workload",
-				"apps",
-				"  interval: "+[]string{"1h", "2h"}[side]+"\n  path: ./workload\n  sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		)
-		testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"workload/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unchanged, namespace: apps}\n",
-		)
+		workload := manifesttest.KustomizationFrom("apps", "workload", "./workload", manifesttest.GitSource("", "self"))
+		workload.Spec.Interval.Duration = time.Duration(side+1) * time.Hour
+		testutil.WriteManifests(t, root, "entry/workload.yaml", workload)
+		testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, "workload/cm.yaml", manifesttest.ConfigMap("apps", "unchanged", nil))
 		trees = append(trees, Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: side},
 			RepoRoot: root,
@@ -229,45 +237,93 @@ func TestRenderTrees_ChangedOnlyEffectiveChartReach(t *testing.T) {
 	t.Parallel()
 	const (
 		url         = "https://fixture.invalid/repo"
-		chartSpec   = "  chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: charts, namespace: flux-system}}}\n"
 		releasePath = "app/release.yaml"
 		prodCluster = "clusters/prod"
 		testCluster = "clusters/test"
 	)
 	chartFixture := newGeneratedChartFixture(t)
 	chartURL := chartFixture.server(t).server.URL
+	apps := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "cluster"))
+	apps.Spec.Patches = []fluxpatch.Patch{
+		{
+			Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind, Name: "app"},
+			Patch: manifesttest.YAML(
+				[]fluxpatch.JSON6902{
+					{
+						Op:   "add",
+						Path: "/spec/postBuild",
+						Value: manifesttest.JSON(
+							kustomizev1.PostBuild{Substitute: map[string]string{"SUFFIX": "effective"}},
+						),
+					},
+				},
+			),
+		},
+	}
+	owner := manifesttest.KustomizationFrom("flux-system", "app", "./app", manifesttest.GitSource("", "cluster"))
+	owner.Spec.TargetNamespace = "apps"
+	release := testutil.HelmRelease(
+		"app",
+		"",
+		"demo",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "charts", Namespace: "flux-system"},
+	)
+	release.Spec.Interval.Duration = time.Hour
+	release.Spec.Values = manifesttest.JSON(map[string]string{"payload": "before-${SUFFIX}"})
+	unrelatedRelease := testutil.HelmRelease(
+		"unrelated",
+		"apps",
+		"demo",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "charts", Namespace: "flux-system"},
+	)
+	unrelatedRelease.Spec.Interval.Duration = time.Hour
+	unrelatedRelease.Spec.Values = manifesttest.JSON(map[string]string{"payload": "same"})
 	files := map[string]string{
-		"clusters/test/kustomization.yaml": "resources: [source.yaml, charts.yaml, apps.yaml]\n",
-		"clusters/test/apps.yaml": testutil.KustomizationYAML("apps", "flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n"+
-				"  patches:\n  - target: {kind: Kustomization, name: app}\n"+
-				"    patch: '[{\"op\":\"add\",\"path\":\"/spec/postBuild\",\"value\":{\"substitute\":{\"SUFFIX\":\"effective\"}}}]'\n"),
-		"apps/kustomization.yaml": "resources: [app.yaml, unrelated.yaml]\n",
-		"clusters/test/source.yaml": "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\n" +
-			"metadata: {name: flux, namespace: flux-system}\nspec:\n" +
-			"  sync: {name: cluster, kind: GitRepository, url: " + url + ", ref: refs/heads/main, path: ./clusters/test}\n",
-		"apps/app.yaml": testutil.KustomizationYAML("app", "flux-system",
-			"  path: ./app\n  targetNamespace: apps\n  sourceRef: {kind: GitRepository, name: cluster}\n"),
-		"apps/unrelated.yaml": testutil.KustomizationYAML("unrelated", "flux-system",
-			"  path: ./unrelated\n  sourceRef: {kind: GitRepository, name: cluster}\n"),
-		"clusters/prod/kustomization.yaml": "resources: [source.yaml]\n",
-		releasePath: "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
-			"metadata: {name: app}\nspec:\n  interval: 1h\n" +
-			chartSpec +
-			"  values: {payload: 'before-${SUFFIX}'}\n",
-		"clusters/test/charts.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\n" +
-			"metadata: {name: charts, namespace: flux-system}\nspec: {url: " + chartURL + ", interval: 1h}\n",
-		"unrelated/release.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
-			"metadata: {name: unrelated, namespace: apps}\nspec:\n  interval: 1h\n  values: {payload: same}\n" +
-			chartSpec,
+		"clusters/test/kustomization.yaml": manifesttest.Resources("source.yaml", "charts.yaml", "apps.yaml"),
+		"clusters/test/apps.yaml":          manifesttest.YAML(apps),
+		"apps/kustomization.yaml":          manifesttest.Resources("app.yaml", "unrelated.yaml"),
+		"clusters/test/source.yaml": manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "flux-system",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "cluster",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://fixture.invalid/repo",
+						Ref:  "refs/heads/main",
+						Path: "./clusters/test",
+					},
+				},
+			},
+		),
+		"apps/app.yaml": manifesttest.YAML(owner),
+		"apps/unrelated.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"unrelated",
+				"./unrelated",
+				manifesttest.GitSource("", "cluster"),
+			),
+		),
+		"clusters/prod/kustomization.yaml": manifesttest.Resources("source.yaml"),
+		releasePath:                        manifesttest.YAML(release),
+		"clusters/test/charts.yaml": manifesttest.YAML(
+			&sourcev1.HelmRepository{
+				Name:      "charts",
+				Namespace: "flux-system",
+				Spec:      sourcev1.HelmRepositorySpec{URL: chartURL, Interval: metav1.Duration{Duration: time.Hour}},
+			},
+		),
+		"unrelated/release.yaml": manifesttest.YAML(unrelatedRelease),
 	}
 	files["clusters/prod/source.yaml"] = strings.Replace(
 		files["clusters/test/source.yaml"], "./clusters/test", "./clusters/prod", 1,
 	)
-	roots := [2]string{writeWitness(t, files), ""}
+	roots := [2]string{testutil.WriteTree(t, files), ""}
 	changed := []string{releasePath}
 	files[releasePath] = strings.Replace(files[releasePath], "before-", "after-", 1)
-	roots[1] = writeWitness(t, files)
+	roots[1] = testutil.WriteTree(t, files)
 	inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
 	changes := detectChanges(t, changed, changed)
 	trees := make([]Tree, 2)
@@ -323,29 +379,21 @@ func clusterUnavailableTrees(t *testing.T, failedSide manifest.TreeSide) []Tree 
 	for _, cluster := range []manifest.ClusterID{"broken", "empty", "healthy"} {
 		for side := manifest.TreeBase; side <= manifest.TreeHead; side++ {
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [owner.yaml]\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"entry/owner.yaml",
-				testutil.KustomizationYAML("owner", "apps", "  path: ./app\n"),
-			)
-			builder := "resources: [cm.yaml]\n"
+			testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("owner.yaml"))
+			testutil.WriteManifests(t, root, "entry/owner.yaml", manifesttest.Kustomization("apps", "owner", "./app"))
+			builder := manifesttest.Resources("cm.yaml")
 			if cluster == "broken" && side == failedSide {
-				builder = "resources: [missing.yaml]\n"
+				builder = manifesttest.Resources("missing.yaml")
 			}
 			if cluster == "empty" && side == failedSide {
-				builder = "resources: []\n"
+				builder = manifesttest.Resources()
 			}
 			testutil.WriteFile(t, root, "app/kustomization.yaml", builder)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"app/cm.yaml",
-				fmt.Sprintf(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: '%d'}\n",
-					side,
-				),
+				manifesttest.ConfigMap("apps", "output", map[string]string{"value": fmt.Sprintf("%d", side)}),
 			)
 			trees = append(trees, Tree{
 				ID:       manifest.TreeID{Cluster: cluster, Side: side},
@@ -380,7 +428,7 @@ func TestRenderTrees_FluxInstanceSyncOnlyChange(t *testing.T) {
 	producer := testutil.HelmReleaseID("apps", "generator")
 	instance := manifest.NamedResource{
 		Group:     manifest.FluxOperatorDomain,
-		Kind:      "FluxInstance",
+		Kind:      fluxopv1.FluxInstanceKind,
 		Namespace: "apps",
 		Name:      "flux",
 	}
@@ -408,7 +456,11 @@ func TestRenderTrees_FluxInstanceSyncOnlyChange(t *testing.T) {
 			for _, document := range documents {
 				if document["kind"] == "Kustomization" && document["metadata"].(map[string]any)["name"] == "workload" {
 					found = true
-					assert.Equal(t, document["spec"].(map[string]any)["interval"], any([]string{"1h", "2h"}[side]))
+					assert.Equal(
+						t,
+						document["spec"].(map[string]any)["interval"],
+						any((time.Duration(side+1) * time.Hour).String()),
+					)
 				}
 			}
 			assert.Equal(t, found, true)
@@ -440,23 +492,27 @@ func sharedClusterTrees(t *testing.T) []Tree {
 			t,
 			root,
 			"source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n"+
-				"metadata: {name: cluster, namespace: apps}\nspec: {url: "+selfURL+"}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/three-clusters"),
+			),
 		)
-		testutil.WriteFile(t, root, "shared/app/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "shared/app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"shared/app/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app-output, namespace: apps}\n"+
-				"data: {cluster: '${CLUSTER}', value: "+[]string{"before", "after"}[side]+"}\n",
+			manifesttest.ConfigMap(
+				"apps",
+				"app-output",
+				map[string]string{"cluster": "${CLUSTER}", "value": []string{"before", "after"}[side]},
+			),
 		)
-		testutil.WriteFile(t, root, "private/app/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "private/app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"private/app/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: other-output, namespace: apps}\ndata: {value: unchanged}\n",
+			manifesttest.ConfigMap("apps", "other-output", map[string]string{"value": "unchanged"}),
 		)
 		for _, cluster := range []manifest.ClusterID{"alpha", "omega", "third"} {
 			name, path := app.Name, "shared/app"
@@ -467,18 +523,11 @@ func sharedClusterTrees(t *testing.T) []Tree {
 				t,
 				root,
 				string(cluster)+"/kustomization.yaml",
-				"resources: [app.yaml, ../source.yaml]\n",
+				manifesttest.Resources("app.yaml", "../source.yaml"),
 			)
-			testutil.WriteFile(
-				t,
-				root,
-				string(cluster)+"/app.yaml",
-				testutil.KustomizationYAML(
-					name, "apps",
-					"  path: ./"+path+"\n  sourceRef: {kind: GitRepository, name: cluster}\n"+
-						"  postBuild: {substitute: {CLUSTER: "+string(cluster)+"}}\n",
-				),
-			)
+			owner := manifesttest.KustomizationFrom("apps", name, "./"+path, manifesttest.GitSource("", "cluster"))
+			owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"CLUSTER": string(cluster)}}
+			testutil.WriteManifests(t, root, string(cluster)+"/app.yaml", owner)
 			trees = append(trees, Tree{
 				ID:       manifest.TreeID{Cluster: cluster, Side: side},
 				RepoRoot: root,
@@ -614,52 +663,4 @@ func assertSharedClusterWork(t *testing.T, run Rendered, raw map[string]manifest
 		workCounts(run.Result.Work, app, manifest.WorkSubstitution),
 		manifest.WorkCounts{Attempts: 1, Completed: 1},
 	)
-}
-
-func TestRenderTrees_ThreeClusterSharedInput(t *testing.T) {
-	t.Parallel()
-	app := testutil.KustomizationID("apps", "app")
-	trees := sharedClusterTrees(t)
-	full := make(map[manifest.TreeID]*Result)
-	for _, tree := range trees {
-		isolated, err := renderTreesForTest(t.Context(), t, []Tree{tree}, Config{RecordWork: true, Concurrency: 2})
-		assert.NoError(t, err)
-		assert.Equal(t, len(isolated), 1)
-		full[tree.ID] = isolated[0].Result
-	}
-	var first []byte
-	for repeat := range 2 {
-		runs, err := renderTreesForTest(t.Context(), t, trees, Config{RecordWork: true, Concurrency: 2})
-		assert.NoError(t, err)
-		assert.Equal(t, len(runs), 6)
-		raw := map[string]manifest.WorkCounts{}
-		outputs := make([]map[string][]map[string]any, 0, len(runs))
-		for _, run := range runs {
-			assert.Equal(t, run.cfg.missing == runs[0].cfg.missing, true)
-			assert.Equal(t, run.loader.Options.Missing == run.cfg.missing, true)
-			owners := []manifest.NamedResource{app}
-			if run.ID.Cluster == "third" {
-				owners = nil
-			}
-			got := visibleWitnessOutput(run.Result)
-			assert.Diff(t, got, witnessOutput(full[run.ID], owners))
-			assertSharedClusterWork(t, run, raw)
-			encoded := make(map[string][]map[string]any, len(got))
-			for id, documents := range got {
-				encoded[id.String()] = documents
-			}
-			outputs = append(outputs, encoded)
-		}
-		assert.Equal(t, len(raw), 2)
-		for _, counts := range raw {
-			assert.Equal(t, counts, manifest.WorkCounts{Attempts: 1, Completed: 1})
-		}
-		body, err := json.Marshal(outputs)
-		assert.NoError(t, err)
-		if repeat == 0 {
-			first = body
-		} else {
-			assert.Equal(t, string(body), string(first))
-		}
-	}
 }

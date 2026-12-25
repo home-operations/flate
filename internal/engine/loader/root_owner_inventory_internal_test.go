@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -70,10 +74,22 @@ func TestRootOwners_NativeComponent(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"app/kustomization.yaml": {Data: []byte("resources: []\ncomponents: [../components]\n")},
+			"app/kustomization.yaml": {
+				Data: []byte(
+					manifesttest.Resources() + manifesttest.YAML(
+						types.Kustomization{Components: []string{"../components"}},
+					),
+				),
+			},
 			"components/kustomization.yaml": {
 				Data: []byte(
-					"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [child.yaml]\n",
+					manifesttest.YAML(
+						types.Kustomization{
+							APIVersion: types.ComponentVersion,
+							Kind:       types.ComponentKind,
+							Resources:  []string{"child.yaml"},
+						},
+					),
 				),
 			},
 		}},

@@ -4,11 +4,15 @@ import (
 	"crypto/ed25519"
 	"encoding/pem"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	gitlib "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -18,6 +22,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestRun_SuppliedSSHSnapshotOnBothDiffSides(t *testing.T) {
@@ -35,73 +40,76 @@ func TestRun_SuppliedSSHSnapshotOnBothDiffSides(t *testing.T) {
 	assert.NoError(t, err)
 	tr := &testutil.GitSSH{Host: host, Allowed: allowed}
 	address := testutil.LocalGitSSH(t, tr)
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "absent"))
+	// A long temporary path can fail Unix socket validation before the missing agent lookup.
+	t.Chdir(t.TempDir())
+	t.Setenv("SSH_AUTH_SOCK", "absent")
 	remote := t.TempDir()
 	tr.Roots = []string{remote}
 	repository := testutil.GitInit(t, remote)
 	author := &object.Signature{Name: "fixture", Email: "fixture@example.test", When: time.Unix(1, 0)}
+	const clusterURL = "https://local.invalid/cluster"
+	credentials := &corev1.Secret{Name: "ursa-major-ssh", Namespace: "flux-system"}
+	credentials.StringData = map[string]string{"identity": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"}
+	encrypted := manifesttest.Document(credentials)
+	encrypted["sops"] = map[string]any{"mac": "encrypted"}
 	roots := make([]string, 0, 2)
 	for _, value := range []string{"before", "after"} {
 		for _, name := range []string{"one", "two"} {
-			testutil.WriteFile(t, remote, name+"/kustomization.yaml", "resources: [cm.yaml]\n")
+			testutil.WriteFile(t, remote, name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 			testutil.WriteFile(
 				t,
 				remote,
 				name+"/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: "+value+"}\n",
+				manifesttest.Manifests(manifesttest.ConfigMap("apps", name, map[string]string{"value": value})),
 			)
 		}
 		commit := testutil.GitCommitAll(t, repository, value, &gitlib.CommitOptions{Author: author})
 		root := t.TempDir()
 		local := testutil.GitInit(t, root)
 		if _, err := local.CreateRemote(
-			&config.RemoteConfig{Name: "origin", URLs: []string{"https://local.invalid/cluster"}},
+			&config.RemoteConfig{Name: "origin", URLs: []string{clusterURL}},
 		); err != nil {
 			t.Fatal(err)
 		}
 		roots = append(roots, root)
-		declarations := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: flux-system}\nspec: {url: 'https://local.invalid/cluster'}\n---\n" +
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: private, namespace: flux-system}\nspec:\n  url: ssh://git@" + address + remote + "\n  ref: {commit: " + commit.String() + "}\n  secretRef: {name: ursa-major-ssh}\n"
-		var declarationsSb147 strings.Builder
+		cluster := manifesttest.GitRepository("flux-system", "cluster", clusterURL)
+		private := manifesttest.GitRepository("flux-system", "private", "ssh://git@"+address+remote)
+		private.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: commit.String()}
+		private.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: credentials.Name}
+		declarations := make([]runtime.Object, 0, 5)
+		declarations = append(declarations, cluster, private)
 		for _, name := range []string{"one", "two"} {
-			declarationsSb147.WriteString("---\n" + testutil.KustomizationYAML(
-				name,
-				"flux-system",
-				"  path: ./"+name+"\n  sourceRef: {kind: GitRepository, name: private}\n",
-			))
+			declarations = append(
+				declarations,
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					name,
+					"./"+name,
+					manifesttest.GitSource("", private.Name),
+				),
+			)
 		}
-		declarations += declarationsSb147.String()
-		declarations += "---\n" + testutil.KustomizationYAML(
-			"credentials",
-			"flux-system",
-			"  path: ./local\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+		declarations = append(
+			declarations,
+			manifesttest.KustomizationFrom(
+				"flux-system",
+				"credentials",
+				"./local",
+				manifesttest.GitSource("", cluster.Name),
+			),
 		)
-		testutil.WriteFile(t, root, "local/kustomization.yaml", "resources: [auth.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"local/auth.yaml",
-			"apiVersion: v1\nkind: Secret\nmetadata: {name: ursa-major-ssh, namespace: flux-system}\nstringData: {identity: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
-		)
-		testutil.WriteFile(t, root, "flux.yaml", declarations)
+		testutil.WriteFile(t, root, "local/kustomization.yaml", manifesttest.Resources("auth.yaml"))
+		testutil.WriteFile(t, root, "local/auth.yaml", manifesttest.YAML(encrypted))
+		testutil.WriteFile(t, root, "flux.yaml", manifesttest.Manifests(declarations...))
 		testutil.GitCommitAll(t, local, "cluster "+value, &gitlib.CommitOptions{Author: author})
 	}
 	supplied := t.TempDir()
-	testutil.WriteFile(
-		t,
-		supplied,
-		"credentials.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: ursa-major-ssh, namespace: flux-system}\nstringData:\n  identity: |\n    "+strings.ReplaceAll(
-			strings.TrimSpace(identity),
-			"\n",
-			"\n    ",
-		)+"\n  known_hosts: "+strconv.Quote(
-			knownhosts.Line(
-				[]string{address},
-				allowed,
-			),
-		)+"\n",
-	)
+	credentials = credentials.DeepCopy()
+	credentials.StringData = map[string]string{
+		"identity":    identity,
+		"known_hosts": knownhosts.Line([]string{address}, allowed),
+	}
+	testutil.WriteFile(t, supplied, "credentials.yaml", manifesttest.Manifests(credentials))
 	input := filepath.Join(supplied, "credentials.yaml")
 	for i, root := range roots {
 		result3 := runCLI(t,
@@ -136,11 +144,9 @@ func TestRun_SuppliedSSHSnapshotOnBothDiffSides(t *testing.T) {
 	var changed sync.Once
 	tr.AfterAuth = func() error {
 		changed.Do(func() {
-			testutil.WriteFileAt(
-				t,
-				input,
-				"apiVersion: v1\nkind: Secret\nmetadata: {name: ursa-major-ssh, namespace: flux-system}\nstringData: {identity: changed-after-snapshot}\n",
-			)
+			replacement := credentials.DeepCopy()
+			replacement.StringData = map[string]string{"identity": "changed-after-snapshot"}
+			testutil.WriteFileAt(t, input, manifesttest.Manifests(replacement))
 		})
 		return nil
 	}

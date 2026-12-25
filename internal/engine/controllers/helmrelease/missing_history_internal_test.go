@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -27,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -72,7 +75,16 @@ func TestPreviousRender_ChartDependencyHasNoRuntimeEffects(t *testing.T) {
 			artifact := &store.SourceArtifact{Kind: manifest.KindGitRepository, FS: fstest.MapFS{
 				"parent/Chart.yaml": {
 					Data: []byte(
-						"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: " + server.URL + "\n",
+						manifesttest.YAML(
+							chartv2.Metadata{
+								APIVersion: chartv2.APIVersionV2,
+								Name:       "parent",
+								Version:    "1.0.0",
+								Dependencies: []*chartv2.Dependency{
+									{Name: "child", Version: "1.0.0", Repository: server.URL},
+								},
+							},
+						),
 					),
 				},
 			}}
@@ -197,19 +209,27 @@ func TestPreviousRender_IndexedInputRequiresNormalRender(t *testing.T) {
 	t.Parallel()
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	input := &manifest.ConfigMap{
-		Name: "input", Namespace: "apps", Data: map[string]any{"values.yaml": "value: promoted\n"},
+		Name:      "input",
+		Namespace: "apps",
+		Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "promoted"})},
 	}
 	promotion := &historyInputPromotion{input: input}
 	c, st := newTestControllerWithOptions(t, &base.Options{Existence: promotion})
 	promotion.store = st
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "chart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output, namespace: apps}
-data:
-  value: {{ .Values.value | default "fallback" | quote }}
-`)
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteFile(
+		t,
+		root,
+		"chart/templates/cm.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"apps",
+				"output",
+				map[string]string{"value": "{{ .Values.value | default \"fallback\" }}"},
+			),
+		),
+	)
 	chartSourceObject := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(chartSourceObject)
 	st.SetArtifact(chartSourceObject.Named(), &store.SourceArtifact{
@@ -396,12 +416,12 @@ func TestPreviousRender_CapturedSourceReplacementInvalidatesHistory(t *testing.T
 	c.Cache = cachetest.New(t, t.TempDir(), sourcecache.New)
 	c.Helm = helm.NewClient(c.Cache, nil)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"chart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '{{ .Values.value }}'}\n",
+		manifesttest.ConfigMap("", "output", map[string]string{"value": "{{ .Values.value }}"}),
 	)
 	charts := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(charts)
@@ -425,7 +445,7 @@ func TestPreviousRender_CapturedSourceReplacementInvalidatesHistory(t *testing.T
 	input := &manifest.ConfigMap{
 		Name:      "input",
 		Namespace: "apps",
-		Data:      map[string]any{"values.yaml": "value: stable\n"},
+		Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "stable"})},
 	}
 	producer := &manifest.Kustomization{Name: "producer", Namespace: "apps"}
 	chartSourceObject := (&manifest.GitRepository{Name: "inputs", Namespace: "apps"}).Named()

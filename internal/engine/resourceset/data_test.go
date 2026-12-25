@@ -6,6 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -18,24 +23,31 @@ import (
 
 func TestApplyDataOperations_CopyAndChecksum(t *testing.T) {
 	t.Parallel()
-	shared := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shared", "namespace": "sources"},
-		"data":       map[string]any{"bin": "shadowed", "text": "value"},
-		"binaryData": map[string]any{"bin": "AQI="},
-	}
-	sourceSecret := map[string]any{
-		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "shared", "namespace": "sources"},
-		"data":       map[string]any{"KEY": "YmFzZQ==", "OTHER": "w6k=", "key": "/w=="},
-		"stringData": map[string]any{"KEY": "overlay"},
-		"type":       "example.test/custom",
-	}
-	deferred := map[string]any{fluxopv1.ConvertKubeConfigFromAnnotation: "sources/managed"}
-	mixed := map[string]any{
-		fluxopv1.ChecksumFromAnnotation: " ConfigMap/apps/copied , Secret/apps/late, ,ConfigMap/apps/copied ",
-	}
-	reversed := map[string]any{
-		fluxopv1.ChecksumFromAnnotation: "Secret/apps/late,ConfigMap/apps/copied,ConfigMap/apps/copied",
-	}
+	shared := manifesttest.Document(
+		&corev1.ConfigMap{
+			BinaryData: map[string][]byte{"bin": {1, 2}},
+			Data:       map[string]string{"bin": "shadowed", "text": "value"},
+			Name:       "shared",
+			Namespace:  "sources",
+		},
+	)
+	sourceSecret := manifesttest.Document(&corev1.Secret{
+		Name: "shared", Namespace: "sources", Type: "example.test/custom",
+		Data:       map[string][]byte{"KEY": []byte("base"), "OTHER": []byte("é"), "key": {0xff}},
+		StringData: map[string]string{"KEY": "overlay"},
+	})
+	deployment := manifesttest.Document(&appsv1.Deployment{
+		Annotations: map[string]string{
+			fluxopv1.ChecksumFromAnnotation: " ConfigMap/apps/copied , Secret/apps/late, ,ConfigMap/apps/copied ",
+		},
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Annotations: map[string]string{
+			fluxopv1.ChecksumFromAnnotation: "Secret/apps/late,ConfigMap/apps/copied,ConfigMap/apps/copied",
+		}}},
+	})
+	mixed, _, err := unstructured.NestedFieldNoCopy(deployment, "metadata", "annotations")
+	assert.NoError(t, err)
+	reversed, _, err := unstructured.NestedFieldNoCopy(deployment, "spec", "template", "metadata", "annotations")
+	assert.NoError(t, err)
 	readable := map[string]any{fluxopv1.ChecksumFromAnnotation: "ConfigMap/apps/copied"}
 	unavailable := map[string]any{
 		fluxopv1.ChecksumFromAnnotation: "ConfigMap/apps/deferred,ConfigMap/apps/copied,ConfigMap/apps/deferred",
@@ -43,59 +55,36 @@ func TestApplyDataOperations_CopyAndChecksum(t *testing.T) {
 	}
 	empty := map[string]any{fluxopv1.ChecksumFromAnnotation: " , , "}
 	unrelated := map[string]any{fluxopv1.ChecksumFromAnnotation: "bad input"}
-	copyAnnotation := map[string]any{fluxopv1.CopyFromAnnotation: "sources/shared", "keep": "annotation"}
-	copiedConfigMap := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]any{
-			"namespace":   "apps",
-			"name":        "copied",
-			"annotations": copyAnnotation,
-			"labels":      map[string]any{"keep": "label"},
-		},
-		"data":       map[string]any{"stale": "text"},
-		"binaryData": map[string]any{"stale": "AA=="},
-	}
-	copiedSecret := map[string]any{
-		"apiVersion": "v1", "kind": "Secret",
-		"metadata":   map[string]any{"namespace": "apps", "name": "copied-secret", "annotations": copyAnnotation},
-		"data":       map[string]any{"keep": "AA==", "key": "AA=="},
-		"stringData": map[string]any{"key": "stale"},
-	}
+	deployment["list"] = []any{map[string]any{"metadata": map[string]any{"annotations": readable}}}
+	deployment["annotations"] = unrelated
+	copyAnnotation := map[string]string{fluxopv1.CopyFromAnnotation: "sources/shared", "keep": "annotation"}
+	copiedConfigMap := manifesttest.Document(&corev1.ConfigMap{
+		Name: "copied", Namespace: "apps", Annotations: copyAnnotation, Labels: map[string]string{"keep": "label"},
+		Data: map[string]string{"stale": "text"}, BinaryData: map[string][]byte{"stale": {0}},
+	})
+	copiedSecret := manifesttest.Document(&corev1.Secret{
+		Name: "copied-secret", Namespace: "apps", Annotations: copyAnnotation,
+		Data: map[string][]byte{"key": {0}, "keep": {0}}, StringData: map[string]string{"key": "stale"},
+	})
+	foreign := manifesttest.Document(&corev1.Secret{
+		APIVersion: "example.test/v1", Kind: manifest.KindSecret, Namespace: "apps", Name: "late",
+		Data: map[string][]byte{"key": []byte("base")}, StringData: map[string]string{"key": "overlaid"},
+	})
+	foreign["type"] = []any{"ignored"}
 	docs := []map[string]any{
-		{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata":   map[string]any{"annotations": mixed},
-			"spec": map[string]any{
-				"template": map[string]any{"metadata": map[string]any{"annotations": reversed}},
-			},
-			"list":        []any{map[string]any{"metadata": map[string]any{"annotations": readable}}},
-			"annotations": unrelated,
-		},
+		deployment,
 		{"metadata": map[string]any{"annotations": unavailable}},
 		{"metadata": map[string]any{"annotations": empty}},
-		{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"namespace": "apps", "name": "deferred", "annotations": deferred},
-		},
+		manifesttest.Document(&corev1.ConfigMap{
+			Namespace: "apps", Name: "deferred",
+			Annotations: map[string]string{fluxopv1.ConvertKubeConfigFromAnnotation: "sources/managed"},
+		}),
 		copiedConfigMap,
 		copiedSecret,
-		{
-			"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"namespace": "apps", "name": "late"},
-			"stringData": map[string]any{"key": "first"},
-		},
-		{
-			"apiVersion": "example.test/v1",
-			"kind":       "Secret",
-			"metadata":   map[string]any{"namespace": "apps", "name": "late"},
-			"data": map[string]any{
-				"key": "YmFzZQ==",
-			},
-			"stringData": map[string]any{"key": "overlaid"},
-			"type":       []any{"ignored"},
-		},
+		manifesttest.Document(
+			&corev1.Secret{Name: "late", Namespace: "apps", StringData: map[string]string{"key": "first"}},
+		),
+		foreign,
 	}
 	operations, err := resourcesetinput.CollectDataOperations(
 		len(docs),
@@ -134,12 +123,12 @@ func TestApplyDataOperations_CopyAndChecksum(t *testing.T) {
 	assert.Equal(t, object.GetAnnotations()[fluxopv1.CopyFromAnnotation], "sources/shared")
 	assert.Equal(
 		t,
-		mixed[fluxopv1.ChecksumAnnotation],
+		mixed.(map[string]any)[fluxopv1.ChecksumAnnotation],
 		"sha256:a68f6bc268d0b89a0112b0894b4225552444dc21cc2374a1d52975cee03fe412",
 	)
 	assert.Equal(
 		t,
-		reversed[fluxopv1.ChecksumAnnotation],
+		reversed.(map[string]any)[fluxopv1.ChecksumAnnotation],
 		"sha256:46ce6accc3e524a53567e48112d14cb0a8345985681c9a4aee11ed6cc313a113",
 	)
 	assert.Equal(
@@ -157,11 +146,10 @@ func TestApplyDataOperations_CopyAndChecksum(t *testing.T) {
 
 	t.Run("malformed destination data", func(t *testing.T) {
 		t.Parallel()
-		target := map[string]any{
-			"apiVersion": "v1", "kind": "Secret",
-			"metadata": map[string]any{"namespace": "apps", "name": "malformed", "annotations": copyAnnotation},
-			"data":     "scalar",
-		}
+		target := manifesttest.Document(
+			&corev1.Secret{Name: "malformed", Namespace: "apps", Annotations: copyAnnotation},
+		)
+		target["data"] = "scalar"
 		operations, err := resourcesetinput.CollectDataOperations(
 			1,
 			func(int) map[string]any { return target },
@@ -188,11 +176,9 @@ func TestApplyDataOperations_SecretType(t *testing.T) {
 			t.Parallel()
 			input := &manifest.Secret{Name: "empty", Namespace: "sources"}
 			id := resourcesetinput.ResourceKey{Kind: "Secret", Namespace: input.Namespace, Name: input.Name}
-			target := map[string]any{
-				"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"annotations": map[string]any{
-					fluxopv1.CopyFromAnnotation: "sources/empty",
-				}},
-			}
+			target := manifesttest.Document(
+				&corev1.Secret{Annotations: map[string]string{fluxopv1.CopyFromAnnotation: "sources/empty"}},
+			)
 			if tc.target != nil {
 				target["type"] = tc.target
 			}
@@ -223,16 +209,17 @@ func TestApplyDataOperations_SecretType(t *testing.T) {
 
 func TestApplyDataOperations_InvalidBase64UnderOverlay(t *testing.T) {
 	t.Parallel()
+	broken := manifesttest.Document(
+		&corev1.Secret{Name: "broken", Namespace: "apps", StringData: map[string]string{"key": "clear"}},
+	)
+	broken["data"] = map[string]any{"key": "!"}
 	docs := []map[string]any{
 		{
 			"metadata": map[string]any{
 				"annotations": map[string]any{fluxopv1.ChecksumFromAnnotation: "Secret/apps/broken"},
 			},
 		},
-		{
-			"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "broken", "namespace": "apps"},
-			"data": map[string]any{"key": "!"}, "stringData": map[string]any{"key": "clear"},
-		},
+		broken,
 	}
 	operations, err := resourcesetinput.CollectDataOperations(
 		len(docs),

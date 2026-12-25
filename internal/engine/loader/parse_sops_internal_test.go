@@ -1,10 +1,13 @@
 package loader
 
 import (
-	"fmt"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -65,11 +68,17 @@ func TestInputCache_CiphertextHydration(t *testing.T) {
 			defer func() { assert.NoError(t, owner.Close()) }()
 			persistent := cache.RenderPersistenceDisabledReason() == ""
 			assert.Equal(t, owner.CanPersistRenders(), persistent)
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("apps", "input", map[string]string{"PLAIN": "cGxhaW4="}),
+			)
+			if kind == "Secret" {
+				doc = manifesttest.Document(
+					&corev1.Secret{Name: "input", Namespace: "apps", Data: map[string][]byte{"PLAIN": []byte("plain")}},
+				)
+			}
+			doc["data"].(map[string]any)["SECRET"] = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
 			files := fstest.MapFS{
-				"object.yaml": {Data: []byte(fmt.Sprintf(
-					"apiVersion: v1\nkind: %s\nmetadata: {name: input, namespace: apps}\ndata:\n  SECRET: ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]\n  PLAIN: cGxhaW4=\n",
-					kind,
-				))},
+				"object.yaml": {Data: []byte(manifesttest.YAML(doc))},
 			}
 			var output string
 			var warnings []manifest.Warning

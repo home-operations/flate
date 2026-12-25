@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -21,7 +23,9 @@ func TestReconcile_QualificationDemandPromotion(t *testing.T) {
 	t.Parallel()
 	c, rs := qualificationResourceSet(
 		t,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered, namespace: apps}\ndata: {value: << inputs.value | quote >>}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "rendered", map[string]string{"value": "<< inputs.value | quote >>"}),
+		),
 		"stable",
 	)
 	id := rs.Named()

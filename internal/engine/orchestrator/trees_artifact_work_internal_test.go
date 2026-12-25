@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -20,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -78,8 +84,8 @@ func TestQualifyReaders_StandaloneCommitSource(t *testing.T) {
 func TestRenderTrees_ArtifactInputCurrentSelection(t *testing.T) {
 	t.Parallel()
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}
@@ -166,8 +172,8 @@ func TestRenderTrees_ArtifactInputCurrentSelection(t *testing.T) {
 func TestRenderTrees_ArtifactInputUnreadCopy(t *testing.T) {
 	t.Parallel()
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}
@@ -201,15 +207,14 @@ func assertArtifactRemoval(
 		tree := artifactWorkTree(t, "old", manifest.TreeSide(side))
 		if manifest.TreeSide(side) == missing {
 			generatorPath := filepath.Join(tree.Path, "generator.yaml")
-			body, readErr := os.ReadFile(generatorPath)
-			assert.NoError(t, readErr)
 			assert.NoError(t, os.Remove(generatorPath))
-			testutil.WriteFile(t, tree.RepoRoot, "factory/generator.yaml",
-				strings.Replace(string(body), "name: generated", "name: replacement", 1))
-			testutil.WriteFile(t, tree.RepoRoot, "factory/kustomization.yaml", "resources: [generator.yaml]\n")
-			testutil.WriteFile(
-				t, tree.RepoRoot, "flux/factory.yaml",
-				testutil.KustomizationYAML("factory", "apps", "  path: ./factory\n"),
+			testutil.WriteManifests(t, tree.RepoRoot, "factory/generator.yaml", artifactWorkGenerator("replacement"))
+			testutil.WriteFile(t, tree.RepoRoot, "factory/kustomization.yaml", manifesttest.Resources("generator.yaml"))
+			testutil.WriteManifests(
+				t,
+				tree.RepoRoot,
+				"flux/factory.yaml",
+				manifesttest.Kustomization("apps", "factory", "./factory"),
 			)
 		}
 		trees[side] = tree
@@ -330,45 +335,84 @@ func (c *artifactInventoryControl) ReconcileNode(
 	return c.reconcileController.ReconcileNode(ctx, id, level, previous)
 }
 
+func artifactWorkGenerator(output string) *watcherv1.ArtifactGenerator {
+	return &watcherv1.ArtifactGenerator{
+		Name:      "generator",
+		Namespace: "apps",
+		Spec: watcherv1.ArtifactGeneratorSpec{
+			Sources: []watcherv1.SourceReference{
+				{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "missing"},
+			},
+			OutputArtifacts: []watcherv1.OutputArtifact{
+				{
+					Name: output,
+					Copy: []watcherv1.CopyOperation{{From: "@repo/app/", To: "@artifact/app/"}},
+				},
+			},
+		},
+	}
+}
+
 func artifactWorkTree(t *testing.T, value string, side manifest.TreeSide) Tree {
 	t.Helper()
 	files := map[string]string{
-		"flux/generator.yaml": "apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\n" +
-			"metadata: {name: generator, namespace: apps}\nspec:\n  sources: [{alias: " +
-			"repo, kind: GitRepository, name: missing}]\n  artifacts:\n    - name: gen" +
-			"erated\n      copy: [{from: '@repo/app/', to: '@artifact/app/'}]\n",
+		"flux/generator.yaml": manifesttest.YAML(artifactWorkGenerator("generated")),
 
-		"flux/consumer.yaml": testutil.KustomizationYAML(
-			"consumer",
-			"apps",
-			"  path: ./app/app/package\n  sourceRef: {kind: ExternalArtifact, name: generated}\n",
+		"flux/consumer.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"consumer",
+				"./app/app/package",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind: sourcev1.ExternalArtifactKind,
+					Name: "generated",
+				},
+			),
 		),
 
-		"flux/second.yaml": testutil.KustomizationYAML(
-			"second", "apps", "  path: ./app/app/second\n  sourceRef: {kind: ExternalArtifact, name: generated}\n",
+		"flux/second.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"second",
+				"./app/app/second",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind: sourcev1.ExternalArtifactKind,
+					Name: "generated",
+				},
+			),
 		),
 
-		"flux/unrelated.yaml": testutil.KustomizationYAML(
-			"unrelated", "apps",
-			"  path: ./app/app/unrelated\n  sourceRef: {kind: ExternalArtifact, name: generated}\n",
+		"flux/unrelated.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"unrelated",
+				"./app/app/unrelated",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind: sourcev1.ExternalArtifactKind,
+					Name: "generated",
+				},
+			),
 		),
 
-		"flux/stable.yaml": testutil.KustomizationYAML("stable", "apps", "  path: ./stable\n"),
+		"flux/stable.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "stable", "./stable")),
 
-		"app/package/kustomization.yaml": "resources: [../shared]\n",
-		"app/second/kustomization.yaml":  "resources: [../shared]\nnameSuffix: -second\n",
-		"app/shared/kustomization.yaml":  "resources: [cm.yaml]\n",
-		"app/shared/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: generated-output, names" +
-			"pace: apps}\ndata: {value: " + value + "}\n",
+		"app/package/kustomization.yaml": manifesttest.Resources("../shared"),
+		"app/second/kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"../shared"}, NameSuffix: "-second"},
+		),
+		"app/shared/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"app/shared/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "generated-output", map[string]string{"value": value}),
+		),
 
-		"app/unrelated/kustomization.yaml": "resources: [cm.yaml]\n",
-		"app/unrelated/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated-output, namespace: apps}\n",
+		"app/unrelated/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"app/unrelated/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("apps", "unrelated-output", nil)),
 
-		"stable/kustomization.yaml": "resources: [cm.yaml]\n",
+		"stable/kustomization.yaml": manifesttest.Resources("cm.yaml"),
 
-		"stable/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: stable-output, namespace: apps}\n",
+		"stable/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("apps", "stable-output", nil)),
 	}
-	root := writeWitness(t, files)
+	root := testutil.WriteTree(t, files)
 	return Tree{ID: manifest.TreeID{Cluster: ".", Side: side}, RepoRoot: root, Path: filepath.Join(root, "flux")}
 }
 
@@ -379,8 +423,8 @@ func assertArtifactSelection(t *testing.T, trees []Tree, full [2]*Result) {
 	second := testutil.KustomizationID("apps", "second")
 	unrelated := testutil.KustomizationID("apps", "unrelated")
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}
@@ -442,7 +486,7 @@ func assertArtifactSelection(t *testing.T, trees []Tree, full [2]*Result) {
 func TestPromotionChildren_KeepEachPackageOwnerAndSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, input)
@@ -499,12 +543,12 @@ func TestKustomizeInputPair_RetiresReplacedDeclarations(t *testing.T) {
 	var facts selection.SourceFacts
 	facts.Source, facts.Context.Side = artifact, manifest.TreeHead
 	facts.Snapshots[0] = &store.SourceArtifact{Content: "base", FS: fstest.MapFS{
-		"app/kustomization.yaml": {Data: []byte("resources: [../inputs/removed.yaml]")},
+		"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("../inputs/removed.yaml"))},
 		"inputs/removed.yaml":    {},
 	}}
 	facts.Snapshots[1] = &store.SourceArtifact{Content: "head", FS: fstest.MapFS{
-		"previous/kustomization.yaml": {Data: []byte("resources: [../inputs/previous.yaml]")},
-		"next/kustomization.yaml":     {Data: []byte("resources: [../inputs/next.yaml]")},
+		"previous/kustomization.yaml": {Data: []byte(manifesttest.Resources("../inputs/previous.yaml"))},
+		"next/kustomization.yaml":     {Data: []byte(manifesttest.Resources("../inputs/next.yaml"))},
 		"inputs/previous.yaml":        {},
 		"inputs/next.yaml":            {},
 	}}
@@ -599,7 +643,7 @@ func TestKustomizeInputPair_RetiresReplacedDeclarations(t *testing.T) {
 
 	pair[0].Store.AddObject(before)
 	facts.Snapshots[0] = &store.SourceArtifact{Content: "base-republished", FS: fstest.MapFS{
-		"app/kustomization.yaml":  {Data: []byte("resources: [../inputs/replacement.yaml]")},
+		"app/kustomization.yaml":  {Data: []byte(manifesttest.Resources("../inputs/replacement.yaml"))},
 		"inputs/replacement.yaml": {},
 	}}
 	paths, complete = read(successor)

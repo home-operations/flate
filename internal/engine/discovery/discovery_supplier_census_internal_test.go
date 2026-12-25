@@ -11,6 +11,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,44 +19,27 @@ func TestBegin_OrdinarySupplierCensus(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.GitInit(t, root)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
-			"apps",
-			"  path: ./consumer\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: hello}]}\n",
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/supplier.yaml",
-		testutil.KustomizationYAML("supplier", "apps", "  path: ./supplier\n"),
-	)
-	testutil.WriteFile(t, root, "flux/unused.yaml", testutil.KustomizationYAML("unused", "apps", "  path: ./unused\n"))
-	testutil.WriteFile(t, root, "supplier/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	owner := manifesttest.Kustomization("apps", "consumer", "./consumer")
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "hello")
+	testutil.WriteManifests(t, root, "flux/consumer.yaml", owner)
+	testutil.WriteManifests(t, root, "flux/supplier.yaml", manifesttest.Kustomization("apps", "supplier", "./supplier"))
+	testutil.WriteManifests(t, root, "flux/unused.yaml", manifesttest.Kustomization("apps", "unused", "./unused"))
+	testutil.WriteFile(t, root, "supplier/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"supplier/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: apps}\ndata: {value: supplied}\n",
+		manifesttest.ConfigMap("apps", "hello", map[string]string{"value": "supplied"}),
 	)
-	testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"consumer/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result, namespace: apps}\ndata: {value: '${value}'}\n",
+		manifesttest.ConfigMap("apps", "result", map[string]string{"value": "${value}"}),
 	)
-	testutil.WriteFile(t, root, "unused/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"unused/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unused, namespace: apps}\n",
-	)
+	testutil.WriteFile(t, root, "unused/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "unused/cm.yaml", manifesttest.ConfigMap("apps", "unused", nil))
 	st := store.New()
 	l := loader.New(st)
 	consumer := testutil.KustomizationID("apps", "consumer")

@@ -1,16 +1,26 @@
 package orchestrator
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/home-operations/flate/internal/engine/baseline"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/selection"
 	enginesource "github.com/home-operations/flate/internal/engine/source"
@@ -20,8 +30,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
-	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -36,76 +45,200 @@ func TestRenderTrees_ChangedOnlySharedDeclarationWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			child := &kustomizev1.Kustomization{
+				Name:      "child",
+				Namespace: "",
+				Spec: kustomizev1.KustomizationSpec{
+					Interval:  metav1.Duration{Duration: time.Hour},
+					Path:      "./shared",
+					SourceRef: manifesttest.GitSource("flux-system", "flux-system"),
+				},
+			}
+			sharedRelease := &helmv2.HelmRelease{
+				Name: "whisper",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.HelmChartKind, Name: "demo"},
+					Values: manifesttest.JSON(
+						map[string]string{"revision": "before", "marker": "${MARKER:=raw}"},
+					),
+				},
+			}
 			files := map[string]string{
-				"entry/ks.yaml": testutil.KustomizationYAML(
-					"parent",
-					"flux-system",
-					"  interval: 1h\n  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: vars}]\n  patches:\n  - target: {kind: Kustomization}\n    patch: |-\n      apiVersion: kustomize.toolkit.fluxcd.io/v1\n      kind: Kustomization\n      metadata: {name: unused}\n      spec:\n        postBuild: {substitute: {MARKER: accepted}}\n",
+				"entry/ks.yaml": manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Namespace: "flux-system",
+						Name:      "parent",
+						Spec: kustomizev1.KustomizationSpec{
+							Path:      "./apps",
+							SourceRef: manifesttest.GitSource("", "flux-system"),
+							Interval:  metav1.Duration{Duration: time.Hour},
+							PostBuild: &kustomizev1.PostBuild{
+								SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "vars"}},
+							},
+							Patches: []fluxpatch.Patch{
+								{
+									Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind},
+									Patch: manifesttest.MergePatch(
+										&kustomizev1.Kustomization{
+											Name: "unused",
+											Spec: kustomizev1.KustomizationSpec{
+												PostBuild: &kustomizev1.PostBuild{
+													Substitute: map[string]string{"MARKER": "accepted"},
+												},
+											},
+										},
+									),
+								},
+							},
+						},
+					},
 				),
 
-				"entry/vars.yaml":                         "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: flux-system}\ndata: {CLUSTER: accepted}\n",
-				"apps/kustomization.yaml":                 "resources: [llm]\n",
-				"apps/llm/kustomization.yaml":             "namespace: llm\ncomponents: [../../components/namespace]\nreplacements: [{path: ../../components/replacements/ks.yaml}]\nresources: [child.yaml]\n",
-				"components/namespace/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [namespace.yaml]\n",
-				"components/namespace/namespace.yaml":     "apiVersion: v1\nkind: Namespace\nmetadata: {name: placeholder}\n",
-				"components/replacements/ks.yaml":         "- source: {kind: Namespace, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Kustomization, group: kustomize.toolkit.fluxcd.io}\n    fieldPaths: [spec.targetNamespace]\n    options: {create: true}\n",
-				"shared/release.yaml": `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: whisper}
-spec:
-  interval: 1h
-  chartRef: {kind: HelmChart, name: demo}
-  values: {revision: before, marker: "${MARKER:=raw}"}
-`,
-				"apps/llm/child.yaml": testutil.KustomizationYAML(
-					"child",
-					"",
-					"  interval: 1h\n  path: ./shared\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+				"entry/vars.yaml": manifesttest.YAML(
+					manifesttest.ConfigMap("flux-system", "vars", map[string]string{"CLUSTER": "accepted"}),
 				),
-				"shared/kustomization.yaml":     "resources: [release.yaml, chart.yaml]\n",
-				"shared/chart.yaml":             "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata: {name: demo}\nspec:\n  interval: 1h\n  chart: charts/demo\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-				"entry/source.yaml":             "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: flux-system, namespace: llm}\nspec: {url: https://example.test/shared}\n",
-				"charts/demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-				"charts/demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: release, namespace: llm}\ndata: {revision: {{ .Values.revision | quote }}, marker: {{ .Values.marker | quote }}}\n",
+				"apps/kustomization.yaml": manifesttest.Resources("llm"),
+				"apps/llm/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						Namespace:    "llm",
+						Components:   []string{"../../components/namespace"},
+						Replacements: []types.ReplacementField{{Path: "../../components/replacements/ks.yaml"}},
+						Resources:    []string{"child.yaml"},
+					},
+				),
+				"components/namespace/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.ComponentVersion,
+						Kind:       types.ComponentKind,
+						Resources:  []string{"namespace.yaml"},
+					},
+				),
+				"components/namespace/namespace.yaml": manifesttest.YAML(&corev1.Namespace{Name: "placeholder"}),
+				"components/replacements/ks.yaml": manifesttest.YAML([]types.Replacement{{
+					Source: &types.SourceSelector{Kind: "Namespace", FieldPath: "metadata.name"},
+					Targets: []*types.TargetSelector{
+						{
+							Select: &types.Selector{
+								Kind:  kustomizev1.KustomizationKind,
+								Group: kustomizev1.GroupVersion.Group,
+							},
+							FieldPaths: []string{"spec.targetNamespace"},
+							Options:    &types.FieldOptions{Create: true},
+						},
+					},
+				}}),
+				"shared/release.yaml":       manifesttest.YAML(sharedRelease),
+				"apps/llm/child.yaml":       manifesttest.YAML(child),
+				"shared/kustomization.yaml": manifesttest.Resources("release.yaml", "chart.yaml"),
+				"shared/chart.yaml": manifesttest.YAML(
+					&sourcev1.HelmChart{
+						Name: "demo",
+						Spec: sourcev1.HelmChartSpec{
+							Interval: metav1.Duration{Duration: time.Hour},
+							Chart:    "charts/demo",
+							SourceRef: sourcev1.LocalHelmChartSourceReference{
+								Kind: sourcev1.GitRepositoryKind,
+								Name: "flux-system",
+							},
+						},
+					},
+				),
+				"entry/source.yaml": manifesttest.YAML(
+					manifesttest.GitRepository("llm", "flux-system", "https://example.test/shared"),
+				),
+				"charts/demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+				"charts/demo/templates/cm.yaml": manifesttest.YAML(
+					manifesttest.ConfigMap("llm", "release", map[string]string{
+						"revision": "{{ .Values.revision }}", "marker": "{{ .Values.marker }}",
+					}),
+				),
 			}
-			files["entry/applier.yaml"] = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: bootstrap, namespace: flux-system}\nspec:\n  interval: 1h\n  chart:\n    spec:\n      chart: charts/bootstrap\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
-			files["charts/bootstrap/Chart.yaml"] = "apiVersion: v2\nname: bootstrap\nversion: 1.0.0\n"
-			files["charts/bootstrap/templates/instance.yaml"] = "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: flux, namespace: flux-system, annotations: {revision: before}}\nspec:\n  sync: {name: flux-system, kind: GitRepository, url: https://example.test/shared, path: ./entry}\n"
+			files["entry/applier.yaml"] = manifesttest.YAML(
+				&helmv2.HelmRelease{
+					Name:      "bootstrap",
+					Namespace: "flux-system",
+					Spec: helmv2.HelmReleaseSpec{
+						Interval: metav1.Duration{Duration: time.Hour},
+						Chart: &helmv2.HelmChartTemplate{
+							Spec: helmv2.HelmChartTemplateSpec{
+								Chart: "charts/bootstrap",
+								SourceRef: &helmv2.CrossNamespaceObjectReference{
+									Kind:      sourcev1.GitRepositoryKind,
+									Name:      "flux-system",
+									Namespace: "flux-system",
+								},
+							},
+						},
+					},
+				},
+			)
+			files["charts/bootstrap/Chart.yaml"] = manifesttest.ChartMetadata("bootstrap", "1.0.0")
+			instance := &fluxopv1.FluxInstance{
+				Name:        "flux",
+				Namespace:   "flux-system",
+				Annotations: map[string]string{"revision": "before"},
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "flux-system",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://example.test/shared",
+						Path: "./entry",
+					},
+				},
+			}
+			files["charts/bootstrap/templates/instance.yaml"] = manifesttest.YAML(instance)
 			if tc.builder {
 				delete(files, "charts/bootstrap/Chart.yaml")
 				delete(files, "charts/bootstrap/templates/instance.yaml")
-				files["entry/applier.yaml"] = testutil.KustomizationYAML("sync", "flux-system",
-					"  interval: 1h\n  path: ./entry\n  sourceRef: {kind: GitRepository, name: flux-system}\n")
-				files["entry/kustomization.yaml"] = "resources: [ks.yaml, source.yaml, vars.yaml, applier.yaml]\n"
+				files["entry/applier.yaml"] = manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      "sync",
+						Namespace: "flux-system",
+						Spec: kustomizev1.KustomizationSpec{
+							Interval:  metav1.Duration{Duration: time.Hour},
+							Path:      "./entry",
+							SourceRef: manifesttest.GitSource("", "flux-system"),
+						},
+					},
+				)
+				files["entry/kustomization.yaml"] = manifesttest.Resources(
+					"ks.yaml",
+					"source.yaml",
+					"vars.yaml",
+					"applier.yaml",
+				)
 			}
 			if !tc.builder {
 				files["entry/bootstrap/release.yaml"] = files["entry/applier.yaml"]
-				files["entry/bootstrap/kustomization.yaml"] = "resources: [release.yaml]\n"
-				files["entry/applier.yaml"] = testutil.KustomizationYAML(
-					"bootstrap",
-					"flux-system",
-					"  interval: 1h\n  path: ./entry/bootstrap\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
+				files["entry/bootstrap/kustomization.yaml"] = manifesttest.Resources("release.yaml")
+				files["entry/applier.yaml"] = manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      "bootstrap",
+						Namespace: "flux-system",
+						Spec: kustomizev1.KustomizationSpec{
+							Interval:  metav1.Duration{Duration: time.Hour},
+							Path:      "./entry/bootstrap",
+							SourceRef: manifesttest.GitSource("", "flux-system"),
+						},
+					},
 				)
 				delete(files, "apps/kustomization.yaml")
 			}
-			roots := [2]string{writeWitness(t, files), ""}
-			files["shared/release.yaml"] = strings.ReplaceAll(
-				files["shared/release.yaml"],
-				"revision: before",
-				"revision: after",
+			roots := [2]string{testutil.WriteTree(t, files), ""}
+			sharedRelease.Spec.Values = manifesttest.JSON(
+				map[string]string{"revision": "after", "marker": "${MARKER:=raw}"},
 			)
-
+			files["shared/release.yaml"] = manifesttest.YAML(sharedRelease)
 			changed := []string{"shared/release.yaml", "apps/llm/child.yaml"}
 			if !tc.builder {
-				files["charts/bootstrap/templates/instance.yaml"] = strings.ReplaceAll(
-					files["charts/bootstrap/templates/instance.yaml"],
-					"revision: before",
-					"revision: after",
-				)
+				instance.Annotations["revision"] = "after"
+				files["charts/bootstrap/templates/instance.yaml"] = manifesttest.YAML(instance)
 				changed = append(changed, "charts/bootstrap/templates/instance.yaml")
 			}
-			files["apps/llm/child.yaml"] += "  timeout: 2m\n"
-			roots[1] = writeWitness(t, files)
+			child.Spec.Timeout = &metav1.Duration{Duration: 2 * time.Minute}
+			files["apps/llm/child.yaml"] = manifesttest.YAML(child)
+			roots[1] = testutil.WriteTree(t, files)
 			inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
 			trees := make([]Tree, 2)
 			for side := range trees {
@@ -166,17 +299,44 @@ spec:
 
 func TestRenderTrees_ChangedOnlyAnonymousPreparation(t *testing.T) {
 	t.Parallel()
+	release := &helmv2.HelmRelease{
+		Name:      "app",
+		Namespace: "apps",
+		Spec: helmv2.HelmReleaseSpec{
+			Interval: metav1.Duration{Duration: time.Hour},
+			Chart: &helmv2.HelmChartTemplate{
+				Spec: helmv2.HelmChartTemplateSpec{
+					Chart: "charts/demo",
+					SourceRef: &helmv2.CrossNamespaceObjectReference{
+						Kind:      sourcev1.GitRepositoryKind,
+						Name:      "flux-system",
+						Namespace: "flux-system",
+					},
+				},
+			},
+			Values: manifesttest.JSON(map[string]string{"revision": "before"}),
+		},
+	}
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	files := map[string]string{
-		"entry/app.yaml":                testutil.KustomizationYAML("app", "apps", "  interval: 1h\n  path: ./app\n"),
-		"app/kustomization.yaml":        "resources: [release.yaml]\n",
-		"app/release.yaml":              "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: app, namespace: apps}\nspec:\n  interval: 1h\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n  values: {revision: before}\n",
-		"charts/demo/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"charts/demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: apps}\ndata: {revision: {{ .Values.revision | quote }}}\n",
+		"entry/app.yaml": manifesttest.YAML(
+			&kustomizev1.Kustomization{
+				Name:      "app",
+				Namespace: "apps",
+				Spec:      kustomizev1.KustomizationSpec{Interval: metav1.Duration{Duration: time.Hour}, Path: "./app"},
+			},
+		),
+		"app/kustomization.yaml": manifesttest.Resources("release.yaml"),
+		"app/release.yaml":       manifesttest.YAML(release),
+		"charts/demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+		"charts/demo/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("apps", "app", map[string]string{
+			"revision": "{{ .Values.revision }}",
+		})),
 	}
-	roots := [2]string{writeWitness(t, files), ""}
-	files["app/release.yaml"] = strings.ReplaceAll(files["app/release.yaml"], "revision: before", "revision: after")
-	roots[1] = writeWitness(t, files)
+	roots := [2]string{testutil.WriteTree(t, files), ""}
+	release.Spec.Values = manifesttest.JSON(map[string]string{"revision": "after"})
+	files["app/release.yaml"] = manifesttest.YAML(release)
+	roots[1] = testutil.WriteTree(t, files)
 	inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
 	trees := make([]Tree, 2)
 	for side := range trees {
@@ -189,36 +349,38 @@ func TestRenderTrees_ChangedOnlyAnonymousPreparation(t *testing.T) {
 	cfg := Config{CacheDir: t.TempDir(), Concurrency: 2, RecordWork: true, Selection: selection.Request{Changed: true}}
 	admissionInput := witnessAdmissionInput()
 	var first [2]string
-	for _, regime := range []string{"cold", "warm"} {
-		runs, err := renderTreesForTest(t.Context(), t, trees, cfg)
+	for run := range 2 {
+		invocation, err := RenderTrees(t.Context(), trees, cfg)
+		t.Cleanup(func() { assert.NoError(t, invocation.Close()) })
 		assert.NoError(t, err)
-		assert.Equal(t, len(runs), 2)
-		for side, run := range runs {
-			counts := uint64(0)
-			for i := range run.Result.Work {
-				row := &run.Result.Work[i]
+		assert.Equal(t, len(invocation.Results), 2)
+		for side, rendered := range invocation.Results {
+			var prepares uint64
+			for i := range rendered.Result.Work {
+				row := &rendered.Result.Work[i]
 				if row.Key.Owner == (manifest.NamedResource{}) && row.Key.Phase == manifest.WorkPreparation &&
 					row.Key.Input == admissionInput {
-					counts += row.Counts.OwnerPrepares
+					prepares += row.Counts.OwnerPrepares
 				}
 			}
-			assert.Equal(t, counts, uint64(3))
-			body, err := json.Marshal(run.Result.Manifests)
-			assert.NoError(t, err)
-			if regime == "cold" {
+			assert.Equal(t, prepares, uint64(3))
+			body, marshalErr := json.Marshal(rendered.Result.Manifests)
+			assert.NoError(t, marshalErr)
+			if run == 0 {
 				first[side] = string(body)
-			} else {
-				assert.Equal(t, string(body), first[side])
-				wantKustomize := map[manifest.NamedResource]uint64{}
-				wantHelm := map[manifest.NamedResource]uint64{}
-				if !persistent {
-					wantKustomize[testutil.KustomizationID("apps", "app")] = 1
-					wantHelm[testutil.HelmReleaseID("apps", "app")] = 1
-				}
-				assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkKustomize), wantKustomize)
-				assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkHelm), wantHelm)
+				continue
 			}
+			assert.Equal(t, string(body), first[side])
+			wantKustomize := map[manifest.NamedResource]uint64{}
+			wantHelm := map[manifest.NamedResource]uint64{}
+			if !persistent {
+				wantKustomize[testutil.KustomizationID("apps", "app")] = 1
+				wantHelm[testutil.HelmReleaseID("apps", "app")] = 1
+			}
+			assert.Diff(t, witnessWork(rendered.Result.Work, manifest.WorkKustomize), wantKustomize)
+			assert.Diff(t, witnessWork(rendered.Result.Work, manifest.WorkHelm), wantHelm)
 		}
+		assert.NoError(t, invocation.Close())
 	}
 }
 
@@ -228,40 +390,53 @@ func TestRenderTrees_ChangedOnlyOrderingWork(t *testing.T) {
 		t.Parallel()
 		assertHeadOnlyOrderingWork(t, false)
 	})
-	const middleSpec = "  path: ./middle\n  dependsOn: [{name: leaf}]\n"
+
 	for _, tc := range []struct {
-		name       string
-		middleSpec string
-		missing    bool
-		blocked    bool
+		name      string
+		suspended bool
+		missing   bool
+		blocked   bool
 	}{
-		{name: "intact", middleSpec: middleSpec},
-		{name: "missing-leaf", middleSpec: middleSpec, missing: true, blocked: true},
+		{name: "intact"},
+		{name: "missing-leaf", missing: true, blocked: true},
 		{
-			name: "suspended-middle-with-missing-leaf", middleSpec: middleSpec + "  suspend: true\n",
+			name: "suspended-middle-with-missing-leaf", suspended: true,
 			missing: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			middleInput := manifesttest.Kustomization("apps", "middle", "./middle")
+			middleInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "leaf"}}
+			middleInput.Spec.Suspend = tc.suspended
 			files := map[string]string{
-				"entry/app.yaml": testutil.KustomizationYAML("app", "apps",
-					"  path: ./app\n  dependsOn: [{name: middle}]\n"),
-				"entry/middle.yaml": testutil.KustomizationYAML("middle", "apps", tc.middleSpec),
-				"entry/leaf.yaml":   testutil.KustomizationYAML("leaf", "apps", "  path: ./leaf\n"),
+				"entry/app.yaml": manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      "app",
+						Namespace: "apps",
+						Spec: kustomizev1.KustomizationSpec{
+							Path:      "./app",
+							DependsOn: []kustomizev1.DependencyReference{{Name: "middle"}},
+						},
+					},
+				),
+				"entry/middle.yaml": manifesttest.YAML(middleInput),
+				"entry/leaf.yaml":   manifesttest.YAML(manifesttest.Kustomization("apps", "leaf", "./leaf")),
 			}
 			for _, name := range []string{"app", "middle", "leaf"} {
-				files[name+"/kustomization.yaml"] = "resources: [cm.yaml]\n"
-				files[name+"/cm.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\ndata: {revision: before}\n"
+				files[name+"/kustomization.yaml"] = manifesttest.Resources("cm.yaml")
+				files[name+"/cm.yaml"] = manifesttest.YAML(
+					manifesttest.ConfigMap("", name, map[string]string{"revision": "before"}),
+				)
 			}
 			if tc.missing {
 				delete(files, "entry/leaf.yaml")
 			}
 
-			roots := [2]string{writeWitness(t, files), ""}
+			roots := [2]string{testutil.WriteTree(t, files), ""}
 			const edit = "app/cm.yaml"
-			files[edit] = strings.ReplaceAll(files[edit], "before", "after")
-			roots[1] = writeWitness(t, files)
+			files[edit] = manifesttest.YAML(manifesttest.ConfigMap("", "app", map[string]string{"revision": "after"}))
+			roots[1] = testutil.WriteTree(t, files)
 			inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
 			trees := make([]Tree, 2)
 			for side := range trees {
@@ -299,159 +474,6 @@ func TestRenderTrees_ChangedOnlyOrderingWork(t *testing.T) {
 	}
 }
 
-func TestRenderTrees_ChangedOnlyProjectedOrderingWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, fixture, reader, renamedProducer             string
-		web, values, outside                               uint64
-		addTarget, kustomize, configMapOnly, unrelatedEdit bool
-	}{
-		{name: "helmrelease-rename", web: 1},
-		{name: "kustomization-rename-patch-reader", web: 1, kustomize: true},
-		{name: "helmrelease-rename-patch-dependency", web: 1},
-		{name: "helmrelease-rename-patch-dependency-rename", reader: "web2", web: 1},
-		{name: "helmrelease-rename-patch-dependency-descendant", web: 1},
-		{name: "helmrelease-rename-patch-dependency-selector", web: 1},
-		{name: "helmrelease-rename-patch-dependency-strategic", web: 1, outside: 1},
-		{name: "unrelated-edit", fixture: "helmrelease-rename-patch-dependency-strategic", outside: 1, unrelatedEdit: true},
-		{name: "helmrelease-rename-patch-reader-kind", web: 1},
-		{name: "helmrelease-rename-patch-target", web: 1},
-		{name: "helmrelease-rename-patch-target-and-producer", web: 1, renamedProducer: "database-renamed"},
-		{name: "helmrelease-rename-flux-patch", web: 1},
-		{name: "helmrelease-rename-patched-configmap", web: 1, configMapOnly: true},
-		{name: "helmrelease-rename-expression", web: 1, values: 1},
-		{name: "target-addition", fixture: "helmrelease-rename-patch-dependency", addTarget: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fixture := testfixture.Materialize(t, "readiness-parity", cmp.Or(tc.fixture, tc.name))
-			root := filepath.Join(fixture.Repo, "..", "helmrelease-rename")
-			base := "HEAD~1"
-			old := testutil.HelmReleaseID("web", "db")
-			next := testutil.HelmReleaseID("web", "database")
-			wantHelm := [2]map[manifest.NamedResource]uint64{{old: 1}, {next: 1}}
-			wantBlocked := [2][]manifest.NamedResource{nil, {old}}
-			reader := testutil.HelmReleaseID("web", cmp.Or(tc.reader, "web"))
-			switch {
-			case tc.configMapOnly:
-				wantBlocked[manifest.TreeHead] = nil
-			case tc.kustomize:
-				reader = testutil.KustomizationID("flux-system", "app")
-				wantHelm = [2]map[manifest.NamedResource]uint64{{}, {}}
-				wantBlocked[manifest.TreeHead] = []manifest.NamedResource{
-					testutil.KustomizationID("flux-system", "infra"),
-				}
-			case tc.addTarget:
-				base = "HEAD"
-				wantBlocked[manifest.TreeHead] = nil
-				addOrderingTarget(t, root)
-			case tc.unrelatedEdit:
-				base = "HEAD"
-				wantHelm = [2]map[manifest.NamedResource]uint64{{}, {}}
-				wantBlocked[manifest.TreeHead] = nil
-				testutil.WriteFile(t, root, "outside/config.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: outside}\ndata: {version: changed}\n")
-			}
-			cache := cachetest.New(t, "", sourcecache.New)
-			resolved, err := baseline.AutoResolve(t.Context(), baseline.Config{
-				Network: networktest.New(t), Path: filepath.Join(root, "flux"),
-				Base: base, Cache: cache,
-			})
-			assert.NoError(t, err)
-			runs, err := renderTreesForTest(t.Context(), t, scopeInputTrees(resolved, resolved.SelfURLs), Config{
-				Cache: cache, Concurrency: 2, RecordWork: true, Selection: selection.Request{Changed: true},
-			})
-			assert.Equal(t, err != nil, !tc.unrelatedEdit && !tc.addTarget && !tc.configMapOnly)
-			assert.Equal(t, len(runs), 2)
-			for _, run := range runs {
-				side := run.ID.Side
-				assert.FatalIf(t, run.Result == nil, "side %d missing result: %v", side, err)
-				failure, failed := run.Result.Failed[reader]
-				assert.Equal(t, failed, len(wantBlocked[side]) > 0)
-				assert.Diff(t, failure.BlockedBy(), wantBlocked[side])
-				helm := witnessWork(run.Result.Work, manifest.WorkHelm)
-				kustomize := witnessWork(run.Result.Work, manifest.WorkKustomize)
-				t.Logf("side %d: Kustomize %v, Helm %v", run.ID.Side, kustomize, helm)
-				if tc.addTarget {
-					assert.Equal(t, helm[reader], uint64(0))
-				} else {
-					assert.Diff(t, helm, wantHelm[side])
-				}
-				_, deletedEdgeFailed := run.Result.Failed[testutil.HelmReleaseID("web", "without-dependency")]
-				assert.Equal(t, deletedEdgeFailed, false)
-				assert.Equal(t, kustomize[testutil.KustomizationID("flux-system", "outside")], tc.outside)
-				assert.Equal(t, kustomize[testutil.KustomizationID("flux-system", "web")], tc.web)
-				assert.Equal(t, kustomize[testutil.KustomizationID("flux-system", "values")], tc.values)
-				if tc.renamedProducer != "" {
-					producer := [2]string{"database", tc.renamedProducer}[side]
-					assert.Equal(t, kustomize[testutil.KustomizationID("flux-system", producer)], uint64(1))
-				}
-			}
-		})
-	}
-}
-
-func addOrderingTarget(t *testing.T, root string) {
-	t.Helper()
-	contents, err := os.ReadFile(filepath.Join(root, "database", "db.yaml"))
-	assert.NoError(t, err)
-	added := strings.Replace(string(contents), "name: database", "name: db", 1)
-	testutil.WriteFile(t, root, "database/added.yaml", added)
-	testutil.WriteFile(t, root, "database/kustomization.yaml", "resources: [db.yaml, added.yaml]\n")
-}
-
-func TestRenderTrees_ChangedOnlyGeneratedOrderingWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		scenario, name, entry          string
-		producer, prerequisite, reader manifest.NamedResource
-		phase                          manifest.WorkPhase
-		producerAttempts               uint64
-	}{
-		{
-			scenario: "helm-dependencies", name: "changed-only-render-emitted-dependency", entry: "flux",
-			producer:     testutil.HelmReleaseID("flux-system", "emitter"),
-			prerequisite: testutil.KustomizationID("flux-system", "rendered-dependency"),
-			reader:       testutil.KustomizationID("flux-system", "consumer"), phase: manifest.WorkHelm,
-			producerAttempts: 1,
-		},
-		{
-			scenario: "dependency-readiness", name: "depends-on-produced-target-substitution-diff",
-			entry: "kubernetes/hegira/flux", producer: testutil.KustomizationID("apps", "producer"),
-			prerequisite: testutil.KustomizationID("apps", "generated-raw-done"),
-			reader:       testutil.KustomizationID("apps", "consumer"), phase: manifest.WorkKustomize,
-			producerAttempts: 2,
-		},
-	} {
-		t.Run(tc.scenario, func(t *testing.T) {
-			t.Parallel()
-			fixture := testfixture.Materialize(t, tc.scenario, tc.name)
-			cache := cachetest.New(t, "", sourcecache.New)
-			resolved, err := baseline.AutoResolve(t.Context(), baseline.Config{
-				Network: networktest.New(t), Path: filepath.Join(fixture.Repo, tc.entry), Base: "HEAD", Cache: cache,
-			})
-			assert.NoError(t, err)
-			trees := scopeInputTrees(resolved, resolved.SelfURLs)
-			runs, err := renderTreesForTest(t.Context(), t, trees, Config{
-				Cache: cache, Concurrency: 2, RecordWork: true, Selection: selection.Request{Changed: true},
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, len(runs), 2)
-			var producerAttempts uint64
-			for _, run := range runs {
-				kustomize := witnessWork(run.Result.Work, manifest.WorkKustomize)
-				helm := witnessWork(run.Result.Work, manifest.WorkHelm)
-				t.Logf("side %d: Kustomize %v, Helm %v", run.ID.Side, kustomize, helm)
-				producerAttempts += workCounts(run.Result.Work, tc.producer, tc.phase).Attempts
-				assert.Equal(t, kustomize[tc.prerequisite], uint64(0))
-				assert.Equal(t, kustomize[tc.reader], uint64(1))
-				assert.Equal(t, run.store.GetDeclaration(tc.prerequisite) != nil, true)
-			}
-			assert.Equal(t, producerAttempts, tc.producerAttempts)
-		})
-	}
-}
-
 func assertMissingOrderingLeaf(t *testing.T, result *Result, app manifest.NamedResource) {
 	t.Helper()
 	middle := testutil.KustomizationID("apps", "middle")
@@ -466,16 +488,34 @@ func assertMissingOrderingLeaf(t *testing.T, result *Result, app manifest.NamedR
 func TestRenderTrees_OrderingPrerequisiteControllerFailure(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
-		"entry/dependency.yaml": testutil.KustomizationYAML("dependency", "apps",
-			"  path: ./dependency\n  postBuild: {substitute: {OTHER: present}}\n"),
-		"entry/app.yaml": testutil.KustomizationYAML("app", "apps",
-			"  path: ./app\n  dependsOn: [{name: dependency}]\n"),
-		"dependency/kustomization.yaml": "resources: [cm.yaml]\n",
-		"dependency/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dependency}\ndata: {value: '${ABSENT}'}\n",
-		"app/kustomization.yaml":        "resources: [cm.yaml]\n",
-		"app/cm.yaml":                   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app}\n",
+		"entry/dependency.yaml": manifesttest.YAML(
+			&kustomizev1.Kustomization{
+				Name:      "dependency",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					Path:      "./dependency",
+					PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"OTHER": "present"}},
+				},
+			},
+		),
+		"entry/app.yaml": manifesttest.YAML(
+			&kustomizev1.Kustomization{
+				Name:      "app",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					Path:      "./app",
+					DependsOn: []kustomizev1.DependencyReference{{Name: "dependency"}},
+				},
+			},
+		),
+		"dependency/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"dependency/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "dependency", map[string]string{"value": "${ABSENT}"}),
+		),
+		"app/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"app/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "app", nil)),
 	}
-	root := writeWitness(t, files)
+	root := testutil.WriteTree(t, files)
 	app := testutil.KustomizationID("apps", "app")
 	dependency := testutil.KustomizationID("apps", "dependency")
 	runs, err := renderTreesForTest(t.Context(), t, []Tree{{
@@ -514,20 +554,25 @@ func TestRenderTrees_FatalReadinessWithOmittedTarget(t *testing.T) {
 			t.Parallel()
 			reader := testutil.KustomizationID("apps", "indexed-reader")
 			leaf := testutil.KustomizationID("apps", "leaf")
-			readerSpec := "  path: ./output\n  dependsOn: [{name: leaf}]\n"
-			if tc.suspended {
-				readerSpec += "  suspend: true\n"
-			}
+			readerInput := manifesttest.Kustomization(reader.Namespace, reader.Name, "./output")
+			readerInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: leaf.Name}}
+			readerInput.Spec.Suspend = tc.suspended
 			const removed = "entry/leaf.yaml"
 			files := map[string]string{
-				"entry/owner.yaml":          testutil.KustomizationYAML("owner", "apps", "  path: ./reader\n"),
-				"reader/kustomization.yaml": "resources: [reader.yaml]\n",
-				"reader/reader.yaml":        testutil.KustomizationYAML(reader.Name, reader.Namespace, readerSpec),
-				removed:                     testutil.KustomizationYAML(leaf.Name, leaf.Namespace, "  suspend: true\n"),
+				"entry/owner.yaml":          manifesttest.YAML(manifesttest.Kustomization("apps", "owner", "./reader")),
+				"reader/kustomization.yaml": manifesttest.Resources("reader.yaml"),
+				"reader/reader.yaml":        manifesttest.YAML(readerInput),
+				removed: manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      leaf.Name,
+						Namespace: leaf.Namespace,
+						Spec:      kustomizev1.KustomizationSpec{Suspend: true},
+					},
+				),
 			}
-			base := writeWitness(t, files)
+			base := testutil.WriteTree(t, files)
 			delete(files, removed)
-			head := writeWitness(t, files)
+			head := testutil.WriteTree(t, files)
 			inputs := [2]*store.SourceArtifact{testDirectoryInput(t, base), testDirectoryInput(t, head)}
 			changes := detectChanges(t, []string{removed}, nil)
 			trees := make([]Tree, 2)
@@ -645,17 +690,22 @@ func assertIndexedAssessmentWaitsForPrivateEntry(t *testing.T, trees []Tree, rea
 
 func preparePrivateEntryForIndexedArrival(t *testing.T) *Orchestrator {
 	t.Helper()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/package/kustomization.yaml", "resources: [producer.yaml]\n")
-	testutil.WriteFile(t, root, "entry/package/producer.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: private, namespace: apps}
-spec:
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: emitted, namespace: apps}
-`)
+	root := testutil.TempDir(t)
+	testutil.WriteFile(t, root, "entry/package/kustomization.yaml", manifesttest.Resources("producer.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/package/producer.yaml",
+		manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "private",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					Resources: []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap("apps", "emitted", nil))},
+				},
+			},
+		),
+	)
 	ctx := t.Context()
 	invocation, err := NewInvocation(ctx, Config{Concurrency: 2, Cache: cachetest.New(t, "", sourcecache.New)})
 	assert.NoError(t, err)

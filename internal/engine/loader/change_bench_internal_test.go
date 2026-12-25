@@ -17,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -287,10 +288,9 @@ func BenchmarkCompleteDeclarations_LargeFile(b *testing.B) {
 		b,
 		root,
 		"input.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: large, namespace: apps}\ndata:\n  value: "+strings.Repeat(
-			"x",
-			256*1024,
-		)+"\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "large", map[string]string{"value": strings.Repeat("x", 256*1024)}),
+		),
 	)
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	set, err := change.Detect(b.Context(), &store.SourceArtifact{FS: fstest.MapFS{}}, input,
@@ -460,8 +460,8 @@ func benchmarkDetectCase(b *testing.B, name string) {
 		}
 		for i := range 12000 {
 			rel := fmt.Sprintf("%s/app-%d/file-%d.yaml", prefix, i/8, i)
-			testutil.WriteFile(b, before, rel, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: example}\n")
-			testutil.WriteFile(b, after, rel, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: example}\n")
+			testutil.WriteManifests(b, before, rel, manifesttest.ConfigMap("", "example", nil))
+			testutil.WriteManifests(b, after, rel, manifesttest.ConfigMap("", "example", nil))
 		}
 	}
 	testutil.WriteFile(b, before, "mod.yaml", "AAA")

@@ -10,11 +10,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,19 +25,23 @@ func ociRenderFixture(tb testing.TB) (*store.Store, *manifest.HelmRelease, strin
 	tb.Helper()
 	dir := tb.TempDir()
 	writeChartFiles(tb, dir, "podinfo", "6.15.0")
-	testutil.WriteFile(tb, dir, "values.yaml", "marker: default\n")
-	testutil.WriteFile(tb, dir, "prod.yaml", "marker: original\n")
-	testutil.WriteFile(tb, dir, "charts/child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.2.3+child\n")
-	testutil.WriteFile(tb, dir, "templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}
-  labels:
-    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | quote }}
-data:
-  version: {{ .Chart.Version | quote }}
-  marker: {{ .Values.marker | quote }}
-`)
+	testutil.WriteFile(tb, dir, "values.yaml", manifesttest.YAML(map[string]string{"marker": "default"}))
+	testutil.WriteFile(tb, dir, "prod.yaml", manifesttest.YAML(map[string]string{"marker": "original"}))
+	testutil.WriteFile(tb, dir, "charts/child/Chart.yaml", manifesttest.ChartMetadata("child", "1.2.3+child"))
+	testutil.WriteFile(
+		tb,
+		dir,
+		"templates/cm.yaml",
+		manifesttest.YAML(
+			&corev1.ConfigMap{
+				Name: "{{ .Release.Name }}",
+				Labels: map[string]string{
+					"helm.sh/chart": "{{ printf \"%s-%s\" .Chart.Name .Chart.Version | replace \"+\" \"_\" }}",
+				},
+				Data: map[string]string{"version": "{{ .Chart.Version }}", "marker": "{{ .Values.marker }}"},
+			},
+		),
+	)
 	st := store.New()
 	src := &manifest.OCIRepository{Name: "podinfo", Namespace: "apps", URL: "oci://example.test/podinfo"}
 	st.AddObject(src)

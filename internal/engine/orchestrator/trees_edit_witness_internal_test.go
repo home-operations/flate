@@ -118,7 +118,8 @@ func (r *editWitnessRun) render(t *testing.T) []byte {
 	cacheDir := t.TempDir()
 	cfg := Config{RecordWork: true, Concurrency: 2, CacheDir: cacheDir}
 	if regime == "hot" || regime == "warm-after-edit" {
-		_, err := renderTreesForTest(t.Context(), t, []Tree{witnessTree(roots[0], manifest.TreeBase)}, cfg)
+		warm, err := RenderTrees(t.Context(), []Tree{witnessTree(roots[0], manifest.TreeBase)}, cfg)
+		assert.NoError(t, warm.Close())
 		assert.NoError(t, err)
 	}
 	trees := []Tree{witnessTree(roots[0], manifest.TreeBase), witnessTree(roots[1], manifest.TreeHead)}
@@ -222,18 +223,14 @@ func (tc *editWitnessCase) run(t *testing.T) {
 	before := maps.Clone(workWitnessFiles())
 	maps.Copy(before, tc.prepare)
 	after := maps.Clone(before)
-	if tc.old == "" {
-		after[tc.file] = tc.next
-	} else {
-		if !strings.Contains(after[tc.file], tc.old) {
-			t.Fatal("fixture mutation has no input")
-		}
-		after[tc.file] = strings.ReplaceAll(after[tc.file], tc.old, tc.next)
+	if before[tc.file] == tc.next {
+		t.Fatal("fixture mutation has no effect")
 	}
+	after[tc.file] = tc.next
 	if tc.second != "" {
-		after[tc.second] = strings.ReplaceAll(after[tc.second], "value: old", "value: new")
+		after[tc.second] = editedWitnessRelease()
 	}
-	roots := [2]string{writeWitness(t, before), writeWitness(t, after)}
+	roots := [2]string{testutil.WriteTree(t, before), testutil.WriteTree(t, after)}
 	var full [2]*Result
 	for side, root := range roots {
 		runs, err := renderTreesForTest(t.Context(), t,

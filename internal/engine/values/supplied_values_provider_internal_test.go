@@ -3,6 +3,8 @@ package values
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -99,9 +101,13 @@ func TestStoreProvider_SharedSuppliedValues(t *testing.T) {
 	t.Parallel()
 	s := store.New()
 	secret := &manifest.Secret{
-		Name:       "settings",
-		Namespace:  "apps",
-		StringData: map[string]any{"VALUE": "supplied", "VALUES": "greeting: supplied\n", "tag": "supplied-tag"},
+		Name:      "settings",
+		Namespace: "apps",
+		StringData: map[string]any{
+			"VALUE":  "supplied",
+			"VALUES": manifesttest.YAML(map[string]string{"greeting": "supplied"}),
+			"tag":    "supplied-tag",
+		},
 	}
 	s.AddDeclaration(
 		store.Declaration{Obj: secret, Doc: testutil.ObjectDocument(secret), Role: store.SuppliedDeclaration},

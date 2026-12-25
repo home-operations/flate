@@ -8,12 +8,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -83,11 +86,11 @@ func testDocumentReaderSourceViewsAndReuseLateNestedSource(t *testing.T) {
 
 	root, unrelated := t.TempDir(), t.TempDir()
 	for _, dir := range []string{root, unrelated} {
-		testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [ks.yaml]\n")
-		testutil.WriteFile(t, dir, "ks.yaml", testutil.KustomizationYAML("parent", "", "  {path: ./apps}\n"))
+		testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("ks.yaml"))
+		testutil.WriteManifests(t, dir, "ks.yaml", manifesttest.Kustomization("", "parent", "./apps"))
 	}
-	testutil.WriteFile(t, root, "child/kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(t, root, "child/ks.yaml", testutil.KustomizationYAML("stale", "", "  {path: ./apps}\n"))
+	testutil.WriteFile(t, root, "child/kustomization.yaml", manifesttest.Resources("ks.yaml"))
+	testutil.WriteManifests(t, root, "child/ks.yaml", manifesttest.Kustomization("", "stale", "./apps"))
 	st := store.New()
 	admitForTest(st, root)
 	location, err := gitrepo.Locate(t.Context(), unrelated, unrelated)
@@ -110,8 +113,8 @@ func testDocumentReaderSourceViewsAndReuseLateNestedSource(t *testing.T) {
 	observed, err := fs.Stat(view, ".")
 	assert.NoError(t, err)
 	backing := t.TempDir()
-	testutil.WriteFile(t, backing, "kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(t, backing, "ks.yaml", testutil.KustomizationYAML("nested", "apps", "  {path: ./apps}\n"))
+	testutil.WriteFile(t, backing, "kustomization.yaml", manifesttest.Resources("ks.yaml"))
+	testutil.WriteManifests(t, backing, "ks.yaml", manifesttest.Kustomization("apps", "nested", "./apps"))
 	location, err = gitrepo.Locate(t.Context(), backing, backing)
 	assert.NoError(t, err)
 	artifactDirectory2, err := gittree.OpenDirectory(t.Context(), location)
@@ -176,13 +179,19 @@ func replaceSourceView(
 	t.Helper()
 	prior := fixture.loader.Index.Declarations[manifest.BootstrapSourceID]
 	input := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("namespace: " + fixture.name + "\nresources: [ks.yaml, child]\n")},
-		"ks.yaml": {
-			Data: []byte(testutil.KustomizationYAML(fixture.name, "", "  {path: ./apps}\n")),
+		"kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{Namespace: fixture.name, Resources: []string{"ks.yaml", "child"}},
+				),
+			),
 		},
+		"ks.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("", fixture.name, "./apps")),
 	}
 	if fixture.name == "second" {
-		input["child/kustomization.yaml"] = &fstest.MapFile{Data: []byte("namespace: replacement\n")}
+		input["child/kustomization.yaml"] = &fstest.MapFile{
+			Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "replacement"})),
+		}
 	}
 	artifact := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: (*fixture.root), FS: input}
 	if fixture.native {

@@ -10,6 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/discovery"
@@ -29,7 +38,7 @@ func TestSelect_EntryDocuments(t *testing.T) {
 	}{
 		{name: "path only"},
 		{name: "Kustomization", owner: testutil.KustomizationID("flux-system", "sync")},
-		{name: "FluxInstance", owner: manifest.NamedResource{Group: "fluxcd.controlplane.io", Kind: "FluxInstance", Namespace: "flux-system", Name: "flux"}},
+		{name: "FluxInstance", owner: manifest.NamedResource{Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "flux"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -117,7 +126,7 @@ func testEntryCorrespondence(t *testing.T) {
 
 func TestSelect_SyntheticFailureContext(t *testing.T) {
 	t.Parallel()
-	for _, owner := range []manifest.NamedResource{{}, testutil.KustomizationID("flux-system", "sync"), {Group: "fluxcd.controlplane.io", Kind: "FluxInstance", Namespace: "flux-system", Name: "flux"}} {
+	for _, owner := range []manifest.NamedResource{{}, testutil.KustomizationID("flux-system", "sync"), {Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "flux"}} {
 		t.Run(owner.String(), func(t *testing.T) {
 			t.Parallel()
 			run := selectedRun(t, &Result{})
@@ -167,7 +176,7 @@ func testSelectEntryDocumentsCase(t *testing.T, testCaseInput *struct {
 	run.entryBinding = discovery.Binding{Producer: entry.Named(), Key: entry.Named()}
 	run.index.ProducerKeys = map[manifest.NamedResource]manifest.NamedResource{entry.Named(): entry.Named()}
 	docs := []map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "settings"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "settings", nil)),
 	}
 	run.Result.Manifests = []manifest.DocumentBatch{testutil.DocumentBatch(entry, docs)}
 	projectedResults1, projectionErrors1 := Select(
@@ -219,17 +228,15 @@ func testSelectEntryDocumentsCase2(t *testing.T, testCaseInput *struct {
 		run.store.AddObject(obj)
 	}
 	document := func(version, kind, namespace, name string) map[string]any {
-		return map[string]any{
-			"apiVersion": version,
-			"kind":       kind,
-			"metadata":   map[string]any{"name": name, "namespace": namespace},
-		}
+		return manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: version, Kind: kind, Name: name, Namespace: namespace},
+		)
 	}
 	entryDocuments := []map[string]any{
 		document("v1", manifest.KindConfigMap, "apps", "static"),
 		document("v1", manifest.KindConfigMap, "other", "foreign"),
-		document("kustomize.toolkit.fluxcd.io/v1", manifest.KindKustomization, "apps", ks.Name),
-		document("helm.toolkit.fluxcd.io/v2", manifest.KindHelmRelease, "apps", hr.Name),
+		document(kustomizev1.GroupVersion.String(), manifest.KindKustomization, "apps", ks.Name),
+		document(helmv2.GroupVersion.String(), manifest.KindHelmRelease, "apps", hr.Name),
 	}
 	for _, i := range []int{0, 2} {
 		entryDocuments[i]["metadata"].(map[string]any)["labels"] = map[string]any{"selected": "yes"}
@@ -287,16 +294,8 @@ func testSelectEntryDocumentsCase3(t *testing.T, testCaseInput *bool,
 		for _, object := range []manifest.BaseManifest{parent, anchor, release} {
 			run.store.AddObject(object)
 		}
-		declaration := map[string]any{
-			"apiVersion": "helm.toolkit.fluxcd.io/v2",
-			"kind":       manifest.KindHelmRelease,
-			"metadata":   map[string]any{"name": release.Name, "namespace": release.Namespace},
-		}
-		static := map[string]any{
-			"apiVersion": "v1",
-			"kind":       manifest.KindConfigMap,
-			"metadata":   map[string]any{"name": "unchanged", "namespace": release.Namespace},
-		}
+		declaration := manifesttest.Document(&helmv2.HelmRelease{Name: release.Name, Namespace: release.Namespace})
+		static := manifesttest.Document(manifesttest.ConfigMap(release.Namespace, "unchanged", nil))
 		publishEntryForTest(run, []map[string]any{static})
 		run.store.RecordEmitted(
 			parent.Named(),
@@ -377,11 +376,7 @@ func testSelectEntryDocumentsFailedAndSkippedDeclarations(t *testing.T) {
 			publishEntryForTest(
 				run,
 				[]map[string]any{
-					{
-						"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-						"kind":       manifest.KindKustomization,
-						"metadata":   map[string]any{"name": ks.Name, "namespace": ks.Namespace},
-					},
+					manifesttest.Document(&kustomizev1.Kustomization{Name: ks.Name, Namespace: ks.Namespace}),
 				},
 			)
 			snapshot := run.reportingSnapshot()
@@ -418,17 +413,8 @@ func testSelectEntryDocumentsWinningEmissionsRetainDriverDescendants(t *testing.
 	hr := &manifest.HelmRelease{Name: "actual", Namespace: "apps"}
 	run.store.AddObject(ks)
 	run.store.AddObject(hr)
-	declaration := map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2",
-		"kind":       manifest.KindHelmRelease,
-		"metadata":   map[string]any{"name": hr.Name, "namespace": hr.Namespace},
-	}
-	original := map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindConfigMap,
-		"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-		"data":       map[string]any{"marker": "built"},
-	}
+	declaration := manifesttest.Document(&helmv2.HelmRelease{Name: hr.Name, Namespace: hr.Namespace})
+	original := manifesttest.Document(manifesttest.ConfigMap("apps", "shared", map[string]string{"marker": "built"}))
 	winner := manifest.DeepCopyMap(original)
 	winner["data"] = map[string]any{"marker": "emitted"}
 	shared := &manifest.ConfigMap{Name: "shared", Namespace: "apps"}
@@ -442,11 +428,7 @@ func testSelectEntryDocumentsWinningEmissionsRetainDriverDescendants(t *testing.
 		},
 		nil,
 	)
-	descendant := map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
-		"metadata":   map[string]any{"name": "descendant", "namespace": "apps"},
-	}
+	descendant := manifesttest.Document(&appsv1.Deployment{Name: "descendant", Namespace: "apps"})
 	run.store.RecordEmitted(
 		hr.Named(),
 		&store.Emission{Manifests: testutil.DocumentOccurrences([]map[string]any{descendant}), Complete: true},
@@ -495,11 +477,7 @@ func testSelectEntryDocumentsProofOnlyBatch(t *testing.T) {
 			entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{})
 			retry := prepareSelectionForTest(t, &run, []manifest.NamedResource{entry.Named()}, nil)
 			assert.Equal(t, retry, false)
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       manifest.KindConfigMap,
-				"metadata":   map[string]any{"name": "unselected", "namespace": namespace},
-			}
+			doc := manifesttest.Document(manifesttest.ConfigMap(namespace, "unselected", nil))
 			publishEntryForTest(run, []map[string]any{doc})
 			snapshot := run.reportingSnapshot()
 			run.Result.Manifests, run.Result.emissions = collectCompletedManifests(&snapshot, nil)
@@ -523,16 +501,8 @@ func testSelectEntryDocumentsChangedOnlyBothSides(t *testing.T) {
 	runs := make([]Rendered, 0, 2)
 	for _, name := range []string{"removed", "added"} {
 		run := selectedRun(t, &Result{})
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       manifest.KindConfigMap,
-			"metadata":   map[string]any{"name": name, "namespace": "apps"},
-		}
-		unrelated := map[string]any{
-			"apiVersion": "v1",
-			"kind":       manifest.KindConfigMap,
-			"metadata":   map[string]any{"name": "unrelated", "namespace": "apps"},
-		}
+		doc := manifesttest.Document(manifesttest.ConfigMap("apps", name, nil))
+		unrelated := manifesttest.Document(manifesttest.ConfigMap("apps", "unrelated", nil))
 		publishEntryForTest(run, []map[string]any{doc, unrelated})
 		entry := manifest.NewEntryKustomization(
 			manifest.BootstrapSourceID,
@@ -619,11 +589,7 @@ func testEntryCorrespondenceCase(t *testing.T, testCaseInput testEntryCorrespond
 		runs[i].store.UpdateStatus(obj.Named(), store.StatusInfo{Status: store.StatusReady})
 		if i == 0 {
 			docs := []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata":   map[string]any{"name": "root-inventory"},
-				},
+				manifesttest.Document(manifesttest.ConfigMap("", "root-inventory", nil)),
 			}
 			runs[i].Result.Manifests = []manifest.DocumentBatch{testutil.DocumentBatch(obj, docs)}
 		} else {
@@ -640,11 +606,7 @@ func testEntryCorrespondenceCase(t *testing.T, testCaseInput testEntryCorrespond
 		runs[1].store.UpdateStatus(unrelated.Named(), store.StatusInfo{Status: store.StatusReady})
 		runs[1].Result.Manifests = []manifest.DocumentBatch{
 			testutil.DocumentBatch(unrelated, []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata":   map[string]any{"name": "unrelated-output"},
-				},
+				manifesttest.Document(manifesttest.ConfigMap("", "unrelated-output", nil)),
 			}),
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 )
@@ -17,8 +18,8 @@ import (
 func TestTemplate_ActionSchemaPolicy(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, dir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "demo", nil))
 	testutil.WriteFile(
 		t,
 		dir,
@@ -116,8 +117,8 @@ func testTemplateActionSchemaPolicyCase1(t *testing.T, tc *struct {
 func TestTemplate_SchemaErrorOrder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, dir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "demo", nil))
 	testutil.WriteFile(t, dir, "mychart/values.schema.json", `{
   "type":"object",
   "properties":{
@@ -174,8 +175,8 @@ mychart:
 func TestTemplate_SchemaPropertyOrder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, dir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "demo", nil))
 	testutil.WriteFile(t, dir, "mychart/values.schema.json", `{"type":"object","additionalProperties":false}`)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	hr := newHR()

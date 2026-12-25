@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -26,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,9 +40,13 @@ func TestLoadManifests_CancellationDuringRound(t *testing.T) {
 	d, err := Begin(t.Context(), Config{
 		Path: filepath.Join(root, "flux"), Store: st, Work: work.Scope(),
 		Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"flux/owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps",
-				"  path: ./work\n  sourceRef: {kind: OCIRepository, name: missing}\n"))},
-			"work/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"flux/owner.yaml": manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "owner", "./work", kustomizev1.CrossNamespaceSourceReference{
+					Kind: sourcev1.OCIRepositoryKind,
+					Name: "missing",
+				}),
+			),
+			"work/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}},
 	})
 	assert.NoError(t, err)
@@ -105,7 +112,7 @@ func TestLoadAt_IgnoreFileAndMissingDirectory(t *testing.T) {
 		t.Parallel()
 
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "apps/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app}\n")
+		testutil.WriteManifests(t, root, "apps/cm.yaml", manifesttest.ConfigMap("", "app", nil))
 		testutil.WriteFile(t, root, "override.krmignore", "")
 		assert.NoError(t, os.Symlink("apps", filepath.Join(root, "link")))
 		location, err := gitrepo.Locate(t.Context(), root, root)
@@ -232,25 +239,33 @@ func TestRun_BuiltEntryFixedPoint(t *testing.T) {
 	input := fstest.MapFS{
 		"app/kustomization.yaml": {
 			Data: []byte(
-				"resources: [child.yaml, source.yaml]\nnameSuffix: -dev\npatches:\n- target: {kind: Kustomization, name: child}\n  patch: '[{\"op\":\"replace\",\"path\":\"/spec/path\",\"value\":\"./leaf\"}]'\n",
-			),
-		},
-		"app/child.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"child",
-					"apps",
-					"  path: ./untransformed\n  sourceRef: {kind: GitRepository, name: nested-dev}\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources:  []string{"child.yaml", "source.yaml"},
+						NameSuffix: "-dev",
+						Patches: []types.Patch{
+							{
+								Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "child"},
+								Patch:  manifesttest.JSONPatch("replace", "/spec/path", "./leaf"),
+							},
+						},
+					},
 				),
 			),
 		},
-		"app/source.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: nested, namespace: apps}\nspec: {url: https://fixture.invalid/self}\n",
+		"app/child.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"child",
+				"./untransformed",
+				manifesttest.GitSource("", "nested-dev"),
 			),
-		},
-		"leaf/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"leaf/cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: leaf}\n")},
+		),
+		"app/source.yaml": manifesttest.ManifestFile(
+			manifesttest.GitRepository("apps", "nested", "https://fixture.invalid/self"),
+		),
+		"leaf/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"leaf/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "leaf", nil)),
 	}
 	st := store.New()
 	result, err := Run(
@@ -288,19 +303,20 @@ func testDiscardPinnedWorkingTreeFilesPreservesSourcesProjectedOwner(t *testing.
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "namespace: control\nresources: [owner.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/owner.yaml",
-		testutil.KustomizationYAML(
-			"owner",
-			"",
-			"  path: ./target\n  sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}\n",
-		),
+		"flux/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "control", Resources: []string{"owner.yaml"}}),
 	)
-	testutil.WriteFile(t, root, "target/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "target/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dirty}\n")
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/owner.yaml",
+		manifesttest.KustomizationFrom("", "owner", "./target", manifesttest.GitSource("flux-system", "cluster")),
+	)
+	testutil.WriteFile(t, root, "target/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "target/cm.yaml", manifesttest.ConfigMap("", "dirty", nil))
 	st := store.New()
 	repository := &manifest.GitRepository{Name: "cluster", Namespace: "flux-system"}
 	artifact := &store.SourceArtifact{
@@ -447,11 +463,21 @@ func testDiscardPinnedWorkingTreeFilesPreservesSourcesCase(
 		assert.FatalIf(t, ok || st.GetObject(cm.Named()) != nil ||
 			filesForTest(d.loader.Index)[cm.Named()] != "", "%v", "working-tree object survived the pinned root claim")
 	}
-	testutil.WriteFile(t, artifact.LocalPath, "source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec: {url: 'git://fixture.invalid/cluster', ref: {tag: other}}
-`)
+	testutil.WriteFile(
+		t,
+		artifact.LocalPath,
+		"source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "flux-system",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "git://fixture.invalid/cluster",
+					Reference: &sourcev1.GitRepositoryRef{Tag: "other"},
+				},
+			},
+		),
+	)
 	d.loader.PreferExisting = true
 	{
 		_, err := d.loader.Load(t.Context(), artifact.LocalPath, manifest.NamedResource{}, nil)
@@ -468,32 +494,20 @@ func testLoadAtIgnoreFileAndMissingDirectoryMountedSymlink(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "host/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "host/kustomization.yaml", manifesttest.Resources())
 	{
 		err := os.Symlink(filepath.Join(root, "host"), filepath.Join(root, "apps"))
 		assert.FatalIf(t, err != nil, "%v", err)
 	}
 	input := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [ks.yaml]\n")},
-		"ks.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"owner",
-					"",
-					"  {path: ./apps, sourceRef: {kind: GitRepository, name: source}}\n",
-				),
-			),
-		},
-		"apps/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-		"apps/child.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"child",
-					"",
-					"  {path: ./output, sourceRef: {kind: GitRepository, name: source}}\n",
-				),
-			),
-		},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("ks.yaml"))},
+		"ks.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("", "owner", "./apps", manifesttest.GitSource("", "source")),
+		),
+		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+		"apps/child.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("", "child", "./output", manifesttest.GitSource("", "source")),
+		),
 	}
 	st := store.New()
 	source := &manifest.GitRepository{Name: "source"}
@@ -563,7 +577,7 @@ func testLoadAtIgnoreFileAndMissingDirectoryCase(
 		st.AddObject(&manifest.GitRepository{Name: "source"})
 		st.SetArtifact(
 			manifest.NamedResource{
-				Group: "source.toolkit.fluxcd.io",
+				Group: sourcev1.GroupVersion.Group,
 				Kind:  manifest.KindGitRepository,
 				Name:  "source",
 			},
@@ -591,10 +605,12 @@ func testRunSelectedEntryAdmissionCase(t *testing.T, testCaseInput *string,
 
 	const root = "/virtual/entry-admission"
 	input := fstest.MapFS{
-		"app/kustomization.yaml": {Data: []byte("namespace: apps\nresources: [cm.yaml]\n")},
-		"app/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: applied}\ndata: {key: value}\n"),
+		"app/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"cm.yaml"}})),
 		},
+		"app/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "applied", map[string]string{"key": "value"}),
+		),
 	}
 	st := store.New()
 	authored := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./app"}
@@ -644,10 +660,10 @@ func testRunSelectedEntryAdmissionCase(t *testing.T, testCaseInput *string,
 		st.AddObject(authored)
 	}
 	if (*testCaseInput) == "authored" {
-		input["app/kustomization.yaml"].Data = []byte("namespace: apps\nresources: [cm.yaml, owner.yaml]\n")
-		input["app/owner.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./app\n")),
-		}
+		input["app/kustomization.yaml"].Data = []byte(
+			manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"cm.yaml", "owner.yaml"}}),
+		)
+		input["app/owner.yaml"] = manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./app"))
 	}
 	cacheDir := ""
 	if (*testCaseInput) == "internal" || (*testCaseInput) == "authored" {

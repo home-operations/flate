@@ -1,3 +1,0 @@
-configMapGenerator:
-- name: bad
-  files: [missing.txt]

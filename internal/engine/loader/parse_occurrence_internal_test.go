@@ -9,6 +9,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -19,27 +25,18 @@ import (
 
 func TestDecodeFileObjects_ExpansionCoordinates(t *testing.T) {
 	t.Parallel()
-	input := `{}
----
-apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: same}
-- apiVersion: v1
-  kind: ConfigMapList
-  items:
-  - apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: same}
-  - apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: same}
-- apiVersion: v1
-  kind: Secret
-  metadata: {name: last}
-`
+	same := &corev1.ConfigMap{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       manifest.KindConfigMap,
+		Name:       "same",
+	}
+	input := "{}\n---\n" + manifesttest.YAML(
+		manifesttest.List(
+			same,
+			&corev1.ConfigMapList{Items: []corev1.ConfigMap{*same, *same}},
+			&corev1.Secret{Name: "last"},
+		),
+	)
 	decoded, err := manifest.DecodeDocs(strings.NewReader(input), manifest.IncidentalDocuments)
 	assert.FatalIf(t, err != nil || len(decoded) != 1, "decode = %v, %v", decoded, err)
 	root := t.TempDir()
@@ -83,6 +80,8 @@ items:
 
 func TestExpandDocuments_CollectionPolicy(t *testing.T) {
 	t.Parallel()
+	malformed := manifesttest.Document(manifesttest.List())
+	malformed["items"] = "invalid"
 	for _, tt := range []struct {
 		name    string
 		doc     map[string]any
@@ -91,9 +90,9 @@ func TestExpandDocuments_CollectionPolicy(t *testing.T) {
 	}{
 		{name: "bare", doc: map[string]any{"kind": "ConfigMap", "data": map[string]any{"key": "value"}}, count: 1},
 		{name: "absent items", doc: map[string]any{"kind": "FooList"}, count: 1},
-		{name: "null", doc: map[string]any{"apiVersion": "v1", "kind": "List", "items": nil}},
-		{name: "empty", doc: map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{}}},
-		{name: "malformed", doc: map[string]any{"apiVersion": "v1", "kind": "List", "items": "invalid"}, failure: true},
+		{name: "null", doc: manifesttest.Document(&corev1.List{Items: nil})},
+		{name: "empty", doc: manifesttest.Document(manifesttest.List())},
+		{name: "malformed", doc: malformed, failure: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,30 +115,39 @@ func TestOccurrenceObject_CompleteFileCollectionCoordinate(t *testing.T) {
 	file := filepath.Join(root, "input.yaml")
 	reader := documentReader{compact: true, cache: map[string]document{}}
 	reader.setSources(map[string]*store.SourceArtifact{
-		root: {LocalPath: root, FS: fstest.MapFS{"input.yaml": {Data: []byte(`{}
----
-apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: same, namespace: apps}
-  data: {VALUE: first}
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: same, namespace: apps}
-  data: {VALUE: second}
-`)}}},
+		root: {
+			LocalPath: root,
+			FS: fstest.MapFS{
+				"input.yaml": {
+					Data: []byte(
+						"{}\n---\n" + manifesttest.YAML(
+							manifesttest.List(
+								manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "first"}),
+								manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "second"}),
+								&fluxopv1.FluxInstance{Name: "cluster", Namespace: "flux-system"},
+							),
+						),
+					),
+				},
+			},
+		},
 	})
 	complete, err := reader.fileObjects(t.Context(), file, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
-	assert.Equal(t, len(complete), 2)
+	assert.Equal(t, len(complete), 3)
 	reader.coordinate = &occurrenceID{Document: 1, item: 1}
 	children, err := reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	assert.FatalIf(t, len(children) != 1, "exact children=%d, want 1", len(children))
 	assert.Equal(t, children[0].Obj.(*manifest.ConfigMap).Data["VALUE"], "second")
-	assert.Equal(t, len(reader.cache[file].objects), 2)
+	reader.coordinate = &occurrenceID{Document: 1, item: 2}
+	children, err = reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(children) != 1, "exact children=%d, want 1", len(children))
+	assert.Equal(t, children[0].Obj.Named(), manifest.NamedResource{
+		Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "cluster",
+	})
+	assert.Equal(t, len(reader.cache[file].objects), 3)
 }
 
 func TestPrepare_DeclarationContent(t *testing.T) {
@@ -162,12 +170,9 @@ func TestPrepare_DeclarationContent(t *testing.T) {
 			if tc.ownership {
 				metadata["labels"] = map[string]any{"kustomize.toolkit.fluxcd.io/name": "sync", "custom": "retained"}
 			}
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   metadata,
-				"data":       map[string]any{"KEY": "value"},
-			}
+			configMap := manifesttest.Document(&corev1.ConfigMap{Data: map[string]string{"KEY": "value"}})
+			configMap["metadata"] = metadata
+			doc := configMap
 			before := manifest.DeepCopyMap(doc)
 			child, outcome, _ := Prepare(
 				manifest.DocOccurrence{Document: doc},

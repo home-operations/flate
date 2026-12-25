@@ -218,5 +218,24 @@ func bootstrapAcquisition(reads *store.ReadSet, id manifest.NamedResource) bool 
 		return false
 	}
 	input, found := reads.ReadableSourceArtifact(manifest.BootstrapSourceID, store.ArtifactContent)
-	return found && artifact == input && artifact.Reads.Valid()
+	if !found || !artifact.Reads.Valid() {
+		return false
+	}
+	if artifact == input {
+		return true
+	}
+	if artifact.Provider != store.ProviderAlias || !artifact.CompleteCheckout() || !input.CompleteCheckout() ||
+		!input.Reads.Valid() || artifact.LocalRoot == "" || !input.MatchesOrigin(input.LocalPath, artifact.LocalRoot) ||
+		artifact.Key != input.Key || artifact.Content != input.Content ||
+		artifact.Revision != input.Revision || artifact.Digest != input.Digest {
+		return false
+	}
+	// Only a generated entry can use its own checkout before the installer runs.
+	productions := reads.Productions(id, nil)
+	for i := range productions {
+		if !store.GeneratedEntryProjection(&productions[i]) {
+			return false
+		}
+	}
+	return len(productions) != 0
 }

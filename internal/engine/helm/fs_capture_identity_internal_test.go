@@ -7,6 +7,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"helm.sh/helm/v4/pkg/chart/loader/archive"
@@ -24,8 +26,8 @@ func TestLoadFSChart_CaptureIdentity(t *testing.T) {
 	t.Parallel()
 	base := func() fstest.MapFS {
 		return fstest.MapFS{
-			"Chart.yaml":                     {Data: []byte("apiVersion: v2\nname: parent\nversion: 1.0.0\n")},
-			"charts/child/Chart.yaml":        {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
+			"Chart.yaml":                     {Data: []byte(manifesttest.ChartMetadata("parent", "1.0.0"))},
+			"charts/child/Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
 			"charts/child/templates/cm.yaml": {Data: []byte("old")},
 		}
 	}

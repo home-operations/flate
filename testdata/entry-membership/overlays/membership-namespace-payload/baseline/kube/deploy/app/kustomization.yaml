@@ -1,3 +1,0 @@
-namespace: inner
-resources: [admission-control.yaml, ks.yaml]
-# - commented.yaml

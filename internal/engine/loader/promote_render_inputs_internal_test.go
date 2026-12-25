@@ -3,30 +3,32 @@ package loader
 import (
 	"math"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRegisterBuilt_RenderInputs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, before, after, file string
+		name, path, file string
+		prune            bool
 	}{
-		{name: "prune", before: "prune: true", after: "prune: false", file: "child.yaml"},
-		{name: "path", before: "path: ./app", after: "path: ./other", file: "kustomization.yaml"},
+		{name: "prune", path: "./app", file: "child.yaml"},
+		{name: "path", path: "./other", prune: true, file: "kustomization.yaml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [child.yaml]\n")
-			child := testutil.KustomizationYAML("child", "apps", "  path: ./app\n  prune: true\n")
-			testutil.WriteFile(t, root, "child.yaml", child)
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("child.yaml"))
+			childOwner := manifesttest.Kustomization("apps", "child", "./app")
+			childOwner.Spec.Prune = true
+			testutil.WriteManifests(t, root, "child.yaml", childOwner)
 			st := store.New()
 			admitForTest(st, root)
 			owner := &manifest.Kustomization{Name: "entry", Namespace: "apps", Path: "."}
@@ -35,7 +37,8 @@ func TestRegisterBuilt_RenderInputs(t *testing.T) {
 			l.SourceRoot = root
 			_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
-			docs := builtObjectsForTest(t, strings.Replace(child, tc.before, tc.after, 1))
+			childOwner.Spec.Prune, childOwner.Spec.Path = tc.prune, tc.path
+			docs := builtObjectsForTest(t, manifesttest.YAML(childOwner))
 			_, _, registrationErr := l.RegisterBuilt(
 				t.Context(),
 				supportedBuiltInputForTest(
@@ -56,8 +59,8 @@ func TestRegisterBuilt_RenderInputs(t *testing.T) {
 func TestRegisterBuilt_CompleteEmptyReplacementRetiresOnlyItsOwner(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "previous/kustomization.yaml", "resources: [release.yaml]\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "previous/kustomization.yaml", manifesttest.Resources("release.yaml"))
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -97,7 +100,7 @@ func TestRegisterBuilt_CompleteEmptyReplacementRetiresOnlyItsOwner(t *testing.T)
 func TestRegisterBuilt_EntryScopeSurvivesOrdinaryRegistration(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)

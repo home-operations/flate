@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -69,19 +71,16 @@ func testReconcileParentUpdateDuringRenderCase(
 	}
 	st.AddObject(provider)
 	st.UpdateStatus(provider.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
-	docA := map[string]any{
-		"apiVersion": "fluxcd.controlplane.io/v1", "kind": manifest.KindResourceSet,
-		"metadata": map[string]any{"name": "binding", "namespace": "apps"},
-		"spec": map[string]any{
-			"inputs": []any{map[string]any{"name": "from-a"}},
-			"inputsFrom": []any{
-				map[string]any{"kind": manifest.KindResourceSetInputProvider, "name": provider.Name},
-			},
-			"resourcesTemplate": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: << inputs.name >>, namespace: apps}\n",
+	binding := &fluxopv1.ResourceSet{Name: "binding", Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{
+		Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("from-a")}},
+		InputsFrom: []fluxopv1.InputProviderReference{
+			{Kind: fluxopv1.ResourceSetInputProviderKind, Name: provider.Name},
 		},
-	}
-	docB := manifest.DeepCopyMap(docA)
-	docB["spec"].(map[string]any)["inputs"].([]any)[0].(map[string]any)["name"] = "from-b"
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("apps", "<< inputs.name >>", nil)),
+	}}
+	docA := manifesttest.Document(binding)
+	binding.Spec.Inputs[0]["name"] = manifesttest.JSON("from-b")
+	docB := manifesttest.Document(binding)
 	publish := func(doc map[string]any) {
 		publishDocuments(
 			c,
@@ -226,7 +225,9 @@ func testReconcileProviderInventorySettlementCase(
 	st := store.New()
 	tasks := task.NewBounded((*testCaseInput))
 	rs := selectorFixture("reader", "blue")
-	rs.ResourcesTemplate = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.provider.name >>', namespace: ns}\ndata: {value: '<< inputs.value >>'}"
+	rs.ResourcesTemplate = manifesttest.YAML(
+		manifesttest.ConfigMap("ns", "<< inputs.provider.name >>", map[string]string{"value": "<< inputs.value >>"}),
+	)
 	owner := &manifest.Kustomization{Name: "providers", Namespace: "ns"}
 	for _, object := range []manifest.BaseManifest{rs, owner} {
 		st.AddObject(object)
@@ -313,7 +314,7 @@ func testReconcileProviderInventorySettlementCase(
 	publish(b, a)
 	accepted := check(2, store.StatusReady)
 	changed := *a
-	changed.Status.ExportedInputs = []fluxopv1.ResourceSetInput{{"value": {Raw: []byte(`"current"`)}}}
+	changed.Status.ExportedInputs = []fluxopv1.ResourceSetInput{{"value": manifesttest.JSON("current")}}
 	publish(&changed, b)
 	updated := check(2, store.StatusReady)
 	assert.FatalIf(

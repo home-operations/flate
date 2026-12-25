@@ -580,8 +580,8 @@ func TestDecision_OrderingDeclarationAuthority(t *testing.T) {
 	effective := &manifest.Kustomization{Name: id.Name, Namespace: id.Namespace, Path: "effective"}
 	input := &store.SourceArtifact{Content: "revision"}
 	evidence := orderingDeclaration{
-		artifact: input,
-		object:   indexed, source: manifest.BootstrapSourceID, owner: owner.Named(),
+		artifact: input, sourceView: input,
+		object: indexed, source: manifest.BootstrapSourceID, owner: owner.Named(),
 	}
 	session.store.AddObject(owner)
 	session.store.SetArtifact(manifest.BootstrapSourceID, input)
@@ -645,6 +645,7 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 	}{
 		{name: "same declaration"},
 		{name: "retained catalog declaration"},
+		{name: "filtered bootstrap"},
 		{name: "projected catalog declaration"},
 		{name: "source replacement", fresh: true},
 		{name: "moved declaration", fresh: true},
@@ -657,7 +658,8 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 			st := store.New()
 			source := manifest.BootstrapSourceID
 			root := t.TempDir()
-			input := &store.SourceArtifact{LocalPath: root, Content: "old"}
+			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, Content: "old"}
+			current := input
 			id := testutil.KustomizationID("apps", "dependency")
 			object := &manifest.Kustomization{Name: id.Name, Namespace: id.Namespace, Path: "full-spec"}
 			coordinate := OccurrenceID{Source: root, File: "dependency.yaml"}
@@ -665,11 +667,17 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 			switch tc.name {
 			case "retained catalog declaration":
 				occurrence.Parsed = object
+			case "filtered bootstrap":
+				current = &store.SourceArtifact{
+					Provider: store.ProviderAlias, Extent: store.ExtentFiltered,
+					LocalPath: t.TempDir(), LocalRoot: root, Content: "filtered",
+				}
 			case "projected catalog declaration":
 				occurrence.Authored.Namespace = "authored"
 				occurrence.Parsed = object.WithNamespace(occurrence.Authored.Namespace)
 			case "source replacement":
-				occurrence.Mounted = &store.SourceArtifact{LocalPath: root, Content: "new"}
+				current = &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, Content: "new"}
+				occurrence.Mounted = current
 			case "moved declaration":
 				occurrence.Declaration.Document++
 			case "different list item":
@@ -679,8 +687,11 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 			case "different witness":
 				occurrence.Witness = object
 			}
-			st.SetArtifact(source, occurrence.Mounted)
-			facts := &solverFacts{store: st, occurrences: map[manifest.NamedResource]OccurrenceFacts{id: occurrence}}
+			st.SetArtifact(source, current)
+			facts := &solverFacts{
+				store: st, occurrences: map[manifest.NamedResource]OccurrenceFacts{id: occurrence},
+				sources: map[manifest.NamedResource]SourceFacts{source: {ConfiguredInput: input}},
+			}
 			c := solverClosure(t, st, facts)
 			c.proposal.preparation = &Preparation{}
 			if occurrence.Parsed == nil {
@@ -690,7 +701,7 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 							declarationIdentity: declarationIdentity{
 								artifact: input, occurrence: coordinate, authored: id,
 							},
-							object: object, source: source,
+							object: object, source: source, sourceView: input,
 						},
 					},
 				}, true)
@@ -704,6 +715,19 @@ func TestAdmission_ReusesIndexedOrderingDeclaration(t *testing.T) {
 			}
 			assert.Equal(t, manifest.Equal(result.object, object), true)
 			assert.Equal(t, len(c.proposal.demands), 0)
+			decision, _ := c.decision.include(&Admission{
+				orderingDeclarations: map[manifest.NamedResource]orderingDeclaration{id: result},
+			}, true)
+			var reads store.ReadSet
+			reads.Init(st, testutil.KustomizationID("apps", "reader"), nil)
+			defer reads.Retire()
+			assert.Equal(t, decision.OrderingDeclaration(&reads, id, false), result.object)
+			st.SetArtifact(source, &store.SourceArtifact{Provider: current.Provider, Content: "replacement"})
+			assert.Equal(t, reads.Valid(), false)
+			var replaced store.ReadSet
+			replaced.Init(st, reads.ID(), nil)
+			defer replaced.Retire()
+			assert.Equal(t, decision.OrderingDeclaration(&replaced, id, false), nil)
 		})
 	}
 }

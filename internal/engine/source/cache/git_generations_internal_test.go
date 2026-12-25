@@ -26,6 +26,20 @@ import (
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 )
 
+func TestGit_ReadsDiskGenerationDirectories(t *testing.T) {
+	t.Parallel()
+	c := cachetest.New(t, t.TempDir(), New)
+	acquisition := (gitProducer{key: GitKey{Content: "disk generation", Ref: "HEAD"}}).identity()
+	found, err := c.hasGitCopies(acquisition)
+	assert.NoError(t, err)
+	assert.Equal(t, found, false)
+	copyID := gitStagingDir(acquisition) + "/" + uuid.NewString()
+	assert.NoError(t, c.root.MkdirAll(generationPath(copyID), cacheDirectoryMode))
+	found, err = c.hasGitCopies(acquisition)
+	assert.NoError(t, err)
+	assert.Equal(t, found, true)
+}
+
 func TestGit_RestartAndInvalidation(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"hit", "ref-mismatch", "wrong-size", "missing-objects", "touch-failure", "outcome"} {

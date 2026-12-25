@@ -14,6 +14,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -28,15 +32,15 @@ import (
 
 func generatorForTest(t *testing.T, artifacts []any) generatorFixture {
 	t.Helper()
-	doc := map[string]any{
-		"apiVersion": "source.extensions.fluxcd.io/v1beta1",
-		"kind":       "ArtifactGenerator",
-		"metadata":   map[string]any{"name": "generator", "namespace": "apps", "uid": "authored"},
-		"spec": map[string]any{
-			"sources":   []any{map[string]any{"alias": "repo", "kind": "GitRepository", "name": "repo"}},
-			"artifacts": artifacts,
+	doc := manifesttest.Document(&sourcewatcherv1.ArtifactGenerator{
+		Name:      "generator",
+		Namespace: "apps",
+		UID:       "authored",
+		Spec: sourcewatcherv1.ArtifactGeneratorSpec{
+			Sources: []sourcewatcherv1.SourceReference{{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "repo"}},
 		},
-	}
+	})
+	doc["spec"].(map[string]any)["artifacts"] = artifacts
 	parseDocResult, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, authoritative := parseDocResult.Object, parseDocResult.Document
 	assert.FatalIf(t, err != nil, "%v", err)
@@ -143,7 +147,7 @@ func TestArtifactGenerator_AllStrategies(t *testing.T) {
 				map[string]any{"from": "@repo/base.yaml", "to": "@artifact/values.yaml", "strategy": sourcewatcherv1.OverwriteStrategy},
 				map[string]any{"from": "@repo/overlay.yaml", "to": "@artifact/values.yaml"},
 			},
-			"values.yaml", "b: 3\n", false,
+			"values.yaml", manifesttest.YAML(map[string]int{"b": 3}), false,
 		},
 		{
 			"merge",
@@ -152,7 +156,7 @@ func TestArtifactGenerator_AllStrategies(t *testing.T) {
 				map[string]any{"from": "@repo/overlay.yaml", "to": "@artifact/values.yaml", "strategy": sourcewatcherv1.MergeStrategy},
 			},
 			"values.yaml",
-			"a: 1\nb: 3\n",
+			manifesttest.YAML(map[string]int{"a": 1, "b": 3}),
 			false,
 		},
 		{
@@ -215,9 +219,9 @@ func TestArtifactGenerator_AllStrategies(t *testing.T) {
 							Data: []byte("file"),
 							Mode: 0o644,
 						}, "base.yaml": {
-							Data: []byte("a: 1\nb: 2\n"),
+							Data: []byte(manifesttest.YAML(map[string]int{"a": 1, "b": 2})),
 						}, "overlay.yaml": {
-							Data: []byte("b: 3\n"),
+							Data: []byte(manifesttest.YAML(map[string]int{"b": 3})),
 						}, "archive.TGZ": {
 							Data: compressed.Bytes(),
 						},
@@ -497,7 +501,7 @@ func TestArtifactGenerator_RequiredUnusedAlias(t *testing.T) {
 	spec := doc["spec"].(map[string]any)
 	spec["sources"] = append(
 		spec["sources"].([]any),
-		map[string]any{"alias": "unused", "name": "unused", "kind": "GitRepository"},
+		map[string]any{"alias": "unused", "name": "unused", "kind": sourcev1.GitRepositoryKind},
 	)
 	parseDocResult2, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, doc := parseDocResult2.Object, parseDocResult2.Document

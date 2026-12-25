@@ -278,8 +278,8 @@ func (c *admissionClosure) selectInputReader(id, reader manifest.NamedResource, 
 			continue
 		}
 		role := admissionRole{needed: true, selected: true, dirty: true}
-		if c.mergeRole(reader, &role) && c.canPromoteReader(reader) {
-			c.assignRole(reader, role)
+		if c.mergeRole(reader, &role) {
+			c.promoteReader(reader, role)
 		}
 	}
 	return nil

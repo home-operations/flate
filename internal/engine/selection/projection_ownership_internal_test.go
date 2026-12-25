@@ -4,6 +4,8 @@ import (
 	"hash/maphash"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -71,9 +73,9 @@ func TestCollectEmissions_IdentityAlignment(t *testing.T) {
 	first := &manifest.ResourceSet{Name: "first", Namespace: "apps"}
 	second := &manifest.ResourceSet{Name: "second", Namespace: "other"}
 	documents := []map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "z"}},
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "a"}},
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "z"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "z", nil)),
+		manifesttest.Document(manifesttest.ConfigMap("", "a", nil)),
+		manifesttest.Document(manifesttest.ConfigMap("", "z", nil)),
 	}
 	identities := []manifest.NamedResource{
 		{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "z"},

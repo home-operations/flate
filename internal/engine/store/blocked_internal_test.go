@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -301,8 +303,8 @@ func TestUpdateFailure_NestedSyntheticSnapshots(t *testing.T) {
 	t.Parallel()
 	s := New()
 	applier := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
-		Kind:      "FluxInstance",
+		Group:     fluxopv1.GroupVersion.Group,
+		Kind:      fluxopv1.FluxInstanceKind,
 		Namespace: "flux-system",
 		Name:      "sync",
 	}

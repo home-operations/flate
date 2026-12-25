@@ -1,8 +1,0 @@
-namespace: apps
-generatorOptions: {disableNameSuffixHash: true}
-secretGenerator:
-- name: settings
-  envs: [values.sops.env]
-configMapGenerator:
-- name: stable-settings
-  literals: [STABLE=unchanged]

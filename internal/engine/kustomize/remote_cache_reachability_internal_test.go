@@ -17,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -106,9 +107,9 @@ func testRenderRemoteCacheReachabilityCase(t *testing.T, testCaseInput *string,
 		unavailable: &unavailable, blocked: &blocked, entered: &entered,
 	})
 	const gitURL = "file:///example.invalid/o/parent.git"
-	control := "resources: ['" + gitURL + "?ref=main']\n"
+	control := manifesttest.Resources(gitURL + "?ref=main")
 	if (*testCaseInput) == "local-removes" {
-		control = "resources: ['" + srv.URL + "/child.yaml']\n"
+		control = manifesttest.Resources(srv.URL + "/child.yaml")
 	}
 	root := testutil.WriteTree(
 		t,
@@ -118,11 +119,11 @@ func testRenderRemoteCacheReachabilityCase(t *testing.T, testCaseInput *string,
 	parentChanged := false
 	newCache := func() *TreeCache {
 		c := newTestTreeCache(t, cacheDir)
-		files := map[string]string{"kustomization.yaml": "resources: ['" + srv.URL + "/child.yaml']\n"}
+		files := map[string]string{"kustomization.yaml": manifesttest.Resources(srv.URL + "/child.yaml")}
 		revision := "1"
 		if parentChanged {
 			files = map[string]string{
-				"kustomization.yaml": "resources: [local.yaml]\n",
+				"kustomization.yaml": manifesttest.Resources("local.yaml"),
 				"local.yaml":         cmYAML("parent-v2"),
 			}
 			revision = "2"
@@ -194,7 +195,7 @@ func testRenderRemoteCacheReachabilityCase(t *testing.T, testCaseInput *string,
 	hits.Store(0)
 	switch *testCaseInput {
 	case "local-removes":
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [local.yaml]\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("local.yaml"))
 		unavailable.Store(true)
 	case "nested-changes":
 		version.Store(2)

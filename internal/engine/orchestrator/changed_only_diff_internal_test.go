@@ -9,8 +9,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
@@ -21,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -33,9 +44,9 @@ func TestRenderTrees_ChangedOnlyAndDiff(t *testing.T) {
 		remote                         bool
 	}{
 		{"bare", "", "", "", false},
-		{"target", "targetNamespace: flux-system, ", "flux-system", "", false},
-		{"markerless remote", "targetNamespace: flux-system, ", "flux-system", "", true},
-		{"markerless remote without submodules", "targetNamespace: flux-system, ", "flux-system", "?submodules=false", true},
+		{"target", "flux-system", "flux-system", "", false},
+		{"markerless remote", "flux-system", "flux-system", "", true},
+		{"markerless remote without submodules", "flux-system", "flux-system", "?submodules=false", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,36 +62,58 @@ func TestRenderTrees_ChangedOnlyAndDiff_SelectorRelabel(t *testing.T) {
 	roots := [2]string{t.TempDir(), t.TempDir()}
 	trees := make([]Tree, len(roots))
 	for side, root := range roots {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [set.yaml, provider-a.yaml, provider-b.yaml]\n")
-		testutil.WriteFile(t, root, "set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: matrix, namespace: apps}
-spec:
-  inputsFrom:
-    - kind: ResourceSetInputProvider
-      selector:
-        matchLabels: {app: selected}
-  resourcesTemplate: |
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: 'cfg-<< inputs.name >>', namespace: apps}
-    data: {value: '<< inputs.value >>'}
-`)
+		testutil.WriteFile(
+			t,
+			root,
+			"kustomization.yaml",
+			manifesttest.Resources("set.yaml", "provider-a.yaml", "provider-b.yaml"),
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"set.yaml",
+			&fluxopv1.ResourceSet{
+				Name:      "matrix",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					InputsFrom: []fluxopv1.InputProviderReference{
+						{
+							Kind:     fluxopv1.ResourceSetInputProviderKind,
+							Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "selected"}},
+						},
+					},
+					ResourcesTemplate: manifesttest.Manifests(
+						manifesttest.ConfigMap(
+							"apps",
+							"cfg-<< inputs.name >>",
+							map[string]string{"value": "<< inputs.value >>"},
+						),
+					),
+				},
+			},
+		)
 		for _, name := range []string{"a", "b"} {
 			label := "selected"
 			if side == 1 && name == "a" {
 				label = "other"
 			}
-			testutil.WriteFile(t, root, "provider-"+name+".yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata:
-  name: provider-%s
-  namespace: apps
-  labels: {app: %s}
-spec:
-  type: Static
-  defaultValues: {name: %s, value: stable}
-`, name, label, name))
+			testutil.WriteManifests(
+				t,
+				root,
+				"provider-"+name+".yaml",
+				&fluxopv1.ResourceSetInputProvider{
+					Name:      "provider-" + name,
+					Namespace: "apps",
+					Labels:    map[string]string{"app": label},
+					Spec: fluxopv1.ResourceSetInputProviderSpec{
+						Type: fluxopv1.InputProviderStatic,
+						DefaultValues: fluxopv1.ResourceSetInput{
+							"name":  manifesttest.JSON(name),
+							"value": manifesttest.JSON("stable"),
+						},
+					},
+				},
+			)
 		}
 		trees[side] = Tree{RepoRoot: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)}}
 	}
@@ -214,31 +247,24 @@ func testRenderTreesChangedOnlyAndDiffCase(t *testing.T, testCaseInput *struct {
 			Author: &object.Signature{Name: "test", Email: "test@example.test", When: time.Unix(0, 0)},
 		}
 		module := t.TempDir()
-		testutil.WriteFile(t, module, "kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
-			t,
-			module,
-			"cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-submodule}\n",
-		)
+		testutil.WriteFile(t, module, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, module, "cm.yaml", manifesttest.ConfigMap("", "from-submodule", nil))
 		pin := testutil.GitCommitAll(t, testutil.GitInit(t, module), "module", options)
 		root := t.TempDir()
-		resources := "resources: [child.yaml, lib]\n"
+		resources := manifesttest.Resources("child.yaml", "lib")
 		if testCaseInput.query != "" {
-			resources = "resources: [child.yaml]\n"
+			resources = manifesttest.Resources("child.yaml")
 			module = filepath.Join(module, "unavailable")
 		}
 		testutil.WriteFile(t, root, "kustomization.yaml", resources)
-		testutil.WriteFile(
-			t,
-			root,
-			"child.yaml",
-			testutil.KustomizationYAML(
-				"consumer-a",
-				"",
-				"  path: ./consumer\n  sourceRef: {kind: GitRepository, name: flux-system}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: render-values}]\n",
-			),
+		ownerOwner := manifesttest.KustomizationFrom(
+			"",
+			"consumer-a",
+			"./consumer",
+			manifesttest.GitSource("", "flux-system"),
 		)
+		ownerOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "render-values")
+		testutil.WriteManifests(t, root, "child.yaml", ownerOwner)
 		testutil.WriteFile(
 			t,
 			root,
@@ -258,43 +284,52 @@ func testRenderTreesChangedOnlyAndDiffCase(t *testing.T, testCaseInput *struct {
 		remote = "file://" + root + testCaseInput.query
 	}
 	for i, dir := range []string{baseDir, headDir} {
-		testutil.WriteFile(
-			t,
-			dir,
-			"ks-a.yaml",
-			testutil.KustomizationYAML(
-				"app-a",
-				"flux-system",
-				"  {path: ./apps/app-a, "+testCaseInput.target+"sourceRef: {kind: GitRepository, name: flux-system}}\n",
-			),
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"app-a",
+			"./apps/app-a",
+			manifesttest.GitSource("", "flux-system"),
 		)
+		owner.Spec.TargetNamespace = testCaseInput.target
+		testutil.WriteFile(t, dir, "ks-a.yaml", manifesttest.YAML(owner))
 		if i == 1 && testCaseInput.target != "" {
 			testutil.WriteFile(
 				t,
 				dir,
 				"apps/app-a/kustomization.yaml",
-				"namespace: dirty\nresources: [cm.yaml]\n",
+				manifesttest.YAML(types.Kustomization{Namespace: "dirty", Resources: []string{"cm.yaml"}}),
 			)
 		} else if i == 1 {
 			testutil.WriteFile(
 				t,
 				dir,
 				"apps/app-a/kustomization.yaml",
-				"resources: [cm.yaml]\ncommonAnnotations: {revision: head}\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources:         []string{"cm.yaml"},
+						CommonAnnotations: map[string]string{"revision": "head"},
+					},
+				),
 			)
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"apps/app-a/cm.yaml",
-			testutil.KustomizationYAML(
-				"consumer-a",
-				"",
-				"  path: ./consumer\n  sourceRef: {kind: GitRepository, name: flux-system}\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: render-values}]\n",
-			),
+			&kustomizev1.Kustomization{
+				Name:      "consumer-a",
+				Namespace: "",
+				Spec: kustomizev1.KustomizationSpec{
+					Path:      "./consumer",
+					SourceRef: manifesttest.GitSource("", "flux-system"),
+					PostBuild: &kustomizev1.PostBuild{
+						SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "render-values"}},
+					},
+				},
+			},
 		)
 		if testCaseInput.remote {
-			control := fmt.Sprintf("resources: [%q]\n", remote)
+			control := manifesttest.Resources(remote)
 			if i == 1 {
 				control += "# head\n"
 			}
@@ -304,23 +339,20 @@ func testRenderTreesChangedOnlyAndDiffCase(t *testing.T, testCaseInput *struct {
 				assert.FatalIf(t, err != nil, "%v", err)
 			}
 		}
-		testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [ks-a.yaml, ks-b.yaml, inputs]\n")
-		testutil.WriteFile(t, dir, "inputs/kustomization.yaml", "resources: [values.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("ks-a.yaml", "ks-b.yaml", "inputs"))
+		testutil.WriteFile(t, dir, "inputs/kustomization.yaml", manifesttest.Resources("values.yaml"))
+		testutil.WriteManifests(
 			t,
 			dir,
 			"inputs/values.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: render-values, namespace: flux-system}\ndata: {VALUE: v%d}\n",
-				i+1,
-			),
+			manifesttest.ConfigMap("flux-system", "render-values", map[string]string{"VALUE": "v" + strconv.Itoa(i+1)}),
 		)
-		testutil.WriteFile(t, dir, "consumer/kustomization.yaml", "resources:\n- cm.yaml\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, dir, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			dir,
 			"consumer/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg-a}\ndata: {k: '${VALUE}'}\n",
+			manifesttest.ConfigMap("", "cfg-a", map[string]string{"k": "${VALUE}"}),
 		)
 	}
 
@@ -483,7 +515,7 @@ func testRenderTreesChangedOnlyAndDiffCaseSegment(
 		}
 		if (*statementInput.testCaseInput).namespace == "" {
 			missing := manifest.NamedResource{
-				Group: "source.toolkit.fluxcd.io",
+				Group: sourcev1.GroupVersion.Group,
 				Kind:  manifest.KindGitRepository,
 				Name:  "flux-system",
 			}

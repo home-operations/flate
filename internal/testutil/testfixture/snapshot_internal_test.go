@@ -1,7 +1,6 @@
 package testfixture
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,20 +19,17 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 	assert.NoError(t, os.Symlink(temp, link))
 	t.Run("symlinked-temp", func(t *testing.T) {
 		t.Setenv("GOTMPDIR", link)
-		dir := fixtureSource(t, "reset")
+		dir := t.TempDir()
 		assert.FatalIf(t, kustpath.RelateHost(link, dir) != kustpath.HostAncestor,
 			"fixture source bypassed %q: %q", link, dir)
-		s, err := load(dir, authored)
-		assert.NoError(t, err)
+		plan := fixtureSource()
+		s := &plan.Schema
 		s.Repositories[1].Remotes = s.Repositories[0].Remotes
 		s.Repositories[0], s.Repositories[1] = s.Repositories[1], s.Repositories[0]
 		ref := "refs/heads/remote-only"
 		s.Commits[2].Refs = []string{ref}
-		data, err := json.Marshal(s)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, dir, "scenario.json", string(data))
 
-		fixture := prepare(t, dir, authored).Materialize(t, "sequence")
+		fixture := PrepareGenerated(t, plan).Materialize(t)
 		linkRoot := filepath.Join(filepath.Dir(dir), filepath.Base(fixture.root))
 		resolvedRoot, err := filepath.EvalSymlinks(linkRoot)
 		assert.NoError(t, err)
@@ -78,6 +74,20 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 		assert.Equal(t, external.Inputs, [2]string{})
 
 		input.Cache = ""
+		var granted string
+		//nolint:paralleltest // The parent overrides GOTMPDIR and verifies cleanup after this subtest.
+		t.Run("granted sibling", func(t *testing.T) {
+			sibling, snapshotErr := fixture.DiffSnapshots(
+				t,
+				&DiffInput{Entry: paths[1], Revision: ref, SiblingGrants: true},
+			)
+			assert.NoError(t, snapshotErr)
+			granted = sibling.Paths[0]
+			assert.Equal(t, filepath.Dir(granted), fixture.root)
+			assert.FatalIf(t, granted == paths[1], "reference overwritten by full probe")
+		})
+		_, err = os.Stat(granted)
+		assert.FatalIf(t, !errors.Is(err, os.ErrNotExist), "grant snapshot retained after probe: %v", err)
 
 		assert.NoError(t, os.Symlink("repo/value", filepath.Join(fixture.root, "link")))
 		symlink, err := fixture.DiffSnapshots(t, &input)
@@ -89,7 +99,7 @@ func TestFixture_DiffSnapshotsRemoteBaseAndDirtyHead(t *testing.T) {
 func TestFixture_DiffSnapshotsRedirectedHead(t *testing.T) {
 	t.Parallel()
 
-	fixture := materialize(t, fixtureSource(t, "reset"), "sequence")
+	fixture := PrepareGenerated(t, fixtureSource()).Materialize(t)
 	link := filepath.Join(t.TempDir(), "entry")
 	nested := filepath.Join(fixture.Repo, "nested")
 	assert.NoError(t, os.Mkdir(nested, 0o700))

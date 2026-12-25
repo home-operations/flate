@@ -3,11 +3,19 @@ package discovery_test
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,32 +26,37 @@ func TestRun_InlineOCIChartNotBootstrapAlias(t *testing.T) {
 			t.Run(scan+"/"+kind, func(t *testing.T) {
 				t.Parallel()
 				root := t.TempDir()
-				testutil.WriteFile(t, root, "entry/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: release, namespace: apps}
-spec:
-  interval: 10m
-  chart:
-    kind: OCIRepository
-    spec: {url: "oci://registry.example.test/chart"}
-`)
 				testutil.WriteFile(
+					t,
+					root,
+					"entry/release.yaml",
+					manifesttest.YAML(
+						&helmv2.HelmRelease{
+							Name:      "release",
+							Namespace: "apps",
+							Spec: helmv2.HelmReleaseSpec{
+								Interval: metav1.Duration{Duration: 10 * time.Minute},
+								Chart: &helmv2.HelmChartTemplate{
+									Kind: sourcev1.OCIRepositoryKind,
+									Spec: helmv2.HelmChartTemplateSpec{URL: "oci://registry.example.test/chart"},
+								},
+							},
+						},
+					),
+				)
+				testutil.WriteManifests(
 					t,
 					root,
 					"entry/ordinary.yaml",
-					testutil.KustomizationYAML(
-						"ordinary",
+					manifesttest.KustomizationFrom(
 						"apps",
-						"  path: ./apps\n  sourceRef: {kind: "+kind+", name: ordinary}\n",
+						"ordinary",
+						"./apps",
+						kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: "ordinary"},
 					),
 				)
-				testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-				testutil.WriteFile(
-					t,
-					root,
-					"apps/cm.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\n",
-				)
+				testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+				testutil.WriteManifests(t, root, "apps/cm.yaml", manifesttest.ConfigMap("", "input", nil))
 				st := store.New()
 				result, err := discovery.Run(
 					t.Context(),

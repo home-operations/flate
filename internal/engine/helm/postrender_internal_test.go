@@ -7,6 +7,14 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"github.com/fluxcd/pkg/apis/kustomize"
 	"helm.sh/helm/v4/pkg/action"
@@ -50,20 +58,13 @@ func TestNewPostRenderer_NilWhenNoKustomize(t *testing.T) {
 
 func TestKustomizePostRenderer_PatchAppliesToHelmOutput(t *testing.T) {
 	t.Parallel()
-	in := bytes.NewBufferString(`apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: app
-  namespace: default
-data:
-  greeting: hello
-`)
+	in := bytes.NewBufferString(
+		manifesttest.Manifests(manifesttest.ConfigMap("default", "app", map[string]string{"greeting": "hello"})),
+	)
 	pr := newPostRenderer([]helmv2.PostRenderer{{
 		Kustomize: &helmv2.Kustomize{
 			Patches: []kustomize.Patch{{
-				Patch: `- op: replace
-  path: /data/greeting
-  value: bonjour`,
+				Patch: manifesttest.JSONPatch("replace", "/data/greeting", "bonjour"),
 				Target: &kustomize.Selector{
 					Kind: "ConfigMap",
 					Name: "app",
@@ -83,16 +84,20 @@ func TestKustomizePostRenderer_RecoversKustomizePanic(t *testing.T) {
 	pr := newPostRenderer([]helmv2.PostRenderer{{
 		Kustomize: &helmv2.Kustomize{
 			Patches: []kustomize.Patch{{
-				Patch: `- op: add
-  path: /metadata/labels
-  value: {app: demo}`,
+				Patch:  manifesttest.JSONPatch("add", "/metadata/labels", map[string]string{"app": "demo"}),
 				Target: &kustomize.Selector{Name: "app"},
 			}},
 		},
 	}})
 	assert.FatalIf(t, pr == nil, "%s", "expected non-nil post renderer")
 	out, err := pr.Run(bytes.NewBufferString(
-		"apiVersion: invalid[value,kind:synthetic]\nkind: invalid[value,kind:synthetic]\nmetadata: {name: app}\n",
+		manifesttest.Manifests(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "invalid[value,kind:synthetic]",
+				Kind:       "invalid[value,kind:synthetic]",
+				Name:       "app",
+			},
+		),
 	))
 	assert.FatalIf(t, out != nil, "Run output = %q, want nil", out)
 	assert.FatalIf(t, err == nil, "%s", "Run: expected the recovered kustomize panic")
@@ -109,16 +114,14 @@ func TestKustomizePostRenderer_HoldsBuildMutex(t *testing.T) {
 	pr := newPostRenderer([]helmv2.PostRenderer{{
 		Kustomize: &helmv2.Kustomize{
 			Patches: []kustomize.Patch{{
-				Patch: `- op: replace
-  path: /data/greeting
-  value: bonjour`,
+				Patch:  manifesttest.JSONPatch("replace", "/data/greeting", "bonjour"),
 				Target: &kustomize.Selector{Kind: "ConfigMap", Name: "app"},
 			}},
 		},
 	}})
 	assert.FatalIf(t, pr == nil, "%s", "expected non-nil post renderer")
 	in := bytes.NewBufferString(
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: default}\ndata: {greeting: hello}\n",
+		manifesttest.Manifests(manifesttest.ConfigMap("default", "app", map[string]string{"greeting": "hello"})),
 	)
 
 	kustomizestate.BuildMutex.Lock()
@@ -143,24 +146,25 @@ func TestKustomizePostRenderer_HoldsBuildMutex(t *testing.T) {
 
 func TestKustomizePostRenderer_ImageOverride(t *testing.T) {
 	t.Parallel()
-	const input = `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: app
-  namespace: default
-spec:
-  template:
-    spec:
-      containers:
-      - name: c
-        image: nginx:1.19
-`
+	input := manifesttest.YAML(
+		&appsv1.Deployment{
+			Name:      "app",
+			Namespace: "default",
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "nginx:1.19"}}},
+				},
+			},
+		},
+	)
 	fs := filesys.MakeFsInMemory()
-	assert.NoError(t, fs.WriteFile("/kustomization.yaml", []byte("resources: [deployment.yaml]\n")))
+	assert.NoError(t, fs.WriteFile("/kustomization.yaml", []byte(manifesttest.Resources("deployment.yaml"))))
 	assert.NoError(t, fs.WriteFile("/deployment.yaml", []byte(input)))
 	kustomizestate.BuildMutex.Lock()
 	openapi.ResetOpenAPI()
-	definition := openapi.SchemaForResourceType(yaml.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}).Schema
+	definition := openapi.SchemaForResourceType(
+		yaml.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"},
+	).Schema
 	kustomizestate.BuildMutex.Unlock()
 	t.Cleanup(func() {
 		kustomizestate.BuildMutex.Lock()
@@ -191,7 +195,9 @@ spec:
 				kustomizestate.BuildMutex.Lock()
 				assert.Equal(
 					t,
-					openapi.SchemaForResourceType(yaml.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}).Schema,
+					openapi.SchemaForResourceType(
+						yaml.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"},
+					).Schema,
 					definition,
 				)
 				kustomizestate.BuildMutex.Unlock()

@@ -7,6 +7,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -30,11 +35,7 @@ func TestPreviousEntry_ApplicationInputs(t *testing.T) {
 	request := RenderRequest{Source: localSource(t, root), Spec: spec, SubPath: ".", Preparation: &cell}
 	cold := cache.PreviousEntry(t.Context(), request)
 	assert.Equal(t, cold.Application == nil, true)
-	application := map[string]any{
-		"apiVersion": "fluxcd.controlplane.io/v1",
-		"kind":       "FluxInstance",
-		"metadata":   map[string]any{"name": "applier"},
-	}
+	application := manifesttest.Document(&fluxopv1.FluxInstance{Name: "applier"})
 	evidence := EntryEvidence{
 		Producer: manifest.NamedResource{
 			Group:     manifest.FluxKustomizeDomain,
@@ -183,7 +184,7 @@ func TestPreviousEntry_SourceBinding(t *testing.T) {
 			owner := manifest.NamedResource{Kind: manifest.KindKustomization, Name: "producer"}
 			evidence := EntryEvidence{
 				Producer: owner, Owner: owner, Root: owner, Records: emptyRenderInventory,
-				Application: map[string]any{"kind": "Kustomization"},
+				Application: map[string]any{"kind": kustomizev1.KustomizationKind},
 			}
 			first, err := renderer.ApplicationReceipt(t.Context(), request, evidence, []string{"generator.yaml"})
 			assert.NoError(t, err)
@@ -276,7 +277,7 @@ func TestRecordEntry_RequiresCurrentAcceptance(t *testing.T) {
 	}
 	evidence, err := cache.ApplicationReceipt(t.Context(), request, EntryEvidence{
 		Producer: owner, Root: owner, Owner: owner, Records: emptyRenderInventory,
-		Application: map[string]any{"kind": "Kustomization"},
+		Application: map[string]any{"kind": kustomizev1.KustomizationKind},
 	}, []string{"producer.yaml"})
 	assert.NoError(t, err)
 	st := store.New()
@@ -313,7 +314,7 @@ func TestApplicationReceipt_FrameHistory(t *testing.T) {
 	evidence := EntryEvidence{
 		Producer: owner, Root: owner, Owner: owner,
 		GeneratedEntry: true,
-		Application:    map[string]any{"kind": "Kustomization"},
+		Application:    map[string]any{"kind": kustomizev1.KustomizationKind},
 		Records:        maps.All(map[manifest.NamedResource]manifest.DiscoveryRecord{child: {Path: "first"}}),
 	}
 	first, err := cache.ApplicationReceipt(t.Context(), request, evidence, []string{"producer.yaml"})

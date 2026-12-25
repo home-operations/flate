@@ -11,13 +11,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -35,6 +39,7 @@ import (
 	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
@@ -206,14 +211,17 @@ func TestRun_GitCacheExpiryWarning(t *testing.T) {
 	testGitCacheClock(t, func(t *testing.T) {
 		t.Helper()
 		fixture := newGitTransportFixture(t, "git")
-		sourcePath := filepath.Join(fixture.root, "flux", "source.yaml")
-		body, err := os.ReadFile(sourcePath)
-		assert.NoError(t, err)
-		source := strings.ReplaceAll(string(body), "recurseSubmodules: true", "recurseSubmodules: false")
-		testutil.WriteFile(t, fixture.root, "flux/source.yaml", source)
-		testutil.WriteFile(t, fixture.root, "flux/app.yaml",
-			testutil.KustomizationYAML("app", "flux-system",
-				"  path: ./preview\n  sourceRef: {kind: GitRepository, name: remote}\n"))
+		editScopeObject(t, fixture.root, "flux/source.yaml", func(source *sourcev1.GitRepository) {
+			source.Spec.RecurseSubmodules = false
+		})
+		testutil.WriteFile(
+			t,
+			fixture.root,
+			"flux/app.yaml",
+			manifesttest.Manifests(
+				manifesttest.KustomizationFrom("flux-system", "app", "./preview", manifesttest.GitSource("", "remote")),
+			),
+		)
 		args := fixture.buildArgs(t.TempDir())
 		first := fixture.render(args)
 		assert.Equal(t, first.code, 0)
@@ -316,15 +324,10 @@ func newGitTransportFixture(t *testing.T, scheme string) gitTransportFixture {
 	assert.NoError(t, err)
 	key, err := ssh.NewPublicKey(public)
 	assert.NoError(t, err)
-	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: ssh, namespace: flux-system}\nstringData:\n  identity: |\n    " +
-		strings.ReplaceAll(
-			strings.TrimSpace(string(pem.EncodeToMemory(block))),
-			"\n",
-			"\n    ",
-		) +
-		"\n  known_hosts: " + strconv.Quote(
-		knownhosts.Line([]string{"fixture.invalid"}, key),
-	) + "\n"
+	secret := &corev1.Secret{Name: "ssh", Namespace: "flux-system", StringData: map[string]string{
+		"identity":    string(pem.EncodeToMemory(block)),
+		"known_hosts": knownhosts.Line([]string{"fixture.invalid"}, key),
+	}}
 	author := &object.Signature{Name: "fixture", Email: "fixture@example.test", When: time.Unix(0, 0)}
 	origin := scheme + "://fixture.invalid/"
 	if scheme == "file" {
@@ -338,24 +341,24 @@ func newGitTransportFixture(t *testing.T, scheme string) gitTransportFixture {
 		root := t.TempDir()
 		repo := testutil.GitInit(t, root)
 		if child.IsZero() {
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [cm.yaml]\n")
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
 			testutil.WriteFile(
 				t,
 				root,
 				"cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: routed, namespace: default}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("default", "routed", nil)),
 			)
 		} else {
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [lib]\n")
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("lib"))
 			testutil.WriteFile(t, root, ".gitmodules", "[submodule \"lib\"]\npath = lib\nurl = "+childURL+"\n")
 		}
 		if name == "parent" {
-			testutil.WriteFile(t, root, "preview/kustomization.yaml", "resources: [cm.yaml]\n")
+			testutil.WriteFile(t, root, "preview/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 			testutil.WriteFile(
 				t,
 				root,
 				"preview/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: preview}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("", "preview", nil)),
 			)
 		}
 		testutil.GitCommitAll(t, repo, "files", &git.CommitOptions{Author: author})
@@ -383,26 +386,21 @@ func newGitTransportFixture(t *testing.T, scheme string) gitTransportFixture {
 			&config.RemoteConfig{Name: "origin", URLs: []string{origin + "baseline"}},
 		)
 		assert.NoError(t, remoteErr)
-		auth := ""
+		source := manifesttest.GitRepository("flux-system", "remote", childURL)
+		source.Spec.Interval.Duration = time.Minute
+		source.Spec.RecurseSubmodules = true
 		if scheme == "ssh" {
-			auth = "\n  secretRef: {name: ssh}"
-			testutil.WriteFile(t, root, "flux/auth.yaml", secret)
+			source.Spec.SecretRef = &meta.LocalObjectReference{Name: secret.Name}
+			testutil.WriteFile(t, root, "flux/auth.yaml", manifesttest.YAML(secret))
 		}
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: remote, namespace: flux-system}\nspec:\n  interval: 1m\n  url: "+childURL+"\n  recurseSubmodules: true"+auth+"\n",
-		)
+		testutil.WriteFile(t, root, "flux/source.yaml", manifesttest.YAML(source))
+		appKS := manifesttest.KustomizationFrom("flux-system", "app", "./lib", manifesttest.GitSource("", "remote"))
+		appKS.Spec.CommonMetadata = &kustomizev1.CommonMetadata{Labels: map[string]string{"revision": side}}
 		testutil.WriteFile(
 			t,
 			root,
 			"flux/app.yaml",
-			testutil.KustomizationYAML(
-				"app",
-				"flux-system",
-				"  path: ./lib\n  sourceRef: {kind: GitRepository, name: remote}\n  commonMetadata: {labels: {revision: "+side+"}}\n",
-			),
+			manifesttest.Manifests(appKS),
 		)
 		pin := testutil.GitCommitAll(t, repo, side, &git.CommitOptions{Author: author})
 		if side == "before" {
@@ -466,17 +464,13 @@ func (f gitTransportFixture) run(t *testing.T, baseline bool) {
 	if baseline {
 		args = append(args, "--base", "baseline")
 	}
-	const want = `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  labels:
-    kustomize.toolkit.fluxcd.io/name: app
-    kustomize.toolkit.fluxcd.io/namespace: flux-system
-    revision: after
-  name: routed
-  namespace: default
-`
+	cm := manifesttest.ConfigMap("default", "routed", nil)
+	cm.Labels = map[string]string{
+		kustomizev1.GroupVersion.Group + "/name":      "app",
+		kustomizev1.GroupVersion.Group + "/namespace": "flux-system",
+		"revision": "after",
+	}
+	want := "---\n" + manifesttest.YAML(cm)
 	for range 2 {
 		result := f.render(args)
 		assert.FatalIf(t, result.code != 0, "exit=%d stderr=%s", result.code, result.stderr)

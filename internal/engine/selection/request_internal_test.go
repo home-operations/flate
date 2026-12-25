@@ -3,6 +3,9 @@ package selection
 import (
 	"testing"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -22,7 +25,7 @@ func TestSelection_Matches(t *testing.T) {
 		{name: "exact group", roots: []manifest.NamedResource{{Group: "example.com", Kind: "ConfigMap"}}, id: core},
 		{name: "namespace", roots: []manifest.NamedResource{{Kind: "ConfigMap", Namespace: "other"}}, id: core},
 		{name: "name", roots: []manifest.NamedResource{{Kind: "ConfigMap", Name: "other"}}, id: core},
-		{name: "cluster scoped", roots: []manifest.NamedResource{{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition", Namespace: "apps"}}, id: manifest.NamedResource{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition", Name: "tests.example.com"}, want: true},
+		{name: "cluster scoped", roots: []manifest.NamedResource{{Group: apix.GroupName, Kind: "CustomResourceDefinition", Namespace: "apps"}}, id: manifest.NamedResource{Group: apix.GroupName, Kind: "CustomResourceDefinition", Name: "tests.example.com"}, want: true},
 		{name: "union", roots: []manifest.NamedResource{{Kind: "Secret"}, {Kind: "ConfigMap"}}, id: core, want: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,7 +62,7 @@ func TestSelection_CompleteKindsIncludeStandaloneNamespace(t *testing.T) {
 	assert.Equal(
 		t,
 		intent.Matches(
-			manifest.NamedResource{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster"},
+			manifest.NamedResource{Group: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster"},
 		),
 		true,
 	)

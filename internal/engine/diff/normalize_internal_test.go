@@ -4,7 +4,11 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -34,16 +38,12 @@ func TestComparison_NormalizeBeforePair(t *testing.T) {
 func TestNormalize_StripAttrsRemovesNoise(t *testing.T) {
 	t.Parallel()
 	mk := func(chartLabel string) []Doc {
-		return []Doc{{
-			Manifest: map[string]any{
-				"kind": "Deployment",
-				"metadata": map[string]any{
-					"name":        "x",
-					"namespace":   "ns",
-					"annotations": map[string]any{"helm.sh/chart": chartLabel},
-				},
-			},
-		}}
+		owner := &appsv1.Deployment{
+			Name:        "x",
+			Namespace:   "ns",
+			Annotations: map[string]string{"helm.sh/chart": chartLabel},
+		}
+		return []Doc{{Manifest: manifesttest.Document(owner)}}
 	}
 	{
 		s := renderDiff(
@@ -70,19 +70,9 @@ func TestNormalize_StripAttrsRemovesNoise(t *testing.T) {
 func TestNormalize_StripsChecksumPrefixOnPodTemplate(t *testing.T) {
 	t.Parallel()
 	mk := func(sum string) []Doc {
-		return []Doc{{
-			Manifest: map[string]any{
-				"kind":     "Deployment",
-				"metadata": map[string]any{"name": "synapse", "namespace": "matrix"},
-				"spec": map[string]any{
-					"template": map[string]any{
-						"metadata": map[string]any{
-							"annotations": map[string]any{"checksum/secrets": sum},
-						},
-					},
-				},
-			},
-		}}
+		owner := &appsv1.Deployment{Name: "synapse", Namespace: "matrix"}
+		owner.Spec.Template.Annotations = map[string]string{"checksum/secrets": sum}
+		return []Doc{{Manifest: manifesttest.Document(owner)}}
 	}
 	{
 		s := renderDiff(
@@ -113,19 +103,20 @@ func TestNormalize_StripsChecksumPrefixOnPodTemplate(t *testing.T) {
 func TestNormalize_StripsSpecFieldPath(t *testing.T) {
 	t.Parallel()
 	mk := func(unlock, repo string) []Doc {
-		return []Doc{{
-			Manifest: map[string]any{
-				"apiVersion": "volsync.backube/v1alpha1",
-				"kind":       "ReplicationSource",
-				"metadata":   map[string]any{"name": "app-config", "namespace": "app"},
-				"spec": map[string]any{
-					"sourcePVC": "app-config",
-					"restic": map[string]any{
-						"unlock":     unlock,
-						"repository": repo,
-					},
-				},
+		declaration := manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "volsync.backube/v1alpha1",
+				Kind:       "ReplicationSource",
+				Name:       "app-config",
+				Namespace:  "app",
 			},
+		)
+		declaration["spec"] = map[string]any{
+			"restic":    map[string]any{"repository": repo, "unlock": unlock},
+			"sourcePVC": "app-config",
+		}
+		return []Doc{{
+			Manifest: declaration,
 		}}
 	}
 	fields := []string{"spec.restic.unlock"}
@@ -169,17 +160,12 @@ func TestNormalize_StripsSpecFieldPath(t *testing.T) {
 func TestNormalize_RedactsConfigMapBinaryData(t *testing.T) {
 	t.Parallel()
 	mk := func(blob, data string) []Doc {
-		return []Doc{{
-			Manifest: map[string]any{
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "binary", "namespace": "ns"},
-				"binaryData": map[string]any{"payload.bin": blob},
-				"data":       map[string]any{"visible": data},
-			},
-		}}
+		cm := manifesttest.ConfigMap("ns", "binary", map[string]string{"visible": data})
+		cm.BinaryData = map[string][]byte{"payload.bin": []byte(blob)}
+		return []Doc{{Manifest: manifesttest.Document(cm)}}
 	}
 
-	s := renderDiff(t, mk("QUFBQQ==", "same"), mk("QkJCQg==", "same"), new(Options{Format: FormatDiff}))
+	s := renderDiff(t, mk("AAAA", "same"), mk("BBBB", "same"), new(Options{Format: FormatDiff}))
 	assert.FatalIf(t, s == "", "%s", "binaryData-only change should surface as a redacted diff")
 	assert.ErrorIf(t, !strings.Contains(s, "redacted binary data"), "expected redaction marker; got:\n%s", s)
 	assert.ErrorIf(
@@ -189,7 +175,7 @@ func TestNormalize_RedactsConfigMapBinaryData(t *testing.T) {
 		s,
 	)
 
-	s = renderDiff(t, mk("QUFBQQ==", "old"), mk("QkJCQg==", "new"), new(Options{Format: FormatDiff}))
+	s = renderDiff(t, mk("AAAA", "old"), mk("BBBB", "new"), new(Options{Format: FormatDiff}))
 	assert.ErrorIf(
 		t,
 		strings.Contains(s, "QUFBQQ==") || strings.Contains(s, "QkJCQg=="),

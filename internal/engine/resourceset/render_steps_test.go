@@ -4,6 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	appsv1beta2 "k8s.io/api/apps/v1beta2"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
@@ -13,8 +19,8 @@ import (
 
 func TestRender_Steps(t *testing.T) {
 	t.Parallel()
-	resource := jsonTmpl(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"first"}}`)
-	template := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second}"
+	resource := manifesttest.JSON(&appsv1.Deployment{Name: "first"})
+	template := manifesttest.YAML(manifesttest.ConfigMap("", "second", nil))
 	for _, tt := range []struct {
 		name    string
 		spec    fluxopv1.ResourceSetSpec
@@ -33,11 +39,11 @@ func TestRender_Steps(t *testing.T) {
 		}}, names: []string{"first", "first"}},
 		{name: "duplicate across steps", spec: fluxopv1.ResourceSetSpec{Steps: []fluxopv1.ResourceSetStep{
 			{Name: "first", Resources: []*apix.JSON{resource}},
-			{Name: "second", Resources: []*apix.JSON{jsonTmpl(t, `{"apiVersion":"apps/v1beta2","kind":"Deployment","metadata":{"name":"first"}}`)}},
+			{Name: "second", Resources: []*apix.JSON{manifesttest.JSON(&appsv1beta2.Deployment{Name: "first"})}},
 		}}, wantErr: "duplicate resource"},
 		{name: "empty identity across steps", spec: fluxopv1.ResourceSetSpec{Steps: []fluxopv1.ResourceSetStep{
-			{Name: "first", Resources: []*apix.JSON{jsonTmpl(t, `{}`)}},
-			{Name: "second", Resources: []*apix.JSON{jsonTmpl(t, `{}`)}},
+			{Name: "first", Resources: []*apix.JSON{manifesttest.JSON(map[string]string{})}},
+			{Name: "second", Resources: []*apix.JSON{manifesttest.JSON(map[string]string{})}},
 		}}, wantErr: "duplicate resource"},
 		{name: "steps and resources", spec: fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{resource}, Steps: []fluxopv1.ResourceSetStep{{Name: "deploy", Resources: []*apix.JSON{resource}}}}, wantErr: "mutually exclusive"},
 		{name: "steps and template", spec: fluxopv1.ResourceSetSpec{ResourcesTemplate: template, Steps: []fluxopv1.ResourceSetStep{{Name: "deploy", Resources: []*apix.JSON{resource}}}}, wantErr: "mutually exclusive"},

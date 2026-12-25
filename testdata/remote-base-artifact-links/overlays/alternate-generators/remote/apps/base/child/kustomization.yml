@@ -1,2 +1,0 @@
-resources: [cm.yaml]
-transformers: [loader.yaml]

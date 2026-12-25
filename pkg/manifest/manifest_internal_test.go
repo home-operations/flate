@@ -5,6 +5,21 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
@@ -28,7 +43,12 @@ func mustYAML(t *testing.T, doc string) map[string]any {
 
 func TestNamedResource(t *testing.T) {
 	t.Parallel()
-	n := NamedResource{Group: FluxKustomizeDomain, Kind: "Kustomization", Namespace: "flux-system", Name: "apps"}
+	n := NamedResource{
+		Group:     FluxKustomizeDomain,
+		Kind:      kustomizev1.KustomizationKind,
+		Namespace: "flux-system",
+		Name:      "apps",
+	}
 	{
 		got, want := n.NamespacedName(), "flux-system/apps"
 		assert.ErrorIf(t, got != want, "NamespacedName = %q, want %q", got, want)
@@ -186,15 +206,11 @@ func TestEqual_KustomizationContent(t *testing.T) {
 	t.Parallel()
 	parse := func(t *testing.T) *Kustomization {
 		t.Helper()
-		ks, err := parseKustomization(mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: app, namespace: ns}
-spec:
-  path: ./app
-  sourceRef: {kind: GitRepository, name: repo}
-  postBuild: {substitute: {KEY: same}}
-`))
+		app := manifesttest.KustomizationFrom("ns", "app", "./app", manifesttest.GitSource("", "repo"))
+		app.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"KEY": "same"}}
+		ks, err := parseKustomization(
+			manifesttest.Document(app),
+		)
 		assert.NoError(t, err)
 		return ks
 	}
@@ -235,38 +251,39 @@ spec:
 
 func TestParseDoc_Suspended(t *testing.T) {
 	t.Parallel()
+	chart := &helmv2.HelmChartTemplate{
+		Spec: helmv2.HelmChartTemplateSpec{
+			Chart:     "c",
+			SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: KindHelmRepository, Name: "r"},
+		},
+	}
+	owner := manifesttest.KustomizationFrom("ns", "test", "./apps", manifesttest.GitSource("", "src"))
+	interval := metav1.Duration{Duration: 5 * time.Minute}
+	owner.Spec.Interval = interval
 	for _, tc := range []struct {
-		kind, apiVersion, spec string
-		suspendable            bool
+		object      runtime.Object
+		suspendable bool
 	}{
-		{KindHelmRelease, HelmReleaseDomain + "/v2", "{chart: {spec: {chart: c, sourceRef: {kind: HelmRepository, name: r}}}}", true},
-		{KindKustomization, FluxKustomizeDomain + "/v1", "{path: ./apps, sourceRef: {kind: GitRepository, name: src}, interval: 5m}", true},
-		{KindGitRepository, SourceDomain + "/v1", "{url: 'https://example.test/repo.git'}", true},
-		{KindOCIRepository, SourceDomain + "/v1", "{url: 'oci://example.test/chart'}", true},
-		{KindBucket, SourceDomain + "/v1", "{bucketName: x, endpoint: e, interval: 5m}", true},
-		{KindHelmRepository, SourceDomain + "/v1", "{url: 'https://example.test/charts'}", true},
-		{KindHelmChart, SourceDomain + "/v1", "{chart: c, sourceRef: {kind: HelmRepository, name: r}}", true},
-		{KindResourceSet, FluxOperatorDomain + "/v1", "{}", true},
-		{KindExternalArtifact, SourceDomain + "/v1", "{}", false},
-		{KindResourceSetInputProvider, FluxOperatorDomain + "/v1", "{}", false},
-		{KindConfigMap, CoreAPIVersion, "{}", false},
-		{KindSecret, CoreAPIVersion, "{}", false},
-		{"Widget", "example.test/v1", "{}", false},
+		{&helmv2.HelmRelease{Name: "test", Namespace: "ns", Spec: helmv2.HelmReleaseSpec{Chart: chart}}, true},
+		{owner, true},
+		{manifesttest.GitRepository("ns", "test", "https://example.test/repo.git"), true},
+		{&sourcev1.OCIRepository{Name: "test", Namespace: "ns", Spec: sourcev1.OCIRepositorySpec{URL: "oci://example.test/chart"}}, true},
+		{&sourcev1.Bucket{Name: "test", Namespace: "ns", Spec: sourcev1.BucketSpec{BucketName: "x", Endpoint: "e", Interval: interval}}, true},
+		{&sourcev1.HelmRepository{Name: "test", Namespace: "ns", Spec: sourcev1.HelmRepositorySpec{URL: "https://example.test/charts"}}, true},
+		{&sourcev1.HelmChart{Name: "test", Namespace: "ns", Spec: sourcev1.HelmChartSpec{Chart: "c", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: KindHelmRepository, Name: "r"}}}, true},
+		{&fluxopv1.ResourceSet{Name: "test", Namespace: "ns"}, true},
+		{&sourcev1.ExternalArtifact{Name: "test", Namespace: "ns"}, false},
+		{&fluxopv1.ResourceSetInputProvider{Name: "test", Namespace: "ns"}, false},
+		{manifesttest.ConfigMap("ns", "test", nil), false},
+		{&corev1.Secret{Name: "test", Namespace: "ns"}, false},
+		{&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Widget", Name: "test", Namespace: "ns"}, false},
 	} {
 		for _, suspend := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/suspend=%t", tc.kind, suspend), func(t *testing.T) {
+			doc := manifesttest.Document(tc.object)
+			t.Run(fmt.Sprintf("%s/suspend=%t", DocKind(doc), suspend), func(t *testing.T) {
 				t.Parallel()
-				doc := mustYAML(
-					t,
-					fmt.Sprintf(
-						"apiVersion: %s\nkind: %s\nmetadata: {name: test, namespace: ns}\nspec: %s\n",
-						tc.apiVersion,
-						tc.kind,
-						tc.spec,
-					),
-				)
-				doc["spec"].(map[string]any)["suspend"] = suspend
-				if tc.kind == KindResourceSet && suspend {
+				assert.NoError(t, unstructured.SetNestedField(doc, suspend, "spec", "suspend"))
+				if DocKind(doc) == KindResourceSet && suspend {
 					doc["metadata"].(map[string]any)["annotations"] = map[string]any{
 						FluxOperatorDomain + "/reconcile": "disabled",
 					}
@@ -287,11 +304,11 @@ func TestNamedResource_IsCRD(t *testing.T) {
 		id   NamedResource
 		want bool
 	}{
-		{"canonical", NamedResource{Group: "apiextensions.k8s.io", Kind: KindCustomResourceDefinition, Name: "widgets.example.test"}, true},
-		{"explicit namespace", NamedResource{Group: "apiextensions.k8s.io", Kind: KindCustomResourceDefinition, Namespace: "ns"}, true},
+		{"canonical", NamedResource{Group: apix.GroupName, Kind: KindCustomResourceDefinition, Name: "widgets.example.test"}, true},
+		{"explicit namespace", NamedResource{Group: apix.GroupName, Kind: KindCustomResourceDefinition, Namespace: "ns"}, true},
 		{"foreign group", NamedResource{Group: "example.test", Kind: KindCustomResourceDefinition}, false},
 		{"core group", NamedResource{Kind: KindCustomResourceDefinition}, false},
-		{"different kind", NamedResource{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinitionList"}, false},
+		{"different kind", NamedResource{Group: apix.GroupName, Kind: "CustomResourceDefinitionList"}, false},
 		{"zero identity", NamedResource{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,38 +318,38 @@ func TestNamedResource_IsCRD(t *testing.T) {
 	}
 }
 
-// helmReleaseDoc wraps the given spec body (indented under spec:) in the
-// standard HelmRelease envelope used by the parse tests.
-func helmReleaseDoc(t *testing.T, specBody string) map[string]any {
-	t.Helper()
-	return mustYAML(t, `
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: hr, namespace: ns}
-spec:
-`+specBody+`
-  chart:
-    spec:
-      chart: c
-      sourceRef: {kind: HelmRepository, name: r, namespace: ns}
-`)
+func helmReleaseDoc(spec *helmv2.HelmReleaseSpec) map[string]any {
+	release := &helmv2.HelmRelease{Name: "hr", Namespace: "ns", Spec: *spec}
+	release.Spec.Chart = &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{
+		Chart:     "c",
+		SourceRef: &helmv2.CrossNamespaceObjectReference{Name: "r", Namespace: "ns", Kind: sourcev1.HelmRepositoryKind},
+	}}
+	return manifesttest.Document(release)
 }
 
 func TestParseHelmRelease_CRDsPolicy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, spec       string
+		name             string
 		install, upgrade helmv2.CRDsPolicy
+		emptyUpgrade     bool
 	}{
-		{"install only", "  install: {crds: Create}", helmv2.Create, ""},
-		{"empty upgrade", "  install: {crds: Skip}\n  upgrade: {}", helmv2.Skip, ""},
-		{"opposite", "  install: {crds: Create}\n  upgrade: {crds: Skip}", helmv2.Create, helmv2.Skip},
-		{"upgrade only", "  upgrade: {crds: CreateReplace}", "", helmv2.CreateReplace},
-		{"neither", "", "", ""},
+		{name: "install only", install: helmv2.Create},
+		{name: "empty upgrade", install: helmv2.Skip, emptyUpgrade: true},
+		{name: "opposite", install: helmv2.Create, upgrade: helmv2.Skip},
+		{name: "upgrade only", upgrade: helmv2.CreateReplace},
+		{name: "neither"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			hr, err := parseHelmRelease(helmReleaseDoc(t, tc.spec))
+			var spec helmv2.HelmReleaseSpec
+			if tc.install != "" {
+				spec.Install = &helmv2.Install{CRDs: tc.install}
+			}
+			if tc.upgrade != "" || tc.emptyUpgrade {
+				spec.Upgrade = &helmv2.Upgrade{CRDs: tc.upgrade}
+			}
+			hr, err := parseHelmRelease(helmReleaseDoc(&spec))
 			assert.NoError(t, err)
 			release := helmv2.HelmRelease{Spec: hr.HelmReleaseSpec}
 			assert.Equal(t, release.GetInstall().CRDs, tc.install)
@@ -346,17 +363,21 @@ func TestParseHelmChartSource_DefaultsAndReconcileStrategy(t *testing.T) {
 	for _, tc := range []struct {
 		name, namespace, strategy, source string
 	}{
-		{"explicit", "ns", "Revision", "{kind: HelmRepository, name: r}"},
-		{"default", "", "", "{name: r}"},
+		{"explicit", "ns", "Revision", sourcev1.HelmRepositoryKind},
+		{"default", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			hc, err := parseHelmChartSource(
-				mustYAML(
-					t,
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata: {name: c, namespace: '"+tc.namespace+"'}\nspec: {chart: nginx, reconcileStrategy: '"+tc.strategy+"', sourceRef: "+tc.source+"}\n",
-				),
-			)
+			chart := &sourcev1.HelmChart{
+				Name:      "c",
+				Namespace: tc.namespace,
+				Spec: sourcev1.HelmChartSpec{
+					Chart:             "nginx",
+					ReconcileStrategy: tc.strategy,
+					SourceRef:         sourcev1.LocalHelmChartSourceReference{Name: "r", Kind: tc.source},
+				},
+			}
+			hc, err := parseHelmChartSource(manifesttest.Document(chart))
 			assert.NoError(t, err)
 			assert.Equal(t, hc.Namespace, tc.namespace)
 			assert.Equal(t, hc.SourceRef.Kind, KindHelmRepository)
@@ -392,17 +413,9 @@ func TestParseDoc_PreservesEnvsubstFields(t *testing.T) {
 // hint, not 30 lines later as a misleading "path does not exist".
 func TestParseKustomization_SourceRefMissingNameRejected(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: ks, namespace: ns}
-spec:
-  path: ./apps
-  sourceRef:
-    kind: GitRepository
-    name: ""
-  interval: 5m
-`)
+	ks := manifesttest.KustomizationFrom("ns", "ks", "./apps", manifesttest.GitSource("", ""))
+	ks.Spec.Interval.Duration = 5 * time.Minute
+	doc := manifesttest.Document(ks)
 	_, err := parseKustomization(doc)
 	assert.FatalIf(t, err == nil, "%s", "expected parse error for empty sourceRef.name with kind set")
 	assert.ErrorIf(
@@ -415,14 +428,19 @@ spec:
 
 func TestParseBucket_GenericWithSecret(t *testing.T) {
 	t.Parallel()
-	b, err := parseBucket(mustYAML(t, `apiVersion: source.toolkit.fluxcd.io/v1
-kind: Bucket
-metadata: {name: assets, namespace: apps}
-spec:
-  bucketName: my-bucket
-  endpoint: minio.minio.svc:9000
-  secretRef: {name: minio-creds}
-`))
+	b, err := parseBucket(
+		manifesttest.Document(
+			&sourcev1.Bucket{
+				Name:      "assets",
+				Namespace: "apps",
+				Spec: sourcev1.BucketSpec{
+					BucketName: "my-bucket",
+					Endpoint:   "minio.minio.svc:9000",
+					SecretRef:  &fluxmeta.LocalObjectReference{Name: "minio-creds"},
+				},
+			},
+		),
+	)
 	assert.FatalIf(t, err != nil, "parseBucket: %v", err)
 	assert.ErrorIf(t, b.Provider != "generic",
 		"default Provider should be 'generic', got %q", b.Provider)
@@ -443,12 +461,16 @@ func TestParse_EmptySecretRefNameRejected(t *testing.T) {
 	}{
 		{
 			name: "OCIRepository spec.secretRef.name empty",
-			yaml: `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: x, namespace: ns}
-spec:
-  url: oci://example/x
-  secretRef: {name: ""}`,
+			yaml: manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "x",
+					Namespace: "ns",
+					Spec: sourcev1.OCIRepositorySpec{
+						URL:       "oci://example/x",
+						SecretRef: &fluxmeta.LocalObjectReference{Name: ""},
+					},
+				},
+			),
 			want: "spec.secretRef.name is empty",
 			parse: func(d map[string]any) error {
 				_, err := ParseDoc(d, ParseDocOptions{DefaultNamespace: ""})
@@ -457,35 +479,47 @@ spec:
 		},
 		{
 			name: "GitRepository spec.secretRef.name empty",
-			yaml: `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: x, namespace: ns}
-spec:
-  url: https://example/x.git
-  secretRef: {name: ""}`,
+			yaml: manifesttest.YAML(
+				&sourcev1.GitRepository{
+					Name:      "x",
+					Namespace: "ns",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://example/x.git",
+						SecretRef: &fluxmeta.LocalObjectReference{Name: ""},
+					},
+				},
+			),
 			want:  "spec.secretRef.name is empty",
 			parse: func(d map[string]any) error { _, err := parseGitRepository(d); return err },
 		},
 		{
 			name: "HelmRepository spec.secretRef.name empty",
-			yaml: `apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata: {name: x, namespace: ns}
-spec:
-  url: https://example.com/charts
-  secretRef: {name: ""}`,
+			yaml: manifesttest.YAML(
+				&sourcev1.HelmRepository{
+					Name:      "x",
+					Namespace: "ns",
+					Spec: sourcev1.HelmRepositorySpec{
+						URL:       "https://example.com/charts",
+						SecretRef: &fluxmeta.LocalObjectReference{Name: ""},
+					},
+				},
+			),
 			want:  "spec.secretRef.name is empty",
 			parse: func(d map[string]any) error { _, err := parseHelmRepository(d); return err },
 		},
 		{
 			name: "Bucket spec.secretRef.name empty",
-			yaml: `apiVersion: source.toolkit.fluxcd.io/v1
-kind: Bucket
-metadata: {name: x, namespace: ns}
-spec:
-  bucketName: b
-  endpoint: e
-  secretRef: {name: ""}`,
+			yaml: manifesttest.YAML(
+				&sourcev1.Bucket{
+					Name:      "x",
+					Namespace: "ns",
+					Spec: sourcev1.BucketSpec{
+						BucketName: "b",
+						Endpoint:   "e",
+						SecretRef:  &fluxmeta.LocalObjectReference{Name: ""},
+					},
+				},
+			),
 			want:  "spec.secretRef.name is empty",
 			parse: func(d map[string]any) error { _, err := parseBucket(d); return err },
 		},
@@ -504,22 +538,19 @@ spec:
 
 func TestParseResourceSet(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata:
-  name: apps
-  namespace: flux-system
-spec:
-  inputs:
-    - tenant: frontend
-    - tenant: backend
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata:
-        name: << inputs.tenant >>-cm
-`)
+	doc := manifesttest.Document(
+		&fluxopv1.ResourceSet{
+			Name:      "apps",
+			Namespace: "flux-system",
+			Spec: fluxopv1.ResourceSetSpec{
+				Inputs: []fluxopv1.ResourceSetInput{
+					{"tenant": manifesttest.JSON("frontend")},
+					{"tenant": manifesttest.JSON("backend")},
+				},
+				Resources: []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap("", "<< inputs.tenant >>-cm", nil))},
+			},
+		},
+	)
 	rs, err := parseResourceSet(doc)
 	assert.FatalIf(t, err != nil, "parseResourceSet: %v", err)
 	assert.ErrorIf(t, rs.Name != "apps" || rs.Namespace != "flux-system",
@@ -539,9 +570,9 @@ spec:
 		{"required slash", "dependsOn", map[string]any{"apiVersion": "/"}, false},
 		{"required no version", "dependsOn", map[string]any{"apiVersion": "example.test/"}, false},
 		{"required multi slash", "dependsOn", map[string]any{"apiVersion": "example.test/v1/extra"}, false},
-		{"required core", "dependsOn", map[string]any{"apiVersion": "v1"}, true},
+		{"required core", "dependsOn", map[string]any{"apiVersion": corev1.SchemeGroupVersion.String()}, true},
 		{"optional omitted", "inputsFrom", map[string]any{}, true},
-		{"optional core", "inputsFrom", map[string]any{"apiVersion": "v1"}, true},
+		{"optional core", "inputsFrom", map[string]any{"apiVersion": corev1.SchemeGroupVersion.String()}, true},
 		{"optional empty", "inputsFrom", map[string]any{"apiVersion": ""}, false},
 		{"optional slash", "inputsFrom", map[string]any{"apiVersion": "/"}, false},
 		{"optional no version", "inputsFrom", map[string]any{"apiVersion": "example.test/"}, false},
@@ -557,13 +588,7 @@ spec:
 
 func TestParseResourceSet_PreservesEmptyNamespace(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata:
-  name: apps
-spec: {}
-`)
+	doc := manifesttest.Document(&fluxopv1.ResourceSet{Name: "apps", Spec: fluxopv1.ResourceSetSpec{}})
 	rs, err := parseResourceSet(doc)
 	assert.FatalIf(t, err != nil, "parseResourceSet: %v", err)
 	assert.ErrorIf(t, rs.Namespace != "",
@@ -586,39 +611,42 @@ func testParseDocPreservesEnvsubstFieldsCase(
 			var doc map[string]any
 			switch kind {
 			case KindKustomization:
-				doc = mustYAML(t, fmt.Sprintf(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec:
-  path: '%[1]s'
-  sourceRef: {kind: GitRepository, name: '%[1]s', namespace: '%[1]s'}
-  dependsOn: [{name: sibling, namespace: '%[1]s'}]
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]}
-`, value))
+				child := manifesttest.KustomizationFrom("apps", "child", value, manifesttest.GitSource(value, value))
+				child.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: "sibling", Namespace: value}}
+				child.Spec.PostBuild = &kustomizev1.PostBuild{
+					SubstituteFrom: []kustomizev1.SubstituteReference{
+						{Kind: "ConfigMap", Name: "optional", Optional: true},
+					},
+				}
+				doc = manifesttest.Document(child)
 			case KindGitRepository:
-				doc = mustYAML(t, fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: child, namespace: apps}
-spec:
-  url: '%[1]s'
-  ref: {branch: '%[1]s', tag: '%[1]s', semver: '%[1]s', commit: '%[1]s', name: '%[1]s'}
-`, value))
+				source := manifesttest.GitRepository("apps", "child", value)
+				source.Spec.Reference = &sourcev1.GitRepositoryRef{
+					Branch: value,
+					Tag:    value,
+					SemVer: value,
+					Commit: value,
+					Name:   value,
+				}
+				doc = manifesttest.Document(source)
 			case KindOCIRepository:
-				doc = mustYAML(t, fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: child, namespace: apps}
-spec:
-  url: '%[1]s'
-  ref: {tag: '%[1]s', semver: '%[1]s', digest: '%[1]s'}
-`, value))
+				doc = manifesttest.Document(
+					&sourcev1.OCIRepository{
+						Name:      "child",
+						Namespace: "apps",
+						Spec: sourcev1.OCIRepositorySpec{
+							URL:       value,
+							Reference: &sourcev1.OCIRepositoryRef{Tag: value, SemVer: value, Digest: value},
+						},
+					},
+				)
 			case KindHelmRelease:
 				doc = helmReleaseDoc(
-					t,
-					fmt.Sprintf(
-						"  valuesFrom: [{kind: ConfigMap, name: '%s', valuesKey: '%s', optional: true}]",
-						value,
-						value,
-					),
+					&helmv2.HelmReleaseSpec{
+						ValuesFrom: []helmv2.ValuesReference{
+							{Kind: KindConfigMap, Name: value, ValuesKey: value, Optional: true},
+						},
+					},
 				)
 			}
 			before := DeepCopyMap(doc)

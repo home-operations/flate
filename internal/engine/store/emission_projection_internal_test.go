@@ -6,6 +6,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -381,8 +386,8 @@ func testChildFootprintMatchesEmissionCase(t *testing.T, testCaseInput *string) 
 	}
 	generator := Child{
 		Obj: &manifest.RawObject{
-			APIVersion: "source.extensions.fluxcd.io/v1beta1",
-			Kind:       "ArtifactGenerator",
+			APIVersion: watcherv1.GroupVersion.String(),
+			Kind:       watcherv1.ArtifactGeneratorKind,
 			Name:       "generator",
 			Namespace:  "apps",
 			Spec: map[string]any{
@@ -515,17 +520,16 @@ func recordProjectionHistory(s *Store, owner manifest.NamedResource, children []
 
 func projectionApplicationChild(t *testing.T, source manifest.NamedResource, mode string) Child {
 	t.Helper()
-	document := map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "application", "namespace": "apps"},
-		"spec": map[string]any{
-			"path":      "./entry",
-			"sourceRef": map[string]any{"kind": source.Kind, "name": source.Name},
-		},
-	}
+	document := manifesttest.Document(
+		manifesttest.KustomizationFrom(
+			"apps",
+			"application",
+			"./entry",
+			kustomizev1.CrossNamespaceSourceReference{Kind: source.Kind, Name: source.Name},
+		),
+	)
 	if mode == "application-fluxinstance" {
-		document["apiVersion"], document["kind"] = "fluxcd.controlplane.io/v1", "FluxInstance"
+		document["apiVersion"], document["kind"] = fluxopv1.GroupVersion.String(), "FluxInstance"
 		document["spec"] = map[string]any{"sync": map[string]any{
 			"kind": source.Kind,
 			"name": source.Name,
@@ -559,8 +563,8 @@ func TestStore_UnpublishedDeclarationProduction(t *testing.T) {
 			}
 			parent := ownerID("parent")
 			declaration := manifest.NamedResource{
-				Group:     "source.extensions.fluxcd.io",
-				Kind:      "ArtifactGenerator",
+				Group:     watcherv1.GroupVersion.Group,
+				Kind:      watcherv1.ArtifactGeneratorKind,
 				Name:      "generator",
 				Namespace: "apps",
 			}

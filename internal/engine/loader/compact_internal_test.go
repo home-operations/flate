@@ -7,6 +7,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	internalkustomize "github.com/home-operations/flate/internal/engine/kustomize/krusty"
@@ -15,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,17 +29,11 @@ func TestLoader_CompactOwnedDataAuthority(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := fstest.MapFS{
-		"owner.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"owner",
-					"apps",
-					"  path: ./payload\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-				),
-			),
-		},
-		"payload/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"payload/cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data}\n")},
+		"owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "owner", "./payload", manifesttest.GitSource("", "cluster")),
+		),
+		"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"payload/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "data", nil)),
 	}
 	st := store.New()
 	st.SetArtifact(
@@ -84,7 +85,14 @@ func TestLoader_ConstructionReplacesDerivedRecords(t *testing.T) {
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 				"kustomization.yaml": {
 					Data: []byte(
-						"namespace: apps\nconfigMapGenerator: [{name: " + name + ", literals: ['KEY=value']}]\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								Namespace: "apps",
+								ConfigMapGenerator: []types.ConfigMapArgs{
+									{Name: name, LiteralSources: []string{"KEY=value"}},
+								},
+							},
+						),
 					),
 				},
 			}},
@@ -106,11 +114,16 @@ func TestLoader_CompactSourceHydrationSurvivesAdmission(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"source.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.test/first.git, secretRef: {name: first-auth}}\n",
-			),
-		},
+		"source.yaml": manifesttest.ManifestFile(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "apps",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:       "https://example.test/first.git",
+					SecretRef: &fluxmeta.LocalObjectReference{Name: "first-auth"},
+				},
+			},
+		),
 	}
 	st := store.New()
 	st.SetArtifact(
@@ -138,11 +151,16 @@ func TestLoader_CompactSourceHydrationSurvivesAdmission(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"source.yaml": {
-				Data: []byte(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.test/second.git, secretRef: {name: second-auth}}\n",
-				),
-			},
+			"source.yaml": manifesttest.ManifestFile(
+				&sourcev1.GitRepository{
+					Name:      "cluster",
+					Namespace: "apps",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://example.test/second.git",
+						SecretRef: &fluxmeta.LocalObjectReference{Name: "second-auth"},
+					},
+				},
+			),
 		}},
 	)
 	_, err = l.Load(t.Context(), root, manifest.NamedResource{}, nil)
@@ -167,27 +185,26 @@ func TestLoader_CompactOccurrenceCoordinates(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	file := filepath.Join(root, "bundle.yaml")
-	input := fstest.MapFS{"bundle.yaml": {Data: []byte(`{}
----
-apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: same, namespace: apps}
-  data: {VALUE: first}
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: same, namespace: apps}
-  data: {VALUE: second}
-- apiVersion: helm.toolkit.fluxcd.io/v2
-  kind: HelmRelease
-  metadata: {name: unrelated, namespace: apps}
-  spec:
-    interval: 1m
-    chart: {spec: {chart: example, sourceRef: {kind: HelmRepository, name: charts}}}
-    values: {unrelated: value}
-`)}}
+	unrelated := testutil.HelmRelease(
+		"unrelated",
+		"apps",
+		"example",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "charts"},
+	)
+	unrelated.Spec.Values = manifesttest.JSON(map[string]string{"unrelated": "value"})
+	input := fstest.MapFS{
+		"bundle.yaml": {
+			Data: []byte(
+				"{}\n---\n" + manifesttest.YAML(
+					manifesttest.List(
+						manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "first"}),
+						manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "second"}),
+						unrelated,
+					),
+				),
+			),
+		},
+	}
 	st := store.New()
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
@@ -228,12 +245,11 @@ func TestLoader_CompactUncertaintyBeforeDiscard(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	file := filepath.Join(root, "producer.yaml")
-	input := fstest.MapFS{"producer.yaml": {Data: []byte(`apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: "${CLUSTER_NAME:=biohazard}-vars", namespace: apps}
-spec:
-  target: {name: rendered-secret}
-`)}}
+	input := fstest.MapFS{
+		"producer.yaml": manifesttest.ManifestFile(
+			manifesttest.ExternalSecret("apps", "${CLUSTER_NAME:=biohazard}-vars", "rendered-secret"),
+		),
+	}
 	st := store.New()
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
@@ -271,30 +287,32 @@ func TestLoader_CompactContextualNamespace(t *testing.T) {
 			input := fstest.MapFS{
 				"entry/kustomization.yaml": {
 					Data: []byte(
-						"namespace: apps\nresources: [owner.yaml, namespace.yaml]\nreplacements: [{path: ../replacement.yaml}]\n",
-					),
-				},
-				"entry/owner.yaml": {
-					Data: []byte(
-						testutil.KustomizationYAML(
-							"owner",
-							"",
-							"  path: ./payload\n  sourceRef: {kind: GitRepository, name: cluster, namespace: apps}\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								Namespace:    "apps",
+								Resources:    []string{"owner.yaml", "namespace.yaml"},
+								Replacements: []types.ReplacementField{{Path: "../replacement.yaml"}},
+							},
 						),
 					),
 				},
-				"entry/namespace.yaml": {
-					Data: []byte("apiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n"),
-				},
+				"entry/owner.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom("", "owner", "./payload", manifesttest.GitSource("apps", "cluster")),
+				),
+				"entry/namespace.yaml": manifesttest.ManifestFile(&corev1.Namespace{Name: "apps"}),
 				"replacement.yaml": {
-					Data: []byte(strings.ReplaceAll(nsReplacementRule, "spec.targetNamespace", tc.field)),
+					Data: []byte(manifesttest.YAML([]types.ReplacementField{namespaceRule(tc.field)})),
 				},
-				"payload/kustomization.yaml": {Data: []byte("resources: [source.yaml]\n")},
-				"payload/source.yaml": {
-					Data: []byte(
-						"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart}\nspec: {url: oci://example.test/chart, ref: {tag: v1}}\n",
-					),
-				},
+				"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources("source.yaml"))},
+				"payload/source.yaml": manifesttest.ManifestFile(
+					&sourcev1.OCIRepository{
+						Name: "chart",
+						Spec: sourcev1.OCIRepositorySpec{
+							URL:       "oci://example.test/chart",
+							Reference: &sourcev1.OCIRepositoryRef{Tag: "v1"},
+						},
+					},
+				),
 			}
 			st := store.New()
 			st.SetArtifact(
@@ -386,10 +404,8 @@ func TestLoader_FreezeIncludesLateProducer(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-			"cm.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data, namespace: apps}\n"),
-			},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+			"cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "data", nil)),
 		}},
 	)
 	l := New(st)
@@ -410,8 +426,12 @@ func TestLoader_FreezeIncludesLateProducer(t *testing.T) {
 func TestLoader_CompactPinnedDeclaration(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "owner.yaml", testutil.KustomizationYAML("owner", "apps",
-		"  path: ./apps\n  sourceRef: {kind: GitRepository, name: pin, namespace: apps}\n"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"owner.yaml",
+		manifesttest.KustomizationFrom("apps", "owner", "./apps", manifesttest.GitSource("apps", "pin")),
+	)
 	st := store.New()
 	admitForTest(st, root)
 	source := &manifest.GitRepository{Name: "pin", Namespace: "apps"}
@@ -454,11 +474,9 @@ func TestLoader_CompactSourceAuthority(t *testing.T) {
 			st := store.New()
 			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
 				Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-					"source.yaml": {
-						Data: []byte(
-							"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.test/cluster.git}\n",
-						),
-					},
+					"source.yaml": manifesttest.ManifestFile(
+						manifesttest.GitRepository("apps", "cluster", "https://example.test/cluster.git"),
+					),
 				},
 			})
 			l := New(st)
@@ -515,7 +533,9 @@ func TestLoader_CompactSourceAuthority(t *testing.T) {
 
 func TestLoader_CompactOutsideInventoryCoverage(t *testing.T) {
 	t.Parallel()
-	const input = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://example.test/cluster.git}\n"
+	input := manifesttest.YAML(
+		manifesttest.GitRepository("apps", "cluster", "https://example.test/cluster.git"),
+	)
 	const firstFile = "first/source.yaml"
 	id := (&manifest.GitRepository{Name: "cluster", Namespace: "apps"}).Named()
 	for _, tc := range []struct {
@@ -528,15 +548,28 @@ func TestLoader_CompactOutsideInventoryCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "inventory/first.yaml",
-				testutil.KustomizationYAML("first", "apps", "  path: ./first\n"))
+			testutil.WriteManifests(
+				t,
+				root,
+				"inventory/first.yaml",
+				manifesttest.Kustomization("apps", "first", "./first"),
+			)
 			if tc.sameFile {
-				testutil.WriteFile(t, root, "first/kustomization.yaml", "namespace: apps\nresources: [source.yaml]\n")
+				testutil.WriteFile(
+					t,
+					root,
+					"first/kustomization.yaml",
+					manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"source.yaml"}}),
+				)
 				testutil.WriteFile(t, root, firstFile,
 					input+"---\n"+strings.Replace(input, "namespace: apps", "namespace: other", 1))
 			} else {
-				testutil.WriteFile(t, root, "inventory/second.yaml",
-					testutil.KustomizationYAML("second", "apps", "  path: ./second\n"))
+				testutil.WriteManifests(
+					t,
+					root,
+					"inventory/second.yaml",
+					manifesttest.Kustomization("apps", "second", "./second"),
+				)
 				testutil.WriteFile(t, root, firstFile, input)
 				testutil.WriteFile(t, root, tc.recordFile, input)
 			}

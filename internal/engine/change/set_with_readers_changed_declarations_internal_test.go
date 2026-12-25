@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/fstest"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,15 +30,19 @@ func TestSet_WithReadersChangedDeclarations(t *testing.T) {
 	for side := range inputs {
 		readers[side] = &digestReadFS{FS: fstest.MapFS{
 			"changed.yaml": {
-				Data: fmt.Appendf(
-					nil,
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: changed}\ndata: {value: side-%d}\n",
-					side,
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.ConfigMap(
+							"",
+							"changed",
+							map[string]string{"value": "side-" + strconv.Itoa(side)},
+						),
+					),
 				),
 			},
-			"stable.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: stable}\ndata: {value: same}\n"),
-			},
+			"stable.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("", "stable", map[string]string{"value": "same"}),
+			),
 		}}
 		inputs[side] = &store.SourceArtifact{FS: readers[side]}
 		indexes[side] = &manifest.DiscoveryIndex{
@@ -472,9 +478,7 @@ func TestQualify_ReplacesBootstrapInputFacts(t *testing.T) {
 		stores[side] = store.New()
 		files := fstest.MapFS{".sourceignore": {}}
 		if side == 0 {
-			files["input.yaml"] = &fstest.MapFile{
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\n"),
-			}
+			files["input.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "settings", nil))
 		}
 		stores[side].SetArtifact(
 			manifest.BootstrapSourceID,
@@ -575,7 +579,7 @@ func testSetInputVisibilityDuplicateSourcePolicyCase(
 ) {
 	t.Helper()
 
-	body := []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\n")
+	body := []byte(manifesttest.YAML(manifesttest.ConfigMap("apps", "settings", nil)))
 	before := fstest.MapFS{"a/input.yaml": {Data: body}, "b/input.yaml": {Data: body}, ".sourceignore": {}}
 	after := maps.Clone(before)
 	ignore := "a/input.yaml\n"

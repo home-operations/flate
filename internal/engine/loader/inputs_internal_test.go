@@ -10,6 +10,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/resmap"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/go-git/go-git/v6/plumbing/transport"
@@ -17,29 +26,13 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestFinalizeIndex_DuplicateDocumentKeys(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../shared]\nnamespace: one\nnamespace: two\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"shared/kustomization.yaml",
-		"resources: [cm.yaml]\npatches: [{path: ../inputs/ignored, path: ../inputs/patch}]\n",
-	)
-	testutil.WriteFile(t, root, "shared/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n")
-	testutil.WriteFile(t, root, "inputs/ignored", "[]\n")
-	testutil.WriteFile(t, root, "inputs/patch", "- op: add\n  path: /data\n  value: {key: changed}\n")
-	testutil.WriteFile(t, root, "alias/kustomization.yaml", "namespace: one\nx: &namespace y\n*namespace: z\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"merge/kustomization.yaml",
-		"a: &a {namespace: one}\nb: &b {namePrefix: pre-}\n<<: *a\n<<: *b\n",
-	)
+	root := testutil.DuplicateKustomizationKeys(t)
 	s := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./entry"}
 	s.AddObject(owner)
@@ -92,11 +85,11 @@ func TestTraversal_ImplicitMountedBoundary(t *testing.T) {
 		cache: map[string]document{},
 		views: map[string]fs.FS{
 			root: fstest.MapFS{
-				"entry/local.yaml":        {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: local}\n")},
+				"entry/local.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "local", nil)),
 				"entry/nested/decoy.yaml": {Data: []byte("decoy")},
 			},
 			filepath.Join(root, "entry", "nested"): fstest.MapFS{
-				"private.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: private}\n")},
+				"private.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "private", nil)),
 			},
 		},
 	}
@@ -130,30 +123,43 @@ func TestFinalizeIndex_ConfigurationBoundaries(t *testing.T) {
 func TestFinalizeIndex_ConfigurationInvokingLoader(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "configs/kustomization.yaml", "namespace: wrappers\nresources: [nested]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"configs/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "wrappers", Resources: []string{"nested"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"configs/nested/kustomization.yaml",
-		"resources: [../plugin.yaml]\ncomponents: [../component]\n",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"../plugin.yaml"}, Components: []string{"../component"}},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"configs/component/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [plugin.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"plugin.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"configs/component/plugin.yaml",
-		"apiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: nested}\nenvs: [extra.env]\n",
+		manifesttest.Builtin("nested", &builtins.SecretGeneratorPlugin{EnvSources: []string{"extra.env"}}),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"configs/plugin.yaml",
-		"apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [value.txt]\n",
+		manifesttest.Builtin("generated", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"value.txt"}}),
 	)
 	s := store.New()
 	for _, name := range []string{"a", "b"} {
@@ -161,7 +167,9 @@ func TestFinalizeIndex_ConfigurationInvokingLoader(t *testing.T) {
 			t,
 			root,
 			name+"/kustomization.yaml",
-			"resources: [../configs/plugin.yaml]\ngenerators: [../configs]\n",
+			manifesttest.YAML(
+				types.Kustomization{Resources: []string{"../configs/plugin.yaml"}, Generators: []string{"../configs"}},
+			),
 		)
 		testutil.WriteFile(t, root, name+"/value.txt", name)
 		testutil.WriteFile(t, root, name+"/extra.env", "VALUE="+name)
@@ -171,18 +179,20 @@ func TestFinalizeIndex_ConfigurationInvokingLoader(t *testing.T) {
 		t,
 		root,
 		"combined/kustomization.yaml",
-		"resources: [../a, ../b, dual.yaml]\ngenerators: [dual.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"../a", "../b", "dual.yaml"}, Generators: []string{"dual.yaml"}},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"combined/dual.yaml",
-		"apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: dual}\nfiles: [dual.txt]\n",
+		manifesttest.Builtin("dual", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"dual.txt"}}),
 	)
 	testutil.WriteFile(t, root, "combined/dual.txt", "dual input")
 	combined := &manifest.Kustomization{Name: "combined", Namespace: "apps", Path: "./combined"}
 	s.AddObject(combined)
-	testutil.WriteFile(t, root, "ordinary/kustomization.yaml", "resources: [../configs/plugin.yaml]\n")
+	testutil.WriteFile(t, root, "ordinary/kustomization.yaml", manifesttest.Resources("../configs/plugin.yaml"))
 	s.AddObject(&manifest.Kustomization{Name: "ordinary", Namespace: "apps", Path: "./ordinary"})
 	l := New(s)
 	idx := rendererFixture(t, l, root)
@@ -225,11 +235,12 @@ func TestFinalizeIndex_ConfigurationInvokingLoader(t *testing.T) {
 func TestFinalizeIndex_NestedConfigurationLoader(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, transformer string
-		warn              bool
+		name        string
+		transformer resmap.Configurable
+		warn        bool
 	}{
-		{"metadata", "kind: NamespaceTransformer\nnamespace: apps\n", false},
-		{"operand", "kind: PatchTransformer\npath: operand-patch\n", true},
+		{"metadata", &builtins.NamespaceTransformerPlugin{Namespace: "apps"}, false},
+		{"operand", &builtins.PatchTransformerPlugin{Path: "operand-patch"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -244,11 +255,17 @@ func TestFinalizeIndex_NestedConfigurationLoader(t *testing.T) {
 
 func TestLoader_InputRolesAndAdmission(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, patch, terminal string }{
-		{"modern", "patches: [{path: terminal.yaml}]", "apps/terminal.yaml"},
-		{"strategic", "patchesStrategicMerge: [terminal.yaml]", "apps/terminal.yaml"},
-		{"modern outside", "patches: [{path: ../inputs/terminal.yaml}]", "inputs/terminal.yaml"},
-		{"strategic outside", "patchesStrategicMerge: [../inputs/terminal.yaml]", "inputs/terminal.yaml"},
+	for _, tc := range []struct {
+		name     string
+		patch    *types.Kustomization
+		terminal string
+	}{
+		{"modern", &types.Kustomization{Patches: []types.Patch{{Path: "terminal.yaml"}}}, "apps/terminal.yaml"},
+		//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+		{"strategic", &types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{"terminal.yaml"}}, "apps/terminal.yaml"},
+		{"modern outside", &types.Kustomization{Patches: []types.Patch{{Path: "../inputs/terminal.yaml"}}}, "inputs/terminal.yaml"},
+		//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+		{"strategic outside", &types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{"../inputs/terminal.yaml"}}, "inputs/terminal.yaml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -261,24 +278,48 @@ func TestLoader_InputRolesAndAdmission(t *testing.T) {
 func TestAdmit_FluxComponentInputContexts(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "namespace: effective\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"components/a/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [secret.yaml]\ntransformers: [https://example.invalid/opaque]\n",
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "effective"}),
 	)
 	testutil.WriteFile(
 		t,
 		root,
+		"components/a/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion:   types.ComponentVersion,
+				Kind:         types.ComponentKind,
+				Resources:    []string{"secret.yaml"},
+				Transformers: []string{"https://example.invalid/opaque"},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
 		"components/a/secret.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: component}\nstringData: {KEY: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "component",
+				StringData: map[string]string{"KEY": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
+			},
+			map[string]any{"mac": "encrypted"},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"components/b/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nconfigMapGenerator: [{name: b, files: [value.txt]}]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion:         types.ComponentVersion,
+				Kind:               types.ComponentKind,
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "b", FileSources: []string{"value.txt"}}},
+			},
+		),
 	)
 	testutil.WriteFile(t, root, "components/b/value.txt", "value")
 	s := store.New()
@@ -339,36 +380,6 @@ func TestAdmit_FluxComponentInputContexts(t *testing.T) {
 		warnings[0].Category != manifest.WarnIncompleteInputCoverage, "component warnings crossed owners: %+v", warnings)
 }
 
-//nolint:paralleltest // The transport trap changes process-global HTTP and Git clients.
-func TestFinalizeIndex_ConfigurationCoverage(t *testing.T) {
-	trap := &configurationReadTrap{}
-	previousHTTP := http.DefaultTransport
-	http.DefaultTransport = trap
-	t.Cleanup(func() {
-		http.DefaultTransport = previousHTTP
-	})
-	for _, tc := range []struct {
-		name, config string
-		warn         bool
-	}{
-		{"namespace wrapper", "namespace: apps\nresources: [plugin.yaml]\n", false},
-		{"custom label operand", "resources: [plugin.yaml]\nlabels: [{pairs: {hidden: value}, fields: [{path: files}]}]\n", true},
-		{"metadata label", "resources: [plugin.yaml]\nlabels: [{pairs: {owner: apps}, fields: [{path: metadata/labels}]}]\n", false},
-		{"operand rewrite", "resources: [plugin.yaml]\npatches: [{target: {kind: ConfigMapGenerator}, patch: '[{\"op\":\"replace\",\"path\":\"/files/0\",\"value\":\"hidden.txt\"}]' }]\n", true},
-		{"aggregate", "resources: [plugin.yaml, https://example.invalid/z.yaml, https://example.invalid/a.yaml]\npatches: [{path: operand-patch}]\n", true},
-		{"unknown plugin", "resources: [plugin.yaml, unknown.yaml]\n", true},
-		{"remote file", "generators: [https://example.invalid/plugin.yaml]\n", true},
-		{"remote Git directory", "generators: [https://example.invalid/configs.git//generators?ref=main]\n", true},
-		{"remote subtree", "resources: [https://example.invalid/configs.git//generators?ref=main]\n", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testFinalizeIndexConfigurationCoverageCase(t, &tc)
-		},
-		)
-	}
-	assert.Equal(t, trap.calls, 0)
-}
-
 type configurationReadTrap struct{ calls int }
 
 func (r *configurationReadTrap) RoundTrip(*http.Request) (*http.Response, error) {
@@ -379,19 +390,29 @@ func (r *configurationReadTrap) RoundTrip(*http.Request) (*http.Response, error)
 func TestFinalizeIndex_FlatopsNamespaceWrappers(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kubernetes/transformers/kustomization.yaml", "resources: [namespace.yaml]\n")
-	testutil.WriteFile(t, root, "kubernetes/transformers/namespace.yaml", namespaceTransformer)
+	testutil.WriteFile(t, root, "kubernetes/transformers/kustomization.yaml", manifesttest.Resources("namespace.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"kubernetes/transformers/namespace.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+	)
 	s := store.New()
 	owners := make([]manifest.NamedResource, 0, 28)
 	for i := range 28 {
 		name := fmt.Sprintf("ns-%02d", i)
 		base := "kubernetes/apps/" + name
-		testutil.WriteFile(t, root, base+"/kustomization.yaml", "transformers: [transformers]\n")
+		testutil.WriteFile(
+			t,
+			root,
+			base+"/kustomization.yaml",
+			manifesttest.YAML(types.Kustomization{Transformers: []string{"transformers"}}),
+		)
 		testutil.WriteFile(
 			t,
 			root,
 			base+"/transformers/kustomization.yaml",
-			"namespace: "+name+"\nresources: [../../../transformers]\n",
+			manifesttest.YAML(types.Kustomization{Namespace: name, Resources: []string{"../../../transformers"}}),
 		)
 		owner := &manifest.Kustomization{Name: name, Namespace: "flux-system", Path: "./" + base}
 		s.AddObject(owner)
@@ -425,12 +446,12 @@ func testFinalizeIndexConfigurationBoundariesCase(
 	parent := t.TempDir()
 	root := filepath.Join(parent, "source")
 	input := fstest.MapFS{
-		"source/apps/kustomization.yaml": {Data: []byte("generators: [../../foreign/plugin.yaml]\n")},
-		"foreign/plugin.yaml": {
-			Data: []byte(
-				"apiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: foreign}\nfiles: [private.txt]\n",
-			),
+		"source/apps/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Generators: []string{"../../foreign/plugin.yaml"}})),
 		},
+		"foreign/plugin.yaml": manifesttest.ManifestFile(
+			manifesttest.Builtin("foreign", &builtins.SecretGeneratorPlugin{FileSources: []string{"private.txt"}}),
+		),
 	}
 	if *testCaseInput {
 		root = parent
@@ -489,32 +510,34 @@ func testFinalizeIndexNestedConfigurationLoaderCase(
 	t *testing.T,
 	testCaseInput *struct {
 		name        string
-		transformer string
+		transformer resmap.Configurable
 		warn        bool
 	},
 ) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "generators: [../config]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Generators: []string{"../config"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"config/kustomization.yaml",
-		"resources: [plugin.yaml]\ntransformers: [nested.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"plugin.yaml"}, Transformers: []string{"nested.yaml"}},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"config/plugin.yaml",
-		"apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [value.txt]\n",
+		manifesttest.Builtin("generated", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"value.txt"}}),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"config/nested.yaml",
-		"apiVersion: builtin\nmetadata: {name: nested}\n"+testCaseInput.transformer,
-	)
+	testutil.WriteManifests(t, root, "config/nested.yaml", manifesttest.Builtin("nested", testCaseInput.transformer))
 	testutil.WriteFile(t, root, "config/operand-patch", "[]\n")
 	testutil.WriteFile(t, root, "apps/value.txt", "value")
 	s := store.New()
@@ -547,52 +570,77 @@ func testFinalizeIndexNestedConfigurationLoaderCase(
 
 func testLoaderInputRolesAndAdmissionCase(t *testing.T, testCaseInput *struct {
 	name     string
-	patch    string
+	patch    *types.Kustomization
 	terminal string
 },
 ) {
 	t.Helper()
 
 	root := t.TempDir()
+	spec := testCaseInput.patch
+	spec.Namespace = "projected"
+	spec.Resources = []string{"dual.yaml"}
+	spec.ConfigMapGenerator = []types.ConfigMapArgs{{Name: "data", FileSources: []string{"dual.yaml"}}}
+	spec.Generators = []string{"configuration.yaml", "configuration"}
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		"namespace: projected\nresources: [dual.yaml]\nconfigMapGenerator: [{name: data, files: [dual.yaml]}]\n"+testCaseInput.patch+"\ngenerators: [configuration.yaml, configuration]\n",
+		manifesttest.YAML(spec),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(t, root, "apps/dual.yaml", manifesttest.Kustomization("authored", "dual", "./child"))
+	testutil.WriteManifests(
 		t,
 		root,
-		"apps/dual.yaml",
-		testutil.KustomizationYAML("dual", "authored", "  path: ./child\n"),
+		testCaseInput.terminal,
+		manifesttest.Kustomization("authored", "terminal", "./hidden"),
 	)
-	testutil.WriteFile(
+	producer2 := manifesttest.ExternalSecret("", "config", "hidden")
+	assert.NoError(
 		t,
-		root, testCaseInput.terminal, testutil.KustomizationYAML("terminal", "authored", "  path: ./hidden\n"),
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"secretKey": "KEY", "remoteRef": map[string]any{"key": "hidden"}}},
+			"spec",
+			"data",
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/configuration.yaml",
-		"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: hidden-config, namespace: authored}\nspec: {path: ./hidden}\n---\napiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: config}\nspec: {target: {name: hidden}, data: [{secretKey: KEY, remoteRef: {key: hidden}}]}\n",
+		manifesttest.Kustomization("authored", "hidden-config", "./hidden"),
+		producer2,
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/configuration/kustomization.yaml",
-		"namespace: configuration-only\nresources: [flux.yaml, external.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{Namespace: "configuration-only", Resources: []string{"flux.yaml", "external.yaml"}},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/configuration/flux.yaml",
-		testutil.KustomizationYAML("directory-config", "authored", "  path: ./hidden\n"),
+		manifesttest.Kustomization("authored", "directory-config", "./hidden"),
+	)
+	producer3 := manifesttest.ExternalSecret("", "directory-config", "directory-secret")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer3.Object,
+			[]any{map[string]any{"secretKey": "KEY", "remoteRef": map[string]any{"key": "hidden"}}},
+			"spec",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/configuration/external.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: directory-config}\nspec: {target: {name: directory-secret}, data: [{secretKey: KEY, remoteRef: {key: hidden}}]}\n",
+		manifesttest.YAML(producer3),
 	)
 	s := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./apps"}
@@ -656,90 +704,4 @@ func testLoaderInputRolesAndAdmissionCase(t *testing.T, testCaseInput *struct {
 				l.documents.cache[filepath.Join(root, testCaseInput.terminal)].objects,
 			) != 0, "%s", "terminal-only patch retained raw admission evidence")
 	}
-}
-
-func testFinalizeIndexConfigurationCoverageCase(
-	t *testing.T,
-	testCaseInput *struct {
-		name   string
-		config string
-		warn   bool
-	},
-) {
-	t.Helper()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "generators: [../config]\n")
-	testutil.WriteFile(t, root, "config/kustomization.yaml", testCaseInput.config)
-	testutil.WriteFile(
-		t,
-		root,
-		"config/plugin.yaml",
-		"apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: values}\nfiles: [value.txt]\n",
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"config/unknown.yaml",
-		"apiVersion: example.invalid/v1\nkind: UnknownPlugin\nmetadata: {name: opaque}\nfiles: [../shared/value.txt]\n",
-	)
-	testutil.WriteFile(t, root, "apps/value.txt", "known")
-	testutil.WriteFile(t, root, "shared/value.txt", "hidden remote input")
-	testutil.WriteFile(
-		t,
-		root,
-		"clean/kustomization.yaml",
-		"resources: [https://example.invalid/ordinary.yaml]\n",
-	)
-	s := store.New()
-	owner := &manifest.Kustomization{Name: "apps", Namespace: "apps", Path: "./apps"}
-	s.AddObject(owner)
-	s.AddObject(&manifest.Kustomization{Name: "clean", Namespace: "clean", Path: "./clean"})
-	l := New(s)
-	rendererFixture(t, l, root)
-	first := s.Warnings()
-	if testCaseInput.warn {
-		assert.FatalIf(t, len(first) != 1 || first[0].Resource != owner.Named() ||
-			first[0].Category != manifest.WarnIncompleteInputCoverage ||
-			first[0].Count != 1 ||
-			!strings.Contains(
-				first[0].Message,
-				"render the full tree to inspect all inputs",
-			), "incomplete warning = %+v", first)
-	} else {
-		assert.FatalIf(t, len(first) != 0, "safe namespace wrapper warned: %+v", first)
-	}
-	if !strings.HasPrefix(testCaseInput.name, "remote") {
-		assert.Diff(
-			t,
-			l.Index.Readers["apps/value.txt"],
-			[]manifest.FileReader{{Reader: owner.Named(), Source: manifest.BootstrapSourceID}},
-		)
-	}
-	if testCaseInput.warn {
-		declaring := "config/kustomization.yaml"
-		if testCaseInput.name == "unknown plugin" {
-			declaring = "config/unknown.yaml"
-		}
-		assert.FatalIf(t, len(first[0].Detail) == 0 || !strings.Contains(first[0].Detail[0], declaring) ||
-			!slices.IsSorted(first[0].Detail), "missing declaring source or unstable detail: %+v", first)
-	}
-	assert.FatalIf(
-		t,
-		len(l.Index.Readers["shared/value.txt"]) != 0,
-		"%s",
-		"opaque remote content invented a local reader",
-	)
-	assert.FatalIf(
-		t,
-		testCaseInput.name == "unknown plugin" && !slices.ContainsFunc(first[0].Detail, func(detail string) bool {
-			return strings.Contains(detail, "unknown plugin configuration may read additional files")
-		}),
-		"missing unknown-plugin uncertainty: %+v",
-		first,
-	)
-	{
-		err := l.FinalizeIndex(t.Context(), root, true)
-		assert.NoError(t, err)
-	}
-	assert.Diff(t, s.Warnings(), first)
 }

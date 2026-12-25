@@ -3,6 +3,11 @@ package orchestrator
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -26,7 +31,7 @@ func TestCollectManifests_GeneratedOverlap(t *testing.T) {
 			st := store.New()
 			generator := &manifest.RawObject{
 				APIVersion: manifest.FluxOperatorDomain + "/v1",
-				Kind:       "FluxInstance",
+				Kind:       fluxopv1.FluxInstanceKind,
 				Name:       "instance",
 				Namespace:  "flux-system",
 			}
@@ -57,15 +62,14 @@ func TestCollectManifests_GeneratedOverlap(t *testing.T) {
 			ownerKeys := generated.EmissionPolicy().OwnerKeys
 			for _, producer := range producers {
 				id := producer.Named()
-				doc := map[string]any{
-					"apiVersion": "v1",
-					"kind":       manifest.KindConfigMap,
-					"metadata": map[string]any{
-						"name": shared.Name, "namespace": shared.Namespace,
-						"labels": map[string]any{ownerKeys[0]: "same-owner", ownerKeys[1]: "apps"},
+				doc := manifesttest.Document(
+					&corev1.ConfigMap{
+						Data:      map[string]string{"value": id.Name},
+						Labels:    map[string]string{ownerKeys[0]: "same-owner", ownerKeys[1]: "apps"},
+						Name:      shared.Name,
+						Namespace: shared.Namespace,
 					},
-					"data": map[string]any{"value": id.Name},
-				}
+				)
 				docs := []map[string]any{doc}
 				if producer == authored {
 					docs = append(docs, unrelated)

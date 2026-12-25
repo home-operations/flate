@@ -225,6 +225,9 @@ func (c *admissionClosure) refreshPrerequisites(
 	previous *store.ReadSet,
 	request *PrepareRequest,
 ) error {
+	if request.Invocation && !c.session.comparisonOnly {
+		c.proposal.reads.ReserveIndex(c.facts.SelectionIndex())
+	}
 	c.ownerCandidates, c.ownersKnown = c.ownerCandidates[:0], false
 	c.bootstrapOwners = nil
 	clear(c.capturedRoots)
@@ -545,6 +548,8 @@ func (c *admissionClosure) seedAdmission(
 			if err := c.start(ctx, materializers); err != nil {
 				return err
 			}
+		} else if c.proposal.Request.construction {
+			c.demandComparisonSources()
 		}
 		for _, owner := range c.session.orderingComparison {
 			c.needOrderingOwner(manifest.NamedResource{}, owner)

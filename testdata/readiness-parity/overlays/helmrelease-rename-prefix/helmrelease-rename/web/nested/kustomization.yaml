@@ -1,3 +1,0 @@
-namespace: web
-resources: [web.yaml]
-namePrefix: x-

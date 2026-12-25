@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"slices"
@@ -11,6 +10,19 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -19,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,23 +51,19 @@ func TestOrchestrator_Render(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			"apps",
+			"./apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: hello
-data: {k: v}
-`)
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "apps/cm.yaml", manifesttest.ConfigMap("", "hello", map[string]string{"k": "v"}))
 
 	renderedSingleton3, err := renderTreesForTest(context.Background(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -92,14 +101,12 @@ func TestOrchestrator_TypedNullErrors(t *testing.T) {
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			t.Parallel()
+			invalid := manifesttest.Document(manifesttest.Kustomization("flux-system", "apps", "./apps"))
+			invalid["spec"].(map[string]any)[tc.field] = []any{nil}
 			dir := testutil.WriteTree(t, map[string]string{
-				"ks.yaml": testutil.KustomizationYAML(
-					"apps",
-					"flux-system",
-					"  path: ./apps\n  "+tc.field+": [null]\n",
-				),
-				"apps/kustomization.yaml": "resources: [cm.yaml]\n",
-				"apps/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n",
+				"ks.yaml":                 manifesttest.YAML(invalid),
+				"apps/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+				"apps/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "demo", nil)),
 			})
 			renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 				[]Tree{{Path: dir, RepoRoot: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -131,60 +138,57 @@ func TestOrchestrator_TypedNullErrors(t *testing.T) {
 func TestOrchestrator_Render_RSExtensionAttributedToParentKS(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("ks.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"ks.yaml",
-		testutil.KustomizationYAML(
-			"apps",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"apps",
+			"./apps",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", `namespace: flux-system
-resources: [rsip.yaml]
-generatorOptions:
-  disableNameSuffixHash: true
-configMapGenerator:
-  - name: acl
-    literals: [seed=value]
-patches:
-  - target: {kind: ConfigMap, name: acl}
-    patch: |
-      - op: replace
-        path: /apiVersion
-        value: fluxcd.controlplane.io/v1
-      - op: replace
-        path: /kind
-        value: ResourceSet
-      - op: remove
-        path: /data
-      - op: add
-        path: /spec
-        value:
-          inputsFrom:
-            - apiVersion: fluxcd.controlplane.io/v1
-              kind: ResourceSetInputProvider
-              selector:
-                matchLabels: {role: db}
-          resourcesTemplate: |
-            apiVersion: external-secrets.io/v1
-            kind: ExternalSecret
-            metadata: {name: acl, namespace: flux-system}
-            spec:
-              target: {name: acl}
-`)
-	testutil.WriteFile(t, dir, "apps/rsip.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata:
-  name: rsip
-  namespace: flux-system
-  labels: {role: db}
-spec:
-  type: Static
-  defaultValues: {user: alice}
-`)
+	spec := fluxopv1.ResourceSetSpec{
+		InputsFrom: []fluxopv1.InputProviderReference{
+			{
+				APIVersion: fluxopv1.GroupVersion.String(),
+				Kind:       manifest.KindResourceSetInputProvider,
+				Selector:   &metav1.LabelSelector{MatchLabels: map[string]string{"role": "db"}},
+			},
+		},
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ExternalSecret("flux-system", "acl", "acl")),
+	}
+	patch := []fluxpatch.JSON6902{
+		{Op: "replace", Path: "/apiVersion", Value: manifesttest.JSON(fluxopv1.GroupVersion.String())},
+		{Op: "replace", Path: "/kind", Value: manifesttest.JSON(manifest.KindResourceSet)},
+		{Op: "remove", Path: "/data"},
+		{Op: "add", Path: "/spec", Value: manifesttest.JSON(spec)},
+	}
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.YAML(types.Kustomization{
+		Namespace:          "flux-system",
+		Resources:          []string{"rsip.yaml"},
+		GeneratorOptions:   &types.GeneratorOptions{DisableNameSuffixHash: true},
+		ConfigMapGenerator: []types.ConfigMapArgs{{Name: "acl", LiteralSources: []string{"seed=value"}}},
+		Patches: []types.Patch{
+			{Target: &types.Selector{Kind: manifest.KindConfigMap, Name: "acl"}, Patch: manifesttest.YAML(patch)},
+		},
+	}))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/rsip.yaml",
+		&fluxopv1.ResourceSetInputProvider{
+			Name:      "rsip",
+			Namespace: "flux-system",
+			Labels:    map[string]string{"role": "db"},
+			Spec: fluxopv1.ResourceSetInputProviderSpec{
+				Type:          fluxopv1.InputProviderStatic,
+				DefaultValues: fluxopv1.ResourceSetInput{"user": manifesttest.JSON("alice")},
+			},
+		},
+	)
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 2})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -193,7 +197,7 @@ spec:
 		assert.FatalIf(t, localErr != nil, "%v", localErr)
 	}
 	rsID := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSet,
 		Namespace: "flux-system",
 		Name:      "acl",
@@ -243,28 +247,33 @@ func TestOrchestrator_AllowMissingSecretsPropagates(t *testing.T) {
 	dir := t.TempDir()
 	privateRegistryResult1 := privateRegistry(t)
 	registryURL, registryConfig := privateRegistryResult1.url, privateRegistryResult1.credentials
-	testutil.WriteFile(t, dir, "oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: private-app
-  namespace: default
-spec:
-  interval: 5m
-  insecure: true
-  url: %s/private/app
-  secretRef:
-    name: ghcr-creds
-`, registryURL))
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
-		"ks.yaml",
-		testutil.KustomizationYAML(
-			"private-app",
-			"default",
-			"  interval: 5m\n  path: ./app\n  sourceRef:\n    kind: OCIRepository\n    name: private-app\n    namespace: default\n",
-		),
+		"oci.yaml",
+		&sourcev1.OCIRepository{
+			Name:      "private-app",
+			Namespace: "default",
+			Spec: sourcev1.OCIRepositorySpec{
+				Interval:  &metav1.Duration{Duration: 5 * time.Minute},
+				Insecure:  true,
+				URL:       registryURL + "/private/app",
+				SecretRef: &fluxmeta.LocalObjectReference{Name: "ghcr-creds"},
+			},
+		},
 	)
+	owner := manifesttest.KustomizationFrom(
+		"default",
+		"private-app",
+		"./app",
+		kustomizev1.CrossNamespaceSourceReference{
+			Kind:      sourcev1.OCIRepositoryKind,
+			Name:      "private-app",
+			Namespace: "default",
+		},
+	)
+	owner.Spec.Interval.Duration = 5 * time.Minute
+	testutil.WriteManifests(t, dir, "ks.yaml", owner)
 
 	renderedSingleton4, err := renderTreesForTest(context.Background(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -279,7 +288,7 @@ spec:
 	assert.FatalIf(t, err != nil, "Render: %v", err)
 
 	ociID := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindOCIRepository,
 		Namespace: "default",
 		Name:      "private-app",
@@ -318,30 +327,38 @@ func TestOrchestrator_AllowMissingSecretsHRSkipsBeforePull(t *testing.T) {
 	dir := t.TempDir()
 	privateRegistryResult2 := privateRegistry(t)
 	registryURL, registryConfig := privateRegistryResult2.url, privateRegistryResult2.credentials
-	testutil.WriteFile(t, dir, "oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: app-template
-  namespace: flux-system
-spec:
-  interval: 5m
-  insecure: true
-  url: %s/private/chart
-  secretRef:
-    name: ghcr-creds
-`, registryURL))
-	testutil.WriteFile(t, dir, "hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: demo
-  namespace: default
-spec:
-  interval: 5m
-  chartRef:
-    kind: OCIRepository
-    name: app-template
-    namespace: flux-system
-`)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"oci.yaml",
+		&sourcev1.OCIRepository{
+			Name:      "app-template",
+			Namespace: "flux-system",
+			Spec: sourcev1.OCIRepositorySpec{
+				Interval:  &metav1.Duration{Duration: 5 * time.Minute},
+				Insecure:  true,
+				URL:       registryURL + "/private/chart",
+				SecretRef: &fluxmeta.LocalObjectReference{Name: "ghcr-creds"},
+			},
+		},
+	)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"hr.yaml",
+		&helmv2.HelmRelease{
+			Name:      "demo",
+			Namespace: "default",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: 5 * time.Minute},
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "app-template",
+					Namespace: "flux-system",
+				},
+			},
+		},
+	)
 
 	renderedSingleton5, err := renderTreesForTest(context.Background(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -378,6 +395,7 @@ func keysOf[V any](m map[manifest.NamedResource]V) []manifest.NamedResource {
 	return out
 }
 
+//nolint:tparallel // Priming must release the cache owner before the changed-only invocation reopens the same directory.
 func TestOrchestrator_ChangedOnlyKeepsSubstituteFromProducer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -385,122 +403,134 @@ func TestOrchestrator_ChangedOnlyKeepsSubstituteFromProducer(t *testing.T) {
 		t,
 		dir,
 		"kustomization.yaml",
-		"resources: [kubernetes/flux/cluster-apps.yaml, kubernetes/flux/cluster-vars.yaml]\n",
+		manifesttest.Resources("kubernetes/flux/cluster-apps.yaml", "kubernetes/flux/cluster-vars.yaml"),
 	)
 
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/flux/cluster-apps.yaml",
-		testutil.KustomizationYAML("cluster-apps", "flux-system", `  interval: 10m
-  path: ./kubernetes/apps
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-  postBuild:
-    substituteFrom:
-      - kind: ConfigMap
-        name: cluster-settings
-`),
+	ownerOwner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"cluster-apps",
+		"./kubernetes/apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(
+	ownerOwner.Spec.Interval.Duration = 10 * time.Minute
+	ownerOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-settings")
+	ownerOwner.Spec.Prune = true
+	testutil.WriteManifests(t, dir, "kubernetes/flux/cluster-apps.yaml", ownerOwner)
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/flux/cluster-vars.yaml",
-		testutil.KustomizationYAML(
-			"cluster-vars",
-			"flux-system",
-			"  interval: 10m\n  path: ./kubernetes/flux/vars\n  prune: true\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+		&kustomizev1.Kustomization{
+			Name:      "cluster-vars",
+			Namespace: "flux-system",
+			Spec: kustomizev1.KustomizationSpec{
+				Interval:  metav1.Duration{Duration: 10 * time.Minute},
+				Path:      "./kubernetes/flux/vars",
+				Prune:     true,
+				SourceRef: manifesttest.GitSource("flux-system", "flux-system"),
+			},
+		},
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/flux/vars/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{Namespace: "flux-system", Components: []string{"../../components/cluster-settings"}},
 		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/flux/vars/kustomization.yaml", `namespace: flux-system
-components:
-  - ../../components/cluster-settings
-`)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/components/cluster-settings/kustomization.yaml",
-		`apiVersion: kustomize.config.k8s.io/v1alpha1
-kind: Component
-resources:
-  - cluster-settings.yaml
-  - retained.yaml
-`,
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"cluster-settings.yaml", "retained.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/components/cluster-settings/cluster-settings.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cluster-settings
-data:
-  CLUSTER_DOMAIN: example.test
-`)
-	testutil.WriteFile(
+	testutil.WriteManifests(
+		t,
+		dir,
+		"kubernetes/components/cluster-settings/cluster-settings.yaml",
+		manifesttest.ConfigMap("", "cluster-settings", map[string]string{"CLUSTER_DOMAIN": "example.test"}),
+	)
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/components/cluster-settings/retained.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: retained}\ndata: {value: kept}\n",
+		manifesttest.ConfigMap("", "retained", map[string]string{"value": "kept"}),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/apps/consumed.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumed, namespace: flux-system}\ndata: {domain: '${CLUSTER_DOMAIN}'}\n",
+		manifesttest.ConfigMap("flux-system", "consumed", map[string]string{"domain": "${CLUSTER_DOMAIN}"}),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml", `resources:
-  - communication/ntfy/ks.yaml
-  - consumed.yaml
-`)
 	testutil.WriteFile(
 		t,
 		dir,
-		"kubernetes/apps/communication/ntfy/ks.yaml",
-		testutil.KustomizationYAML("ntfy", "communication", `  interval: 10m
-  path: ./kubernetes/apps/communication/ntfy/app
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-`),
+		"kubernetes/apps/kustomization.yaml",
+		manifesttest.Resources("communication/ntfy/ks.yaml", "consumed.yaml"),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/apps/communication/ntfy/app/kustomization.yaml", `resources:
-  - helmrelease.yaml
-`)
+	ntfy := manifesttest.KustomizationFrom(
+		"communication",
+		"ntfy",
+		"./kubernetes/apps/communication/ntfy/app",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	ntfy.Spec.Interval.Duration = 10 * time.Minute
+	ntfy.Spec.Prune = true
+	testutil.WriteManifests(t, dir, "kubernetes/apps/communication/ntfy/ks.yaml", ntfy)
 	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/apps/communication/ntfy/app/kustomization.yaml",
+		manifesttest.Resources("helmrelease.yaml"),
+	)
+	testutil.WriteManifests(
 		t,
 		dir,
 		"kubernetes/apps/communication/ntfy/app/helmrelease.yaml",
-		`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: ntfy
-  namespace: communication
-spec:
-  interval: 10m
-  suspend: true
-  chartRef:
-    kind: OCIRepository
-    name: ntfy
-    namespace: flux-system
-`,
+		&helmv2.HelmRelease{
+			Name:      "ntfy",
+			Namespace: "communication",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: 10 * time.Minute},
+				Suspend:  true,
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "ntfy",
+					Namespace: "flux-system",
+				},
+			},
+		},
 	)
 
 	input := &countedProducerFS{FS: os.DirFS(dir)}
 	artifact := &store.SourceArtifact{Provider: store.ProviderInput, FS: input, LocalPath: dir, Key: "fixture-pin"}
 	cacheDir := t.TempDir()
-	prime, err := newTestOrchestrator(
-		t,
-		Tree{Path: dir, RepoRoot: dir, Input: artifact},
-		Config{CacheDir: cacheDir, Concurrency: 2},
-	)
-	assert.NoError(t, err)
-	assert.NoError(t, prime.bootstrap(t.Context()))
-	assert.NoError(t, prime.run(t.Context()))
-	prime.stop()
+	producerID := testutil.KustomizationID("flux-system", "cluster-vars")
+	t.Run("prime", func(t *testing.T) {
+		prime, err := newTestOrchestrator(
+			t,
+			Tree{Path: dir, RepoRoot: dir, Input: artifact},
+			Config{CacheDir: cacheDir, Concurrency: 2, RecordWork: true},
+		)
+		assert.NoError(t, err)
+		assert.NoError(t, prime.bootstrap(t.Context()))
+		assert.NoError(t, prime.run(t.Context()))
+		assert.Equal(
+			t,
+			workCounts(prime.freezeWork(), producerID, manifest.WorkKustomize),
+			manifest.WorkCounts{Attempts: 1, Completed: 1},
+		)
+	})
+
 	coldReads := input.reads.Swap(0)
+	coldRetained := input.retained.Swap(0)
 
 	o, err := newTestOrchestrator(t, Tree{
 		Path: dir, RepoRoot: dir, Input: artifact,
@@ -511,7 +541,7 @@ spec:
 			"kubernetes/apps/communication/ntfy/app/helmrelease.yaml",
 		}),
 	}, Config{
-		CacheDir: cacheDir, Concurrency: 2,
+		CacheDir: cacheDir, Concurrency: 2, RecordWork: true,
 	},
 	)
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -521,7 +551,6 @@ spec:
 		assert.FatalIf(t, err != nil, "Bootstrap: %v", err)
 	}
 
-	producerID := testutil.KustomizationID("flux-system", "cluster-vars")
 	f := o.selection
 	assert.FatalIf(t, f == nil, "selection session is nil; ExternalChanges should activate changed-only mode")
 	assert.FatalIf(t, !f.Snapshot().Reconcile(producerID),
@@ -566,35 +595,34 @@ spec:
 	)
 	retainedID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "flux-system", Name: "retained"}
 	assert.FatalIf(t, o.store.GetObject(retainedID) == nil, "%v", "persisted producer lost its retained child")
-	reason := sourcecache.RenderPersistenceDisabledReason()
-	t.Logf(
-		"render persistence reason=%q backing=disk cold_reads=%d warm_reads=%d",
-		reason,
-		coldReads,
-		input.reads.Load(),
-	)
-	if reason == "" {
-		{
-			warmReads := input.reads.Load()
-			assert.FatalIf(
-				t,
-				warmReads >= coldReads,
-				"persisted producer rebuilt: cold reads=%d, warm reads=%d",
-				coldReads,
-				warmReads,
-			)
-		}
-		t.Logf("persisted producer skipped source reads: cold=%d warm=%d", coldReads, input.reads.Load())
+	warmReads := input.reads.Load()
+	warmRetained := input.retained.Load()
+	t.Logf("reads: before=%d,%d, after=%d,%d", coldReads, coldRetained, warmReads, warmRetained)
+	want := manifest.WorkCounts{Attempts: 1, Completed: 1}
+	if sourcecache.RenderPersistenceDisabledReason() == "" {
+		want = manifest.WorkCounts{}
+		assert.FatalIf(
+			t,
+			warmReads >= coldReads,
+			"persisted producer rebuilt: cold reads=%d, warm reads=%d",
+			coldReads,
+			warmReads,
+		)
 	} else {
-		assert.Equal(t, coldReads, int32(9))
-		assert.Equal(t, input.reads.Load(), int32(5))
+		// The consumer may promote its input before its owner publishes. The retained sibling never needs promotion.
+		assert.Equal(t, coldRetained, int32(6))
+		assert.Equal(t, warmRetained, int32(6))
+		assert.Equal(t, coldReads == coldRetained || coldReads == coldRetained+1, true)
+		assert.Equal(t, warmReads == warmRetained || warmReads == warmRetained+1, true)
 	}
+	assert.Equal(t, workCounts(o.freezeWork(), producerID, manifest.WorkKustomize), want)
 }
 
 type countedProducerFS struct {
 	fs.FS
 
-	reads atomic.Int32
+	reads    atomic.Int32
+	retained atomic.Int32
 }
 
 func testRSEmissionGroupingCase(t *testing.T, testCaseInput *bool,
@@ -615,12 +643,7 @@ func testRSEmissionGroupingCase(t *testing.T, testCaseInput *bool,
 		},
 	}
 	o := &Orchestrator{store: s, index: index}
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-		"data":       map[string]any{"value": "equal"},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", "shared", map[string]string{"value": "equal"}))
 	parseChildrenForTestResult3 := parseChildrenForTest(parent, []map[string]any{doc}, manifest.ParseDocOptions{})
 	children, docs := parseChildrenForTestResult3.Children, parseChildrenForTestResult3.Documents
 	ids := []manifest.NamedResource{a.Named(), b.Named()}

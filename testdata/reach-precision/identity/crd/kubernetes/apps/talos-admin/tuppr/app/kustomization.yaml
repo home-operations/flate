@@ -1,3 +1,0 @@
-namespace: talos-admin
-resources:
-- application.yaml

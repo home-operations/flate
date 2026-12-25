@@ -5,6 +5,10 @@ import (
 	"strconv"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
@@ -20,7 +24,7 @@ import (
 )
 
 func BenchmarkCollectDeps_Scope(b *testing.B) {
-	for _, target := range []struct{ api, kind string }{{"apiextensions.k8s.io/v1", manifest.KindCustomResourceDefinition}, {"v1", manifest.KindConfigMap}, {"example.com/v1", "Widget"}} {
+	for _, target := range []struct{ api, kind string }{{apix.SchemeGroupVersion.String(), manifest.KindCustomResourceDefinition}, {"v1", manifest.KindConfigMap}, {"example.com/v1", "Widget"}} {
 		b.Run(target.kind, func(b *testing.B) {
 			c := gateExecution(New(store.New(), task.NewBounded(2)), manifest.NamedResource{})
 			rs := &manifest.ResourceSet{
@@ -40,11 +44,11 @@ func TestDependencies_Resourceset_ScopeAndImmutability(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ api, kind, namespace, want string }{
-		{"apiextensions.k8s.io/v1", manifest.KindCustomResourceDefinition, "", ""},
-		{"rbac.authorization.k8s.io/v1", "ClusterRole", "", ""},
+		{apix.SchemeGroupVersion.String(), manifest.KindCustomResourceDefinition, "", ""},
+		{rbacv1.SchemeGroupVersion.String(), "ClusterRole", "", ""},
 		{"v1", "Namespace", "", ""},
-		{"apiextensions.k8s.io/v1", manifest.KindCustomResourceDefinition, "explicit", ""},
-		{"rbac.authorization.k8s.io/v1", "ClusterRole", "explicit", ""},
+		{apix.SchemeGroupVersion.String(), manifest.KindCustomResourceDefinition, "explicit", ""},
+		{rbacv1.SchemeGroupVersion.String(), "ClusterRole", "explicit", ""},
 		{"v1", "Namespace", "explicit", ""},
 		{"v1", manifest.KindConfigMap, "", "apps"},
 		{"example.com/v1", "Widget", "other", "other"},
@@ -132,7 +136,7 @@ func TestCollectDeps_ParentAndInputs(t *testing.T) {
 			}
 			rs.InputsFrom = append(rs.InputsFrom, rs.InputsFrom[0],
 				fluxopv1.InputProviderReference{APIVersion: "example.test/v1", Name: "named"},
-				fluxopv1.InputProviderReference{APIVersion: "v1", Name: "named"},
+				fluxopv1.InputProviderReference{APIVersion: corev1.SchemeGroupVersion.String(), Name: "named"},
 				fluxopv1.InputProviderReference{Kind: manifest.KindResourceSet, Name: "named"})
 			want := slices.Grow([]manifest.DependencyRef{
 				{NamedResource: dependency.Named()},

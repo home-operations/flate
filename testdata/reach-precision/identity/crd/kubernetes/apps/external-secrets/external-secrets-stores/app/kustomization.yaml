@@ -1,3 +1,0 @@
-namespace: external-secrets
-resources:
-- application.yaml

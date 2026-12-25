@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/resourceset"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
@@ -17,11 +19,11 @@ func TestRender_UsesOneProviderQuery(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "apps", Namespace: "apps",
 		InputsFrom:        []fluxopv1.InputProviderReference{{Name: "provider"}},
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.value >>'}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "<< inputs.value >>", nil)),
 	}
 	provider := &manifest.ResourceSetInputProvider{
 		Name: "provider", Namespace: "apps",
-		DefaultValues: fluxopv1.ResourceSetInput{"value": jsonTmpl(t, `"captured"`)},
+		DefaultValues: fluxopv1.ResourceSetInput{"value": manifesttest.JSON("captured")},
 	}
 	calls := 0
 	docs, _, err := renderProviders(

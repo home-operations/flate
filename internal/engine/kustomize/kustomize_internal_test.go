@@ -6,10 +6,18 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	kustomizestate "github.com/home-operations/flate/internal/engine/kustomize/krusty"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -35,12 +43,7 @@ func TestRender_RespectsCanceledContext(t *testing.T) {
 				Source: localSource(t, t.TempDir()),
 
 				SubPath: ".",
-				Spec: parsedKS(t, map[string]any{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-					"kind":       "Kustomization",
-					"metadata":   map[string]any{"name": "k", "namespace": "ns"},
-					"spec":       map[string]any{"path": "./"},
-				}),
+				Spec:    parsedKS(t, manifesttest.Document(manifesttest.Kustomization("ns", "k", "./"))),
 			},
 			sourcecache.RetryConfig{},
 		),
@@ -50,7 +53,7 @@ func TestRender_RespectsCanceledContext(t *testing.T) {
 
 func TestRender_UnstampedMetadata(t *testing.T) {
 	t.Parallel()
-	const plain = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: ns}\ndata: {k: v}\n"
+	plain := manifesttest.YAML(manifesttest.ConfigMap("ns", "c", map[string]string{"k": "v"}))
 	const ownerName = "kustomize.toolkit.fluxcd.io/name"
 	const ownerNamespace = "kustomize.toolkit.fluxcd.io/namespace"
 	for _, tc := range []struct {
@@ -61,7 +64,7 @@ func TestRender_UnstampedMetadata(t *testing.T) {
 	}{
 		{
 			name:    "common metadata merges and overrides",
-			fixture: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: ns\n  labels: {app: x}\n  annotations: {note: 'y'}\ndata: {k: v}\n",
+			fixture: manifesttest.YAML(&corev1.ConfigMap{Name: "c", Namespace: "ns", Labels: map[string]string{"app": "x"}, Annotations: map[string]string{"note": "y"}, Data: map[string]string{"k": "v"}}),
 			owner:   map[string]any{"name": "k", "namespace": "ns"},
 			common: map[string]any{
 				"labels":      map[string]any{"team": "flate", "app": "override"},
@@ -78,7 +81,7 @@ func TestRender_UnstampedMetadata(t *testing.T) {
 		},
 		{
 			name:    "null common metadata overwrites existing values",
-			fixture: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {app: existing}\n  annotations: {note: existing}\n",
+			fixture: manifesttest.YAML(&corev1.ConfigMap{Name: "c", Labels: map[string]string{"app": "existing"}, Annotations: map[string]string{"note": "existing"}}),
 			owner:   map[string]any{"name": "owner", "namespace": "ns"},
 			common: map[string]any{
 				"labels":      map[string]any{"app": nil, ownerName: nil},
@@ -89,7 +92,7 @@ func TestRender_UnstampedMetadata(t *testing.T) {
 		},
 		{
 			name:    "empty common metadata overwrites existing values",
-			fixture: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {app: existing}\n  annotations: {note: existing}\n",
+			fixture: manifesttest.YAML(&corev1.ConfigMap{Name: "c", Labels: map[string]string{"app": "existing"}, Annotations: map[string]string{"note": "existing"}}),
 			owner:   map[string]any{"name": "owner", "namespace": "ns"},
 			common: map[string]any{
 				"labels":      map[string]any{"app": "", ownerName: ""},
@@ -114,7 +117,7 @@ func TestRender_UnstampedMetadata(t *testing.T) {
 		},
 		{
 			name:    "owner without namespace preserves existing label",
-			fixture: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels:\n    kustomize.toolkit.fluxcd.io/namespace: existing\n",
+			fixture: manifesttest.YAML(&corev1.ConfigMap{Name: "c", Labels: map[string]string{"kustomize.toolkit.fluxcd.io/namespace": "existing"}}),
 			owner:   map[string]any{"name": "infra"},
 			labels:  map[string]any{ownerName: "infra", ownerNamespace: "existing"},
 		},
@@ -141,24 +144,37 @@ func TestRender_TypedNulls(t *testing.T) {
 		{name: "component element null", spec: map[string]any{"components": []any{nil}}, wantError: "new root cannot be empty"},
 		{name: "empty scalar overrides", spec: map[string]any{"targetNamespace": "", "namePrefix": "", "nameSuffix": ""}},
 		{name: "generator-only fields", spec: map[string]any{
-			"patchesStrategicMerge": []any{map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "demo"}, "data": map[string]any{"value": "ignored"}}},
+			"patchesStrategicMerge": []any{manifesttest.Document(manifesttest.ConfigMap("", "demo", map[string]string{"value": "ignored"}))},
 			"patchesJson6902":       []any{map[string]any{"target": map[string]any{"kind": "ConfigMap", "name": "demo"}, "patch": []any{map[string]any{"op": "replace", "path": "/data/value", "value": "ignored"}}}},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
-				"kustomization.yaml": existingKustomization("cm.yaml") + `namespace: existing
-namePrefix: pre-
-nameSuffix: -post
-patches:
-- patch: |
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: demo}
-    data: {value: disk}
-`,
-				"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo, labels: {app: original}}\ndata: {value: original}\n",
+				"kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.KustomizationVersion,
+						Kind:       types.KustomizationKind,
+						Resources:  []string{"cm.yaml"},
+						Namespace:  "existing",
+						NamePrefix: "pre-",
+						NameSuffix: "-post",
+						Patches: []types.Patch{
+							{
+								Patch: manifesttest.YAML(
+									manifesttest.ConfigMap("", "demo", map[string]string{"value": "disk"}),
+								),
+							},
+						},
+					},
+				),
+				"cm.yaml": manifesttest.YAML(
+					&corev1.ConfigMap{
+						Name:   "demo",
+						Labels: map[string]string{"app": "original"},
+						Data:   map[string]string{"value": "original"},
+					},
+				),
 			})
 			req := RenderRequest{Source: localSource(t, root), SubPath: ".", Spec: parsedKS(t, ksDoc(tc.spec))}
 			out, _, err := testutil.RenderMaps(
@@ -197,46 +213,64 @@ patches:
 
 func TestRender_EmittedLists(t *testing.T) {
 	t.Parallel()
+	nestedItems := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "AllowList", Name: "acl"},
+		),
+	}
+	nestedItems.Object["spec"] = map[string]any{"items": []any{"scalar"}}
+	scalarItems := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "AllowList", Name: "acl"},
+		),
+	}
+	scalarItems.Object["items"] = []any{"scalar"}
+	scalars := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Bundle", Name: "typed-values"},
+		),
+	}
+	scalars.Object["spec"] = map[string]any{
+		"values":  []any{nil, true, false, 1.25, int64(9007199254740993), uint64(18446744073709551615), 1.25e+22},
+		"strings": []any{"yes", "0123", "true", "2026-11-27", "1e20", "a\n---\nb", "a b", "a\u0001b"},
+		"<<":      "literal",
+	}
+	customList := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Bundle", Name: "bundle"},
+		),
+	}
+	customList.Object["items"] = []any{manifesttest.Document(manifesttest.ConfigMap("", "child", nil))}
+	scalarEntry := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	scalarEntry.Object["items"] = []any{"scalar"}
+	objectItems := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	objectItems.Object["items"] = map[string]any{"metadata": map[string]any{"name": "bad"}}
+	stringItems := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	stringItems.Object["items"] = "scalar"
+	nullEntry := &unstructured.Unstructured{Object: manifesttest.Document(&corev1.ConfigMapList{})}
+	nullEntry.Object["items"] = []any{nil}
 	for _, tc := range []struct {
 		name, input string
 		wantError   bool
 	}{
-		{"scalar round trip", `apiVersion: example.test/v1
-kind: Bundle
-metadata: {name: typed-values}
-spec:
-  values: [null, true, false, 1.25, 9007199254740993, 18446744073709551615, 1.25e+22]
-  strings: ["yes", "0123", "true", "2026-11-27", "1e20", "a\n---\nb", "a\u2028b", "a\u0001b"]
-  "<<": "literal"
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: second}
-data: {element: end}
-`, false},
-		{"generic", "apiVersion: v1\nkind: List\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}, {apiVersion: v1, kind: Secret, metadata: {name: b}}]\n", false},
-		{"typed explicit", "apiVersion: v1\nkind: ConfigMapList\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]\n", false},
-		{"typed both absent", "apiVersion: v1\nkind: ConfigMapList\nitems: [{metadata: {name: bare}}]\n", true},
-		{"missing kind", "apiVersion: v1\nkind: ConfigMapList\nitems: [{apiVersion: v1, metadata: {name: partial}}]\n", true},
-		{"missing version", "apiVersion: v1\nkind: ConfigMapList\nitems: [{kind: ConfigMap, metadata: {name: partial}}]\n", false},
-		{"nested", `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: List
-  items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: nested}}]
-- {apiVersion: v1, kind: ConfigMap, metadata: {name: sibling}}
-`, false},
-		{"empty", "apiVersion: v1\nkind: ConfigMapList\nitems: []\n", false},
-		{"neighbors and empty", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: before}\n---\napiVersion: v1\nkind: ConfigMapList\nitems: []\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: after}\n", false},
-		{"null items", "apiVersion: v1\nkind: ConfigMapList\nitems: null\n", false},
-		{"null member", "apiVersion: v1\nkind: ConfigMapList\nitems: [null]\n", false},
-		{"scalar member", "apiVersion: v1\nkind: ConfigMapList\nitems: [scalar]\n", true},
-		{"object items", "apiVersion: v1\nkind: ConfigMapList\nitems: {metadata: {name: bad}}\n", true},
-		{"scalar items", "apiVersion: v1\nkind: ConfigMapList\nitems: scalar\n", true},
-		{"custom kind", "apiVersion: example.test/v1\nkind: Bundle\nmetadata: {name: bundle}\nitems: [{apiVersion: v1, kind: ConfigMap, metadata: {name: child}}]\n", false},
-		{"scalar AllowList", "apiVersion: example.test/v1\nkind: AllowList\nmetadata: {name: acl}\nitems: [scalar]\n", true},
-		{"ordinary AllowList", "apiVersion: example.test/v1\nkind: AllowList\nmetadata: {name: acl}\nspec: {items: [scalar]}\n", false},
+		// The literal merge key must remain quoted to retain scalar semantics.
+		{"scalar round trip", strings.Replace(manifesttest.Manifests(scalars, manifesttest.ConfigMap("", "second", map[string]string{"element": "end"})), "<<:", `"<<":`, 1), false},
+		{"generic", manifesttest.YAML(manifesttest.List(manifesttest.ConfigMap("", "a", nil), &corev1.Secret{Name: "b"})), false},
+		{"typed explicit", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{APIVersion: "v1", Kind: "ConfigMap", Name: "a"}}}), false},
+		{"typed both absent", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{Name: "bare"}}}), true},
+		{"missing kind", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{APIVersion: "v1", Name: "partial"}}}), true},
+		{"missing version", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{Kind: "ConfigMap", Name: "partial"}}}), false},
+		{"nested", manifesttest.YAML(manifesttest.List(manifesttest.List(manifesttest.ConfigMap("", "nested", nil)), manifesttest.ConfigMap("", "sibling", nil))), false},
+		{"empty", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{}}), false},
+		{"neighbors and empty", manifesttest.Manifests(manifesttest.ConfigMap("", "before", nil), &corev1.ConfigMapList{Items: []corev1.ConfigMap{}}, manifesttest.ConfigMap("", "after", nil)), false},
+		{"null items", manifesttest.YAML(&corev1.ConfigMapList{Items: nil}), false},
+		{"null member", manifesttest.YAML(nullEntry), false},
+		{"scalar member", manifesttest.YAML(scalarEntry), true},
+		{"object items", manifesttest.YAML(objectItems), true},
+		{"scalar items", manifesttest.YAML(stringItems), true},
+		{"custom kind", manifesttest.YAML(customList), false},
+		{"scalar AllowList", manifesttest.YAML(scalarItems), true},
+		{"ordinary AllowList", manifesttest.YAML(nestedItems), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

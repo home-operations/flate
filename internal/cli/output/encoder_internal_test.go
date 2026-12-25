@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -288,12 +290,8 @@ func TestEncoder_Documents_DeterministicKeyOrder(t *testing.T) {
 	for i := range 40 {
 		spec[fmt.Sprintf("key%02d", i)] = fmt.Sprintf("val-%d", i)
 	}
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "x", "namespace": "y"},
-		"spec":       spec,
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("y", "x", nil))
+	doc["spec"] = spec
 	var first string
 	for n := range 200 {
 		var b bytes.Buffer
@@ -317,12 +315,7 @@ func TestEncoder_Documents_PreservesEmbeddedJSONStringVerbatim(t *testing.T) {
 	t.Parallel()
 	// Embedded JSON is opaque, including unsorted keys and a trailing comma.
 	embedded := "{\n  \"z\": 1,\n  \"a\": 2,\n  \"panels\": [\n    {\"color\": \"red\"},\n  ]\n}"
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "dash"},
-		"data":       map[string]any{"dashboard.json": embedded},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("", "dash", map[string]string{"dashboard.json": embedded}))
 	var b bytes.Buffer
 	e := Encoder{Writer: &b, Format: FormatYAML}
 	assert.NoError(t, e.Documents([]map[string]any{doc}))

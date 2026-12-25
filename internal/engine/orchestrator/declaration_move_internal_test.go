@@ -7,12 +7,23 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -25,43 +36,53 @@ func TestRenderTrees_UnchangedDeclarationMove(t *testing.T) {
 	trees := make([]Tree, 2)
 	for side := range trees {
 		root := t.TempDir()
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/owners.yaml",
-			substitutionKS(
-				"old-owner",
-				"old",
-				"",
-			)+"---\n"+substitutionKS(
-				"new-owner",
-				"new",
-				"",
-			)+"---\n"+substitutionKS(
-				"reader",
-				"reader",
-				"",
-			),
+			substitutionOwner("old-owner", "old"),
+			substitutionOwner("new-owner", "new"),
+			substitutionOwner("reader", "reader"),
 		)
 		for i, owner := range []string{"old", "new"} {
-			resources := "resources: []\n"
+			resources := manifesttest.Resources()
 			if i == side {
-				resources = "resources: [source.yaml]\n"
-				testutil.WriteFile(
+				resources = manifesttest.Resources("source.yaml")
+				testutil.WriteManifests(
 					t,
 					root,
 					owner+"/source.yaml",
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart, namespace: apps}\nspec: {interval: 1h, url: '"+registry.URL+"', insecure: true, ref: {tag: 0.1.0}, layerSelector: {mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip, operation: copy}}\n",
+					&sourcev1.OCIRepository{
+						Name:      "chart",
+						Namespace: "apps",
+						Spec: sourcev1.OCIRepositorySpec{
+							Interval:  &metav1.Duration{Duration: time.Hour},
+							URL:       registry.URL,
+							Insecure:  true,
+							Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+							LayerSelector: &sourcev1.OCILayerSelector{
+								MediaType: helmregistry.ChartLayerMediaType,
+								Operation: "copy",
+							},
+						},
+					},
 				)
 			}
 			testutil.WriteFile(t, root, owner+"/kustomization.yaml", resources)
 		}
-		testutil.WriteFile(t, root, "reader/kustomization.yaml", "resources: [release.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "reader/kustomization.yaml", manifesttest.Resources("release.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"reader/release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo, namespace: apps}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: chart}}\n",
+			&helmv2.HelmRelease{
+				Name:      "demo",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+				},
+			},
 		)
 		trees[side] = Tree{
 			Path:     filepath.Join(root, "flux"),
@@ -169,7 +190,13 @@ func testRenderTreesDeclarationMoveChangesCase(
 	t.Helper()
 
 	files := inlineChartFiles(t)
-	files["demo/templates/configmap.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: chart-output}\ndata: {payload: '{{ .Values.payload | default \"default\" }}'}\n"
+	files["demo/templates/configmap.yaml"] = manifesttest.YAML(
+		manifesttest.ConfigMap(
+			"",
+			"chart-output",
+			map[string]string{"payload": "{{ .Values.payload | default \"default\" }}"},
+		),
+	)
 	registry := testutil.NewChartRegistry(t, []map[string]string{files}, false)
 	host := strings.TrimSuffix(strings.TrimPrefix(registry.URL, "oci://"), "/demo")
 	registryConfig := filepath.Join(t.TempDir(), "config.json")
@@ -181,63 +208,81 @@ func testRenderTreesDeclarationMoveChangesCase(
 	trees := make([]Tree, 2)
 	for side := range trees {
 		root := t.TempDir()
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/owners.yaml",
-			substitutionKS(
-				"old-owner",
-				"old",
-				"",
-			)+"---\n"+substitutionKS(
-				"new-owner",
-				"new",
-				"",
-			)+"---\n"+substitutionKS(
-				"reader",
-				"reader",
-				"",
-			),
+			substitutionOwner("old-owner", "old"),
+			substitutionOwner("new-owner", "new"),
+			substitutionOwner("reader", "reader"),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart, namespace: apps}\nspec: {interval: 1h, url: '"+registry.URL+"', insecure: true, ref: {tag: 0.1.0}, layerSelector: {mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip, operation: copy}}\n",
+			&sourcev1.OCIRepository{
+				Name:      "chart",
+				Namespace: "apps",
+				Spec: sourcev1.OCIRepositorySpec{
+					Interval:  &metav1.Duration{Duration: time.Hour},
+					URL:       registry.URL,
+					Insecure:  true,
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+					LayerSelector: &sourcev1.OCILayerSelector{
+						MediaType: helmregistry.ChartLayerMediaType,
+						Operation: "copy",
+					},
+				},
+			},
 		)
 		for i, owner := range []string{"old", "new"} {
-			resources := "resources: []\n"
+			resources := manifesttest.Resources()
 			if i == side && ((*testCaseInput) != "added" || side != 0) &&
 				((*testCaseInput) != "removed" || side != 1) {
-				resources = "resources: [values.yaml]\n"
+				resources = manifesttest.Resources("values.yaml")
 				payload := "same"
 				if (*testCaseInput) == "changed" {
 					payload = fmt.Sprintf("side-%d", side)
 				}
-				testutil.WriteFile(
+				testutil.WriteManifests(
 					t,
 					root,
 					owner+"/values.yaml",
-					fmt.Sprintf(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata: {values.yaml: 'payload: %s'}\n",
-						payload,
-					),
+					manifesttest.ConfigMap("apps", "values", map[string]string{"values.yaml": "payload: " + payload}),
 				)
 				if (*testCaseInput) == "build_input" {
-					resources += fmt.Sprintf(
-						"patches:\n- target: {kind: ConfigMap, name: values}\n  patch: '[{\"op\":\"replace\",\"path\":\"/data/values.yaml\",\"value\":\"payload: side-%d\"}]'\n",
-						side,
+					resources += manifesttest.YAML(
+						types.Kustomization{
+							Patches: []types.Patch{
+								{
+									Target: &types.Selector{Kind: "ConfigMap", Name: "values"},
+									Patch: manifesttest.JSONPatch(
+										"replace",
+										"/data/values.yaml",
+										"payload: side-"+strconv.Itoa(side),
+									),
+								},
+							},
+						},
 					)
 				}
 			}
 			testutil.WriteFile(t, root, owner+"/kustomization.yaml", resources)
 		}
-		testutil.WriteFile(t, root, "reader/kustomization.yaml", "resources: [release.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "reader/kustomization.yaml", manifesttest.Resources("release.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"reader/release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo, namespace: apps}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: chart}, valuesFrom: [{kind: ConfigMap, name: values, optional: true}]}\n",
+			&helmv2.HelmRelease{
+				Name:      "demo",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval:   metav1.Duration{Duration: time.Hour},
+					ChartRef:   &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+					ValuesFrom: []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "values", Optional: true}},
+				},
+			},
 		)
 		trees[side] = Tree{
 			Path:     filepath.Join(root, "flux"),

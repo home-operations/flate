@@ -28,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -520,8 +521,8 @@ func TestRender_AcceptedMutableInputPreparation(t *testing.T) {
 		accepted, want           []map[string]any
 		count                    int
 	}{
-		{"added aggregate resource", "resources: [cm.yaml]\n", "resources: [cm.yaml, added.yaml]\n", changed, withExtra, 2},
-		{"removed aggregate resource", "resources: [cm.yaml, added.yaml]\n", "resources: [cm.yaml]\n", withExtra, changed, 1},
+		{"added aggregate resource", manifesttest.Resources("cm.yaml"), manifesttest.Resources("cm.yaml", "added.yaml"), changed, withExtra, 2},
+		{"removed aggregate resource", manifesttest.Resources("cm.yaml", "added.yaml"), manifesttest.Resources("cm.yaml"), withExtra, changed, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

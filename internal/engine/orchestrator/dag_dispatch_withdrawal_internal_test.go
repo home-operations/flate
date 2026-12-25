@@ -15,6 +15,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,11 +39,9 @@ func TestDAGDispatch_NeverEmittedCoverageWithdrawal(t *testing.T) {
 				Name:      "static",
 				Namespace: "apps",
 				Inputs:    []fluxopv1.ResourceSetInput{{}},
-				ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: withdrawn-output}
-data: {value: rendered}
-`,
+				ResourcesTemplate: manifesttest.YAML(
+					manifesttest.ConfigMap("", "withdrawn-output", map[string]string{"value": "rendered"}),
+				),
 			}
 			provider := &manifest.ResourceSetInputProvider{
 				Name:      "dynamic",

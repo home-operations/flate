@@ -7,10 +7,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -154,7 +157,7 @@ func entryReaderFixture(names, roots [2]string, declaration bool) (
 		id := testutil.KustomizationID("apps", name)
 		key := manifest.NewEntryKustomization(manifest.BootstrapSourceID, roots[side], manifest.NamedResource{}).Named()
 		inputFile := fmt.Sprintf("input-%d.yaml", side)
-		files[inputFile] = &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\n")}
+		files[inputFile] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "payload", nil))
 		indexes[side] = &manifest.DiscoveryIndex{
 			ProducerKeys: map[manifest.NamedResource]manifest.NamedResource{id: key},
 			Readers: map[string][]manifest.FileReader{
@@ -164,9 +167,20 @@ func entryReaderFixture(names, roots [2]string, declaration bool) (
 		}
 		if declaration {
 			file := roots[side] + "/owner.yaml"
-			files[file] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML(
-				name, "apps", fmt.Sprintf("  path: ./%s\n  targetNamespace: side-%d\n", roots[side], side),
-			))}
+			files[file] = &fstest.MapFile{
+				Data: []byte(
+					manifesttest.YAML(
+						&kustomizev1.Kustomization{
+							Name:      name,
+							Namespace: "apps",
+							Spec: kustomizev1.KustomizationSpec{
+								Path:            "./" + roots[side],
+								TargetNamespace: "side-" + strconv.Itoa(side),
+							},
+						},
+					),
+				),
+			}
 			indexes[side].Records = map[manifest.NamedResource]manifest.DiscoveryRecord{id: {File: file, Authored: id}}
 		}
 		want[key] = true

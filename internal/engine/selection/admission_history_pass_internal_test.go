@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -169,7 +171,7 @@ func TestAdmission_HistoricalDeclarationEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			application := `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"child","namespace":"apps"},"spec":{"path":"leaf"}}`
+			application := string(manifesttest.JSON(manifesttest.Kustomization("apps", "child", "leaf")).Raw)
 			var document map[string]any
 			assert.NoError(t, json.Unmarshal([]byte(application), &document))
 			parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})

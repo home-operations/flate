@@ -333,6 +333,12 @@ func (*solverFacts) DeclarationContents() func(map[string]any) store.Declaration
 	}
 }
 
+func (*solverFacts) EntryFrontier(
+	context.Context, *store.SourceArtifact, string, *EntryFilter,
+) (bool, error) {
+	return true, nil
+}
+
 func (*solverFacts) ReadReference(context.Context, *SourceReadRequest) SourceReadPaths {
 	return SourceReadPaths{}
 }

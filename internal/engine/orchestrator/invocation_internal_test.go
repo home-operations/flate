@@ -16,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,10 +39,16 @@ func testInvocationLazySelectionLifetime(t *testing.T, stage string) {
 	assert.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, invocation.Close()) })
 	files := map[string]string{
-		"flux.yaml": testutil.KustomizationYAML("owner", "apps",
-			"  path: ./app\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"),
-		"app/kustomization.yaml": "resources: [cm.yaml]\n",
-		"app/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\n",
+		"flux.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom(
+				"apps",
+				"owner",
+				"./app",
+				manifesttest.GitSource("flux-system", "flux-system"),
+			),
+		),
+		"app/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"app/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "result", nil)),
 		"lazy.txt":               strings.Repeat("retained source\n", 4096),
 	}
 	if stage == "resource_failure" {

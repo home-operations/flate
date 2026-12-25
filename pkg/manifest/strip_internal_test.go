@@ -4,26 +4,33 @@ import (
 	"reflect"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestStripResourceFields(t *testing.T) {
 	t.Parallel()
 	newDoc := func() map[string]any {
-		return map[string]any{
-			"apiVersion": "volsync.backube/v1alpha1",
-			"kind":       "ReplicationSource",
-			"metadata":   map[string]any{"name": "app-config"},
-			"spec": map[string]any{
-				"sourcePVC": "app-config",
-				"trigger":   map[string]any{"schedule": "0 * * * *"},
-				"restic": map[string]any{
-					"unlock":     "20260606112230",
-					"repository": "app-restic-secret",
-					"retain":     map[string]any{"daily": 7},
-				},
+		doc := manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "volsync.backube/v1alpha1",
+				Kind:       "ReplicationSource",
+				Name:       "app-config",
+			},
+		)
+		doc["spec"] = map[string]any{
+			"sourcePVC": "app-config",
+			"trigger":   map[string]any{"schedule": "0 * * * *"},
+			"restic": map[string]any{
+				"unlock":     "20260606112230",
+				"repository": "app-restic-secret",
+				"retain":     map[string]any{"daily": 7},
 			},
 		}
+		return doc
 	}
 
 	t.Run("deletes nested leaf, leaves siblings + parents", func(t *testing.T) {

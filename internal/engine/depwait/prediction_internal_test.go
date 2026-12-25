@@ -9,6 +9,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -118,7 +119,11 @@ func testPredictionCheckpointPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := store.New()
-			input := &manifest.ConfigMap{Name: "values", Namespace: "apps", Data: map[string]any{"other": "key: value"}}
+			input := &manifest.ConfigMap{
+				Name:      "values",
+				Namespace: "apps",
+				Data:      map[string]any{"other": manifesttest.YAML(map[string]string{"key": "value"})},
+			}
 			st.AddObject(input)
 			var reads store.ReadSet
 			reads.Init(st, child, nil)

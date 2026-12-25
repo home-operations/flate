@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -15,8 +19,8 @@ import (
 func TestStore_SetArtifact(t *testing.T) {
 	t.Parallel()
 	s := New()
-	id := manifest.NamedResource{Group: manifest.SourceDomain, Kind: "GitRepository", Name: "r"}
-	art := &SourceArtifact{Kind: "GitRepository", URL: "https://example", LocalPath: "/tmp/x"}
+	id := manifest.NamedResource{Group: manifest.SourceDomain, Kind: sourcev1.GitRepositoryKind, Name: "r"}
+	art := &SourceArtifact{Kind: sourcev1.GitRepositoryKind, URL: "https://example", LocalPath: "/tmp/x"}
 
 	count := 0
 	s.AddListener(EventArtifactUpdated, func(_ manifest.NamedResource, _ any) {
@@ -133,12 +137,7 @@ func TestStore_RecordEmitted_DistinctPointerDedup(t *testing.T) {
 			Complete: true,
 
 			Manifests: testutil.DocumentOccurrences([]map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata":   map[string]any{"name": "cm-1", "namespace": "default"},
-					"data":       map[string]any{"k": "v"},
-				},
+				manifesttest.Document(manifesttest.ConfigMap("default", "cm-1", map[string]string{"k": "v"})),
 			}),
 		}
 	}
@@ -163,7 +162,7 @@ func TestStore_SetArtifact_PointerIdentityShortCircuit(t *testing.T) {
 	t.Parallel()
 	s := New()
 	id := manifest.NamedResource{Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Name: "r"}
-	art := &SourceArtifact{Kind: "GitRepository", URL: "https://example", LocalPath: "/tmp/x"}
+	art := &SourceArtifact{Kind: sourcev1.GitRepositoryKind, URL: "https://example", LocalPath: "/tmp/x"}
 
 	events := 0
 	s.AddListener(EventArtifactUpdated, func(_ manifest.NamedResource, _ any) { events++ }, false)
@@ -185,10 +184,10 @@ func TestStore_RecordEmitted_DifferentContent(t *testing.T) {
 	s.AddListener(EventArtifactUpdated, func(_ manifest.NamedResource, _ any) { events++ }, false)
 
 	s.RecordEmitted(id, &Emission{Complete: true, Manifests: testutil.DocumentOccurrences([]map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "cm-1"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "cm-1", nil)),
 	})}, nil)
 	s.RecordEmitted(id, &Emission{Complete: true, Manifests: testutil.DocumentOccurrences([]map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "cm-2"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "cm-2", nil)),
 	})}, nil)
 
 	assert.Equal(t, events, 2)

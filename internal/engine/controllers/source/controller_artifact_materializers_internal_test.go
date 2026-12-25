@@ -13,6 +13,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/loader"
@@ -67,8 +76,8 @@ func TestController_ArtifactMaterializersProduction(t *testing.T) {
 			c, st := newController(t, map[string]src.Fetcher{manifest.KindExternalArtifact: fetcher})
 			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 			generator := &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
-				Kind:       "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
 				Name:       "generator",
 				Namespace:  "apps",
 			}
@@ -109,24 +118,25 @@ func TestController_ArtifactMaterializersCompleteEmpty(t *testing.T) {
 	fetcher := &materializerFetcher{}
 	c, st := newController(t, map[string]src.Fetcher{manifest.KindExternalArtifact: fetcher})
 	generator := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 	}
 	st.AddObject(generator)
-	doc := map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1",
-		"kind":       manifest.KindExternalArtifact,
-		"metadata":   map[string]any{"name": "generated", "namespace": "apps"},
-		"spec": map[string]any{
-			"sourceRef": map[string]any{
-				"apiVersion": generator.APIVersion,
-				"kind":       generator.Kind,
-				"name":       generator.Name,
+	doc := manifesttest.Document(
+		&sourcev1.ExternalArtifact{
+			Name:      "generated",
+			Namespace: "apps",
+			Spec: sourcev1.ExternalArtifactSpec{
+				SourceRef: &fluxmeta.NamespacedObjectKindReference{
+					APIVersion: generator.APIVersion,
+					Kind:       generator.Kind,
+					Name:       generator.Name,
+				},
 			},
 		},
-	}
+	)
 	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, authoritative := parsed.Object, parsed.Document
 	assert.FatalIf(t, err != nil, "%v", err)
@@ -217,18 +227,19 @@ func TestController_ArtifactMaterializersCycleDrains(t *testing.T) {
 		{Group: manifest.SourceDomain, Kind: manifest.KindExternalArtifact, Name: "b", Namespace: "apps"},
 	}
 	for i, id := range ids {
-		doc := map[string]any{
-			"apiVersion": "source.toolkit.fluxcd.io/v1",
-			"kind":       id.Kind,
-			"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-			"spec": map[string]any{
-				"sourceRef": map[string]any{
-					"apiVersion": "source.toolkit.fluxcd.io/v1",
-					"kind":       id.Kind,
-					"name":       ids[1-i].Name,
+		doc := manifesttest.Document(
+			&sourcev1.ExternalArtifact{
+				Name:      id.Name,
+				Namespace: id.Namespace,
+				Spec: sourcev1.ExternalArtifactSpec{
+					SourceRef: &fluxmeta.NamespacedObjectKindReference{
+						APIVersion: sourcev1.GroupVersion.String(),
+						Kind:       id.Kind,
+						Name:       ids[1-i].Name,
+					},
 				},
 			},
-		}
+		)
 		parsed2, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 		obj, authoritative := parsed2.Object, parsed2.Document
 		assert.FatalIf(t, err != nil, "%v", err)
@@ -431,8 +442,8 @@ func testControllerArtifactMaterializersCase(
 	fetcher := &fakeFetcher{err: manifest.NewError(manifest.ErrInput, nil, "content unavailable")}
 	c, st := newController(t, map[string]src.Fetcher{manifest.KindExternalArtifact: fetcher})
 	generator := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 	}
@@ -441,18 +452,19 @@ func testControllerArtifactMaterializersCase(
 		generator.Named(),
 		store.StatusInfo{Status: (*testCaseInput), Reason: "", Message: "materializer state"},
 	)
-	doc := map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1",
-		"kind":       "ExternalArtifact",
-		"metadata":   map[string]any{"name": "generated", "namespace": "apps"},
-		"spec": map[string]any{
-			"sourceRef": map[string]any{
-				"apiVersion": generator.APIVersion,
-				"kind":       generator.Kind,
-				"name":       generator.Name,
+	doc := manifesttest.Document(
+		&sourcev1.ExternalArtifact{
+			Name:      "generated",
+			Namespace: "apps",
+			Spec: sourcev1.ExternalArtifactSpec{
+				SourceRef: &fluxmeta.NamespacedObjectKindReference{
+					APIVersion: generator.APIVersion,
+					Kind:       generator.Kind,
+					Name:       generator.Name,
+				},
 			},
 		},
-	}
+	)
 	parsed3, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, authoritative := parsed3.Object, parsed3.Document
 	assert.FatalIf(t, err != nil, "%v", err)
@@ -554,12 +566,16 @@ func testControllerDeclaredNonGitWithAdmissionCase(
 	if (*testCaseInput) == manifest.KindBucket {
 		spec = map[string]any{"endpoint": "fixture.invalid", "bucketName": "published"}
 	}
-	doc := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1",
-		"kind":       (*testCaseInput),
-		"metadata":   map[string]any{"name": "declared", "namespace": "sources"},
-		"spec":       spec,
-	}
+	declaration2 := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: manifest.SourceDomain + "/v1",
+			Kind:       (*testCaseInput),
+			Name:       "declared",
+			Namespace:  "sources",
+		},
+	)
+	declaration2["spec"] = spec
+	doc := declaration2
 	parsed4, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj := parsed4.Object
 	assert.NoError(t, err)

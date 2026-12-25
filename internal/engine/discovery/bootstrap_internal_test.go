@@ -2,25 +2,26 @@ package discovery
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
-	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -93,15 +94,18 @@ func TestBegin_RepositoryIgnoreExcludesBootstrapDeclaration(t *testing.T) {
 	root := t.TempDir()
 	const declaration = "flux/source.yaml"
 	const url = "https://example.test/cluster"
-	const source = `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://example.test/cluster
-  ref: {branch: main}
-`
+	source := manifesttest.YAML(
+		&sourcev1.GitRepository{
+			Name:      "flux-system",
+			Namespace: "flux-system",
+			Spec: sourcev1.GitRepositorySpec{
+				URL:       "https://example.test/cluster",
+				Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+			},
+		},
+	)
 	testutil.WriteFile(t, root, declaration, source)
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml]\n")
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("source.yaml"))
 	testutil.WriteFile(t, root, ".sourceignore", "/flux/source.yaml\n")
 	d, err := Begin(t.Context(), Config{
 		Path: filepath.Join(root, "flux"), RepoRoot: root, Store: store.New(), SelfURLs: []string{url},
@@ -120,22 +124,25 @@ spec:
 func TestResolveEntrySources_EvidenceAfterRemoval(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [source.yaml, child.yaml]\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("source.yaml", "child.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
 		"entry/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps, uid: source-evidence}\nspec: {url: 'https://example.test/cluster'}\n",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "cluster",
+				Namespace: "apps",
+				UID:       "source-evidence",
+				Spec:      sourcev1.GitRepositorySpec{URL: "https://example.test/cluster"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/child.yaml",
-		testutil.KustomizationYAML(
-			"child",
-			"apps",
-			"  path: ./leaf\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+		manifesttest.KustomizationFrom("apps", "child", "./leaf", manifesttest.GitSource("", "cluster")),
 	)
 	st := store.New()
 	l := loader.New(st)
@@ -265,23 +272,22 @@ func TestResolveEntrySources_IndexedRoots(t *testing.T) {
 func TestRun_IndexedRootPreparedProjection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "namespace: projected\nresources: [release.yaml]\n")
-	testutil.WriteFile(t, root, "entry/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: orphan, namespace: authored}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: source}
-`)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered}\n",
+		"entry/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "projected", Resources: []string{"release.yaml"}}),
 	)
+	orphan := testutil.HelmRelease(
+		"orphan",
+		"authored",
+		"charts/demo",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "source"},
+	)
+	orphan.Spec.Interval.Duration = 0
+	testutil.WriteManifests(t, root, "entry/release.yaml", orphan)
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteManifests(t, root, "charts/demo/templates/cm.yaml", manifesttest.ConfigMap("", "rendered", nil))
 	entries, err := Plan(t.Context(), Config{Path: filepath.Join(root, "entry"), RepoRoot: root})
 
 	assert.FatalIf(t, err != nil, "%v", err)
@@ -325,108 +331,6 @@ spec:
 	}
 }
 
-func TestResolveEntrySources_Identity(t *testing.T) {
-	t.Parallel()
-	t.Run("real supplied source", func(t *testing.T) {
-		t.Parallel()
-		const root = "/virtual/supplied-source"
-		st := store.New()
-		st.SetArtifact(manifest.BootstrapSourceID,
-			&store.SourceArtifact{
-				Provider:  store.ProviderInput,
-				LocalPath: root,
-				FS:        fstest.MapFS{"apps/file": {Data: []byte("input")}},
-			})
-		l := loader.New(st)
-		src := &manifest.GitRepository{Name: "external", Namespace: "apps", URL: "https://fixture.invalid/external"}
-		l.AdmitDeclarations([]store.Declaration{{Obj: src, Role: store.SuppliedDeclaration}})
-		for _, name := range []string{"first", "second"} {
-			st.AddObject(&manifest.Kustomization{
-				Name:      name,
-				Namespace: "apps",
-				Path:      "./apps",
-				SourceRef: kustomizev1.CrossNamespaceSourceReference{
-					Kind: manifest.KindGitRepository,
-					Name: src.Name,
-				},
-			})
-		}
-		d := Session{cfg: Config{Path: root, Store: st}, loader: l}
-		count, err := d.resolveTestSources(t.Context(), true)
-		if err != nil || count != 0 || st.GetObject(src.Named()) != src ||
-			st.GetArtifact(src.Named(), store.ArtifactContent) != nil {
-			t.Fatalf("real source became an alias: count=%d err=%v", count, err)
-		}
-	})
-
-	for _, tc := range []struct {
-		kind, group, namespace, name, path string
-		want                               bool
-	}{
-		{manifest.KindGitRepository, manifest.SourceDomain, "flux-system", "source", "", true},
-		{manifest.KindOCIRepository, manifest.SourceDomain, "other", "source", "", true},
-		{manifest.KindBucket, manifest.SourceDomain, "other", "source", "", true},
-		{manifest.KindHelmRepository, manifest.SourceDomain, "other", "source", "", false},
-		{manifest.KindExternalArtifact, manifest.SourceDomain, "other", "source", "", false},
-		{manifest.KindGitRepository, "wrong.group", "other", "source", "", false},
-		{manifest.KindGitRepository, manifest.SourceDomain, "", "source", "", false},
-		{manifest.KindGitRepository, manifest.SourceDomain, "other", "", "", false},
-		{"", "", "other", "", "./apps", false},
-		{manifest.KindOCIRepository, manifest.SourceDomain, "other", "", "./apps", false},
-	} {
-		t.Run(tc.kind+"/"+tc.group+"/"+tc.namespace+"/"+tc.name+"/"+tc.path, func(t *testing.T) {
-			t.Parallel()
-			testResolveEntrySourcesIdentityCase(t, &tc)
-		},
-		)
-	}
-	for _, tc := range []struct {
-		name string
-		obj  manifest.BaseManifest
-		want bool
-	}{
-		{
-			name: "chart reference without path fact",
-			obj: &manifest.HelmRelease{
-				Name: "release", Namespace: "apps",
-				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: manifest.KindOCIRepository, Name: "source"},
-			},
-		},
-		{
-			name: "artifact reference without path fact",
-			want: true,
-			obj: &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Name: "generator", Namespace: "apps",
-				Spec: map[string]any{"sources": []any{map[string]any{"kind": manifest.KindOCIRepository, "name": "source"}}},
-			},
-		},
-		{
-			name: "loader witness without path fact",
-			obj: &manifest.RawObject{
-				APIVersion: manifest.FluxKustomizeDomain + "/v1", Kind: manifest.KindKustomization, Name: "lookalike", Namespace: "apps",
-				Spec: map[string]any{"path": ".", "sourceRef": map[string]any{"kind": manifest.KindOCIRepository, "name": "source"}},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			testResolveEntrySourcesIdentityCase2(t, &tc)
-		},
-		)
-	}
-	for _, scenario := range []string{"supplied", "preseeded", "disk"} {
-		t.Run("input precedence/"+scenario, func(t *testing.T) {
-			t.Parallel()
-			testResolveEntrySourcesIdentityCase3(t, &scenario)
-		},
-		)
-	}
-	t.Run(
-		"separate identities",
-		func(t *testing.T) { t.Parallel(); testResolveEntrySourcesIdentitySeparateIdentities(t) },
-	)
-}
-
 func testResolveEntrySourcesIndexedRootsCase(
 	t *testing.T,
 	testCaseInput *struct {
@@ -441,27 +345,35 @@ func testResolveEntrySourcesIndexedRootsCase(
 
 	root := t.TempDir()
 	id := testutil.HelmReleaseID("apps", "orphan")
-	declaration := fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: orphan, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: %s, name: source}
-`, testCaseInput.kind)
+	declaration := manifesttest.YAML(
+		&helmv2.HelmRelease{
+			Name:      "orphan",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				Chart: &helmv2.HelmChartTemplate{
+					Spec: helmv2.HelmChartTemplateSpec{
+						Chart:     "charts/demo",
+						SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: testCaseInput.kind, Name: "source"},
+					},
+				},
+			},
+		},
+	)
 
 	if testCaseInput.kind == manifest.KindOCIRepository {
-		declaration = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: orphan, namespace: apps}\nspec: {chartRef: {kind: OCIRepository, name: source}}\n"
+		declaration = manifesttest.YAML(
+			&helmv2.HelmRelease{
+				Name:      "orphan",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "source"},
+				},
+			},
+		)
 	}
 	testutil.WriteFile(t, root, "entry/release.yaml", declaration)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered}\n",
-	)
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteManifests(t, root, "charts/demo/templates/cm.yaml", manifesttest.ConfigMap("", "rendered", nil))
 	st := store.New()
 	switch testCaseInput.role {
 	case "covered":
@@ -471,7 +383,11 @@ spec:
 			t,
 			root,
 			"entry/kustomization.yaml",
-			"configMapGenerator:\n- name: held\n  files: [release.yaml]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					ConfigMapGenerator: []types.ConfigMapArgs{{Name: "held", FileSources: []string{"release.yaml"}}},
+				},
+			),
 		)
 	}
 	l := loader.New(st)
@@ -654,199 +570,5 @@ func testRunIndexedRootPreparedProjectionCase(
 			(*testCaseInput.prepared),
 			result.Index.Readers,
 		)
-	}
-}
-
-func testResolveEntrySourcesIdentityCase(t *testing.T, testCaseInput *struct {
-	kind string
-
-	group     string
-	namespace string
-	name      string
-	path      string
-	want      bool
-},
-) {
-	t.Helper()
-
-	root := filepath.Join(t.TempDir(), ".flate-base", "missing")
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{
-			Provider:  store.ProviderInput,
-			LocalPath: root,
-			LocalRoot: root,
-			FS:        fstest.MapFS{"apps/file": {Data: []byte("input")}},
-		},
-	)
-	ref := kustomizev1.CrossNamespaceSourceReference{Kind: testCaseInput.kind, Name: testCaseInput.name}
-	if testCaseInput.group != "" {
-		ref.APIVersion = testCaseInput.group + "/v1"
-	}
-	ks := &manifest.Kustomization{
-		Name:      "apps",
-		Namespace: testCaseInput.namespace,
-		Path:      testCaseInput.path,
-		SourceRef: ref,
-	}
-	st.AddObject(ks)
-	d := Session{cfg: Config{Path: root, Store: st}}
-	count, err := d.resolveTestSources(t.Context(), true)
-
-	assert.FatalIf(t, err != nil || (count == 1) != testCaseInput.want, "resolution = %d, %v", count, err)
-
-	obj := st.GetObject(ks.SourceID())
-
-	assert.FatalIf(t, testCaseInput.want && (obj == nil || obj.Named() != ks.SourceID()) ||
-		!testCaseInput.want &&
-			(obj != nil || st.GetArtifact(ks.SourceID(), store.ArtifactContent) != nil), "identity = %v", obj)
-}
-
-func testResolveEntrySourcesIdentityCase2(t *testing.T, testCaseInput *struct {
-	name string
-
-	obj  manifest.BaseManifest
-	want bool
-},
-) {
-	t.Helper()
-
-	root := t.TempDir()
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{
-			Provider:  store.ProviderInput,
-			LocalPath: root,
-			LocalRoot: root,
-			FS:        fstest.MapFS{"file": {}},
-		},
-	)
-	st.AddObject(testCaseInput.obj)
-	d := Session{cfg: Config{Path: root, Store: st}, loader: loader.New(st)}
-	count, err := d.resolveTestSources(t.Context(), true)
-
-	assert.FatalIf(
-		t,
-		err != nil || (count == 1) != testCaseInput.want,
-		"generic reference resolution = %d, %v",
-		count,
-		err,
-	)
-
-	id := manifest.NamedResource{
-		Group:     manifest.SourceDomain,
-		Kind:      manifest.KindOCIRepository,
-		Namespace: "apps",
-		Name:      "source",
-	}
-	artifact, ok := st.GetArtifact(id, store.ArtifactContent).(*store.SourceArtifact)
-
-	assert.FatalIf(
-		t, testCaseInput.
-			want && (!ok || artifact.LocalRoot != root || st.GetObject(id).Named() != id) ||
-			!testCaseInput.want &&
-				(ok || st.GetObject(id) != nil), "generic reference identity or root changed: %+v",
-		artifact,
-	)
-}
-
-func testResolveEntrySourcesIdentityCase3(t *testing.T, testCaseInput *string,
-) {
-	t.Helper()
-
-	root := filepath.Join(t.TempDir(), ".flate-base", "missing")
-	seedRoot := filepath.Join(t.TempDir(), "preseeded")
-	st := store.New()
-	supplied := &store.SourceArtifact{
-		Provider:  store.ProviderInput,
-		LocalPath: root,
-		LocalRoot: root,
-		FS:        fstest.MapFS{"file": {Data: []byte("supplied")}},
-	}
-	preseeded := &store.SourceArtifact{
-		Provider:  store.ProviderInput,
-		LocalPath: seedRoot,
-		LocalRoot: seedRoot,
-		FS:        fstest.MapFS{"file": {Data: []byte("preseeded")}},
-	}
-	cfg := Config{Store: st, SelfURLs: []string{"https://example.test/cluster"}}
-	want := supplied
-	switch *testCaseInput {
-	case "supplied":
-		cfg.Input = supplied
-		st.SetArtifact(manifest.BootstrapSourceID, preseeded)
-	case "preseeded":
-		st.SetArtifact(manifest.BootstrapSourceID, preseeded)
-		want = preseeded
-	case "disk":
-		cfg.Path = t.TempDir()
-		testutil.WriteFile(t, cfg.Path, "file", "disk")
-		want = nil
-	}
-	source := &manifest.GitRepository{Name: "cluster", Namespace: "flux-system", URL: cfg.SelfURLs[0]}
-	st.AddObject(source)
-	d := Session{cfg: cfg}
-
-	{
-		_, err := d.resolveTestSources(t.Context(), true)
-		assert.FatalIf(t, err != nil, "%v", err)
-	}
-
-	got := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
-	if d.cfg.Path != got.LocalPath {
-		t.Fatalf("scan coordinate = %q, want admitted root %q", d.cfg.Path, got.LocalPath)
-	}
-
-	assert.FatalIf(t, want != nil && got != want, "bootstrap = %+v, want authoritative %+v", got, want)
-
-	body, err := fs.ReadFile(got.FS, "file")
-
-	assert.FatalIf(
-		t,
-		err != nil || string(body) != (*testCaseInput),
-		"bootstrap bytes = %q, %v, want %s",
-		body,
-		err, (*testCaseInput),
-	)
-
-	assert.FatalIf(t, st.GetObject(source.Named()) != source, "%v", "authored source replaced")
-
-	alias := st.GetArtifact(source.Named(), store.ArtifactContent).(*store.SourceArtifact)
-
-	assert.FatalIf(t, alias.ContentFingerprint == nil, "%v", "alias content fingerprint is absent")
-
-	fingerprint, err := alias.ContentFingerprint(t.Context(), alias.FS)
-
-	assert.FatalIf(
-		t,
-		err != nil || fingerprint == "",
-		"alias callback did not identify admitted bytes: %q, %v",
-		fingerprint,
-		err,
-	)
-
-	assert.FatalIf(
-		t,
-		want != nil && want.ContentFingerprint != nil,
-		"%v",
-		"SDK bootstrap must not supply the alias fingerprint",
-	)
-
-	body, err = fs.ReadFile(alias.FS, "file")
-	if err != nil || string(body) != (*testCaseInput) || alias.Key != "" {
-		t.Fatalf("alias bytes = %q, %v; key = %q", body, err, alias.Key)
-	}
-	if want != nil {
-		{
-			_, err := os.Stat(want.LocalPath)
-			assert.FatalIf(
-				t,
-				!errors.Is(err, fs.ErrNotExist),
-				"synthetic label unexpectedly exists: %v",
-				err,
-			)
-		}
 	}
 }

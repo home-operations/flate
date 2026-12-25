@@ -22,6 +22,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/storage"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -31,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -54,11 +56,15 @@ func TestLoadChart_InvalidatesOnFileMtimeChange(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	files := map[string]string{
-		"mychart/Chart.yaml":                     "apiVersion: v2\nname: mychart\nversion: 0.1.0\ndescription: first\n",
-		"mychart/values.yaml":                    "k: v1\n",
-		"mychart/templates/cm.yaml":              "kind: ConfigMap\n",
-		"mychart/charts/child/Chart.yaml":        "apiVersion: v2\nname: child\nversion: 0.1.0\ndescription: first\n",
-		"mychart/charts/child/templates/cm.yaml": "kind: ConfigMap\n",
+		"mychart/Chart.yaml": manifesttest.YAML(
+			chart.Metadata{APIVersion: chart.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "first"},
+		),
+		"mychart/values.yaml":       manifesttest.YAML(map[string]string{"k": "v1"}),
+		"mychart/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "demo", nil)),
+		"mychart/charts/child/Chart.yaml": manifesttest.YAML(
+			chart.Metadata{APIVersion: chart.APIVersionV2, Name: "child", Version: "0.1.0", Description: "first"},
+		),
+		"mychart/charts/child/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "demo", nil)),
 	}
 	for name, body := range files {
 		testutil.WriteFile(t, dir, name, body)
@@ -111,15 +117,32 @@ func TestLoadChart_PerCallCloneIsolatesValuesAndDependencies(t *testing.T) {
 	input := fstest.MapFS{
 		"Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  condition: child.enabled\n",
+				manifesttest.YAML(
+					chart.Metadata{
+						APIVersion: chart.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chart.Dependency{
+							{Name: "child", Version: "1.0.0", Condition: "child.enabled"},
+						},
+					},
+				),
 			),
 		},
-		"values.yaml":              {Data: []byte("child:\n  enabled: true\n  value: canonical\n")},
-		"charts/child/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
-		"charts/child/values.yaml": {Data: []byte("value: canonical\n")},
+		"values.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					chartcommon.Values{"child": chartcommon.Values{"enabled": true, "value": "canonical"}},
+				),
+			),
+		},
+		"charts/child/Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
+		"charts/child/values.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"value": "canonical"}))},
 		"charts/child/templates/cm.yaml": {
 			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child\ndata:\n  value: {{ .Values.value | quote }}\n",
+				manifesttest.YAML(
+					manifesttest.ConfigMap("", "child", map[string]string{"value": "{{ .Values.value }}"}),
+				),
 			),
 		},
 	}
@@ -228,15 +251,15 @@ func TestLoadChart_AcquiredGitWarmReuse(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, dir := range []string{".", "one", "two"} {
-		testutil.WriteFile(t, root, dir+"/Chart.yaml", "apiVersion: v2\nname: chart\nversion: 1.0.0\n")
+		testutil.WriteFile(t, root, dir+"/Chart.yaml", manifesttest.ChartMetadata("chart", "1.0.0"))
 		testutil.WriteFile(
 			t,
 			root,
 			dir+"/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: chart\ndata:\n  marker: {{ .Values.marker | quote }}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "chart", map[string]string{"marker": "{{ .Values.marker }}"})),
 		)
 	}
-	testutil.WriteFile(t, root, "config/prod.yaml", "marker: acquired\n")
+	testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": "acquired"}))
 	repo := testutil.GitInit(t, root)
 	testutil.GitCommitAll(t, repo, "chart", &git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e"}})
 	owner := cachetest.New(t, "", cache.New)
@@ -396,13 +419,13 @@ func testLoadChartCoalescesConcurrentFirstLoadCase(
 
 	const callers = 16
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "mychart/templates/cm.yaml", "kind: ConfigMap\n")
+	testutil.WriteFile(t, root, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "1.0.0"))
+	testutil.WriteFile(t, root, "mychart/templates/cm.yaml", manifesttest.YAML(manifesttest.ConfigMap("", "demo", nil)))
 	testutil.WriteFile(
 		t,
 		root,
 		"mychart/charts/child/Chart.yaml",
-		"apiVersion: v2\nname: child\nversion: 1.0.0\n",
+		manifesttest.ChartMetadata("child", "1.0.0"),
 	)
 	owner := cachetest.New(t, "", cache.New)
 	local, err := gitrepo.Locate(t.Context(), root, root)
@@ -679,7 +702,7 @@ func testLoadChartAcquiredGitWarmReuseCase2(t *testing.T, testCaseInput *struct 
 	var previous *chart.Chart
 	for _, version := range []string{"1.0.0", "2.0.0"} {
 		input := fstest.MapFS{
-			"Chart.yaml": {Data: []byte("apiVersion: v2\nname: chart\nversion: " + version + "\n")},
+			"Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("chart", version))},
 		}
 		var acquired fs.FS
 		backingName := "Chart.yaml"

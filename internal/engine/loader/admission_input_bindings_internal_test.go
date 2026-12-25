@@ -7,6 +7,13 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -14,8 +21,8 @@ import (
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,16 +33,18 @@ func TestAdmission_InputGate(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {
-				Data: []byte(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: consumer, namespace: apps}\nspec: {dependsOn: [{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, name: gate}]}\n",
-				),
-			},
-			"gate.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: gate, namespace: apps}\nspec: {path: ./gate}\n",
-				),
-			},
+			"consumer.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						DependsOn: []fluxopv1.Dependency{
+							{APIVersion: "kustomize.toolkit.fluxcd.io/v1", Kind: "Kustomization", Name: "gate"},
+						},
+					},
+				},
+			),
+			"gate.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "gate", "./gate")),
 		}},
 	)
 	l := New(st)
@@ -66,16 +75,26 @@ func TestAdmission_ChangedInputRequiresReaderHistory(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"input.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata: {replicas: '2'}\n",
-				),
-			},
-			"producer.yaml": {
-				Data: []byte(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: templates, namespace: apps}\nspec:\n  resourcesTemplate: |\n    apiVersion: helm.toolkit.fluxcd.io/v2\n    kind: HelmRelease\n    metadata: {name: child}\n    spec: {interval: 1m, valuesFrom: [{kind: ConfigMap, name: values}]}\n",
-				),
-			},
+			"input.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "values", map[string]string{"replicas": "2"}),
+			),
+			"producer.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "templates",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						ResourcesTemplate: manifesttest.Manifests(
+							&helmv2.HelmRelease{
+								Name: "child",
+								Spec: helmv2.HelmReleaseSpec{
+									Interval:   metav1.Duration{Duration: time.Minute},
+									ValuesFrom: []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "values"}},
+								},
+							},
+						),
+					},
+				},
+			),
 		}},
 	)
 	l := New(st)
@@ -383,34 +402,36 @@ func testAdmissionUnreferencedInputCollisionCase(
 	for side := range stores {
 		root := t.TempDir()
 		files := fstest.MapFS{
-			"flux/parent.yaml": {
-				Data: []byte(testutil.KustomizationYAML("parent", "flux-system", "  path: ./decls\n")),
-			},
-			"decls/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-			"decls/child.yaml": {
-				Data: []byte(testutil.KustomizationYAML("child", "flux-system", "  path: ./app\n")),
-			},
-			"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-			"app/cm.yaml": {
-				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: original}\n",
-				),
-			},
+			"flux/parent.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("flux-system", "parent", "./decls"),
+			),
+			"decls/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+			"decls/child.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("flux-system", "child", "./app"),
+			),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+			"app/cm.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "output", map[string]string{"value": "original"}),
+			),
 		}
 		if side == 1 {
 			if (*testCaseInput) == "component_collision" {
 				files["unused/kustomization.yaml"] = &fstest.MapFile{
 					Data: []byte(
-						"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [cm.yaml]\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								APIVersion: types.ComponentVersion,
+								Kind:       types.ComponentKind,
+								Resources:  []string{"cm.yaml"},
+							},
+						),
 					),
 				}
 				files["unused/cm.yaml"] = files["app/cm.yaml"]
 			} else {
-				files["app/unreferenced.yaml"] = &fstest.MapFile{
-					Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unreferenced, namespace: apps}\n",
-					),
-				}
+				files["app/unreferenced.yaml"] = manifesttest.ManifestFile(
+					manifesttest.ConfigMap("apps", "unreferenced", nil),
+				)
 			}
 		}
 		st := store.New()

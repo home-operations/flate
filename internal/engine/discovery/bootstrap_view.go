@@ -16,10 +16,10 @@ import (
 
 func (a *Admission) fullCheckoutView(
 	id manifest.NamedResource, candidate *entryResolution, request *sourceRequest,
-) *store.SourceArtifact {
+) (*store.SourceArtifact, bool) {
 	if id != manifest.BootstrapSourceID || candidate.provider != store.ProviderAlias ||
 		candidate.checkoutSubdirectory() != "" || !candidate.usesFullGitCheckout() {
-		return nil
+		return nil, false
 	}
 	view := candidate.input
 	// Planned projections MUST retain their alias coordinates until runtime captures the declaration.
@@ -27,13 +27,20 @@ func (a *Admission) fullCheckoutView(
 		view = a.Input()
 	}
 	if !view.Available() || candidate.object.Composition().Composed() {
-		return nil
+		return nil, false
+	}
+	// Source policy applies to authored files before the render-only entry is added.
+	if overlay, ok := view.FS.(*inputprojection.Overlay); ok {
+		bound := a.resolvedSources.snapshot()[id]
+		if bound.artifact != nil && bound.artifact.FS == overlay && manifest.Equal(bound.object, candidate.object) {
+			return view, true
+		}
 	}
 	if gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey ||
 		view != candidate.input && gittree.PreservesFiles(candidate.input, view) {
-		return view
+		return view, candidate.object.Composition().Ignore == ""
 	}
-	return nil
+	return nil, false
 }
 
 type sourceViewKey struct {

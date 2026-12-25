@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -55,11 +56,19 @@ func TestSubstitute_StrictOperators(t *testing.T) {
 
 func TestPrepare_LayersAndImmutability(t *testing.T) {
 	t.Parallel()
-	docs, err := testutil.SplitDocs([]byte(testutil.KustomizationYAML("consumer", "apps", `  path: ./app
-  postBuild:
-    substitute: {VALUE: inline, EXTRA: "one\ntwo"}
-    substituteFrom: [{kind: ConfigMap, name: first}, {kind: ConfigMap, name: second}]
-`)))
+	consumer := manifesttest.Kustomization("apps", "consumer", "./app")
+	consumer.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute: map[string]string{"VALUE": "inline", "EXTRA": "one\ntwo"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{
+			{Kind: "ConfigMap", Name: "first"},
+			{Kind: "ConfigMap", Name: "second"},
+		},
+	}
+	docs, err := testutil.SplitDocs(
+		[]byte(
+			manifesttest.YAML(consumer),
+		),
+	)
 
 	assert.NoError(t, err)
 

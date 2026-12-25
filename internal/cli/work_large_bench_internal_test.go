@@ -16,10 +16,18 @@ import (
 	"testing"
 	"time"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -44,29 +52,30 @@ func workBenchCommitOptions() *git.CommitOptions {
 //nolint:gocritic // unnamedResult conflicts with nonamedreturns.
 func workBenchLargeFiles(b, parent *testing.B) (map[string]string, []string) {
 	b.Helper()
-	const clusterSource = "  sourceRef: {kind: GitRepository, name: cluster}\n"
 	serverURL := workBenchRemoteServer(b, parent.Cleanup)
 	files := workBenchHTTPFiles(serverURL)
 	files["flux/release-00.yaml"] = workBenchOCIRelease(serverURL, 0)
-	files["flux/cluster.yaml"] = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-		"metadata: {name: cluster, namespace: apps}\nspec: {url: '" + workBenchOrigin + "', interval: 1h}\n"
-	files["flux/bootstrap.yaml"] = testutil.KustomizationYAML("bootstrap", "apps", "  path: ./flux\n"+clusterSource)
-	files[workBenchComponentPath()] = "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n" +
-		"commonAnnotations: {shared: old}\n"
-	files["flux/set.yaml"] = `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: parent, namespace: apps}
-spec:
-  resources:
-    - apiVersion: fluxcd.controlplane.io/v1
-      kind: ResourceSet
-      metadata: {name: child, namespace: apps}
-      spec:
-        resources:
-          - apiVersion: v1
-            kind: ConfigMap
-            metadata: {name: nested-output, namespace: apps}
-`
+	cluster := &sourcev1.GitRepository{
+		Name:      "cluster",
+		Namespace: benchNamespace,
+		Spec:      sourcev1.GitRepositorySpec{URL: workBenchOrigin, Interval: metav1.Duration{Duration: time.Hour}},
+	}
+	files["flux/cluster.yaml"] = benchManifest(cluster).MustString()
+	bootstrap := benchOwner("bootstrap", "./flux")
+	bootstrap.Spec.Interval = metav1.Duration{}
+	files["flux/bootstrap.yaml"] = benchManifest(bootstrap).MustString()
+	files[workBenchComponentPath()] = benchComponent(benchInitial)
+	child := &fluxopv1.ResourceSet{
+		Name:      "child",
+		Namespace: benchNamespace,
+		Spec: fluxopv1.ResourceSetSpec{
+			Resources: []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap(benchNamespace, "nested-output", nil))},
+		},
+	}
+	files[benchSetFile] = benchManifest(&fluxopv1.ResourceSet{
+		Name: "parent", Namespace: benchNamespace,
+		Spec: fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{manifesttest.JSON(benchManifest(child))}},
+	}).MustString()
 
 	//nolint:usetesting // The row reports setup errors and the parent owns the directory.
 	externalDir, err := os.MkdirTemp("", "flate-workbench-")
@@ -82,45 +91,59 @@ spec:
 	if err != nil {
 		b.Fatalf("resolve external benchmark repository: %v", err)
 	}
-	testutil.WriteFile(b, external, "cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: external-output, namespace: apps}\n")
-	testutil.WriteFile(b, external, "kustomization.yaml", "resources: [cm.yaml]\n")
+	testutil.WriteFile(
+		b,
+		external,
+		"cm.yaml",
+		benchManifest(manifesttest.ConfigMap(benchNamespace, "external-output", nil)).MustString(),
+	)
+	testutil.WriteFile(b, external, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	externalRepo := testutil.GitInit(b, external)
 	externalCommit := testutil.GitCommitAll(b, externalRepo, "external", workBenchCommitOptions())
 	externalURL := url.URL{Scheme: "file", Path: external}
-	files["flux/external.yaml"] = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-		"metadata: {name: external, namespace: apps}\nspec:\n  url: '" + externalURL.String() +
-		"'\n  ref: {commit: " + externalCommit.String() + "}\n  interval: 1h\n"
-	files["flux/external-build.yaml"] = testutil.KustomizationYAML("external-build", "apps",
-		"  path: ./\n  sourceRef: {kind: GitRepository, name: external}\n")
+	source := cluster.DeepCopy()
+	source.Name = "external"
+	source.Spec.URL = externalURL.String()
+	source.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: externalCommit.String()}
+	files["flux/external.yaml"] = benchManifest(source).MustString()
+	consumer := benchOwner("external-build", "./")
+	consumer.Spec.Interval = metav1.Duration{}
+	consumer.Spec.SourceRef.Name = source.Name
+	files["flux/external-build.yaml"] = benchManifest(consumer).MustString()
 
-	var resources strings.Builder
-	resources.WriteString("resources:\n")
-	for _, name := range []string{
-		"cluster", "bootstrap", "repo", "release", "release-00", "set", "external", "external-build",
-	} {
-		fmt.Fprintf(&resources, "  - %s.yaml\n", name)
-	}
+	entry := &types.Kustomization{Resources: []string{
+		"cluster.yaml",
+		"bootstrap.yaml",
+		"repo.yaml",
+		"release.yaml",
+		"release-00.yaml",
+		"set.yaml",
+		"external.yaml",
+		"external-build.yaml",
+	}}
 	for i := range workBenchGenerators {
-		name := workBenchGeneratorName(i)
-		var generator strings.Builder
-		fmt.Fprintf(&generator, `apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: %s, namespace: apps}
-spec:
-  sources: [{alias: repo, kind: GitRepository, name: cluster}]
-  artifacts:
-`, name)
+		alias := watcherv1.SourceReference{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: cluster.Name}
+		generator := &watcherv1.ArtifactGenerator{
+			Name: workBenchGeneratorName(i), Namespace: cluster.Namespace,
+			Spec: watcherv1.ArtifactGeneratorSpec{Sources: []watcherv1.SourceReference{alias}},
+		}
 		for j := range workBenchOutputsPerGenerator {
 			output := i*workBenchOutputsPerGenerator + j
-			fmt.Fprintf(&generator, "    - name: %s\n      copy:\n        - from: \"@repo/%s/**\"\n"+
-				"          to: \"@artifact/\"\n", workBenchArtifactName(output), workBenchArtifactInput(output))
+			generator.Spec.OutputArtifacts = append(generator.Spec.OutputArtifacts, watcherv1.OutputArtifact{
+				Name: workBenchArtifactName(output),
+				Copy: []watcherv1.CopyOperation{
+					{
+						From: "@" + alias.Alias + "/" + workBenchArtifactInput(output) + "/**",
+						To:   "@" + watcherv1.ArtifactAlias + "/",
+					},
+				},
+			})
 		}
-		files["flux/"+name+".yaml"] = generator.String()
-		fmt.Fprintf(&resources, "  - %s.yaml\n", name)
+		files["flux/"+generator.Name+".yaml"] = benchManifest(generator).MustString()
+		entry.Resources = append(entry.Resources, generator.Name+".yaml")
 	}
-	affected := workBenchWorkloads(files, &resources)
-	files["flux/kustomization.yaml"] = resources.String()
+	affected := workBenchWorkloads(files, entry)
+	files["flux/kustomization.yaml"] = manifesttest.YAML(entry)
 	return files, affected
 }
 
@@ -144,34 +167,37 @@ func workBenchComponentEligible(index int) bool {
 	return index%workBenchChains < workBenchEditChains
 }
 
-func workBenchWorkloads(files map[string]string, resources *strings.Builder) []string {
+func workBenchWorkloads(files map[string]string, entry *types.Kustomization) []string {
 	random := rand.New(rand.NewPCG(1729, 0))
 	var affected []string
 	unaffected := 0
 	for i := range workBenchOwners {
 		name := fmt.Sprintf("workload-%03d", i)
 		path := "apps/" + name
-		spec := "  path: ./" + path + "\n"
+		owner := benchOwner(name, "./"+path)
+		owner.Spec.Interval = metav1.Duration{}
 		if i >= workBenchChains {
 			prior := i - workBenchChains*(1+random.IntN(min(i/workBenchChains, 3)))
-			spec += fmt.Sprintf("  dependsOn: [{name: workload-%03d}]\n", prior)
+			owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: fmt.Sprintf("workload-%03d", prior)}}
 		}
-		native := "resources: [cm.yaml]\n"
+		native := types.Kustomization{Resources: []string{"cm.yaml"}}
 		output := workBenchEditedOutput
 		if workBenchComponentEligible(i) && random.IntN(2) == 0 {
-			native += "components: [../../shared]\n"
+			native.Components = []string{"../../shared"}
 			affected = append(affected, name)
 		} else {
 			output = (workBenchEditedOutput + 1 + unaffected%(workBenchArtifacts-1)) % workBenchArtifacts
 			unaffected++
 		}
-		artifact := workBenchArtifactName(output)
-		spec += "  sourceRef: {kind: ExternalArtifact, name: " + artifact + "}\n"
-		files["flux/"+name+".yaml"] = testutil.KustomizationYAML(name, "apps", spec)
-		fmt.Fprintf(resources, "  - %s.yaml\n", name)
+		owner.Spec.SourceRef = kustomizev1.CrossNamespaceSourceReference{
+			Kind: sourcev1.ExternalArtifactKind,
+			Name: workBenchArtifactName(output),
+		}
+		files["flux/"+name+".yaml"] = benchManifest(owner).MustString()
+		entry.Resources = append(entry.Resources, name+".yaml")
 		input := workBenchArtifactInput(output) + "/" + path
-		files[input+"/cm.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: apps}\n"
-		files[input+"/kustomization.yaml"] = native
+		files[input+"/cm.yaml"] = benchManifest(manifesttest.ConfigMap(benchNamespace, name, nil)).MustString()
+		files[input+"/kustomization.yaml"] = manifesttest.YAML(native)
 	}
 	return affected
 }
@@ -189,7 +215,7 @@ func (tc *workBenchCase) prepareLargeTreeHead(b *testing.B, repo *git.Repository
 			b,
 			wt.Filesystem().Root(),
 			componentPath,
-			strings.Replace(tc.files[componentPath], "shared: old", "shared: new", 1),
+			benchComponent(benchChanged),
 		)
 		baseRef := "HEAD"
 		if !tc.dirty {
@@ -377,8 +403,13 @@ func (tc *workBenchCase) validateColdArtifactWork(b *testing.B, diagnostic strin
 	evaluated := [2]map[string]bool{{}, {}}
 	apps := [2]map[string]bool{{}, {}}
 	generatorName := workBenchGeneratorName(workBenchEditedOutput / workBenchOutputsPerGenerator)
-	generator := "ArtifactGenerator.source.extensions.fluxcd.io/apps/" + generatorName
-	const consumerPrefix = "Kustomization.kustomize.toolkit.fluxcd.io/apps/"
+	generator := manifest.NamedResource{
+		Kind:      watcherv1.ArtifactGeneratorKind,
+		Group:     watcherv1.GroupVersion.Group,
+		Namespace: benchNamespace,
+		Name:      generatorName,
+	}.String()
+	consumerPrefix := kustomizev1.KustomizationKind + "." + kustomizev1.GroupVersion.Group + "/" + benchNamespace + "/"
 	for i := range work.Records {
 		row := &work.Records[i]
 		if row.Counts.Completed == 0 || row.Counts.Failures != 0 || row.Input == "" {

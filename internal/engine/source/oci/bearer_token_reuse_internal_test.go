@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -42,7 +44,10 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 ) {
 	t.Helper()
 
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})},
+	)
 	registry := newMutableFakeRegistry(t, artifact)
 
 	var challenges, exchanges, wrongContext, wrongAgent atomic.Int32
@@ -107,7 +112,7 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 		f := &Fetcher{Network: n, Cache: owner}
 		got, err := fetchtest.Fetch(t.Context(), f.Fetch, request, inputs.readSet(request), &sourcecache.Policy{}, nil)
 		assert.NoError(t, err)
-		assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), "version: v1\n")
+		assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), manifesttest.YAML(map[string]string{"version": "v1"}))
 	}
 	fetch(repo, network)
 	assert.Equal(t, challenges.Load(), int32(1))
@@ -130,7 +135,7 @@ func testFetcherBearerTokenReuseCase(t *testing.T, authenticated *bool,
 			data, err := fs.ReadFile(got.FS, "app.yaml")
 			assert.ErrorIf(
 				t,
-				err != nil || string(data) != "version: v1\n",
+				err != nil || string(data) != manifesttest.YAML(map[string]string{"version": "v1"}),
 				"concurrent content=%q error=%v",
 				data,
 				err,

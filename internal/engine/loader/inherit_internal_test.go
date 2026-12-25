@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -14,19 +16,20 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 //nolint:paralleltest // The test calls a helper that changes process-global state.
 //nolint:paralleltest // This test changes process-global state.
 func TestAdmit_UnchangedInputs(t *testing.T) {
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [peers.yaml]\n")
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("peers.yaml"))
 	var docs strings.Builder
 	for i := range 4 {
 		if i != 0 {
 			docs.WriteString("---\n")
 		}
-		docs.WriteString(testutil.KustomizationYAML(fmt.Sprintf("peer-%d", i), "apps", "  path: ./app\n"))
+		docs.WriteString(manifesttest.YAML(manifesttest.Kustomization("apps", fmt.Sprintf("peer-%d", i), "./app")))
 	}
 	testutil.WriteFile(t, root, "app/peers.yaml", docs.String())
 	l := New(store.New())
@@ -61,19 +64,12 @@ func TestAdmit_UnchangedInputs(t *testing.T) {
 //nolint:paralleltest // This test changes process-global state.
 func TestAdmitsRoot_PlainDiscoveryShortcut(t *testing.T) {
 	root := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"peers.yaml",
-		testutil.KustomizationYAML(
-			"one",
-			"apps",
-			"  path: .\n",
-		)+"---\n"+testutil.KustomizationYAML(
-			"two",
-			"apps",
-			"  path: .\n",
-		),
+		manifesttest.Kustomization("apps", "one", "."),
+		manifesttest.Kustomization("apps", "two", "."),
 	)
 	l := New(store.New())
 	l.SourceRoot = root
@@ -93,26 +89,41 @@ func TestAdmitsRoot_PlainDiscoveryShortcut(t *testing.T) {
 func TestAdmit_SelfApplyingTransformedPackage(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/system/kustomization.yaml", `resources: [sync.yaml, cm.yaml]
-patches:
-  - target: {kind: ConfigMap}
-    patch: |
-      - op: replace
-        path: /data/value
-        value: after
-`)
-	testutil.WriteFile(t, root, "flux/system/sync.yaml", testutil.KustomizationYAML(
-		"sync", "flux-system", "  path: ./flux\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-	))
-	testutil.WriteFile(t, root, "flux/system/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: sample}
-data: {value: before}
-`)
-	testutil.WriteFile(t, root, "flux/apps/ks.yaml", testutil.KustomizationYAML(
-		"apps", "flux-system", "  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-	))
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/system/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources: []string{"sync.yaml", "cm.yaml"},
+				Patches: []types.Patch{
+					{
+						Target: &types.Selector{Kind: "ConfigMap"},
+						Patch:  manifesttest.JSONPatch("replace", "/data/value", "after"),
+					},
+				},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/system/sync.yaml",
+		manifesttest.KustomizationFrom("flux-system", "sync", "./flux", manifesttest.GitSource("", "flux-system")),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/system/cm.yaml",
+		manifesttest.ConfigMap("", "sample", map[string]string{"value": "before"}),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"flux/apps/ks.yaml",
+		manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system")),
+	)
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -132,7 +143,7 @@ data: {value: before}
 	assert.Equal(t, l.scopes.complete, true)
 	assert.Equal(t, st.GetDeclaration(sync) == nil, true)
 
-	testutil.WriteFile(t, root, "flux/system/kustomization.yaml", "resources: [sync.yaml, cm.yaml]\n")
+	testutil.WriteFile(t, root, "flux/system/kustomization.yaml", manifesttest.Resources("sync.yaml", "cm.yaml"))
 	input, _ := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
 	replacement := *input
 	replacement.Content = "untransformed"
@@ -149,10 +160,19 @@ data: {value: before}
 func TestAdmit_ContextualNamespaceReusesOwners(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "namespace: apps\nresources: [peers.yaml]\n")
-	testutil.WriteFile(t, root, "app/peers.yaml",
-		testutil.KustomizationYAML("one", "", "  path: ./app\n")+"---\n"+
-			testutil.KustomizationYAML("two", "", "  path: ./app\n"))
+	testutil.WriteFile(
+		t,
+		root,
+		"app/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"peers.yaml"}}),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"app/peers.yaml",
+		manifesttest.Kustomization("", "one", "./app"),
+		manifesttest.Kustomization("", "two", "./app"),
+	)
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)

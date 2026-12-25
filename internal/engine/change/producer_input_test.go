@@ -1,12 +1,16 @@
 package change_test
 
 import (
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -20,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -46,43 +51,66 @@ func testFilterProducerInputChangeRoutesCase(
 			t,
 			root,
 			"entry/source.yaml",
-			fmt.Sprintf(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: input, namespace: apps}\nspec: {url: https://example.test/input.git, ref: {branch: %s}}\n",
-				ref,
+			manifesttest.YAML(
+				&sourcev1.GitRepository{
+					Name:      "input",
+					Namespace: "apps",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:       "https://example.test/input.git",
+						Reference: &sourcev1.GitRepositoryRef{Branch: ref},
+					},
+				},
 			),
 		)
-		testutil.WriteFile(t, root, "entry/generator.yaml", `apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: generator, namespace: apps}
-spec:
-  sources: [{alias: repo, kind: GitRepository, name: input}]
-  artifacts: [{name: generated, copy: [{from: '@repo/app/', to: '@artifact/app/'}]}]
-`)
-		testutil.WriteFile(
+		testutil.WriteManifests(
+			t,
+			root,
+			"entry/generator.yaml",
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "input"},
+					},
+					OutputArtifacts: []watcherv1.OutputArtifact{
+						{
+							Name: "generated",
+							Copy: []watcherv1.CopyOperation{{From: "@repo/app/", To: "@artifact/app/"}},
+						},
+					},
+				},
+			},
+		)
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/consumer.yaml",
-			testutil.KustomizationYAML(
-				"consumer",
+			manifesttest.KustomizationFrom(
 				"apps",
-				"  path: ./app\n  sourceRef: {kind: ExternalArtifact, name: generated}\n",
+				"consumer",
+				"./app",
+				kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "generated"},
 			),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"independent/unrelated.yaml",
-			testutil.KustomizationYAML(
-				"unrelated",
+			manifesttest.KustomizationFrom(
 				"apps",
-				"  path: ./unrelated\n  sourceRef: {kind: GitRepository, name: independent}\n",
+				"unrelated",
+				"./unrelated",
+				manifesttest.GitSource("", "independent"),
 			),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"independent/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: independent, namespace: apps}\nspec: {url: https://example.test/independent.git}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("apps", "independent", "https://example.test/independent.git"),
+			),
 		)
 	}
 	root := t.TempDir()
@@ -126,8 +154,8 @@ spec:
 		assert.Diff(t, string(after), string(before))
 	}
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}

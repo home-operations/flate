@@ -14,12 +14,17 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/tree"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -65,20 +70,30 @@ func testRenderRemoteCacheLocalAttributionCase(
 	t.Cleanup(srv.Close)
 	const gitURL = "file:///example.invalid/o/repo.git"
 	files := map[string]string{
-		"kustomization.yaml": "resources: ['" + gitURL + "?ref=main', local.yaml]\n",
+		"kustomization.yaml": manifesttest.Resources(gitURL+"?ref=main", "local.yaml"),
 		"local.yaml":         cmYAML("local-v1"),
 	}
 	changed, value, want := "local.yaml", cmYAML("local-v2"), "name: local-v2"
 	if (*testCaseInput) == "rewritten-plugin" {
-		files["kustomization.yaml"] = "resources: ['" + gitURL + "?ref=main']\ngenerators: [plugins]\n"
-		files["plugins/kustomization.yaml"] = "resources: [nested]\n"
-		files["plugins/nested/kustomization.yaml"] = "resources: [../g.yaml]\n"
-		files["plugins/g.yaml"] = "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [local.txt, 'remote=" + srv.URL + "/value']\n"
+		files["kustomization.yaml"] = manifesttest.YAML(
+			types.Kustomization{
+				Resources:  []string{gitURL + "?ref=main"},
+				Generators: []string{"plugins"},
+			},
+		)
+		files["plugins/kustomization.yaml"] = manifesttest.Resources("nested")
+		files["plugins/nested/kustomization.yaml"] = manifesttest.Resources("../g.yaml")
+		files["plugins/g.yaml"] = manifesttest.YAML(
+			manifesttest.Builtin(
+				"generated",
+				&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"local.txt", "remote=" + srv.URL + "/value"}},
+			),
+		)
 		files["local.txt"] = "v1"
 		changed, value, want = "local.txt", "v2", "local.txt: v2"
 	}
 	if (*testCaseInput) == "source-link" {
-		files["kustomization.yaml"] = "resources: ['" + gitURL + "?ref=main', link.yaml]\n"
+		files["kustomization.yaml"] = manifesttest.Resources(gitURL+"?ref=main", "link.yaml")
 		files["other.yaml"] = cmYAML("other")
 		want = "name: other"
 	}
@@ -96,7 +111,7 @@ func testRenderRemoteCacheLocalAttributionCase(
 	}
 	remote := memoryTree(
 		t,
-		map[string]string{"kustomization.yaml": "resources: [cm.yaml]\n", "cm.yaml": cmYAML("git")},
+		map[string]string{"kustomization.yaml": manifesttest.Resources("cm.yaml"), "cm.yaml": cmYAML("git")},
 	)
 	cacheDir := t.TempDir()
 	newCache := func() *TreeCache {

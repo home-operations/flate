@@ -47,7 +47,7 @@ type testRenderTreesSuppliedViewsCaseInputs struct {
 func testRenderTreesSuppliedViewsCase(t *testing.T, testCaseInput testRenderTreesSuppliedViewsCaseInputs) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writeCluster(t, root, "same", "same")
 	for _, name := range []string{"ks-a.yaml", "ks-b.yaml"} {
 		data, err := os.ReadFile(filepath.Join(root, name))
@@ -140,7 +140,7 @@ func testRenderTreesSuppliedViewsSameInputOverrideCase(
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writeCluster(t, root, "same", "same")
 	input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)

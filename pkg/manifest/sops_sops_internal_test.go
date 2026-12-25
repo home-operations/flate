@@ -2,8 +2,13 @@ package manifest
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/core/sopsdata"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -36,7 +41,9 @@ func TestSanitizeDocument_Ciphertext(t *testing.T) {
 			if tc.cipher {
 				data["ENCRYPTED"] = cipher
 			}
-			doc := map[string]any{"apiVersion": "v1", "kind": KindConfigMap, "data": data}
+			configMap := manifesttest.Document(&corev1.ConfigMap{})
+			configMap["data"] = data
+			doc := configMap
 			if tc.metadata != nil {
 				doc["sops"] = tc.metadata
 			}
@@ -65,6 +72,9 @@ func TestEncryptedValue_Ciphertext(t *testing.T) {
 	embedded := "enabled: " + cipher + "\n"
 	encodedEmbedded := base64.StdEncoding.EncodeToString([]byte(embedded))
 	doubleEncoded := base64.StdEncoding.EncodeToString([]byte(encoded))
+	document := map[string]map[string]string{"sops": {"mac": "ENC[fixture]"}}
+	jsonDocument, err := json.MarshalIndent(document, "", "  ")
+	assert.NoError(t, err)
 	for _, tc := range []struct {
 		name, value, want string
 		encoding          *base64.Encoding
@@ -93,8 +103,8 @@ func TestEncryptedValue_Ciphertext(t *testing.T) {
 		{"encoded embedded yaml", encodedEmbedded, encodedEmbedded, base64.StdEncoding, true},
 		{"raw ciphertext in encoded field", cipher, encodedToken, base64.StdEncoding, true},
 		{"double encoded", doubleEncoded, doubleEncoded, base64.StdEncoding, true},
-		{"encoded yaml document", base64.StdEncoding.EncodeToString([]byte("sops:\n  mac: ENC[fixture]\n")), encodedToken, base64.StdEncoding, true},
-		{"encoded json document", base64.StdEncoding.EncodeToString([]byte(`{"sops": {"mac": "ENC[fixture]"}}`)), encodedToken, base64.StdEncoding, true},
+		{"encoded yaml document", base64.StdEncoding.EncodeToString([]byte(manifesttest.YAML(document))), encodedToken, base64.StdEncoding, true},
+		{"encoded json document", base64.StdEncoding.EncodeToString(jsonDocument), encodedToken, base64.StdEncoding, true},
 		{"encoded dotenv document", base64.StdEncoding.EncodeToString([]byte("sops_mac=ENC[fixture]")), encodedToken, base64.StdEncoding, true},
 		{"encoded shortest ini document", base64.StdEncoding.EncodeToString([]byte("[sops]")), encodedToken, base64.StdEncoding, true},
 		{"plaintext document marker", "sops_mac=ENC[fixture]", "sops_mac=ENC[fixture]", nil, false},
@@ -136,17 +146,19 @@ func TestEncryptedValue_ClearEncodedAllocationFree(t *testing.T) {
 func TestSanitizeDocument_OverlappingFieldsAndDiagnostics(t *testing.T) {
 	t.Parallel()
 	const cipher = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       KindSecret,
-		"metadata":   map[string]any{"name": "input", "namespace": "apps"},
-		"data": map[string]any{
-			"EMPTY":    cipher,
-			"READABLE": base64.StdEncoding.EncodeToString([]byte("repository")),
+	secret2 := manifesttest.Document(
+		&corev1.Secret{
+			Name:       "input",
+			Namespace:  "apps",
+			StringData: map[string]string{"EMPTY": "", "READABLE": cipher},
 		},
-		"stringData": map[string]any{"EMPTY": "", "READABLE": cipher},
-		"sops":       map[string]any{"mac": "encrypted"},
+	)
+	secret2["data"] = map[string]any{
+		"EMPTY":    cipher,
+		"READABLE": base64.StdEncoding.EncodeToString([]byte("repository")),
 	}
+	secret2["sops"] = map[string]any{"mac": "encrypted"}
+	doc := secret2
 	before := DeepCopyMap(doc)
 	o, changed := SanitizeDocument(DocOccurrence{Document: doc, Ordinal: 7})
 	assert.Equal(t, changed, true)

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -97,11 +99,16 @@ func TestStoreProvider_OfflineSourceAndRealDataInvalidateCapture(t *testing.T) {
 		Authored: target,
 	}
 	const cipher = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
-	result3, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "v1", "kind": manifest.KindConfigMap,
-		"metadata": map[string]any{"name": target.Name, "namespace": target.Namespace},
-		"data":     map[string]any{"VALUE": "offline", "ZULU": cipher, "ALPHA": cipher},
-	}, manifest.ParseDocOptions{})
+	result3, err := manifest.ParseDoc(
+		manifesttest.Document(
+			manifesttest.ConfigMap(
+				target.Namespace,
+				target.Name,
+				map[string]string{"ALPHA": cipher, "VALUE": "offline", "ZULU": cipher},
+			),
+		),
+		manifest.ParseDocOptions{},
+	)
 	parsed, warnings := result3.Object, result3.Warnings
 
 	assert.NoError(t, err)

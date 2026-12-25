@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"runtime"
@@ -14,19 +13,27 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestSessionBindEntry_CancellationDuringRound(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	files := fstest.MapFS{"kustomization.yaml": {Data: []byte("resources: []\n")}}
+	files := fstest.MapFS{"kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 	st := store.New()
 	bootstrap, _ := manifest.BootstrapSourceID.BindLocal(root)
@@ -195,7 +202,7 @@ func TestBindEntry_HistoryAuthority(t *testing.T) {
 func entryHistoryFixture(tb testing.TB, st *store.Store, accepted bool) manifest.DiscoveryRecord {
 	tb.Helper()
 	record := manifest.DiscoveryRecord{
-		Application: `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"applier","namespace":"apps"},"spec":{"path":"./entry"}}`,
+		Application: manifesttest.MergePatch(manifesttest.Kustomization("apps", "applier", "./entry")),
 	}
 	if !accepted {
 		return record
@@ -281,8 +288,8 @@ func TestRun_EntryPackage(t *testing.T) {
 			t.Parallel()
 			const root = "/virtual/entry-package"
 			input := fstest.MapFS{
-				tc.builder: {Data: []byte("resources: [cm.yaml]\n")},
-				"cm.yaml":  {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: literal}\n")},
+				tc.builder: {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"cm.yaml":  manifesttest.ManifestFile(manifesttest.ConfigMap("", "literal", nil)),
 			}
 			if tc.skipDirectory {
 				input["kustomization.yaml"] = &fstest.MapFile{Mode: fs.ModeDir | 0o755}
@@ -314,7 +321,7 @@ func TestBindEntry_PackageReadFailure(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: unreadableEntryFS{FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: []\n")},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}}},
 	)
 	d := newDiscoverer(&Config{Path: root, Store: st})
@@ -337,8 +344,8 @@ func TestBindEntry_PackageReadFailure(t *testing.T) {
 func TestBindEntry_PackageStatFailure(t *testing.T) {
 	t.Parallel()
 	input := unreadableEntryFS{statDenied: true, FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: []\n")},
-		"kustomization.yml":  {Data: []byte("resources: []\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+		"kustomization.yml":  {Data: []byte(manifesttest.Resources())},
 	}}
 	a := Admission{input: &store.SourceArtifact{FS: input}}
 	entry, err := a.literalEntry("", ".")
@@ -420,8 +427,8 @@ func TestAdvance_LeafAdmissionPreservesConstruction(t *testing.T) {
 	root := t.TempDir()
 	input := &constructionFS{
 		FS: fstest.MapFS{
-			"flux/owner.yaml":        {Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./app\n"))},
-			"app/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"flux/owner.yaml":        manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./app")),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		},
 	}
 	st := store.New()
@@ -470,7 +477,7 @@ func testRunEntryApplicationCase(t *testing.T, testCaseInput *entryApplicationCa
 
 	const root = "/virtual/entry-application"
 	input := fstest.MapFS{
-		"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: literal}\n")},
+		"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "literal", nil)),
 	}
 	observed := &entryGeneratorFS{FS: input}
 	st := store.New()
@@ -544,7 +551,7 @@ func testRunEntryApplicationCase(t *testing.T, testCaseInput *entryApplicationCa
 		}
 		instance := manifest.NamedResource{
 			Group:     manifest.FluxOperatorDomain,
-			Kind:      "FluxInstance",
+			Kind:      fluxopv1.FluxInstanceKind,
 			Namespace: "apps",
 			Name:      "flux",
 		}
@@ -576,7 +583,7 @@ func testBindEntryEvidenceAuthorityCase(t *testing.T, testCaseInput *struct {
 	t.Helper()
 	const repo = "/virtual/evidence-authority"
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: repo, FS: fstest.MapFS{
-		"entry/literal.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: literal}\n")},
+		"entry/literal.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "literal", nil)),
 	}}
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, input)
@@ -598,19 +605,15 @@ func testBindEntryEvidenceAuthorityCase(t *testing.T, testCaseInput *struct {
 			st.DeleteObject(previous.Named())
 		}
 	}
-	spec := map[string]any{"path": "./entry", "targetNamespace": "history"}
+	entry := manifesttest.Kustomization(current.Namespace, current.Name, "./entry")
+	entry.Spec.TargetNamespace = "history"
 	if testCaseInput.dependent {
-		spec["dependsOn"] = []any{map[string]any{"name": "sibling"}}
+		entry.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: "sibling"}}
 	}
 	if testCaseInput.substitution {
-		spec["postBuild"] = map[string]any{
-			"substituteFrom": []any{map[string]any{"kind": "ConfigMap", "name": "settings"}},
-		}
+		entry.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, "settings")
 	}
-	document := map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": current.Name, "namespace": current.Namespace}, "spec": spec,
-	}
+	document := manifesttest.Document(entry)
 	data, err := json.Marshal(document)
 	assert.NoError(t, err)
 	record := manifest.DiscoveryRecord{Application: string(data)}
@@ -710,112 +713,63 @@ func (a *Admission) publishEntryAuthorityFixture(
 }
 
 func addEntrySourceFixture(input fstest.MapFS, kind, url string, pinned bool) {
-	spec := "url: '" + url + "'"
-	if kind == manifest.KindBucket {
-		spec = "endpoint: '" + url + "', bucketName: cluster"
+	switch kind {
+	case sourcev1.BucketKind:
+		input["source.yaml"] = manifesttest.ManifestFile(
+			&sourcev1.Bucket{
+				Name:      "self",
+				Namespace: "apps",
+				Spec:      sourcev1.BucketSpec{Endpoint: url, BucketName: "cluster"},
+			},
+		)
+	case sourcev1.OCIRepositoryKind:
+		input["source.yaml"] = manifesttest.ManifestFile(
+			&sourcev1.OCIRepository{Name: "self", Namespace: "apps", Spec: sourcev1.OCIRepositorySpec{URL: url}},
+		)
+	default:
+		repo := manifesttest.GitRepository("apps", "self", url)
+		if pinned {
+			repo.Spec.Reference = &sourcev1.GitRepositoryRef{Tag: "pinned"}
+		}
+		input["source.yaml"] = manifesttest.ManifestFile(repo)
 	}
-	if pinned {
-		spec += ", ref: {tag: pinned}"
-	}
-	declaration := fmt.Sprintf(
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: %s\nmetadata: {name: self, namespace: apps}\nspec: {%s}\n",
-		kind,
-		spec,
-	)
-	input["source.yaml"] = &fstest.MapFile{Data: []byte(declaration)}
 }
 
 func addEntryApplicationFixture(input fstest.MapFS, testCaseInput *entryApplicationCase) {
 	if testCaseInput.instance {
 		input["owner.yaml"] = &fstest.MapFile{
 			Data: []byte(
-				fmt.Sprintf(
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: flux, namespace: apps}\nspec:\n  sync: {name: self, kind: %s, url: '%s', ref: refs/heads/main, path: ./}\n",
-					testCaseInput.kind,
-					testCaseInput.url,
+				manifesttest.YAML(
+					&fluxopv1.FluxInstance{
+						Name:      "flux",
+						Namespace: "apps",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Sync: &fluxopv1.Sync{
+								Name: "self",
+								Kind: testCaseInput.kind,
+								URL:  testCaseInput.url,
+								Ref:  "refs/heads/main",
+								Path: "./",
+							},
+						},
+					},
 				),
 			),
 		}
 	} else {
-		extra := ""
+		owner := manifesttest.Kustomization("apps", testCaseInput.owner, testCaseInput.path)
+		if owner.Spec.Path == "" {
+			owner.Spec.Path = "./"
+		}
 		if testCaseInput.dependent {
-			extra = "  dependsOn: [{name: sibling}]\n"
-			input["sibling.yaml"] = &fstest.MapFile{
-				Data: []byte(testutil.KustomizationYAML("sibling", "apps", "  path: ./leaf\n")),
-			}
-			input["leaf/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+			owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "sibling"}}
+			input["sibling.yaml"] = manifesttest.ManifestFile(manifesttest.Kustomization("apps", "sibling", "./leaf"))
+			input["leaf/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 		}
 		if testCaseInput.kind != "" {
-			extra = "  sourceRef: {kind: " + testCaseInput.kind + ", name: self}\n"
+			owner.Spec.SourceRef = kustomizev1.CrossNamespaceSourceReference{Kind: testCaseInput.kind, Name: "self"}
 			addEntrySourceFixture(input, testCaseInput.kind, testCaseInput.url, testCaseInput.pinned)
 		}
-		path := testCaseInput.path
-		if path == "" {
-			path = "./"
-		}
-		input["owner.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML(testCaseInput.owner, "apps", "  path: "+path+"\n"+extra)),
-		}
-	}
-}
-
-func TestRun_EntryApplicationVersionedSourcePatch(t *testing.T) {
-	t.Parallel()
-	for _, version := range []struct{ flux, source, kind, field, prefix string }{
-		{"2.5.x", "v1beta2", manifest.KindOCIRepository, "url", "oci://"},
-		{"2.6.x", "v1", manifest.KindOCIRepository, "url", "oci://"},
-		{"2.5.x", "v1beta2", manifest.KindBucket, "endpoint", ""},
-		{"2.6.x", "v1", manifest.KindBucket, "endpoint", ""},
-	} {
-		t.Run(version.kind+"/"+version.flux, func(t *testing.T) {
-			t.Parallel()
-			const root = "/virtual/entry-version"
-			files := fstest.MapFS{
-				"workload.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload}\n")},
-				"instance.yaml": {Data: fmt.Appendf(nil, `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: apps}
-spec:
-  distribution: {version: %s}
-  sync: {name: self, kind: %s, url: '%sbefore.fixture.invalid', ref: refs/heads/main, path: ./}
-  kustomize:
-    patches:
-      - patch: |-
-          apiVersion: source.toolkit.fluxcd.io/%s
-          kind: %s
-          metadata: {name: self, namespace: apps}
-          spec: {%s: '%safter.fixture.invalid'}
-`, version.flux, version.kind, version.prefix, version.source, version.kind, version.field, version.prefix)},
-			}
-			st := store.New()
-			source := manifest.NamedResource{
-				Group: manifest.SourceDomain, Kind: version.kind, Namespace: "apps", Name: "self",
-			}
-			st.SetArtifact(source, &store.SourceArtifact{
-				LocalPath: "/virtual/entry-version-alias", LocalRoot: root, Provider: store.ProviderAlias, FS: files,
-			})
-			cfg := testConfig(t, Config{
-				Input: &store.SourceArtifact{
-					Provider:  store.ProviderInput,
-					LocalPath: root,
-					FS:        files,
-				},
-				Path:  root,
-				Store: st,
-			})
-			d := newDiscoverer(&cfg)
-			_, err := d.resolveTestSources(t.Context(), false)
-			assert.NoError(t, err)
-			assert.NoError(t, d.loadManifestsTest(t.Context(), root, true))
-			assert.Equal(t, d.binding.Producer, testutil.KustomizationID("apps", "self"))
-			object, doc, output := st.GetEmission(source)
-			defer output.Finish()
-			assert.FatalIf(t, object == nil, "generated source %s missing", source)
-			assert.Equal(t, object.Named(), source)
-			spec, ok := doc["spec"].(map[string]any)
-			assert.FatalIf(t, !ok, "generated source document = %v", doc)
-			assert.Equal(t, spec[version.field], any(version.prefix+"after.fixture.invalid"))
-			assert.Equal(t, manifest.DocAPIVersion(doc), manifest.SourceDomain+"/"+version.source)
-		})
+		input["owner.yaml"] = manifesttest.ManifestFile(owner)
 	}
 }

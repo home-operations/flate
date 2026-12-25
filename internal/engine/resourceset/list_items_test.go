@@ -4,29 +4,35 @@ import (
 	"errors"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRender_ListItems(t *testing.T) {
 	t.Parallel()
-	rs := &manifest.ResourceSet{Name: "list", Namespace: "default", ResourcesTemplate: `apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: first}
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: second}
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: first}
-- apiVersion: v1
-  kind: ConfigMap
-  metadata:
-    name: excluded
-    annotations: {fluxcd.controlplane.io/reconcile: disabled}`}
+	rs := &manifest.ResourceSet{
+		Name:      "list",
+		Namespace: "default",
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.List(
+				manifesttest.ConfigMap("", "first", nil),
+				manifesttest.ConfigMap("", "second", nil),
+				manifesttest.ConfigMap("", "first", nil),
+				&corev1.ConfigMap{
+					Name:        "excluded",
+					Annotations: map[string]string{"fluxcd.controlplane.io/reconcile": "disabled"},
+				},
+			),
+		),
+	}
 	docs, _, err := renderProviders(rs, nil, nil)
 	assert.NoError(t, err)
 	names := make([]string, 0, len(docs))
@@ -37,24 +43,34 @@ items:
 		assert.ErrorIf(t, ns != "", "namespace = %q", ns)
 	}
 	assert.Diff(t, names, []string{"first", "second"})
+	items := func(entries ...any) string {
+		return manifesttest.YAML(map[string][]any{"items": entries})
+	}
+	directive := &metav1.PartialObjectMetadata{
+		APIVersion: types.KustomizationVersion,
+		Kind:       types.KustomizationKind,
+		Name:       "directive",
+	}
+	nested := manifesttest.Document(manifesttest.List(manifesttest.ConfigMap("", "nested", nil)))
+	delete(nested, "apiVersion")
 	for _, tc := range []struct {
 		name, template string
 		count          int
 		wantErr        bool
 	}{
-		{"ordinary missing name", "apiVersion: v1\nkind: ConfigMap", 0, false},
-		{"ordinary missing kind", "apiVersion: v1\nmetadata: {name: excluded}", 0, false},
-		{"ordinary missing apiVersion", "kind: ConfigMap\nmetadata: {name: excluded}", 0, false},
-		{"mixed case directive", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: kUsToMiZaTiOn\nmetadata: {name: excluded}", 0, false},
-		{"non directive group", "apiVersion: another.example/v1\nkind: Kustomization\nmetadata: {name: kept}", 1, false},
-		{"items without suffix", "items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: item}}]", 1, false},
-		{"suffix without items", "apiVersion: example.test/v1\nkind: WidgetList\nmetadata: {name: ordinary}", 1, false},
-		{"typed incomplete items", "apiVersion: v1\nkind: ConfigMapList\nitems: [{metadata: {name: kindless}}, {apiVersion: v1, kind: ConfigMap}]", 2, false},
-		{"nested list stays wrapped", "items: [{kind: List, items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: nested}}]}]", 1, false},
-		{"directive item survives", "items: [{apiVersion: kustomize.config.k8s.io/v1beta1, kind: Kustomization, metadata: {name: directive}}]", 1, false},
-		{"invalid YAML", "metadata: [unterminated", 0, true},
-		{"null member", "items: [null]", 0, true},
-		{"scalar member", "items: [plain]", 0, true},
+		{"ordinary missing name", manifesttest.YAML(manifesttest.ConfigMap("", "", nil)), 0, false},
+		{"ordinary missing kind", manifesttest.YAML(&metav1.PartialObjectMetadata{APIVersion: corev1.SchemeGroupVersion.String(), Name: "excluded"}), 0, false},
+		{"ordinary missing apiVersion", manifesttest.YAML(&metav1.PartialObjectMetadata{Kind: manifest.KindConfigMap, Name: "excluded"}), 0, false},
+		{"mixed case directive", manifesttest.YAML(&metav1.PartialObjectMetadata{APIVersion: types.KustomizationVersion, Kind: "kUsToMiZaTiOn", Name: "excluded"}), 0, false},
+		{"non directive group", manifesttest.Manifests(&metav1.PartialObjectMetadata{APIVersion: "another.example/v1", Kind: "Kustomization", Name: "kept"}), 1, false},
+		{"items without suffix", items(manifesttest.Document(manifesttest.ConfigMap("", "item", nil))), 1, false},
+		{"suffix without items", manifesttest.Manifests(&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "WidgetList", Name: "ordinary"}), 1, false},
+		{"typed incomplete items", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{Name: "kindless"}, {APIVersion: "v1", Kind: "ConfigMap"}}}), 2, false},
+		{"nested list stays wrapped", items(nested), 1, false},
+		{"directive item survives", items(manifesttest.Document(directive)), 1, false},
+		{"invalid YAML", manifesttest.YAML(manifesttest.ConfigMap("", "invalid", nil)) + "[unterminated", 0, true},
+		{"null member", items(nil), 0, true},
+		{"scalar member", items("plain"), 0, true},
 	} {
 		t.Run(
 			tc.name,

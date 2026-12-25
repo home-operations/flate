@@ -127,6 +127,10 @@ type SourceFacts struct {
 	CurrentSnapshot bool
 }
 
+func (f *SourceFacts) generated() bool {
+	return f.PendingGeneration || f.Input != nil && f.Input.Provider.Generated()
+}
+
 func (f *SourceFacts) sameAdmissionEvidence(previous *SourceFacts) bool {
 	return f.sameCoordinates(previous) && f.sameComparison(previous) &&
 		f.sameSnapshot(previous) && f.sameSourceDeclaration(previous)
@@ -174,7 +178,14 @@ type ProducerFacts struct {
 	Occurrence  OccurrenceFacts
 }
 
+// EntryFilter qualifies projected applications or readers of changed external inputs.
+type EntryFilter struct {
+	Projected func(manifest.BaseManifest) bool
+	Inputs    []manifest.NamedResource
+}
+
 type census interface {
+	EntryFrontier(context.Context, *store.SourceArtifact, string, *EntryFilter) (bool, error)
 	ReadReference(context.Context, *SourceReadRequest) SourceReadPaths
 	DeclarationContents() func(map[string]any) store.DeclarationContent
 	ResolveRoot(context.Context, *store.ReadSet, manifest.NamedResource, string) (string, bool, error)

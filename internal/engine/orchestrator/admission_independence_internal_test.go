@@ -9,9 +9,14 @@ import (
 	"testing"
 	"testing/synctest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -76,48 +81,53 @@ func testRenderTreesIndependentAdmissionAfterPreparationCase(
 	synctest.Test(t, func(t *testing.T) {
 		roots := [2]string{t.TempDir(), t.TempDir()}
 		for side, root := range roots {
-			testutil.WriteFile(t, root, "flux/set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: selected, namespace: apps}
-spec:
-  inputs: [{name: values}]
-  resourcesTemplate: |
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: values, namespace: apps}
-    data: {values.yaml: 'value: `+[]string{"before", "after"}[side]+`'}
-`)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
-				"flux/release.yaml",
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: waiting, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}\n  valuesFrom: [{kind: ConfigMap, name: values}]\n",
+				"flux/set.yaml",
+				&fluxopv1.ResourceSet{
+					Name:      "selected",
+					Namespace: "apps",
+					Spec: fluxopv1.ResourceSetSpec{
+						Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("values")}},
+						ResourcesTemplate: manifesttest.Manifests(
+							manifesttest.ConfigMap(
+								"apps",
+								"values",
+								map[string]string{"values.yaml": "value: " + []string{"before", "after"}[side]},
+							),
+						),
+					},
+				},
 			)
+			waitingRelease := testutil.HelmRelease("waiting", "apps", "charts/demo", manifest.BootstrapSourceID)
+			waitingRelease.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "values"}}
+			testutil.WriteManifests(t, root, "flux/release.yaml", waitingRelease)
 			testutil.WriteFile(
 				t,
 				root,
 				"charts/demo/Chart.yaml",
-				"apiVersion: v2\nname: demo\nversion: 0.1.0\n",
+				manifesttest.ChartMetadata("demo", "0.1.0"),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"charts/demo/templates/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settled}\ndata: {value: '{{ .Values.value }}'}\n",
+				manifesttest.ConfigMap("", "settled", map[string]string{"value": "{{ .Values.value }}"}),
 			)
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			roots[testCaseInput.peer],
 			"flux/parent.yaml",
-			testutil.KustomizationYAML("peer", "apps", "  path: ./peer\n"),
+			manifesttest.Kustomization("apps", "peer", "./peer"),
 		)
-		testutil.WriteFile(t, roots[testCaseInput.peer], "peer/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, roots[testCaseInput.peer], "peer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			roots[testCaseInput.peer],
 			"peer/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: peer-output}\n",
+			manifesttest.ConfigMap("", "peer-output", nil),
 		)
 		peer := &admissionPeerFS{
 			FS:      os.DirFS(roots[testCaseInput.peer]),

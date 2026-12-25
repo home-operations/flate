@@ -3,12 +3,18 @@ package kustomize
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"testing"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,24 +23,12 @@ import (
 // the per-KS cost in a real run.
 func BenchmarkRender_SmallKS(b *testing.B) {
 	src := b.TempDir()
-	testutil.WriteFile(b, src, "kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(b, src, "cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: smoke
-  namespace: ns
-data:
-  k: v
-`)
+	testutil.WriteFile(b, src, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(b, src, "cm.yaml", manifesttest.ConfigMap("ns", "smoke", map[string]string{"k": "v"}))
 
 	cache := newTestTreeCache(b, "")
 
-	rawSpec := parsedKS(b, map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "small", "namespace": "ns"},
-		"spec":       map[string]any{"path": "./"},
-	})
+	rawSpec := parsedKS(b, manifesttest.Document(manifesttest.Kustomization("ns", "small", "./")))
 	input := localSource(b, src)
 	ctx := context.Background()
 	req := RenderRequest{Source: input, Label: src, SubPath: ".", Spec: rawSpec}
@@ -81,12 +75,7 @@ func BenchmarkRender_CacheHit(b *testing.B) {
 		Source:  localSource(b, src),
 		Label:   src,
 		SubPath: "app",
-		Spec: parsedKS(b, map[string]any{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": "cached", "namespace": "ns"},
-			"spec":       map[string]any{"path": "./app"},
-		}),
+		Spec:    parsedKS(b, manifesttest.Document(manifesttest.Kustomization("ns", "cached", "./app"))),
 	}
 	ctx := b.Context()
 	content := PrepareShape(&req, nil).Content()
@@ -141,42 +130,42 @@ func BenchmarkRender_DeepComponentStack(b *testing.B) {
 
 	// Root kustomization that pulls in level-0 as a component, which
 	// chains down through ../level-1 ... level-(depth-1).
-	testutil.WriteFile(b, src, "kustomization.yaml", fmt.Sprintf(
-		"resources:\n  - cm.yaml\ncomponents:\n  - ./components/level-%d\n", 0))
-	testutil.WriteFile(b, src, "cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: root
-  namespace: ns
-data:
-  k: v
-`)
+	testutil.WriteFile(
+		b,
+		src,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources:  []string{"cm.yaml"},
+				Components: []string{"./components/level-" + "0"},
+			},
+		),
+	)
+	testutil.WriteManifests(b, src, "cm.yaml", manifesttest.ConfigMap("ns", "root", map[string]string{"k": "v"}))
 	for i := range depth {
 		base := fmt.Sprintf("components/level-%d", i)
-		body := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources:\n  - ./cm.yaml\n"
+		body := manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./cm.yaml"},
+			},
+		)
 		if i < depth-1 {
-			body += fmt.Sprintf("components:\n  - ../level-%d\n", i+1)
+			body += manifesttest.YAML(types.Kustomization{Components: []string{"../level-" + strconv.Itoa(i+1)}})
 		}
 		testutil.WriteFile(b, src, base+"/kustomization.yaml", body)
-		testutil.WriteFile(b, src, base+"/cm.yaml", fmt.Sprintf(
-			`apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cm-%d
-  namespace: ns
-data:
-  k: v
-`, i))
+		testutil.WriteManifests(
+			b,
+			src,
+			base+"/cm.yaml",
+			manifesttest.ConfigMap("ns", "cm-"+strconv.Itoa(i), map[string]string{"k": "v"}),
+		)
 	}
 
 	cache := newTestTreeCache(b, "")
 
-	rawSpec := parsedKS(b, map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "deep", "namespace": "ns"},
-		"spec":       map[string]any{"path": "./"},
-	})
+	rawSpec := parsedKS(b, manifesttest.Document(manifesttest.Kustomization("ns", "deep", "./")))
 	input := localSource(b, src)
 	ctx := context.Background()
 	req := RenderRequest{Source: input, Label: src, SubPath: ".", Spec: rawSpec}
@@ -213,20 +202,24 @@ func BenchmarkRender_MultiKSPerRoot(b *testing.B) {
 	const apps = 40
 	for i := range apps {
 		testutil.WriteFile(b, src, fmt.Sprintf("apps/app-%d/kustomization.yaml", i),
-			"resources:\n- cm.yaml\n")
-		testutil.WriteFile(b, src, fmt.Sprintf("apps/app-%d/cm.yaml", i), fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-%d\n  namespace: ns\ndata:\n  k: v\n", i))
+			manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
+			b,
+			src,
+			fmt.Sprintf("apps/app-%d/cm.yaml", i),
+			manifesttest.ConfigMap("ns", "app-"+strconv.Itoa(i), map[string]string{"k": "v"}),
+		)
 	}
 
 	cache := newTestTreeCache(b, "")
 	input := localSource(b, src)
 	ctx := context.Background()
-	rawSpec := parsedKS(b, map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "multi", "namespace": "ns"},
-		"spec":       map[string]any{},
-	})
+	rawSpec := parsedKS(
+		b,
+		manifesttest.Document(
+			&kustomizev1.Kustomization{Name: "multi", Namespace: "ns", Spec: kustomizev1.KustomizationSpec{}},
+		),
+	)
 
 	content := PrepareShape(&RenderRequest{Source: input, Spec: rawSpec}, nil).Content()
 	requests := make([]RenderRequest, apps)

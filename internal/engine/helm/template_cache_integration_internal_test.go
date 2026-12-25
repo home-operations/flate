@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"oras.land/oras-go/v2/errdef"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -23,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -36,19 +39,8 @@ func TestTemplateCache_TemplateIntegration(t *testing.T) {
 		name, input string
 		invalid     bool
 	}{
-		{"list scalars", `apiVersion: v1
-kind: List
-items:
-- apiVersion: example.test/v1
-  kind: Example
-  metadata: {name: nested-keys}
-  spec:
-    mapping: {true: value}
-    string: 'yes'
-    date: '2001-01-01'
-    number: 9007199254740993
-`, false},
-		{"list partial identity", "apiVersion: v1\nkind: ConfigMapList\nitems: [{apiVersion: v1, metadata: {name: partial}}]\n", true},
+		{"list scalars", scalarList(t), false},
+		{"list partial identity", manifesttest.YAML(&corev1.ConfigMapList{Items: []corev1.ConfigMap{{APIVersion: "v1", Name: "partial"}}}), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,8 +63,8 @@ items:
 		t.Parallel()
 
 		ctx, dir := t.Context(), t.TempDir()
-		testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-		template := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: {{ .Values.probe | quote }}}\n"
+		testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+		template := manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Values.probe }}", nil))
 		testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", template)
 		client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 		probe := make(templateActionProbe, 4)
@@ -131,12 +123,12 @@ func testTemplateCacheTemplateIntegrationFreshAnalysisHandoff(t *testing.T) {
 	t.Helper()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: example}\ndata: {marker: {{ .Values.marker | quote }}}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", "example", map[string]string{"marker": "{{ .Values.marker }}"})),
 	)
 	cli := NewClient(cachetest.New(t, "", cache.New), nil)
 	sources := localChartResolver(t, "chart-repo", "flux-system", dir)
@@ -199,7 +191,7 @@ func testTemplateCacheTemplateIntegrationCase(
 	t.Helper()
 
 	dir, root := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(
 		t,
 		dir,
@@ -337,12 +329,14 @@ func testTemplateCacheTemplateIntegrationColdCoalescing(t *testing.T) {
 				root = t.TempDir()
 			}
 			dir := t.TempDir()
-			testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+			testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 			testutil.WriteFile(
 				t,
 				dir,
 				"mychart/templates/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata:\n  action: {{ .Values.probe | quote }}\n",
+				manifesttest.YAML(
+					manifesttest.ConfigMap("", "demo", map[string]string{"action": "{{ .Values.probe }}"}),
+				),
 			)
 			cli := NewClient(cachetest.New(t, root, cache.New), nil)
 			probe := make(templateActionProbe, 4)
@@ -391,8 +385,8 @@ func testTemplateCacheTemplateIntegrationCase2(
 	t.Helper()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\ndata:\n  action: {{ .Values.probe | quote }}\n"
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	body := manifesttest.YAML(manifesttest.ConfigMap("", "demo", map[string]string{"action": "{{ .Values.probe }}"}))
 	hr := newHR()
 	hr.DisableSchemaValidation = true
 	want := "producer diagnostic"
@@ -401,7 +395,7 @@ func testTemplateCacheTemplateIntegrationCase2(
 	} else {
 		want = "error while running post render"
 		hr.PostRenderers = []helmv2.PostRenderer{{Kustomize: &helmv2.Kustomize{Patches: []kustomize.Patch{{
-			Patch:  "- op: replace\n  path: /data/missing/child\n  value: changed\n",
+			Patch:  manifesttest.JSONPatch("replace", "/data/missing/child", "changed"),
 			Target: &kustomize.Selector{Kind: "ConfigMap", Name: "demo"},
 		}}}}}
 	}
@@ -451,64 +445,6 @@ func testTemplateCacheTemplateIntegrationCase2(
 	}
 }
 
-func testTemplateCacheTemplateIntegrationEmptyStream(t *testing.T) {
-	t.Helper()
-	persistent := cache.RenderPersistenceDisabledReason() == ""
-
-	dir, root := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	for range 2 {
-		cli := NewClient(cachetest.New(t, root, cache.New), nil)
-		cliSources := localChartResolver(t, "chart-repo", "flux-system", dir)
-		docs, receipt12, err := testutil.RenderMaps(
-			cli.Template(t.Context(), newHR(), nil, RenderOptions{Sources: cliSources}),
-		)
-		if err == nil {
-			{
-				recordErr := cli.cache.RecordRender(
-					t.Context(),
-					cache.RenderAcceptance{
-						Owner:   newHR().Named(),
-						Receipt: receipt12,
-						Records: emptyRenderInventory,
-						Sources: []manifest.SourceEvidence{},
-					},
-				)
-				assert.NoError(t, recordErr)
-			}
-		}
-
-		assert.NoError(t, err)
-		assert.Equal(t, len(docs), 0)
-		{
-			loaded, err := cli.describeChart(t.Context(), newHR(), cliSources.chartInput(newHR()))
-			assert.NoError(t, err)
-			loaded.values, loaded.valuesErr = cli.observeValuesFiles(
-				t.Context(), &loaded, newHR().ChartValuesFiles,
-				newHR().IgnoreMissingValuesFiles,
-			)
-			assert.NoError(t, loaded.valuesErr)
-			key := cache.BlobKey{
-				Content: computeTemplateKey(&loaded, map[string]any{}, Options{}, newHR()),
-				Render:  cache.RenderAccepted,
-			}
-			r, _, _, err := cli.cache.Blob(t.Context(), key, &cache.Policy{MaxAge: cache.Forever}, nil)
-			if !persistent {
-				assert.Equal(t, errors.Is(err, errdef.ErrNotFound), true)
-				assert.Equal(t, r == nil, true)
-				continue
-			}
-			assert.NoError(t, err)
-			var record renderRecord
-			assert.NoError(t, readTestRecord(t.Context(), r, &record))
-
-			decoded, err := testutil.DecodeRender(record.Output)
-			assert.NoError(t, err)
-			assert.Equal(t, len(decoded), 0)
-		}
-	}
-}
-
 func testTemplateCacheTemplateIntegrationCase3(
 	t *testing.T,
 	testCaseInput *string,
@@ -521,20 +457,16 @@ func testTemplateCacheTemplateIntegrationCase3(
 		root = t.TempDir()
 	}
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	template := manifesttest.Document(
+		manifesttest.ConfigMap("", "{{ .Release.Name }}-cm", map[string]string{"greeting": "{{ .Values.greeting }}"}),
+	)
+	template["extra"] = map[string]any{"sequence": []any{map[string]any{"value": "original"}}}
 	testutil.WriteFile(
 		t,
 		dir,
 		"mychart/templates/configmap.yaml",
-		`{{ if .Values.fail }}{{ fail "cache miss action" }}{{ end }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-data:
-  greeting: {{ .Values.greeting }}
-extra: {sequence: [{value: original}]}
-`,
+		"{{ if .Values.fail }}{{ fail \"cache miss action\" }}{{ end }}\n"+manifesttest.YAML(template),
 	)
 	owner := cachetest.New(t, root, cache.New)
 	cli := NewClient(owner, nil)

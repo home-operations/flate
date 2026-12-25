@@ -9,6 +9,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+
 	"oras.land/oras-go/v2/errdef"
 
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -48,7 +52,9 @@ func testTemplateCacheSubchartPersistenceCase(
 			),
 		)
 	} else {
-		files["charts/child/values.yaml"].Data = []byte("enabled: true\nmarker: edited-default\n")
+		files["charts/child/values.yaml"].Data = []byte(
+			manifesttest.YAML(chartcommon.Values{"enabled": true, "marker": "edited-default"}),
+		)
 	}
 	updated := acquireChartFS(t, cachetest.New(t, t.TempDir(), cache.New), chartFixtureFS((*testCaseInput.hr), files))
 	nextStore := store.New()

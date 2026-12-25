@@ -1,1 +1,0 @@
-resources: [configmap.yaml, pod.yaml, secret.yaml, crd.yaml, deployment.yaml]

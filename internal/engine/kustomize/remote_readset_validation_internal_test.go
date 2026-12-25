@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -63,10 +65,10 @@ func testReadSetRemoteValidationCase(t *testing.T, testCaseInput *string,
 	}
 	repositories := map[string]map[string]string{
 		a.URL: {
-			"subdir/kustomization.yaml": "resources: ['" + b.URL + "//subdir?ref=main']\n",
-			"leaf/kustomization.yaml":   "resources: []\n",
+			"subdir/kustomization.yaml": manifesttest.Resources(b.URL + "//subdir?ref=main"),
+			"leaf/kustomization.yaml":   manifesttest.Resources(),
 		},
-		b.URL: {"subdir/kustomization.yaml": "resources: ['" + a.URL + "//leaf?ref=main']\n"},
+		b.URL: {"subdir/kustomization.yaml": manifesttest.Resources(a.URL + "//leaf?ref=main")},
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -102,7 +104,7 @@ func testReadSetRemoteValidationCase(t *testing.T, testCaseInput *string,
 		memoryTree(
 			t,
 			map[string]string{
-				"kustomization.yaml": "resources: ['" + independent.URL + "', '" + a.URL + "//subdir?ref=main']\n",
+				"kustomization.yaml": manifesttest.Resources(independent.URL, a.URL+"//subdir?ref=main"),
 			},
 		),
 		"/src",

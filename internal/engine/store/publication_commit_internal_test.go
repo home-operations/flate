@@ -3,6 +3,10 @@ package store
 import (
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -12,14 +16,20 @@ func TestRecordEmitted_EquivalentCoveragePreservesDeclaration(t *testing.T) {
 
 	s := New()
 	source := &manifest.GitRepository{Name: "repo", Namespace: "apps"}
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": manifest.SourceExtensionsDomain + "/v1beta1",
-		"kind":       manifest.KindArtifactGenerator,
-		"metadata":   map[string]any{"name": "generator", "namespace": "apps"},
-		"spec": map[string]any{"sources": []any{
-			map[string]any{"alias": "repo", "kind": manifest.KindGitRepository, "name": source.Name},
-		}},
-	}, manifest.ParseDocOptions{})
+	parsed, err := manifest.ParseDoc(
+		manifesttest.Document(
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: manifest.KindGitRepository, Name: source.Name},
+					},
+				},
+			},
+		),
+		manifest.ParseDocOptions{},
+	)
 	assert.NoError(t, err)
 	owner := parsed.Object.Named()
 	bare := owner

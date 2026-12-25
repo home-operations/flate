@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/google/go-cmp/cmp"
@@ -12,7 +14,7 @@ import (
 
 func TestDiagnosticFor_EntryContext(t *testing.T) {
 	t.Parallel()
-	for _, owner := range []NamedResource{{}, {Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "flux-system", Name: "sync"}, {Group: "fluxcd.controlplane.io", Kind: "FluxInstance", Namespace: "flux-system", Name: "flux"}} {
+	for _, owner := range []NamedResource{{}, {Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "flux-system", Name: "sync"}, {Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "flux"}} {
 		t.Run(owner.String(), func(t *testing.T) {
 			t.Parallel()
 			testDiagnosticForEntryContextCase(t, &owner)

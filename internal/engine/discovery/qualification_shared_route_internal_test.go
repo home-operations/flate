@@ -9,6 +9,11 @@ import (
 	"testing/fstest"
 	"time"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -23,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -163,42 +169,38 @@ func TestEntryApplication_InventoryAuthority(t *testing.T) {
 
 func TestProjectedOperands_ParentCycle(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, sync string
-	}{
-		{name: "GitRepository", sync: "kind: GitRepository, name: sync, url: https://fixture.invalid/repo, ref: refs/heads/main"},
-		{name: "OCIRepository", sync: "kind: OCIRepository, name: sync, url: oci://fixture.invalid/repo, ref: latest"},
+	for _, sync := range []fluxopv1.Sync{
+		{Kind: sourcev1.GitRepositoryKind, URL: "https://fixture.invalid/repo", Ref: "refs/heads/main"},
+		{Kind: sourcev1.OCIRepositoryKind, URL: "oci://fixture.invalid/repo", Ref: "latest"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(sync.Kind, func(t *testing.T) {
 			t.Parallel()
-			testProjectedOperandsParentCycle(t, tc.sync)
+			sync.Name, sync.Path = "sync", "./entry"
+			testProjectedOperandsParentCycle(t, &sync)
 		})
 	}
 }
 
-func testProjectedOperandsParentCycle(t *testing.T, sync string) {
+func testProjectedOperandsParentCycle(t *testing.T, sync *fluxopv1.Sync) {
 	t.Helper()
 	root := t.TempDir()
+	release := testutil.HelmRelease(
+		"generator",
+		"apps",
+		"./chart",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "self"},
+	)
+	release.Spec.Interval.Duration = time.Hour
 	files := fstest.MapFS{
-		"release.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: generator, namespace: apps}
-spec:
-  interval: 1h
-  chart:
-    spec: {chart: ./chart, sourceRef: {kind: GitRepository, name: self}}
-`)},
-		"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: generator\nversion: 1.0.0\n")},
-		"chart/templates/child.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: child, namespace: apps}
-spec:
-  sync: {` + sync + `, path: ./entry}
-`)},
-		"entry/kustomization.yaml": {Data: []byte("resources: [workload.yaml]\n")},
-		"entry/workload.yaml": {Data: []byte(testutil.KustomizationYAML(
-			"workload", "apps", "  path: ./workload\n  sourceRef: {kind: GitRepository, name: self}\n",
-		))},
+		"release.yaml":     manifesttest.ManifestFile(release),
+		"chart/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("generator", "1.0.0"))},
+		"chart/templates/child.yaml": manifesttest.ManifestFile(
+			&fluxopv1.FluxInstance{Name: "child", Namespace: "apps", Spec: fluxopv1.FluxInstanceSpec{Sync: sync}},
+		),
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("workload.yaml"))},
+		"entry/workload.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "workload", "./workload", manifesttest.GitSource("", "self")),
+		),
 	}
 	st := store.New()
 	source := &manifest.GitRepository{Name: "self", Namespace: "apps"}
@@ -256,30 +258,39 @@ func TestProjectedOperands_UnavailableProducerLeavesSharedAncestor(t *testing.T)
 	indexed := testutil.HelmReleaseID("apps", "indexed")
 	missing := testutil.HelmReleaseID("apps", "missing")
 	files := fstest.MapFS{
-		"blocked.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: blocked, namespace: apps}
-spec:
-  interval: 1h
-  chartRef: {kind: OCIRepository, name: chart}
-  dependsOn: [{name: missing}]
-`)},
-		"viable.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: viable, namespace: apps}
-spec:
-  interval: 1h
-  chartRef: {kind: OCIRepository, name: chart}
-  dependsOn: [{name: indexed}]
-`)},
-		"indexed.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: indexed, namespace: apps}
-spec:
-  interval: 1h
-  chartRef: {kind: OCIRepository, name: chart}
-`)},
-		"owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./owner\n"))},
+		"blocked.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "blocked",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval:  metav1.Duration{Duration: time.Hour},
+					ChartRef:  &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+					DependsOn: []helmv2.DependencyReference{{Name: "missing"}},
+				},
+			},
+		),
+		"viable.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "viable",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval:  metav1.Duration{Duration: time.Hour},
+					ChartRef:  &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+					DependsOn: []helmv2.DependencyReference{{Name: "indexed"}},
+				},
+			},
+		),
+		"indexed.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "indexed",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+				},
+			},
+		),
+		"owner.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./owner")),
 	}
 	st := store.New()
 	bootstrap, _ := manifest.BootstrapSourceID.BindLocal(root)
@@ -470,7 +481,10 @@ func TestEntryQualification_DirectSyncAuthority(t *testing.T) {
 			root := t.TempDir()
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
 			instance := &manifest.RawObject{
-				APIVersion: "fluxcd.controlplane.io/v1", Kind: "FluxInstance", Namespace: "apps", Name: "instance",
+				APIVersion: fluxopv1.GroupVersion.String(),
+				Kind:       fluxopv1.FluxInstanceKind,
+				Namespace:  "apps",
+				Name:       "instance",
 				Spec: map[string]any{"sync": map[string]any{
 					"kind": manifest.KindOCIRepository, "name": "sync",
 					"url": "oci://fixture.invalid/repo", "ref": "latest", "path": "./entry",
@@ -497,12 +511,21 @@ func TestAdmission_GenerationPairUsesSelectedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/instance.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: apps}
-spec:
-  sync: {kind: OCIRepository, name: sync, url: oci://fixture.invalid/checkout, ref: latest, path: ./workload}
-`)},
+		"entry/instance.yaml": manifesttest.ManifestFile(
+			&fluxopv1.FluxInstance{
+				Name:      "instance",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "sync",
+						URL:  "oci://fixture.invalid/checkout",
+						Ref:  "latest",
+						Path: "./workload",
+					},
+				},
+			},
+		),
 	}}
 	cfg := testConfig(t, Config{
 		Input: input, Store: store.New(), RepoRoot: root, Path: filepath.Join(root, "entry"),
@@ -512,7 +535,7 @@ spec:
 	t.Cleanup(d.Close)
 	id := manifest.NamedResource{
 		Group:     manifest.FluxOperatorDomain,
-		Kind:      "FluxInstance",
+		Kind:      fluxopv1.FluxInstanceKind,
 		Name:      "instance",
 		Namespace: "apps",
 	}
@@ -537,7 +560,7 @@ spec:
 	assert.FatalIf(t, groups[app.Source].sync != nil, "competing declaration received the generated pair")
 
 	unlocated := &manifest.RawObject{
-		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind,
 		Name: "unlocated", Namespace: app.Source.Namespace,
 		Spec: map[string]any{"sync": map[string]any{
 			"kind": manifest.KindOCIRepository, "name": app.Source.Name,
@@ -558,11 +581,13 @@ func TestPreparedEntryReach_CurrentSyncSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
-	document := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindOCIRepository,
-		"metadata": map[string]any{"name": "sync", "namespace": "apps"},
-		"spec":     map[string]any{"url": "oci://fixture.invalid/repo"},
-	}
+	document := manifesttest.Document(
+		&sourcev1.OCIRepository{
+			Name:      "sync",
+			Namespace: "apps",
+			Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/repo"},
+		},
+	)
 	parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	source := parsed.Object

@@ -18,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,35 +29,35 @@ func TestLoadFSChart_AutomaticArchiveSemantics(t *testing.T) {
 		files map[string]string
 	}{
 		{"split roots", map[string]string{
-			"a/Chart.yaml":            "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-			"a/templates/first.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-first-root}\n",
-			"b/templates/second.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-other-root}\n",
+			"a/Chart.yaml":            manifesttest.ChartMetadata("demo", "1.0.0"),
+			"a/templates/first.yaml":  manifesttest.YAML(manifesttest.ConfigMap("", "from-first-root", nil)),
+			"b/templates/second.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "from-other-root", nil)),
 		}},
-		{"multiple metadata roots", map[string]string{"a/Chart.yaml": "apiVersion: v2\nname: first\nversion: 1.0.0\n", "b/Chart.yaml": "apiVersion: v2\nname: last\nversion: 2.0.0\n", "b/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-other-root}\n"}},
-		{"single root", map[string]string{"demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n"}},
+		{"multiple metadata roots", map[string]string{"a/Chart.yaml": manifesttest.ChartMetadata("first", "1.0.0"), "b/Chart.yaml": manifesttest.ChartMetadata("last", "2.0.0"), "b/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "from-other-root", nil))}},
+		{"single root", map[string]string{"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0")}},
 		{"collisions", map[string]string{
-			"a/Chart.yaml":  "apiVersion: v2\nname: first\nversion: 1.0.0\n",
-			"b/Chart.yaml":  "apiVersion: v2\nname: last\nversion: 2.0.0\n",
-			"a/values.yaml": "answer: first\n", "b/values.yaml": "answer: last\n",
-			"a/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n",
-			"b/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: last}\n",
+			"a/Chart.yaml":  manifesttest.ChartMetadata("first", "1.0.0"),
+			"b/Chart.yaml":  manifesttest.ChartMetadata("last", "2.0.0"),
+			"a/values.yaml": manifesttest.YAML(map[string]string{"answer": "first"}), "b/values.yaml": manifesttest.YAML(map[string]string{"answer": "last"}),
+			"a/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "first", nil)),
+			"b/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "last", nil)),
 		}},
 		{"inert ignore", map[string]string{
-			"demo/Chart.yaml":              "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+			"demo/Chart.yaml":              manifesttest.ChartMetadata("demo", "1.0.0"),
 			"demo/.helmignore":             "templates/excluded.yaml\n",
-			"demo/templates/excluded.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: excluded}\n",
-			"demo/templates/.hidden":       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hidden}\n",
+			"demo/templates/excluded.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "excluded", nil)),
+			"demo/templates/.hidden":       manifesttest.YAML(manifesttest.ConfigMap("", "hidden", nil)),
 		}},
 		{"invalid ignore", map[string]string{
-			"demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "demo/.helmignore": "**\n",
+			"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"), "demo/.helmignore": "**\n",
 		}},
-		{"backslashes", map[string]string{`demo\Chart.yaml`: "apiVersion: v2\nname: demo\nversion: 1.0.0\n", `demo\templates\cm.yaml`: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: windows}\n"}},
+		{"backslashes", map[string]string{`demo\Chart.yaml`: manifesttest.ChartMetadata("demo", "1.0.0"), `demo\templates\cm.yaml`: manifesttest.YAML(manifesttest.ConfigMap("", "windows", nil))}},
 		{"absolute", map[string]string{`demo\/outside`: "outside"}},
 		{"drive", map[string]string{"demo/C:/file": "outside"}},
 		{"parent prefix", map[string]string{"demo/..notes": "outside"}},
 		{"base", map[string]string{"README": "outside"}},
 		{"initial metadata component", map[string]string{"Chart.yaml/other": "outside"}},
-		{"root metadata", map[string]string{"Chart.yaml": "apiVersion: v2\nname: root\nversion: 1.0.0\n", "templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: root}\n"}},
+		{"root metadata", map[string]string{"Chart.yaml": manifesttest.ChartMetadata("root", "1.0.0"), "templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "root", nil))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

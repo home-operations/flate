@@ -24,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,17 +41,24 @@ func TestController_ProducerBackedValuesFrom(t *testing.T) {
 func testControllerProducerBackedValuesFrom(t *testing.T, allowed bool) {
 	t.Helper()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "required: valid\n")
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-data:
-  required: {{ required "missing required value" .Values.required | quote }}
-  kept: {{ .Values.kept | quote }}
-  fallback: {{ .Values.missing | default "fallback" | quote }}
-`)
+	testutil.WriteFile(t, dir, "mychart/values.yaml", manifesttest.YAML(map[string]string{"required": "valid"}))
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{
+					"required": "{{ required \"missing required value\" .Values.required }}",
+					"kept":     "{{ .Values.kept }}",
+					"fallback": "{{ .Values.missing | default \"fallback\" }}",
+				},
+			),
+		),
+	)
 
 	var kinds []string
 	if allowed {
@@ -65,7 +73,7 @@ data:
 	st.UpdateStatus(src.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
 	st.AddObject(&manifest.ConfigMap{
 		Name: "present-values", Namespace: "default",
-		Data: map[string]any{"values.yaml": "kept: kept-value\n"},
+		Data: map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"kept": "kept-value"})},
 	})
 	publishRawFixture(t, c, &manifest.RawObject{
 		Kind: "ExternalSecret", APIVersion: "external-secrets.io/v1",
@@ -162,9 +170,9 @@ data:
 func TestController_MissingValuesFromNoProducerFailsWithoutFlag(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\n")
+		manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Release.Name }}-cm", nil)))
 
 	c, st := newTestControllerWithOptions(t, &base.Options{})
 	src := &manifest.GitRepository{Name: "charts", Namespace: "flux-system"}
@@ -384,9 +392,9 @@ func renderedConfigMapValue(docs []map[string]any, key string) string {
 func TestController_AlreadyReady_NoTransientPending(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  k: v\n")
+		manifesttest.YAML(manifesttest.ConfigMap("", "{{ .Release.Name }}-cm", map[string]string{"k": "v"})))
 
 	c, st := newTestController(t, nil)
 	src := &manifest.GitRepository{Name: "charts", Namespace: "flux-system"}

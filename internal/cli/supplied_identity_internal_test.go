@@ -8,48 +8,82 @@ import (
 	"strings"
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func widgetDefinition(scope apix.ResourceScope) *apix.CustomResourceDefinition {
+	return &apix.CustomResourceDefinition{
+		APIVersion: apix.SchemeGroupVersion.String(), Kind: manifest.KindCustomResourceDefinition,
+		Name: "widgets.example.io",
+		Spec: apix.CustomResourceDefinitionSpec{
+			Group: "example.io", Scope: scope,
+			Names: apix.CustomResourceDefinitionNames{Kind: "Widget", Plural: "widgets"},
+		},
+	}
+}
+
+func suppliedWidget(namespace string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("example.io/v1")
+	obj.SetKind("Widget")
+	obj.SetName("custom")
+	obj.SetNamespace(namespace)
+	obj.Object["spec"] = map[string]any{"payload": "retained"}
+	return obj
+}
+
 func TestLoadSubstitutions_InputValidation(t *testing.T) {
 	t.Parallel()
+	const value = "private-fixture-value"
+	sequence := manifesttest.YAML([]string{value})
+	empty := "---\n" + manifesttest.YAML(nil) + "---\n\n"
+	repeated, err := kyaml.Parse(manifesttest.YAML(map[string]string{"VALUE": value}))
+	assert.NoError(t, err)
+	repeated.YNode().Content = append(repeated.YNode().Content, repeated.YNode().Content...)
+	duplicate, err := repeated.String()
+	assert.NoError(t, err)
+
+	malformed := func(obj runtime.Object, field string, replacement any) string {
+		raw := manifesttest.Document(obj)
+		if replacement == nil {
+			delete(raw, field)
+		} else {
+			raw[field] = replacement
+		}
+		return manifesttest.YAML(raw)
+	}
+	cm := manifesttest.ConfigMap("apps", "external", map[string]string{"VALUE": value})
+	secret := &corev1.Secret{Name: "auth", Namespace: "apps"}
+	source := &sourcev1.GitRepository{Name: "source", Namespace: "apps"}
+	broken := manifesttest.JSON(map[string][]string{"data": {value}}).Raw
 	for _, tc := range []struct {
 		name, body string
 		ordinal    int
 	}{
-		{"scalar", "private-fixture-value\n", 1},
-		{"sequence", "[private-fixture-value]\n", 1},
-		{"ordinal after null", "---\nnull\n---\n\n---\n[private-fixture-value]\n", 3},
-		{"decoder error", "data: [private-fixture-value\n", 1},
-		{"duplicate YAML key", "data: {VALUE: private-fixture-value, VALUE: another}\n", 1},
-		{"empty mapping", "{}\n", 1},
-		{"invalid api", strings.Replace(externalCM, "apiVersion: v1", "apiVersion: example.io/v1/invalid", 1), 1},
-		{
-			"invalid Secret data",
-			"apiVersion: v1\nkind: Secret\nmetadata: {name: auth, namespace: apps}\ndata: {passwor" +
-				"d: private-fixture-value%%%}\n",
-			1,
-		},
-		{"invalid data bag", strings.Replace(externalCM, "data: {VALUE: supplied}", "data: [private-fixture-value]", 1), 1},
-		{"missing apiVersion", strings.Replace(externalCM, "apiVersion: v1\n", "", 1), 1},
-		{"missing kind", strings.Replace(externalCM, "kind: ConfigMap\n", "", 1), 1},
-		{
-			"custom kind missing namespace",
-			"apiVersion: example.io/v1\nkind: Widget\nmetadata: {name: custom}\nspec: {}\n---\napi" +
-				"Version: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: wi" +
-				"dgets.example.io}\nspec: {group: example.io, scope: Namespaced, names: {kind: Widget," +
-				" plural: widgets}}\n",
-			1,
-		},
-		{
-			"typed decoding error",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: source" +
-				", namespace: apps}\nspec: {interval: private-fixture-value}\n",
-			1,
-		},
-		{"missing namespace", strings.Replace(externalCM, ", namespace: apps", "", 1), 1},
-		{"missing name", strings.Replace(externalCM, "name: external, ", "", 1), 1},
+		{"scalar", manifesttest.YAML(value), 1},
+		{"sequence", sequence, 1},
+		{"ordinal after null", empty + "---\n" + sequence, 3},
+		{"decoder error", string(broken[:len(broken)-2]), 1},
+		{"duplicate YAML key", duplicate, 1},
+		{"empty mapping", manifesttest.YAML(map[string]any{}), 1},
+		{"invalid api", malformed(cm, "apiVersion", "example.io/v1/invalid"), 1},
+		{"invalid Secret data", malformed(secret, "data", map[string]string{"password": value + "%%%"}), 1},
+		{"invalid data bag", malformed(cm, "data", []string{value}), 1},
+		{"missing apiVersion", malformed(cm, "apiVersion", nil), 1},
+		{"missing kind", malformed(cm, "kind", nil), 1},
+		{"custom kind missing namespace", manifesttest.Manifests(suppliedWidget(""), widgetDefinition(apix.NamespaceScoped)), 1},
+		{"typed decoding error", malformed(source, "spec", map[string]string{"interval": value}), 1},
+		{"missing namespace", manifesttest.Manifests(manifesttest.ConfigMap("", cm.Name, cm.Data)), 1},
+		{"missing name", manifesttest.Manifests(manifesttest.ConfigMap(cm.Namespace, "", cm.Data)), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,7 +96,7 @@ func TestLoadSubstitutions_InputValidation(t *testing.T) {
 			}
 			assert.FatalIf(
 				t,
-				strings.Contains(err.Error(), "private-fixture-value"),
+				strings.Contains(err.Error(), value),
 				"%v",
 				"input value leaked in error",
 			)
@@ -86,7 +120,7 @@ func TestLoadSubstitutions_InputValidation(t *testing.T) {
 	})
 	t.Run("empty and null", func(t *testing.T) {
 		t.Parallel()
-		c := commonFlags{supply: []string{substitutionInput(t, "---\nnull\n---\n\n")}}
+		c := commonFlags{supply: []string{substitutionInput(t, empty)}}
 		if err := c.loadInputs(t.Context(), nil); err != nil || len(c.suppliedObjects) != 0 {
 			t.Fatalf("empty documents: %v", err)
 		}
@@ -95,41 +129,29 @@ func TestLoadSubstitutions_InputValidation(t *testing.T) {
 
 func TestLoadSubstitutions_CustomScope(t *testing.T) {
 	t.Parallel()
-	object := "apiVersion: example.io/v1\nkind: Widget\nmetadata: {name: custom}\nspec: {}\n"
-	cluster := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name:" +
-		" widgets.example.io}\nspec: {group: example.io, scope: Cluster, names: {kind: Widget," +
-		" plural: widgets}}\n"
-	namespaced := strings.Replace(cluster, "scope: Cluster", "scope: Namespaced", 1)
+	object := suppliedWidget("")
+	cluster := widgetDefinition(apix.ClusterScoped)
+	namespaced := widgetDefinition(apix.NamespaceScoped)
 	for _, tc := range []struct {
 		name      string
-		inputs    []string
+		inputs    [][]runtime.Object
 		namespace string
 		wantErr   bool
 	}{
-		{name: "unknown scope", inputs: []string{object}},
-		{name: "cluster CRD first", inputs: []string{cluster + "---\n" + object}},
-		{name: "cluster CRD last", inputs: []string{object + "---\n" + cluster}},
-		{name: "cluster CRD in another file", inputs: []string{object, cluster}},
-		{name: "later CRD changes to cluster scope", inputs: []string{namespaced + "---\n" + object, cluster}},
-		{name: "later CRD changes to namespaced scope", inputs: []string{cluster + "---\n" + object, namespaced}, wantErr: true},
-		{name: "namespaced CRD in another file", inputs: []string{object, namespaced}, wantErr: true},
-		{
-			name: "authored namespace",
-			inputs: []string{
-				strings.Replace(object,
-					"name: custom",
-					"name: custom, namespace: apps",
-					1),
-				namespaced,
-			},
-			namespace: "apps",
-		},
+		{name: "unknown scope", inputs: [][]runtime.Object{{object}}},
+		{name: "cluster CRD first", inputs: [][]runtime.Object{{cluster, object}}},
+		{name: "cluster CRD last", inputs: [][]runtime.Object{{object, cluster}}},
+		{name: "cluster CRD in another file", inputs: [][]runtime.Object{{object}, {cluster}}},
+		{name: "later CRD changes to cluster scope", inputs: [][]runtime.Object{{namespaced, object}, {cluster}}},
+		{name: "later CRD changes to namespaced scope", inputs: [][]runtime.Object{{cluster, object}, {namespaced}}, wantErr: true},
+		{name: "namespaced CRD in another file", inputs: [][]runtime.Object{{object}, {namespaced}}, wantErr: true},
+		{name: "authored namespace", inputs: [][]runtime.Object{{suppliedWidget("apps")}, {namespaced}}, namespace: "apps"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var paths []string
 			for _, input := range tc.inputs {
-				paths = append(paths, substitutionInput(t, input))
+				paths = append(paths, substitutionInput(t, manifesttest.Manifests(input...)))
 			}
 			c := commonFlags{supply: paths}
 			err := c.loadInputs(t.Context(), nil)
@@ -138,11 +160,13 @@ func TestLoadSubstitutions_CustomScope(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
+			found := false
 			for _, child := range c.suppliedObjects {
 				id := child.Obj.Named()
 				if id.Kind != "Widget" {
 					continue
 				}
+				found = true
 				assert.FatalIf(
 					t,
 					id.Namespace != tc.namespace || id.Name != "custom",
@@ -150,6 +174,7 @@ func TestLoadSubstitutions_CustomScope(t *testing.T) {
 					id,
 				)
 			}
+			assert.Equal(t, found, true)
 		})
 	}
 }

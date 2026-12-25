@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -136,7 +138,10 @@ func TestHelmRelease_HistoryTemplatePolicy(t *testing.T) {
 				ReconcileStrategy: "ChartVersion",
 				ValuesFiles:       []string{"first", "second"},
 				SourceRef: &helmv2.CrossNamespaceObjectReference{
-					APIVersion: "v1", Kind: KindHelmRepository, Namespace: "charts", Name: "repository",
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       KindHelmRepository,
+					Namespace:  "charts",
+					Name:       "repository",
 				},
 				OCIRepositorySpec: sourcev1.OCIRepositorySpec{
 					URL:       "oci://registry.example/app",
@@ -471,7 +476,7 @@ func testEqualChartTemplateOptionalValuesCase(
 func TestGeneratedTargets_InvalidTemplate(t *testing.T) {
 	t.Parallel()
 	for _, template := range []*helmv2.HelmChartTemplate{
-		{Kind: "Bucket"},
+		{Kind: sourcev1.BucketKind},
 		{Kind: KindHelmChart},
 		{Kind: KindOCIRepository},
 	} {

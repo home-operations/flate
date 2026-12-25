@@ -12,12 +12,23 @@ import (
 	"testing"
 	"time"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	corev1 "k8s.io/api/core/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -72,54 +83,46 @@ func (f *secretChartFetcher) Fetch(
 
 func TestOrchestrator_SourceSecretRenderedBeforeFetch(t *testing.T) {
 	t.Parallel()
+	ca := func(ns string) *corev1.Secret {
+		return &corev1.Secret{Name: "ca", Namespace: ns, StringData: map[string]string{"ca.crt": "rendered-ca"}}
+	}
 	tests := []struct {
-		name      string
-		secret    string
-		kustomize string
-		ref       string
-		postBuild string
+		name            string
+		secret          *corev1.Secret
+		kustomize       string
+		ref             string
+		targetNamespace string
 	}{
 		{
-			name: "plain",
-			secret: `metadata:
-  name: ca
-  namespace: flux-system
-stringData:
-  ca.crt: rendered-ca
-`,
-			kustomize: "resources: [secret.yaml]\n",
+			name:      "plain",
+			secret:    ca("flux-system"),
+			kustomize: manifesttest.Resources("secret.yaml"),
 			ref:       "ca",
 		},
 		{
-			name: "target namespace",
-			secret: `metadata:
-  name: ca
-stringData:
-  ca.crt: rendered-ca
-`,
-			kustomize: "resources: [secret.yaml]\n",
-			ref:       "ca",
-			postBuild: "  targetNamespace: flux-system\n",
+			name:            "target namespace",
+			secret:          ca(""),
+			kustomize:       manifesttest.Resources("secret.yaml"),
+			ref:             "ca",
+			targetNamespace: "flux-system",
 		},
 		{
-			name: "renamed",
-			secret: `metadata:
-  name: ca
-  namespace: flux-system
-stringData:
-  ca.crt: rendered-ca
-`,
-			kustomize: "namePrefix: rendered-\nresources: [secret.yaml]\n",
-			ref:       "rendered-ca",
+			name:   "renamed",
+			secret: ca("flux-system"),
+			kustomize: manifesttest.YAML(
+				types.Kustomization{NamePrefix: "rendered-", Resources: []string{"secret.yaml"}},
+			),
+			ref: "rendered-ca",
 		},
 		{
 			name: "generated with hash",
-			kustomize: `secretGenerator:
-  - name: ca
-    literals: [ca.crt=rendered-ca]
-`,
-			ref:       "ca",
-			postBuild: "  targetNamespace: flux-system\n",
+			kustomize: manifesttest.YAML(
+				types.Kustomization{
+					SecretGenerator: []types.SecretArgs{{Name: "ca", LiteralSources: []string{"ca.crt=rendered-ca"}}},
+				},
+			),
+			ref:             "ca",
+			targetNamespace: "flux-system",
 		},
 	}
 	for _, tt := range tests {
@@ -127,53 +130,73 @@ stringData:
 			t.Parallel()
 			dir := t.TempDir()
 			chart := t.TempDir()
-			testutil.WriteFile(t, chart, "chart/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
-			testutil.WriteFile(t, chart, "chart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: chart-output
-`)
-			testutil.WriteFile(t, dir, "flux/apps.yaml", ksYAML("apps", "apps", "")+tt.postBuild)
-			testutil.WriteFile(t, dir, "apps/kustomization.yaml", `resources:
-  - oci.yaml
-  - hr.yaml
-  - ca
-configurations:
-  - references.yaml
-`)
-			testutil.WriteFile(t, dir, "apps/references.yaml", `nameReference:
-  - kind: Secret
-    fieldSpecs:
-      - kind: OCIRepository
-        path: spec/certSecretRef/name
-`)
+			testutil.WriteFile(t, chart, "chart/Chart.yaml", manifesttest.ChartMetadata("demo", "0.1.0"))
+			testutil.WriteManifests(
+				t,
+				chart,
+				"chart/templates/configmap.yaml",
+				manifesttest.ConfigMap("", "chart-output", nil),
+			)
+			appsInput := dagOwner("apps", "apps", "")
+			appsInput.Spec.TargetNamespace = tt.targetNamespace
+			testutil.WriteFile(t, dir, "flux/apps.yaml", manifesttest.YAML(appsInput))
+			testutil.WriteFile(
+				t,
+				dir,
+				"apps/kustomization.yaml",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources:      []string{"oci.yaml", "hr.yaml", "ca"},
+						Configurations: []string{"references.yaml"},
+					},
+				),
+			)
+			testutil.WriteFile(
+				t,
+				dir,
+				"apps/references.yaml",
+				testutil.NameReferences(
+					"",
+					&types.FieldSpec{Kind: sourcev1.OCIRepositoryKind, Path: "spec/certSecretRef/name"},
+					manifest.KindSecret,
+				),
+			)
 			testutil.WriteFile(t, dir, "apps/ca/kustomization.yaml", tt.kustomize)
-			if tt.secret != "" {
-				testutil.WriteFile(t, dir, "apps/ca/secret.yaml", "apiVersion: v1\nkind: Secret\n"+tt.secret)
+			if tt.secret != nil {
+				testutil.WriteManifests(t, dir, "apps/ca/secret.yaml", tt.secret)
 			}
-			testutil.WriteFile(t, dir, "apps/oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: charts
-  namespace: flux-system
-spec:
-  url: oci://example.invalid/charts
-  ref:
-    tag: 0.1.0
-  certSecretRef:
-    name: %s
-`, tt.ref))
-			testutil.WriteFile(t, dir, "apps/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: demo
-  namespace: flux-system
-spec:
-  interval: 5m
-  chartRef:
-    kind: OCIRepository
-    name: charts
-`)
+			testutil.WriteFile(
+				t,
+				dir,
+				"apps/oci.yaml",
+				manifesttest.YAML(
+					&sourcev1.OCIRepository{
+						Name:      "charts",
+						Namespace: "flux-system",
+						Spec: sourcev1.OCIRepositorySpec{
+							URL:           "oci://example.invalid/charts",
+							Reference:     &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+							CertSecretRef: &fluxmeta.LocalObjectReference{Name: tt.ref},
+						},
+					},
+				),
+			)
+			testutil.WriteManifests(
+				t,
+				dir,
+				"apps/hr.yaml",
+				&helmv2.HelmRelease{
+					Name:      "demo",
+					Namespace: "flux-system",
+					Spec: helmv2.HelmReleaseSpec{
+						Interval: metav1.Duration{Duration: 5 * time.Minute},
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "charts",
+						},
+					},
+				},
+			)
 			o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{
 				CacheDir: t.TempDir(), Concurrency: 4,
 			},
@@ -185,7 +208,7 @@ spec:
 			res, err := o.render(ctx, t)
 			assert.FatalIf(t, err != nil, "Render: %v", err)
 			for _, id := range []manifest.NamedResource{
-				{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindOCIRepository, Namespace: "flux-system", Name: "charts"},
+				{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindOCIRepository, Namespace: "flux-system", Name: "charts"},
 				testutil.HelmReleaseID("flux-system", "demo"),
 			} {
 				{
@@ -217,28 +240,30 @@ func TestOrchestrator_OCIFetchUsesRenderedCA(t *testing.T) {
 	t.Cleanup(server.Close)
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "flux/apps.yaml", ksYAML("apps", "apps", ""))
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources: [oci.yaml, ca.yaml]\n")
-	testutil.WriteFile(t, dir, "apps/ca.yaml", fmt.Sprintf(`apiVersion: v1
-kind: Secret
-metadata:
-  name: ca
-  namespace: flux-system
-stringData:
-  ca.crt: %q
-`, cert))
-	testutil.WriteFile(t, dir, "apps/oci.yaml", fmt.Sprintf(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: charts
-  namespace: flux-system
-spec:
-  url: oci://%s/charts
-  ref:
-    tag: 0.1.0
-  certSecretRef:
-    name: ca
-`, strings.TrimPrefix(server.URL, "https://")))
+	testutil.WriteFile(t, dir, "flux/apps.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("oci.yaml", "ca.yaml"))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/ca.yaml",
+		&corev1.Secret{Name: "ca", Namespace: "flux-system", StringData: map[string]string{"ca.crt": string(cert)}},
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"apps/oci.yaml",
+		manifesttest.Manifests(
+			&sourcev1.OCIRepository{
+				Name:      "charts",
+				Namespace: "flux-system",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL:           "oci://" + strings.TrimPrefix(server.URL, "https://") + "/charts",
+					Reference:     &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+					CertSecretRef: &fluxmeta.LocalObjectReference{Name: "ca"},
+				},
+			},
+		),
+	)
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{
 		CacheDir: t.TempDir(), AllowMissingKinds: []string{manifest.KindSecret, manifest.KindConfigMap}, Concurrency: 4,
 	},

@@ -5,11 +5,20 @@ import (
 	"slices"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -52,37 +61,52 @@ func TestFinalizeIndex_RecordsProducers(t *testing.T) {
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: secure\nresources:\n  - ./es.yaml\n  - ./sealed.yaml\n  - ./explicit.yaml\n  - ./obc.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "secure",
+				Resources:  []string{"./es.yaml", "./sealed.yaml", "./explicit.yaml", "./obc.yaml"},
+			},
+		),
 	)
 	// ExternalSecret, no namespace in file → inherits `secure`; explicit target.
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/es.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: app-creds\nspec:\n  target:\n    name: app-values\n",
-	)
+	testutil.WriteManifests(t, dir, "apps/es.yaml", manifesttest.ExternalSecret("", "app-creds", "app-values"))
 	// SealedSecret with spec.template.metadata.name.
+	sealedSecret := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "bitnami.com/v1alpha1", Kind: "SealedSecret", Name: "db"},
+		),
+	}
+	sealedSecret.Object["spec"] = map[string]any{
+		"template": map[string]any{"metadata": map[string]any{"name": "db-secret"}},
+	}
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/sealed.yaml",
-		"apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\nmetadata:\n  name: db\nspec:\n  template:\n    metadata:\n      name: db-secret\n",
+		manifesttest.YAML(sealedSecret),
 	)
 	// ExternalSecret carrying its own namespace — the transformer (secure)
 	// overrides it, exactly as kustomize does.
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/explicit.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: own\n  namespace: ignored\nspec:\n  target:\n    name: own-values\n",
-	)
+	testutil.WriteManifests(t, dir, "apps/explicit.yaml", manifesttest.ExternalSecret("ignored", "own", "own-values"))
 	// ObjectBucketClaim: its provisioner materializes a Secret AND a ConfigMap
 	// both named after the claim, in the (transformer-resolved) namespace.
+	objectBucketClaim := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "objectbucket.io/v1alpha1",
+				Kind:       "ObjectBucketClaim",
+				Name:       "media-bucket",
+			},
+		),
+	}
+	objectBucketClaim.Object["spec"] = map[string]any{"bucketName": "media", "storageClassName": "ceph-bucket"}
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/obc.yaml",
-		"apiVersion: objectbucket.io/v1alpha1\nkind: ObjectBucketClaim\nmetadata:\n  name: media-bucket\nspec:\n  bucketName: media\n  storageClassName: ceph-bucket\n",
+		manifesttest.YAML(objectBucketClaim),
 	)
 
 	s := store.New()
@@ -127,14 +151,17 @@ func TestFinalizeIndex_ExplicitProducerTargetName(t *testing.T) {
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: secure\nnamePrefix: prod-\nresources:\n  - ./es.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "secure",
+				NamePrefix: "prod-",
+				Resources:  []string{"./es.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
-		t,
-		dir,
-		"apps/es.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: app-creds\nspec:\n  target:\n    name: app-values\n",
-	)
+	testutil.WriteManifests(t, dir, "apps/es.yaml", manifesttest.ExternalSecret("", "app-creds", "app-values"))
 
 	s := store.New()
 	s.AddObject(&manifest.Kustomization{
@@ -170,16 +197,33 @@ func TestFinalizeIndex_LookupReferenceData(t *testing.T) {
 		t,
 		dir,
 		"apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources:\n  - ./secret.sops.yaml\n  - ./plain.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Resources:  []string{"./secret.sops.yaml", "./plain.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"apps/secret.sops.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata:\n  name: cluster-secrets\nstringData:\n  SECRET_DOMAIN: ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]\nsops:\n  mac: ENC[AES256_GCM,data:a,type:str]\n  version: 3.9.0\n",
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "cluster-secrets",
+				StringData: map[string]string{"SECRET_DOMAIN": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+			},
+			map[string]any{"mac": "ENC[AES256_GCM,data:a,type:str]", "version": "3.9.0"},
+		),
 	)
-	testutil.WriteFile(t, dir, "apps/plain.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata:\n  name: plain-secret\nstringData:\n  TOKEN: hunter2\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/plain.yaml",
+		&corev1.Secret{Name: "plain-secret", StringData: map[string]string{"TOKEN": "hunter2"}},
+	)
 
 	s := store.New()
 	s.AddObject(&manifest.Kustomization{
@@ -187,11 +231,17 @@ func TestFinalizeIndex_LookupReferenceData(t *testing.T) {
 		Path: "./apps",
 	})
 
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"generated/secret.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: deferred-secret}\nstringData: {TOKEN: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "deferred-secret",
+				StringData: map[string]string{"TOKEN": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
+			},
+			map[string]any{"mac": "encrypted"},
+		),
 	)
 	s.AddObject(
 		&manifest.Kustomization{
@@ -205,25 +255,49 @@ func TestFinalizeIndex_LookupReferenceData(t *testing.T) {
 		t,
 		dir,
 		"generated/nested/kustomization.yaml",
-		"namespace: nested\nresources: [secret.yaml, producer.yaml]\nconfigMapGenerator: [{name: generated-data, files: [payload=../../inputs/payload.yaml]}]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: "nested",
+				Resources: []string{"secret.yaml", "producer.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated-data", FileSources: []string{"payload=../../inputs/payload.yaml"}},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"generated/nested/secret.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: nested-secret}\nstringData: {TOKEN: 'ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]'}\nsops: {mac: encrypted}\n",
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "nested-secret",
+				StringData: map[string]string{"TOKEN": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]"},
+			},
+			map[string]any{"mac": "encrypted"},
+		),
+	)
+	producer2 := manifesttest.ExternalSecret("", "nested-producer", "nested-produced")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"secretKey": "KEY", "remoteRef": map[string]any{"key": "hidden"}}},
+			"spec",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"generated/nested/producer.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: nested-producer}\nspec: {target: {name: nested-produced}, data: [{secretKey: KEY, remoteRef: {key: hidden}}]}\n",
+		manifesttest.YAML(producer2),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"inputs/payload.yaml",
-		testutil.KustomizationYAML("terminal", "authored", "  path: ./hidden\n"),
+		manifesttest.Kustomization("authored", "terminal", "./hidden"),
 	)
 	idx := rendererFixture(t, loaderFixture(s, nil), dir)
 	for _, file := range []string{"generated/nested/secret.yaml", "generated/nested/producer.yaml", "inputs/payload.yaml"} {
@@ -241,7 +315,9 @@ func TestFinalizeIndex_LookupReferenceData(t *testing.T) {
 		manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "flux-system", Name: "generated-data"},
 	)
 	assert.FatalIf(t, generated == nil ||
-		generated.Data["payload"] != testutil.KustomizationYAML("terminal", "authored", "  path: ./hidden\n") ||
+		generated.Data["payload"] != manifesttest.YAML(
+			manifesttest.Kustomization("authored", "terminal", "./hidden"),
+		) ||
 		s.GetObject(testutil.KustomizationID("authored", "terminal")) != nil,
 
 		"implicit generator data was lost or admitted as a resource: generated=%+v terminal=%+v",
@@ -289,15 +365,27 @@ func TestFinalizeIndex_ProducerOwners(t *testing.T) {
 					t,
 					root,
 					name+"/kustomization.yaml",
-					"namespace: effective\nresources: [../shared, missing.yaml]\n",
+					manifesttest.YAML(
+						types.Kustomization{Namespace: "effective", Resources: []string{"../shared", "missing.yaml"}},
+					),
 				)
 			}
-			testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources: [producer.yaml]\n")
+			testutil.WriteFile(t, root, "shared/kustomization.yaml", manifesttest.Resources("producer.yaml"))
+			producer3 := manifesttest.ExternalSecret(namespace, "producer", "values")
+			assert.NoError(
+				t,
+				unstructured.SetNestedSlice(
+					producer3.Object,
+					[]any{map[string]any{"extract": map[string]any{"key": "values"}}},
+					"spec",
+					"dataFrom",
+				),
+			)
 			testutil.WriteFile(
 				t,
 				root,
 				"shared/producer.yaml",
-				"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: producer, namespace: '"+namespace+"'}\nspec:\n  target: {name: values}\n  dataFrom: [{extract: {key: values}}]\n",
+				manifesttest.YAML(producer3),
 			)
 			idx := rendererFixture(t, loaderFixture(s, nil), root)
 			slices.SortFunc(want, manifest.NamedResource.Compare)
@@ -365,12 +453,31 @@ func TestFinalizeIndex_ProducerOwnersMultipleTargets(t *testing.T) {
 			s := store.New()
 			ks := &manifest.Kustomization{Name: "owner", Namespace: "flux-system", Path: "./values"}
 			s.AddObject(ks)
-			testutil.WriteFile(t, root, "values/kustomization.yaml", "namespace: apps\nresources: [bucket.yaml]\n")
+			testutil.WriteFile(
+				t,
+				root,
+				"values/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"bucket.yaml"}}),
+			)
+			additionalClaim := &unstructured.Unstructured{
+				Object: manifesttest.Document(
+					&metav1.PartialObjectMetadata{
+						APIVersion: "objectbucket.io/v1alpha1",
+						Kind:       "ObjectBucketClaim",
+						Name:       "bucket",
+						Namespace:  namespace,
+					},
+				),
+			}
+			additionalClaim.Object["spec"] = map[string]any{
+				"generateBucketName": "bucket",
+				"storageClassName":   "bucket",
+			}
 			testutil.WriteFile(
 				t,
 				root,
 				"values/bucket.yaml",
-				"apiVersion: objectbucket.io/v1alpha1\nkind: ObjectBucketClaim\nmetadata: {name: bucket, namespace: '"+namespace+"'}\nspec: {generateBucketName: bucket, storageClassName: bucket}\n",
+				manifesttest.YAML(additionalClaim),
 			)
 			idx := rendererFixture(t, loaderFixture(s, nil), root)
 			for _, kind := range []string{manifest.KindSecret, manifest.KindConfigMap} {
@@ -421,20 +528,21 @@ func runEmissionParentCase(t *testing.T, scenario *emissionParentCase, ids *emis
 	root := t.TempDir()
 	file := "objects/ks.yaml"
 	path := filepath.Join(root, file)
-	body := testutil.KustomizationYAML("child", "flux-system", "  path: ./apps/${ENV}/child\n")
+	stream := []runtime.Object{manifesttest.Kustomization("flux-system", "child", "./apps/${ENV}/child")}
 	id := child
 	if tc.nonStructural {
 		id = cmID("flux-system")
-		body += "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: cluster-settings, namespace: flux-system}\n"
+		stream = append(stream, manifesttest.ConfigMap("flux-system", "cluster-settings", nil))
 	}
 	if tc.repeated {
-		body += "---\n" + testutil.KustomizationYAML("peer", "flux-system", "  path: ./apps/${ENV}/peer\n")
+		stream = append(stream, manifesttest.Kustomization("flux-system", "peer", "./apps/${ENV}/peer"))
 	}
+	body := manifesttest.Manifests(stream...)
 	testutil.WriteFile(t, root, file, body)
-	testutil.WriteFile(t, root, "render/kustomization.yaml", "resources: [../objects]\n")
-	testutil.WriteFile(t, root, "objects/kustomization.yaml", "resources: [ks.yaml]\n")
+	testutil.WriteFile(t, root, "render/kustomization.yaml", manifesttest.Resources("../objects"))
+	testutil.WriteFile(t, root, "objects/kustomization.yaml", manifesttest.Resources("ks.yaml"))
 	if tc.strict {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
 	}
 	newLoader := func() *Loader {
 		t.Helper()

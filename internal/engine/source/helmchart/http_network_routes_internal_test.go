@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -178,7 +180,7 @@ func testFetchHTTPChartNetworkRoutesCaseCallback(
 				Error("missing repository auth")
 		}
 	}
-	if r.URL.Path != "/index.yaml" {
+	if r.URL.Path != testutil.HelmIndexPath() {
 		testCaseInput.chartHits.
 			Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
@@ -190,8 +192,7 @@ func testFetchHTTPChartNetworkRoutesCaseCallback(
 		(*testCaseInput.t).
 			Error(err)
 	}
-	_, _ = io.WriteString(
-		w,
-		"apiVersion: v1\nentries:\n  chart:\n  - name: chart\n    version: 1.0.0\n    apiVersion: v2\n    urls: [chart.tgz]\n",
-	)
+	entry := testutil.IndexedChart("chart", "1.0.0", "chart.tgz", "")
+	entry.APIVersion = chartv2.APIVersionV2
+	_, _ = io.WriteString(w, testutil.HelmIndex(entry))
 }

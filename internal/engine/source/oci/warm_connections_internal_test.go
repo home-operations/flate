@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -20,7 +22,10 @@ import (
 
 func TestFetcher_Freshness_WarmConnections(t *testing.T) {
 	t.Parallel()
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})},
+	)
 	registry := newMutableFakeRegistry(t, artifact)
 
 	var heads, manifests, layers, connections atomic.Int32
@@ -68,7 +73,7 @@ func TestFetcher_Freshness_WarmConnections(t *testing.T) {
 
 			{
 				got := mustReadFile(t, art.FS, "app.yaml")
-				assert.FatalIf(t, got != "version: v1\n", "content=%q", got)
+				assert.FatalIf(t, got != manifesttest.YAML(map[string]string{"version": "v1"}), "content=%q", got)
 			}
 			h, m, l := heads.Load()-beforeHeads, manifests.Load()-beforeManifests, layers.Load()-beforeLayers
 			t.Logf(

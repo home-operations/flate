@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -123,8 +125,8 @@ func TestFilter_ArtifactMaterializerDependencyOnly(t *testing.T) {
 			}
 			other := &manifest.Kustomization{Name: "other", Namespace: "apps"}
 			declaration := manifest.NamedResource{
-				Group:     "source.extensions.fluxcd.io",
-				Kind:      "ArtifactGenerator",
+				Group:     watcherv1.GroupVersion.Group,
+				Kind:      watcherv1.ArtifactGeneratorKind,
 				Namespace: "apps",
 				Name:      "generator",
 			}
@@ -149,7 +151,7 @@ func TestFilter_ArtifactMaterializerDependencyOnly(t *testing.T) {
 				other.Named():    other,
 			}
 			objects[declaration] = &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
+				APIVersion: watcherv1.GroupVersion.String(),
 				Kind:       declaration.Kind,
 				Name:       declaration.Name,
 				Namespace:  declaration.Namespace,

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -52,15 +55,17 @@ func TestTemplate_ArchiveValuesFiles(t *testing.T) {
 			t.Parallel()
 			owner := cachetest.New(t, "", cache.New)
 			input := fstest.MapFS{
-				"demo/Chart.yaml":  {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-				"demo/values.yaml": {Data: []byte("marker: default\n")},
-				"demo/prod.yaml":   {Data: []byte("marker: archive\n")},
+				"demo/Chart.yaml":  {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
+				"demo/values.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"marker": "default"}))},
+				"demo/prod.yaml":   {Data: []byte(manifesttest.YAML(map[string]string{"marker": "archive"}))},
 				"demo/templates/cm.yaml": {
 					Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  marker: {{ .Values.marker | quote }}\n",
+						manifesttest.YAML(
+							manifesttest.ConfigMap("", "demo", map[string]string{"marker": "{{ .Values.marker }}"}),
+						),
 					),
 				},
-				"demo/config/prod.yaml": {Data: []byte("marker: outside\n")},
+				"demo/config/prod.yaml": {Data: []byte(manifesttest.YAML(map[string]string{"marker": "outside"}))},
 			}
 			hr := &manifest.HelmRelease{
 				Name:      "demo",
@@ -148,7 +153,7 @@ func (f valuesFaultFile) Close() error { return errors.Join(f.File.Close(), f.cl
 func TestTemplate_sFilesFailures(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "regular", "marker: regular\n")
+	testutil.WriteFile(t, root, "regular", manifesttest.YAML(map[string]string{"marker": "regular"}))
 	assert.NoError(t, os.Symlink("../absent", filepath.Join(root, "link")))
 	location, err := gitrepo.Locate(t.Context(), root, root)
 	assert.NoError(t, err)
@@ -173,7 +178,7 @@ func TestTemplate_sFilesFailures(t *testing.T) {
 	assert.NoError(t, err)
 	fault := errors.New("values read failure")
 	base := fstest.MapFS{
-		"file":      {Data: []byte("marker: value\n")},
+		"file":      {Data: []byte(manifesttest.YAML(map[string]string{"marker": "value"}))},
 		"bad":       {Data: []byte("key: : invalid\n")},
 		"directory": {Mode: fs.ModeDir},
 	}
@@ -235,7 +240,7 @@ func TestObserveValuesFiles_UnpinnedChanges(t *testing.T) {
 		if marker == "" {
 			assert.NoError(t, os.Remove(filepath.Join(root, "config", "prod.yaml")))
 		} else {
-			testutil.WriteFile(t, root, "config/prod.yaml", "marker: "+marker+"\n")
+			testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": marker}))
 		}
 		entry, err := cli.observeValuesFiles(t.Context(), &d, hr.ChartValuesFiles, true)
 		assert.NoError(t, err)
@@ -333,7 +338,7 @@ func TestObserveValuesFiles_AcquiredChanges(t *testing.T) {
 		if marker == "" {
 			assert.NoError(t, os.Remove(filepath.Join(root, "config", "prod.yaml")))
 		} else {
-			testutil.WriteFile(t, root, "config/prod.yaml", "marker: "+marker+"\n")
+			testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": marker}))
 		}
 		acquired := acquireChartFS(t, cachetest.New(t, "", cache.New), os.DirFS(root))
 		st.SetArtifact(hr.ChartSource(), &store.SourceArtifact{FS: acquired})
@@ -387,20 +392,41 @@ func testTemplateSourceRootValuesFilesCase(t *testing.T, testCaseInput *testTemp
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "charts/demo/values.yaml", "marker: default\nkept: default\n")
-	testutil.WriteFile(t, root, "charts/demo/values.prod.yaml", "marker: production\n")
-	testutil.WriteFile(t, root, "charts/demo/prod.yaml", "marker: wrong-chart\n")
-	testutil.WriteFile(t, root, "charts/demo/chart-only.yaml", "marker: wrong-chart\n")
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteFile(
+		t,
+		root,
+		"charts/demo/values.yaml",
+		manifesttest.YAML(map[string]string{"marker": "default", "kept": "default"}),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"charts/demo/values.prod.yaml",
+		manifesttest.YAML(map[string]string{"marker": "production"}),
+	)
+	testutil.WriteFile(t, root, "charts/demo/prod.yaml", manifesttest.YAML(map[string]string{"marker": "wrong-chart"}))
+	testutil.WriteFile(
+		t,
+		root,
+		"charts/demo/chart-only.yaml",
+		manifesttest.YAML(map[string]string{"marker": "wrong-chart"}),
+	)
 	testutil.WriteFile(t, root, "config/empty.yaml", "")
-	testutil.WriteFile(t, root, "config/prod.yaml", "marker: shared-production\n")
-	testutil.WriteFile(t, root, "prod.yaml", "marker: root-production\n")
-	testutil.WriteFile(t, root, "values.yaml", "marker: root-default\n")
+	testutil.WriteFile(t, root, "config/prod.yaml", manifesttest.YAML(map[string]string{"marker": "shared-production"}))
+	testutil.WriteFile(t, root, "prod.yaml", manifesttest.YAML(map[string]string{"marker": "root-production"}))
+	testutil.WriteFile(t, root, "values.yaml", manifesttest.YAML(map[string]string{"marker": "root-default"}))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  marker: {{ .Values.marker | quote }}\n  kept: {{ .Values.kept | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"demo",
+				map[string]string{"marker": "{{ .Values.marker }}", "kept": "{{ .Values.kept }}"},
+			),
+		),
 	)
 	sub, err := fs.Sub(os.DirFS(root), "charts/demo")
 	assert.NoError(t, err)
@@ -605,7 +631,12 @@ func testObserveValuesFilesPinnedReuseCase(t *testing.T, testCaseInput *bool,
 	t.Helper()
 
 	root, st, hr := sourceValuesCacheFixture(t)
-	testutil.WriteFile(t, root, "config/other.yaml", "marker: other\nnested:\n  value: shared\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"config/other.yaml",
+		manifesttest.YAML(chartcommon.Values{"marker": "other", "nested": map[string]string{"value": "shared"}}),
+	)
 	owner := cachetest.New(t, "", cache.New)
 	st.SetArtifact(hr.ChartSource(), &store.SourceArtifact{FS: acquireChartFS(t, owner, os.DirFS(root))})
 	cli := NewClient(owner, nil)

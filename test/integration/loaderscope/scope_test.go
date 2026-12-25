@@ -3,27 +3,43 @@ package loaderscope_test
 import (
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestScopeStartup(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "set.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: set, namespace: authored}
-spec:
-  dependsOn:
-  - apiVersion: rbac.authorization.k8s.io/v1
-    kind: ClusterRole
-    name: role
-    namespace: explicit
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"set.yaml",
+		manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "set",
+				Namespace: "authored",
+				Spec: fluxopv1.ResourceSetSpec{
+					DependsOn: []fluxopv1.Dependency{
+						{
+							APIVersion: "rbac.authorization.k8s.io/v1",
+							Kind:       "ClusterRole",
+							Name:       "role",
+							Namespace:  "explicit",
+						},
+					},
+				},
+			},
+		),
+	)
 	s := store.New()
 	l := loader.New(s)
 	{
@@ -45,7 +61,8 @@ spec:
 	}
 	assert.FatalIf(
 		t,
-		manifest.KindOf(&manifest.RawObject{APIVersion: "v1", Kind: "Namespace"}).Namespaced(),
+		manifest.KindOf(&manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace"}).
+			Namespaced(),
 		"%v",
 		"loader startup did not install builtin scope authority",
 	)

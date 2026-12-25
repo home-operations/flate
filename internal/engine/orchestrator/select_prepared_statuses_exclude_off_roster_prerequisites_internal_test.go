@@ -8,15 +8,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -106,7 +107,7 @@ func TestSelect_PreparedStatusesExcludeOffRosterPrerequisites(t *testing.T) {
 		run.Result.Manifests = append(
 			run.Result.Manifests,
 			testutil.DocumentBatch(obj, []map[string]any{
-				{"kind": "ConfigMap", "metadata": map[string]any{"name": obj.Named().Name}},
+				manifesttest.Document(manifesttest.ConfigMap("", obj.Named().Name, nil)),
 			}),
 		)
 	}
@@ -350,7 +351,7 @@ func TestSelect_AcceptedPrerequisites(t *testing.T) {
 	t.Parallel()
 	dep := testutil.HelmReleaseID("other", "dep")
 	provider := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
+		Group:     fluxopv1.GroupVersion.Group,
 		Kind:      manifest.KindResourceSetInputProvider,
 		Namespace: "apps",
 		Name:      "provider",
@@ -368,7 +369,7 @@ func TestSelect_AcceptedPrerequisites(t *testing.T) {
 	}{
 		{"ResourceSet", rs, []manifest.NamedResource{dep, provider}},
 		{"DependsOn", &manifest.Kustomization{Name: "selected", Namespace: "apps"}, []manifest.NamedResource{dep}},
-		{"Source", &manifest.Kustomization{Name: "selected", Namespace: "apps", SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "source"}}, []manifest.NamedResource{{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindGitRepository, Namespace: "apps", Name: "source"}}},
+		{"Source", &manifest.Kustomization{Name: "selected", Namespace: "apps", SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "source"}}, []manifest.NamedResource{{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindGitRepository, Namespace: "apps", Name: "source"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

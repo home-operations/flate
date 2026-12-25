@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -19,26 +21,21 @@ func TestRender_InputsFrom_StaticProvider(t *testing.T) {
 		Name: "apps", Namespace: "kube-system", Labels: map[string]string{"set": "apps"},
 		Type: fluxopv1.InputProviderStatic,
 		DefaultValues: fluxopv1.ResourceSetInput{
-			"defaults": jsonTmpl(t, `{"capacity": "1Gi"}`),
-			"apps":     jsonTmpl(t, `[{"app": "alpha"}, {"app": "bravo", "capacity": "5Gi"}]`),
+			"defaults": manifesttest.JSON(map[string]string{"capacity": "1Gi"}),
+			"apps":     manifesttest.JSON([]map[string]string{{"app": "alpha"}, {"app": "bravo", "capacity": "5Gi"}}),
 		},
 	}
 	rs := &manifest.ResourceSet{
-		Name: "volsync", Namespace: "kube-system",
+		Name:      "volsync",
+		Namespace: "kube-system",
 		InputsFrom: []fluxopv1.InputProviderReference{
 			{Name: "apps"},
 		},
-		ResourcesTemplate: `<<- range $app := inputs.apps >>
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: << $app.app >>
-  namespace: default
-data:
-  capacity: << get $app "capacity" | default inputs.defaults.capacity >>
-<<- end >>
-`,
+		ResourcesTemplate: "<<- range $app := inputs.apps >>\n---\n" + manifesttest.YAML(
+			manifesttest.ConfigMap("default", "<< $app.app >>", map[string]string{
+				"capacity": `<< get $app "capacity" | default inputs.defaults.capacity >>`,
+			}),
+		) + "<<- end >>\n",
 	}
 	st := store.New()
 	st.AddObject(rsip)
@@ -69,9 +66,9 @@ data:
 			want                   int
 		}{
 			{"omitted", "", "", 2},
-			{"explicit", "fluxcd.controlplane.io/v1", manifest.KindResourceSetInputProvider, 2},
+			{"explicit", fluxopv1.GroupVersion.String(), manifest.KindResourceSetInputProvider, 2},
 			{"kind only", "", manifest.KindResourceSetInputProvider, 2},
-			{"version only", "fluxcd.controlplane.io/v1", "", 2},
+			{"version only", fluxopv1.GroupVersion.String(), "", 2},
 			{"foreign", "example.test/v1", "", 0},
 			{"core", "v1", "", 0},
 			{"other kind", "", manifest.KindResourceSet, 0},
@@ -122,9 +119,9 @@ func TestRender_InputsFrom_DynamicProviderEmptySkip(t *testing.T) {
 			provider := &manifest.ResourceSetInputProvider{Name: "remote", Namespace: "apps", Type: kind}
 			rs := &manifest.ResourceSet{
 				Name: "matrix", Namespace: "apps",
-				Inputs:            []fluxopv1.ResourceSetInput{{"tenant": jsonTmpl(t, `"inline-only"`)}},
+				Inputs:            []fluxopv1.ResourceSetInput{{"tenant": manifesttest.JSON("inline-only")}},
 				InputsFrom:        []fluxopv1.InputProviderReference{{Name: provider.Name}},
-				ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.tenant >>'}\n",
+				ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "<< inputs.tenant >>", nil)),
 			}
 			docs, warnings, err := renderProviders(
 				rs,

@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: input, namespace: apps}
-data: {encrypted: supplied, plain: supplied, empty: supplied}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: absent, namespace: apps}
-data: {value: supplied}

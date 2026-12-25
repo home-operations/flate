@@ -9,6 +9,10 @@ import (
 	"testing"
 	"time"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	yaml "go.yaml.in/yaml/v4"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -41,8 +45,8 @@ func TestIndependentModel(t *testing.T) {
 	id := func(name string) modelID {
 		return modelID{
 			source:    source,
-			group:     "kustomize.toolkit.fluxcd.io",
-			kind:      "Kustomization",
+			group:     kustomizev1.GroupVersion.Group,
+			kind:      kustomizev1.KustomizationKind,
 			namespace: "apps",
 			name:      name,
 		}
@@ -354,8 +358,8 @@ func TestModelComparator(t *testing.T) {
 	t.Parallel()
 	producer := modelID{
 		source:    modelSource{binding: "cluster", revision: "pinned", root: "repo"},
-		group:     "kustomize.toolkit.fluxcd.io",
-		kind:      "Kustomization",
+		group:     kustomizev1.GroupVersion.Group,
+		kind:      kustomizev1.KustomizationKind,
 		namespace: "apps",
 		name:      "app",
 	}
@@ -367,11 +371,26 @@ func TestModelComparator(t *testing.T) {
 		version:          "v1",
 		namespacePresent: true,
 	}
+
+	const date = "2024-01-01"
+	encode := func(value any) []byte {
+		body, err := yaml.Marshal(value)
+		assert.NoError(t, err)
+		return body
+	}
+	data := func(value any, day string, list ...string) []byte {
+		return encode(map[string]any{"data": map[string]any{"value": value, "list": list, "date": day}})
+	}
+	tagged := func(tag string) []byte {
+		return encode(
+			map[string]yaml.Node{"value": {Kind: yaml.ScalarNode, Value: "1", Tag: tag, Style: yaml.TaggedStyle}},
+		)
+	}
 	observation := func() modelObservation {
 		return modelObservation{
 			producers: map[modelID]modelStatus{producer: {terminal: true}},
 			documents: []modelDocument{
-				{id: object, raw: []byte("data: {value: 1, list: [a, b], date: '2024-01-01'}\n")},
+				{id: object, raw: data(1, date, "a", "b")},
 			},
 		}
 	}
@@ -381,7 +400,12 @@ func TestModelComparator(t *testing.T) {
 		want string
 	}{
 		{"map-order", func(_, got *modelObservation) {
-			got.documents[0].raw = []byte("data: {date: '2024-01-01', list: [a, b], value: 1}\n")
+			var tree yaml.Node
+			assert.NoError(t, yaml.Unmarshal(got.documents[0].raw, &tree))
+			fields := tree.Content[0].Content[1].Content
+			fields[0], fields[2] = fields[2], fields[0]
+			fields[1], fields[3] = fields[3], fields[1]
+			got.documents[0].raw = encode(&tree)
 		}, ""},
 		{"missing-producer", func(want, got *modelObservation) {
 			want.producers[producer] = modelStatus{}
@@ -418,7 +442,7 @@ func TestModelComparator(t *testing.T) {
 		{"duplicate-substitution", func(want, got *modelObservation) {
 			want.documents = append(want.documents, want.documents[0])
 			doc := got.documents[0]
-			doc.raw = []byte("data: {different: true}\n")
+			doc.raw = encode(map[string]map[string]bool{"data": {"different": true}})
 			got.documents = append(got.documents, doc)
 		}, "document value"},
 		{
@@ -438,21 +462,23 @@ func TestModelComparator(t *testing.T) {
 			"membership",
 		},
 		{"scalar-type", func(_, got *modelObservation) {
-			got.documents[0].raw = []byte("data: {value: '1', list: [a, b], date: '2024-01-01'}\n")
+			got.documents[0].raw = data("1", date, "a", "b")
 		}, "document value"},
 		{"yaml-tag", func(want, got *modelObservation) {
-			want.documents[0].raw = []byte("value: !!str 1\n")
-			got.documents[0].raw = []byte("value: !!int 1\n")
+			want.documents[0].raw = tagged("!!str")
+			got.documents[0].raw = tagged("!!int")
 		}, "document value"},
 		{"sequence-order", func(_, got *modelObservation) {
-			got.documents[0].raw = []byte("data: {value: 1, list: [b, a], date: '2024-01-01'}\n")
+			got.documents[0].raw = data(1, date, "b", "a")
 		}, "document value"},
 		{"date-string-text", func(_, got *modelObservation) {
-			got.documents[0].raw = []byte("data: {value: 1, list: [a, b], date: '2024-01-02'}\n")
+			got.documents[0].raw = data(1, "2024-01-02", "a", "b")
 		}, "document value"},
 		{"date-string-tag", func(want, got *modelObservation) {
-			want.documents[0].raw = []byte("date: '2024-01-01'\n")
-			got.documents[0].raw = []byte("date: 2024-01-01\n")
+			want.documents[0].raw = encode(map[string]string{"date": date})
+			got.documents[0].raw = encode(
+				map[string]yaml.Node{"date": {Kind: yaml.ScalarNode, Value: date, Tag: "!!timestamp"}},
+			)
 		}, "document value"},
 		{"typed-sdk-number", func(want, got *modelObservation) {
 			want.documents[0] = modelDocument{id: object, sdk: map[string]any{"number": int64(1)}}
@@ -490,7 +516,7 @@ func TestModelComparator(t *testing.T) {
 			func(want, _ *modelObservation) { want.deleted = map[modelObjectID]int{object: 1} },
 			"deleted identities",
 		},
-		{"malformed-YAML", func(_, got *modelObservation) { got.documents[0].raw = []byte("value: [") }, "decode YAML"},
+		{"malformed-YAML", func(_, got *modelObservation) { got.documents[0].raw = []byte("[") }, "decode YAML"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -524,9 +550,9 @@ func testIndependentModelWitnessesCase(t *testing.T, testCaseInput *struct {
 	assert.FatalIf(t, fixture.committed != testCaseInput.committed, "%v", "witness baseline route changed")
 
 	source := renderModelSource(fixture.before)
-	group := "kustomize.toolkit.fluxcd.io"
+	group := kustomizev1.GroupVersion.Group
 	if testCaseInput.kind == "HelmRelease" {
-		group = "helm.toolkit.fluxcd.io"
+		group = helmv2.GroupVersion.Group
 	}
 	app := modelID{source: source, group: group, kind: testCaseInput.kind, namespace: "flux-system", name: "app"}
 	wantAffected := modelSet{app: true}

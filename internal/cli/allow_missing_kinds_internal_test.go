@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -36,55 +38,58 @@ func TestBindCommon_AllowMissingKinds(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
-func TestRun_AllowMissingKindsValidation(t *testing.T) {
-	root := substitutionFixture(t, "", "literal")
-	for _, arg := range []string{"secret", "Unknown", "true", "Secret,,ConfigMap", "Secret,"} {
-		t.Run(arg, func(t *testing.T) {
-			cli := runCLI(
+func TestLoadInputs_AllowMissingKindsBeforeSupply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ arg, invalid string }{{"secret", "secret"}, {"Unknown", "Unknown"}, {"true", "true"}, {"Secret,,ConfigMap", ""}, {"Secret,", ""}} {
+		t.Run(tc.arg, func(t *testing.T) {
+			t.Parallel()
+			var flags commonFlags
+			fs := pflag.NewFlagSet(t.Name(), pflag.ContinueOnError)
+			bindCommon(fs, &flags)
+			assert.NoError(
 				t,
-				"build",
-				"all",
-				"--path",
-				root,
-				"--supply",
-				filepath.Join(root, "absent.yaml"),
-				"--allow-missing-kinds="+arg,
+				fs.Parse([]string{"--supply", filepath.Join(t.TempDir(), "absent"), "--allow-missing-kinds=" + tc.arg}),
 			)
-			diagnostic, code := cli.stderr, cli.code
-			assert.FatalIf(t, code != 1 || !strings.Contains(diagnostic, "--allow-missing-kinds") ||
-				strings.Contains(diagnostic, "--supply"), "validation after input I/O: exit=%d %s", code, diagnostic)
+			err := flags.loadInputs(t.Context(), nil)
+			assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected unsupported kind, got %v", err)
+			assert.Equal(t, err.Error(), fmt.Sprintf("--allow-missing-kinds: unsupported kind %q", tc.invalid))
 		})
 	}
-	cli2 := runCLI(t, "build", "all", "--path", root, "--allow-missing-kinds")
-	diagnostic, code := cli2.stderr, cli2.code
-	assert.FatalIf(
-		t,
-		code != 1 || !strings.Contains(diagnostic, "needs an argument"),
-		"bare selection accepted: exit=%d %s",
-		code,
-		diagnostic,
-	)
+	t.Run("missing value", func(t *testing.T) {
+		t.Parallel()
+		fs := pflag.NewFlagSet(t.Name(), pflag.ContinueOnError)
+		bindCommon(fs, &commonFlags{})
+		err := fs.Parse([]string{"--allow-missing-kinds"})
+		assert.FatalIf(t, err == nil, "expected missing value")
+		assert.Equal(t, err.Error(), "flag needs an argument: --allow-missing-kinds")
+	})
 }
 
 func TestEnv_AllowMissingKindsPrecedence(t *testing.T) {
-	root := substitutionFixture(t, "", "literal")
 	for _, tc := range []struct {
 		name, environment string
-		flags             []string
-		fail              bool
+		flags, want       []string
+		invalid           bool
 	}{
-		{name: "CSV", environment: "Secret,ConfigMap,CustomResourceDefinition"},
-		{name: "invalid", environment: "secret", fail: true},
-		{name: "CLI replaces environment", environment: "invalid", flags: []string{"--allow-missing-kinds=Secret"}},
-		{name: "empty replaces environment", environment: "invalid", flags: []string{"--allow-missing-kinds="}},
+		{name: "CSV", environment: "Secret,ConfigMap,CustomResourceDefinition", want: []string{manifest.KindSecret, manifest.KindConfigMap, manifest.KindCustomResourceDefinition}},
+		{name: "invalid", environment: "secret", invalid: true},
+		{name: "argument replaces environment", environment: "invalid", flags: []string{"--allow-missing-kinds=Secret"}, want: []string{manifest.KindSecret}},
+		{name: "empty replaces environment", environment: "invalid", flags: []string{"--allow-missing-kinds="}, want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FLATE_ALLOW_MISSING_KINDS", tc.environment)
-			args := append([]string{"build", "all", "--path", root, "--concurrency=2"}, tc.flags...)
-			cli := runCLI(t, args...)
-			diagnostic, code := cli.stderr, cli.code
-			assert.FatalIf(t, (code != 0) != tc.fail, "exit=%d %s", code, diagnostic)
+			cmd := &cobra.Command{}
+			var flags commonFlags
+			bindCommon(cmd.Flags(), &flags)
+			assert.NoError(t, cmd.Flags().Parse(tc.flags))
+			assert.NoError(t, applyEnvVars(cmd))
+			err := flags.loadInputs(t.Context(), nil)
+			if tc.invalid {
+				assert.FatalIf(t, !errors.Is(err, manifest.ErrInput), "expected unsupported kind, got %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Diff(t, buildOrchCfg(&flags).AllowMissingKinds, tc.want)
 		})
 	}
 }

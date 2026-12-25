@@ -8,6 +8,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"github.com/fluxcd/pkg/apis/kustomize"
 
@@ -31,12 +35,12 @@ func TestTemplate_EntryPrecondition(t *testing.T) {
 		possible bool
 	}{
 		{name: "complete negative"},
-		{name: "escaped version", file: "templates/entry.yaml", content: `apiVersion: "kustomize.toolkit.fluxcd.io/v\x31"`, possible: true},
-		{name: "metadata", file: "Chart.yaml", content: "apiVersion: v2\nname: mychart\nversion: 1.0.0\nannotations: {api: fluxcd.controlplane.io}\n", possible: true},
-		{name: "schema", file: "values.schema.json", content: `{"description":"kustomize.toolkit.fluxcd.io"}`, possible: true},
+		{name: "escaped version", file: "templates/entry.yaml", content: `apiVersion: "` + manifest.FluxKustomizeDomain + `/v\x31"`, possible: true},
+		{name: "metadata", file: "Chart.yaml", content: manifesttest.YAML(chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "mychart", Version: "1.0.0", Annotations: map[string]string{"api": manifest.FluxOperatorDomain}}), possible: true},
+		{name: "schema", file: "values.schema.json", content: string(manifesttest.JSON(map[string]string{"description": manifest.FluxKustomizeDomain}).Raw), possible: true},
 		{name: "ordinary file", file: "entry.txt", content: manifest.FluxOperatorDomain, possible: true},
-		{name: "defaults", file: "values.yaml", content: "api: " + manifest.FluxKustomizeDomain, possible: true},
-		{name: "source values", file: "selected.yaml", content: "api: " + manifest.FluxOperatorDomain, possible: true},
+		{name: "defaults", file: "values.yaml", content: manifesttest.YAML(map[string]string{"api": manifest.FluxKustomizeDomain}), possible: true},
+		{name: "source values", file: "selected.yaml", content: manifesttest.YAML(map[string]string{"api": manifest.FluxOperatorDomain}), possible: true},
 		{name: "resolved values", values: map[string]any{"api": manifest.FluxKustomizeDomain}, possible: true},
 		{name: "patch", patch: true, possible: true},
 		{name: "compressed dependency", file: "charts/child/templates/entry.yaml", content: manifest.FluxOperatorDomain, archive: true, possible: true},
@@ -47,7 +51,7 @@ func TestTemplate_EntryPrecondition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			input := fstest.MapFS{
-				"Chart.yaml":             {Data: []byte("apiVersion: v2\nname: mychart\nversion: 1.0.0\n")},
+				"Chart.yaml":             {Data: []byte(manifesttest.ChartMetadata("mychart", "1.0.0"))},
 				"templates/failure.yaml": {Data: []byte(`{{ fail "Helm body ran" }}`)},
 			}
 			hr := newHR()
@@ -60,7 +64,7 @@ func TestTemplate_EntryPrecondition(t *testing.T) {
 			}
 			if strings.HasPrefix(tc.file, "charts/child/") {
 				input["charts/child/Chart.yaml"] = &fstest.MapFile{
-					Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n"),
+					Data: []byte(manifesttest.ChartMetadata("child", "1.0.0")),
 				}
 			}
 			if tc.patch {

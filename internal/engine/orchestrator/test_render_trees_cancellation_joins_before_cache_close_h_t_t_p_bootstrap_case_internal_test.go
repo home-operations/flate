@@ -3,17 +3,21 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,17 +42,20 @@ func testRenderTreesCancellationJoinsBeforeCacheCloseHTTPBootstrapCase(
 	var trees [2]Tree
 	for i := range trees {
 		root := t.TempDir()
-		testutil.WriteFile(
-			t,
-			root,
-			"flux.yaml",
-			testutil.KustomizationYAML("owner", "apps", "  path: ./apps\n  interval: 5m\n"),
-		)
+		owner := manifesttest.Kustomization("apps", "owner", "./apps")
+		owner.Spec.Interval.Duration = 5 * time.Minute
+		testutil.WriteManifests(t, root, "flux.yaml", owner)
 		testutil.WriteFile(
 			t,
 			root,
 			"apps/kustomization.yaml",
-			fmt.Sprintf("configMapGenerator: [{name: remote, envs: [%s/%d]}]\n", server.URL, i),
+			manifesttest.YAML(
+				types.Kustomization{
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{Name: "remote", EnvSources: []string{server.URL + "/" + strconv.Itoa(i)}},
+					},
+				},
+			),
 		)
 		trees[i] = Tree{RepoRoot: root}
 	}

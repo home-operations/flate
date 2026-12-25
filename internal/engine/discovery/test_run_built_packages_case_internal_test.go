@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 
 	"github.com/google/go-cmp/cmp"
@@ -15,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,35 +30,42 @@ func testRunBuiltPackagesCase(t *testing.T, testCaseInput *string,
 	input := fstest.MapFS{
 		"a/kustomization.yaml": {
 			Data: []byte(
-				"namespace: apps\nresources: [cm.yaml, driver.yaml, source.yaml]\nnameSuffix: -dev\npatches: [{path: patch.yaml}]\n",
-			),
-		},
-		"a/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {A: base}\n"),
-		},
-		"a/patch.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {B: patched}\n"),
-		},
-		"a/driver.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"driver",
-					"apps",
-					"  path: ./output\n  sourceRef: {kind: GitRepository, name: cluster-dev}\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Namespace:  "apps",
+						Resources:  []string{"cm.yaml", "driver.yaml", "source.yaml"},
+						NameSuffix: "-dev",
+						Patches:    []types.Patch{{Path: "patch.yaml"}},
+					},
 				),
 			),
 		},
-		"a/source.yaml": {
-			Data: []byte(
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: https://fixture.invalid/self}\n",
-			),
-		},
+		"a/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "settings", map[string]string{"A": "base"}),
+		),
+		"a/patch.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "settings", map[string]string{"B": "patched"}),
+		),
+		"a/driver.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "driver", "./output", manifesttest.GitSource("", "cluster-dev")),
+		),
+		"a/source.yaml": manifesttest.ManifestFile(
+			manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/self"),
+		),
 		"b/kustomization.yaml": {
-			Data: []byte("configMapGenerator: [{name: generated, literals: [C=second]}]\n"),
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "generated", LiteralSources: []string{"C=second"}},
+						},
+					},
+				),
+			),
 		},
 	}
 	if (*testCaseInput) == "." {
-		input["kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [a, b]\n")}
+		input["kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("a", "b"))}
 	}
 	cacheDir := t.TempDir()
 	var previousDocs []map[string]any
@@ -68,7 +78,7 @@ func testRunBuiltPackagesCase(t *testing.T, testCaseInput *string,
 		if lifetime == "changed" {
 			wantValue = "edited"
 			input["a/cm.yaml"].Data = []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {A: edited}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("", "settings", map[string]string{"A": "edited"})),
 			)
 		}
 		dir := cacheDir
@@ -183,7 +193,16 @@ func (d *Session) assertPreparedPackageOutputs(
 			Productions: []manifest.Production{{Owner: owner.Named(), Source: d.binding.Source}},
 		}
 		if child.Obj.Named() == testutil.KustomizationID("apps", "driver-dev") {
-			accepted.Application = `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"driver-dev","namespace":"apps"},"spec":{"path":"./output","sourceRef":{"kind":"GitRepository","name":"cluster-dev"}}}`
+			accepted.Application = string(
+				manifesttest.JSON(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"driver-dev",
+						"./output",
+						manifesttest.GitSource("", "cluster-dev"),
+					),
+				).Raw,
+			)
 			source := manifest.NamedResource{
 				Group:     manifest.SourceDomain,
 				Kind:      manifest.KindGitRepository,

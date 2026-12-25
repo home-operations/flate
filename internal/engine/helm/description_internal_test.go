@@ -12,6 +12,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 
 	"oras.land/oras-go/v2/errdef"
@@ -21,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -29,15 +34,31 @@ func TestDescriptionProjection(t *testing.T) {
 	files := fstest.MapFS{
 		"Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: test\nversion: 1.0.0\ndependencies: [{name: child, alias: childAlias, version: 1.0.0, condition: feature.enabled}]\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "test",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "child", Alias: "childAlias", Version: "1.0.0", Condition: "feature.enabled"},
+						},
+					},
+				),
 			),
 		},
-		"values.yaml":        {Data: []byte("used: first\n")},
+		"values.yaml":        {Data: []byte(manifesttest.YAML(map[string]string{"used": "first"}))},
 		"templates/cm.yaml":  {Data: []byte("{{ .Values.used }}")},
 		"values.schema.json": {Data: []byte(`{"type":"object"}`)},
 		"charts/child/Chart.yaml": {
 			Data: []byte(
-				"apiVersion: v2\nname: child\nversion: 1.0.0\ndependencies: [{name: grand, version: 1.0.0, tags: [group]}]\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion:   chartv2.APIVersionV2,
+						Name:         "child",
+						Version:      "1.0.0",
+						Dependencies: []*chartv2.Dependency{{Name: "grand", Version: "1.0.0", Tags: []string{"group"}}},
+					},
+				),
 			),
 		},
 		"charts/child/templates/unused.yaml": {Data: []byte("{{ .Values.nested }}")},
@@ -108,7 +129,11 @@ func TestDescription_SourceObservation(t *testing.T) {
 		if name == "config/prod.yaml" {
 			reads++
 			if reads > 1 {
-				return fstest.MapFS{"value": {Data: []byte("marker: second\n")}}.Open("value")
+				return fstest.MapFS{
+					"value": {Data: []byte(manifesttest.YAML(map[string]string{"marker": "second"}))},
+				}.Open(
+					"value",
+				)
 			}
 		}
 		return input.Open(name)
@@ -174,9 +199,7 @@ func TestReview_ByteIdentity(t *testing.T) {
 		t,
 		root,
 		"charts/demo/crds/raw.yaml",
-		"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: fixture}\n# raw: "+string(
-			[]byte{0xff},
-		)+"\n",
+		manifesttest.YAML(&apix.CustomResourceDefinition{Name: "fixture"})+"# raw: "+string([]byte{0xff})+"\n",
 	)
 	assertDescriptionIneligible(t, st, hr, false)
 }
@@ -194,11 +217,27 @@ func TestReview_TemplateBytesIneligible(t *testing.T) {
 					t,
 					root,
 					"charts/demo/Chart.yaml",
-					"apiVersion: v2\nname: demo\nversion: 1.0.0\ndependencies: [{name: child, version: 1.0.0, condition: child.enabled}]\n",
+					manifesttest.YAML(
+						chartv2.Metadata{
+							APIVersion: chartv2.APIVersionV2,
+							Name:       "demo",
+							Version:    "1.0.0",
+							Dependencies: []*chartv2.Dependency{
+								{Name: "child", Version: "1.0.0", Condition: "child.enabled"},
+							},
+						},
+					),
 				)
-				testutil.WriteFile(t, root, "charts/demo/values.yaml", "marker: default\nchild: {enabled: false}\n")
+				testutil.WriteFile(
+					t,
+					root,
+					"charts/demo/values.yaml",
+					manifesttest.YAML(
+						chartcommon.Values{"marker": "default", "child": map[string]bool{"enabled": false}},
+					),
+				)
 				location += "/charts/child"
-				testutil.WriteFile(t, root, location+"/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
+				testutil.WriteFile(t, root, location+"/Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
 			}
 			testutil.WriteFile(
 				t,
@@ -546,9 +585,14 @@ func testReviewNestedWarningsCase(t *testing.T, testCaseInput *string,
 		t,
 		root,
 		"charts/demo/charts/child/Chart.yaml",
-		"apiVersion: v2\nname: child\nversion: 1.0.0\n",
+		manifesttest.ChartMetadata("child", "1.0.0"),
 	)
-	testutil.WriteFile(t, root, "charts/demo/charts/child/"+(*testCaseInput), "dependencies: []\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"charts/demo/charts/child/"+(*testCaseInput),
+		manifesttest.YAML(map[string][]chartv2.Dependency{"dependencies": {}}),
+	)
 	cacheRoot := t.TempDir()
 	var diagnostics bytes.Buffer
 	previous := log.Writer()

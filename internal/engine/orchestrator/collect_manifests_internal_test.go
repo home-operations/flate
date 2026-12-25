@@ -8,11 +8,18 @@ import (
 	"sync"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -23,18 +30,24 @@ func TestCollectManifests_FailedSuccessorRetainsCompleted(t *testing.T) {
 
 	ready := testutil.HelmReleaseID("app", "ready")
 	st.AddObject(&manifest.HelmRelease{Name: ready.Name, Namespace: ready.Namespace})
-	st.RecordEmitted(ready, &store.Emission{Manifests: testutil.DocumentOccurrences([]map[string]any{
-		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "ready-cm"}},
-	})}, nil)
+	st.RecordEmitted(
+		ready,
+		&store.Emission{
+			Manifests: testutil.DocumentOccurrences(
+				[]map[string]any{manifesttest.Document(manifesttest.ConfigMap("", "ready-cm", nil))},
+			),
+		},
+		nil,
+	)
 	st.UpdateStatus(ready, store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
 
 	failedHR := testutil.HelmReleaseID("app", "broken")
 	hr := &manifest.HelmRelease{Name: failedHR.Name, Namespace: failedHR.Namespace}
 	st.AddObject(hr)
 	_, _, completed := st.GetEmission(failedHR)
-	completed.Manifests = testutil.DocumentOccurrences([]map[string]any{
-		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "broken-deploy"}},
-	})
+	completed.Manifests = testutil.DocumentOccurrences(
+		[]map[string]any{manifesttest.Document(&appsv1.Deployment{Name: "broken-deploy"})},
+	)
 	completed.Complete = true
 	st.RecordEmitted(failedHR, &completed, nil)
 	completed.Finish()
@@ -52,9 +65,15 @@ func TestCollectManifests_FailedSuccessorRetainsCompleted(t *testing.T) {
 
 	failedKS := testutil.KustomizationID("flux-system", "apps")
 	st.AddObject(&manifest.Kustomization{Name: failedKS.Name, Namespace: failedKS.Namespace})
-	st.RecordEmitted(failedKS, &store.Emission{Manifests: testutil.DocumentOccurrences([]map[string]any{
-		{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "apps"}},
-	})}, nil)
+	st.RecordEmitted(
+		failedKS,
+		&store.Emission{
+			Manifests: testutil.DocumentOccurrences(
+				[]map[string]any{manifesttest.Document(&corev1.Namespace{Name: "apps"})},
+			),
+		},
+		nil,
+	)
 	st.UpdateStatus(failedKS, store.StatusInfo{Status: store.StatusFailed, Reason: "", Message: "kustomize build boom"})
 
 	o := &Orchestrator{store: st}
@@ -107,12 +126,9 @@ func TestCollectManifests_FailedSuccessorRetainsCompleted(t *testing.T) {
 			st.AddObject(owner)
 			index.Records[owner.Named()] = manifest.DiscoveryRecord{Parent: parent}
 			_, _, completed := st.GetEmission(owner.Named())
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-				"data":       map[string]any{"value": owner.Name},
-			}
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("apps", "shared", map[string]string{"value": owner.Name}),
+			)
 			parseChildrenForTestResult2 := parseChildrenForTest(
 				owner.Named(),
 				[]map[string]any{doc},
@@ -167,11 +183,7 @@ func TestCollectManifests_MissingParent(t *testing.T) {
 	parent := testutil.KustomizationID("apps", "missing")
 	rs := &manifest.ResourceSet{Name: "resources", Namespace: "apps"}
 	st.AddObject(rs)
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "settings", "namespace": "apps"},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", "settings", nil))
 	parsedChildren1 := (&base.Execution{Controller: base.New(st, nil)}).ParseChildren(
 		rs,
 		testutil.DocumentOccurrences([]map[string]any{doc}),
@@ -304,12 +316,9 @@ func testCollectManifestsConflictingProducersCase(
 		release[i] = make(chan struct{})
 		wg.Go(func() {
 			<-release[i]
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-				"data":       map[string]any{"value": strconv.Itoa(i)},
-			}
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("apps", "shared", map[string]string{"value": strconv.Itoa(i)}),
+			)
 			parseChildrenForTestResult3 := parseChildrenForTest(
 				owners[i],
 				[]map[string]any{doc},
@@ -399,25 +408,17 @@ func testCollectManifestsParentlessResourceSetSharedChildCase(
 	}
 	var winningDocs []map[string]any
 	for _, id := range ids {
+		widget := &unstructured.Unstructured{}
+		widget.SetAPIVersion("example.com/v1")
+		widget.SetKind("Widget")
+		widget.SetNamespace("apps")
+		widget.SetName("shared")
+		assert.NoError(t, unstructured.SetNestedField(widget.Object, id.Name, "spec", "value"))
+		data := map[string]string{"key": id.Name}
 		batch := []map[string]any{
-			{
-				"apiVersion": "example.com/v1",
-				"kind":       "Widget",
-				"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-				"spec":       map[string]any{"value": id.Name},
-			},
-			{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-				"data":       map[string]any{"key": id.Name},
-			},
-			{
-				"apiVersion": "v1",
-				"kind":       "Secret",
-				"metadata":   map[string]any{"name": "shared", "namespace": "apps"},
-				"stringData": map[string]any{"key": id.Name},
-			},
+			widget.Object,
+			manifesttest.Document(manifesttest.ConfigMap("apps", "shared", data)),
+			manifesttest.Document(&corev1.Secret{Name: "shared", Namespace: "apps", StringData: data}),
 		}
 		parseChildrenForTestResult5 := parseChildrenForTest(id, batch, manifest.ParseDocOptions{})
 		children, docs := parseChildrenForTestResult5.Children, parseChildrenForTestResult5.Documents
@@ -490,27 +491,31 @@ func testCollectManifestsResourceSetConflictingProducersCase(
 		st.AddObject(&manifest.Kustomization{Name: parents[i].Name, Namespace: parents[i].Namespace})
 		st.AddObject(owner)
 		index.Records[owner.Named()] = manifest.DiscoveryRecord{Parent: parents[i]}
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       (*testCaseInput.kind),
-			"metadata": map[string]any{
-				"name":        "shared",
-				"namespace":   "apps",
-				"annotations": map[string]any{"value": owner.Name},
-			},
+		var child runtime.Object
+		meta := metav1.ObjectMeta{
+			Name:        "shared",
+			Namespace:   "apps",
+			Annotations: map[string]string{"value": owner.Name},
 		}
+		values := map[string]string{"value": owner.Name}
 		switch *testCaseInput.kind {
 		case manifest.KindConfigMap:
-			doc["data"] = map[string]any{"value": owner.Name}
+			child = &corev1.ConfigMap{ObjectMeta: meta, Data: values}
 		case manifest.KindSecret:
-			doc["stringData"] = map[string]any{"value": owner.Name}
+			child = &corev1.Secret{ObjectMeta: meta, StringData: values}
 		case manifest.KindKustomization:
-			doc["apiVersion"] = manifest.FluxKustomizeDomain + "/v1"
-			doc["spec"] = map[string]any{
-				"path":      "./" + owner.Name,
-				"sourceRef": map[string]any{"kind": "GitRepository", "name": "source"},
-			}
+			ks := manifesttest.KustomizationFrom(
+				meta.Namespace,
+				meta.Name,
+				"./"+owner.Name,
+				manifesttest.GitSource("", "source"),
+			)
+			ks.ObjectMeta = meta
+			child = ks
+		case "ServiceAccount":
+			child = &corev1.ServiceAccount{ObjectMeta: meta}
 		}
+		doc := manifesttest.Document(child)
 		parseChildrenForTestResult6 := parseChildrenForTest(
 			owner.Named(),
 			[]map[string]any{doc},

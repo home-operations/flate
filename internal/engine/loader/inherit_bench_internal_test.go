@@ -10,17 +10,18 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func BenchmarkProjectAuthored_SharedBootstrapPath(b *testing.B) {
 	root := b.TempDir()
-	testutil.WriteFile(b, root, "app/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(b, root, "app/kustomization.yaml", manifesttest.Resources())
 	var docs strings.Builder
 	for i := range 64 {
 		if i != 0 {
 			docs.WriteString("---\n")
 		}
-		docs.WriteString(testutil.KustomizationYAML(fmt.Sprintf("peer-%d", i), "apps", "  path: ./app\n"))
+		docs.WriteString(manifesttest.YAML(manifesttest.Kustomization("apps", fmt.Sprintf("peer-%d", i), "./app")))
 	}
 	testutil.WriteFile(b, root, "app/peers.yaml", docs.String())
 	l := New(store.New())

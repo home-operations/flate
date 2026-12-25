@@ -9,6 +9,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -16,34 +24,41 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPromoteOrphans_IndexedEvidence(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"a.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x, namespace: default}\ndata: {VALUE: X}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: default}\ndata: {VALUE: A}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling, namespace: default}\ndata: {VALUE: S}\n",
-			),
-		},
-		"z.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: default}\ndata: {VALUE: Z}\n",
-			),
-		},
-		"generator.yaml": {
-			Data: []byte(
-				"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: default, uid: authored, annotations: {source.extensions.fluxcd.io/reconcile: disabled}}\nspec: {sources: [{alias: repo, kind: GitRepository, name: input}]}\n",
-			),
-		},
+		"a.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("default", "x", map[string]string{"VALUE": "X"}),
+			manifesttest.ConfigMap("default", "shared", map[string]string{"VALUE": "A"}),
+			manifesttest.ConfigMap("default", "sibling", map[string]string{"VALUE": "S"}),
+		),
+		"z.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("default", "shared", map[string]string{"VALUE": "Z"}),
+		),
+		"generator.yaml": manifesttest.ManifestFile(
+			&watcherv1.ArtifactGenerator{
+				Name:        "generator",
+				Namespace:   "default",
+				UID:         "authored",
+				Annotations: map[string]string{"source.extensions.fluxcd.io/reconcile": "disabled"},
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "input"},
+					},
+				},
+			},
+		),
 	}
 	x := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "default", Name: "x"}
 	shared := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "default", Name: "shared"}
 	sibling := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "default", Name: "sibling"}
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "default",
 		Name:      "generator",
 	}
@@ -102,25 +117,25 @@ func TestPromoteOrphans_ChecksEachSiblingsProducer(t *testing.T) {
 		t,
 		dir,
 		"apps/bundle.yaml",
-		testutil.KustomizationYAML(
-			"self",
-			"authored",
-			"  {path: ./apps, sourceRef: {kind: GitRepository, name: source}}\n",
-		)+"---\n"+
-			`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: child, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: charts/demo
-      sourceRef: {kind: GitRepository, name: source, namespace: apps}
----
-apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata: {name: generator, namespace: apps, uid: authored}
-spec: {sources: [{alias: repo, kind: GitRepository, name: source}]}
-`,
+		manifesttest.Manifests(
+			manifesttest.KustomizationFrom("authored", "self", "./apps", manifesttest.GitSource("", "source")),
+			testutil.HelmRelease(
+				"child",
+				"apps",
+				"charts/demo",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "source", Namespace: "apps"},
+			),
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				UID:       "authored",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "source"},
+					},
+				},
+			},
+		),
 	)
 	st := store.New()
 	admitForTest(st, dir)
@@ -128,8 +143,8 @@ spec: {sources: [{alias: repo, kind: GitRepository, name: source}]}
 	self := testutil.KustomizationID("apps", "self")
 	child := testutil.HelmReleaseID("apps", "child")
 	generator := manifest.NamedResource{
-		Group:     "source.extensions.fluxcd.io",
-		Kind:      "ArtifactGenerator",
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
 		Namespace: "apps",
 		Name:      "generator",
 	}
@@ -159,14 +174,18 @@ func TestPromoteOrphans_GraphOwnedSiblingsAndSelf(t *testing.T) {
 	t.Run("omitted mixed file", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		body := testutil.KustomizationYAML(
-			"disabled",
-			"apps",
-			"  path: ./target\n",
-		) + "---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: sibling, namespace: apps}\nspec: {chartRef: {kind: OCIRepository, name: chart}}\n"
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: []\n")
+		body := manifesttest.Manifests(
+			manifesttest.Kustomization("apps", "disabled", "./target"),
+			testutil.HelmRelease(
+				"sibling",
+				"apps",
+				"",
+				manifest.NamedResource{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+			),
+		)
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources())
 		testutil.WriteFile(t, root, "apps/disabled.yaml", body)
-		testutil.WriteFile(t, root, "target/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "target/kustomization.yaml", manifesttest.Resources())
 		st := store.New()
 		l := New(st)
 		l.SourceRoot = root
@@ -190,18 +209,17 @@ func TestPromoteOrphans_GraphOwnedSiblingsAndSelf(t *testing.T) {
 	})
 
 	dir := t.TempDir()
-	body := testutil.KustomizationYAML(
-		"self",
-		"apps",
-		"  {path: ./apps, sourceRef: {kind: GitRepository, name: source}}\n",
-	) + "---\n" +
-		`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: child, namespace: apps}
-spec: {chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: source}}}}
-`
+	body := manifesttest.Manifests(
+		manifesttest.KustomizationFrom("apps", "self", "./apps", manifesttest.GitSource("", "source")),
+		testutil.HelmRelease(
+			"child",
+			"apps",
+			"demo",
+			manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "source"},
+		),
+	)
 	testutil.WriteFile(t, dir, "bundle.yaml", body)
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources: [../bundle.yaml]\n")
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("../bundle.yaml"))
 	st := store.New()
 	admitForTest(st, dir)
 	docs, err := testutil.SplitDocs([]byte(body))
@@ -250,18 +268,26 @@ func TestPromoteOrphans_IndexedParentReachesChild(t *testing.T) {
 		name, builder string
 		owned         bool
 	}{
-		{"direct", "resources: [shared/child.yaml]\n", true},
-		{"component", "components: [shared]\n", false},
-		{"direct and component", "components: [shared]\nresources: [shared/child.yaml]\n", true},
+		{"direct", manifesttest.Resources("shared/child.yaml"), true},
+		{"component", manifesttest.YAML(types.Kustomization{Components: []string{"shared"}}), false},
+		{"direct and component", manifesttest.YAML(types.Kustomization{Components: []string{"shared"}, Resources: []string{"shared/child.yaml"}}), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			testutil.WriteFile(t, root, "apps/kustomization.yaml", tc.builder)
-			testutil.WriteFile(t, root, "apps/shared/kustomization.yaml", "kind: Component\nresources: [child.yaml]\n")
-			testutil.WriteFile(t, root, "apps/shared/child.yaml", testutil.KustomizationYAML(
-				"child", "apps", "  path: ./workload/${CLUSTER}\n",
-			))
+			testutil.WriteFile(
+				t,
+				root,
+				"apps/shared/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind, Resources: []string{"child.yaml"}}),
+			)
+			testutil.WriteManifests(
+				t,
+				root,
+				"apps/shared/child.yaml",
+				manifesttest.Kustomization("apps", "child", "./workload/${CLUSTER}"),
+			)
 			st := store.New()
 			admitForTest(st, root)
 			l := New(st)
@@ -329,7 +355,7 @@ func testPromoteOrphansIndexedEvidenceCase(t *testing.T, testCaseInput testPromo
 	l.SourceRoot = root
 	if testCaseInput.tc.chartPath != "" {
 		view[path.Join(testCaseInput.tc.chartPath, "Chart.yaml")] = &fstest.MapFile{
-			Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n"),
+			Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0")),
 		}
 		source := &manifest.GitRepository{Name: "source", Namespace: "default"}
 		release := &manifest.HelmRelease{
@@ -454,13 +480,14 @@ func testPromoteOrphansNamespaceAdmissionCase(
 	t.Helper()
 
 	root := t.TempDir()
-	body := testutil.KustomizationYAML("bare", "", "  path: ./workload\n")
+	stream := []runtime.Object{manifesttest.Kustomization("", "bare", "./workload")}
 	if testCaseInput.siblings {
-		body += "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: eligible, namespace: apps}\ndata: {value: retained}\n"
+		stream = append(stream, manifesttest.ConfigMap("apps", "eligible", map[string]string{"value": "retained"}))
 		if testCaseInput.indexed {
-			body += "---\napiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n"
+			stream = append(stream, &corev1.Namespace{Name: "apps"})
 		}
 	}
+	body := manifesttest.Manifests(stream...)
 	testutil.WriteFile(t, root, "bundle.yaml", body)
 	st := store.New()
 	admitForTest(st, root)
@@ -469,7 +496,7 @@ func testPromoteOrphansNamespaceAdmissionCase(
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
 	if testCaseInput.indexed {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [bundle.yaml]\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("bundle.yaml"))
 		docs, localErr := testutil.SplitDocs([]byte(body))
 		assert.NoError(t, localErr)
 		var batch []store.Child
@@ -602,12 +629,12 @@ func assertOrphanOccurrencesDistinct(t *testing.T, l *Loader, root string, share
 func TestPromoteOrphans_UnreadableSecretRetainsCiphertext(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "secret.yaml", `apiVersion: v1
-kind: Secret
-metadata: {name: credentials, namespace: apps}
-data: {password: "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"}
-sops: {version: 3.9.0}
-`)
+	credentials := manifesttest.WithSOPS(
+		&corev1.Secret{Name: "credentials", Namespace: "apps"},
+		map[string]any{"version": "3.9.0"},
+	)
+	credentials.Object["data"] = map[string]any{"password": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"}
+	testutil.WriteFile(t, root, "secret.yaml", manifesttest.YAML(credentials))
 	st := store.New()
 	l := New(st)
 	l.SourceRoot = root

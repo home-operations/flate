@@ -3,6 +3,16 @@ package kustomization
 import (
 	"slices"
 	"testing"
+	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
@@ -44,12 +54,9 @@ func TestEmitRenderedChildrenBatchesLeafDispatch(t *testing.T) {
 	}, false)
 
 	publishDocuments(c, parent, []map[string]any{
-		{
-			"apiVersion": "fluxcd.controlplane.io/v1",
-			"kind":       "ResourceSet",
-			"metadata":   map[string]any{"name": rs.Name, "namespace": rs.Namespace},
-			"spec":       map[string]any{},
-		},
+		manifesttest.Document(
+			&fluxopv1.ResourceSet{Name: rs.Name, Namespace: rs.Namespace, Spec: fluxopv1.ResourceSetSpec{}},
+		),
 		fluxKustomizationDoc("a", "b"),
 		fluxKustomizationDoc("b", "a"),
 	}, manifest.ParseDocOptions{DefaultNamespace: parent.Namespace})
@@ -103,12 +110,7 @@ func TestEmitRenderedChildren_EqualReplay(t *testing.T) {
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	s.AddObject(parent)
 	docs := []map[string]any{
-		{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": "child", "namespace": "apps"},
-			"spec":       map[string]any{"path": "./child"},
-		},
+		manifesttest.Document(manifesttest.Kustomization("apps", "child", "./child")),
 	}
 	parseChildrenForTestResult1 := parseChildrenForTest(parent.Named(), docs, manifest.ParseDocOptions{})
 	children, retained := parseChildrenForTestResult1.Children, parseChildrenForTestResult1.Documents
@@ -122,32 +124,26 @@ func TestEmitRenderedChildren_EqualReplay(t *testing.T) {
 }
 
 func kustomizeConfigDoc() map[string]any {
-	return map[string]any{
-		"apiVersion": "kustomize.config.k8s.io/v1beta1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "helm-repos", "namespace": "ns"},
-		"resources":  []any{"a.yaml", "kustomization.yaml"},
-	}
+	declaration := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: "kustomize.config.k8s.io/v1beta1",
+			Kind:       kustomizev1.KustomizationKind,
+			Name:       "helm-repos",
+			Namespace:  "ns",
+		},
+	)
+	declaration["resources"] = []any{"a.yaml", "kustomization.yaml"}
+	return declaration
 }
 
 func fluxKustomizationDoc(name, dep string) map[string]any {
-	return map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata": map[string]any{
-			"name":      name,
-			"namespace": "ns",
-		},
-		"spec": map[string]any{
-			"interval": "10m",
-			"path":     "./" + name,
-			"sourceRef": map[string]any{
-				"kind": "GitRepository",
-				"name": "repo",
-			},
-			"dependsOn": []any{
-				map[string]any{"name": dep},
-			},
-		},
-	}
+	owner := manifesttest.KustomizationFrom(
+		"ns",
+		name,
+		"./"+name,
+		kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "repo"},
+	)
+	owner.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: dep}}
+	owner.Spec.Interval.Duration = 10 * time.Minute
+	return manifesttest.Document(owner)
 }

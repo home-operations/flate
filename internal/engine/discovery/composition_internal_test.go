@@ -11,6 +11,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
@@ -27,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -50,13 +55,11 @@ func TestDiscovery_IndexedIncludeDeclaration(t *testing.T) {
 			}
 			st.AddObject(including)
 			reference := including.Composition().Includes[0].Reference
-			files := fstest.MapFS{"entry/kustomization.yaml": {Data: []byte("resources: []\n")}}
+			files := fstest.MapFS{"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources())}}
 			if indexed {
-				files["declarations/input.yaml"] = &fstest.MapFile{
-					Data: []byte(
-						"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: input, namespace: ns}\nspec: {url: 'https://input.invalid/repo'}\n",
-					),
-				}
+				files["declarations/input.yaml"] = manifesttest.ManifestFile(
+					manifesttest.GitRepository("ns", "input", "https://input.invalid/repo"),
+				)
 			}
 			bootstrap := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 			st.SetArtifact(manifest.BootstrapSourceID, bootstrap)
@@ -159,7 +162,16 @@ func TestDiscovery_ComposedSeedOwnership(t *testing.T) {
 			cacheOwner := cachetest.New(t, "", cache.New)
 			trees := kustomize.NewTreeCache(cacheOwner, nil, nil)
 
-			release := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: claimed, namespace: ns}\nspec:\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: including, namespace: ns}\n"
+			release := func(name string) *fstest.MapFile {
+				nameRelease := testutil.HelmRelease(
+					name,
+					"ns",
+					"charts/demo",
+					manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "including", Namespace: "ns"},
+				)
+				nameRelease.Spec.Interval.Duration = 0
+				return manifesttest.ManifestFile(nameRelease)
+			}
 			owner := &manifest.Kustomization{
 				Name:      "owner",
 				Namespace: "ns",
@@ -194,22 +206,28 @@ func TestDiscovery_ComposedSeedOwnership(t *testing.T) {
 			base := fstest.MapFS{
 				"owner.yaml": {
 					Data: []byte(
-						testutil.KustomizationYAML(
-							"owner",
-							"ns",
-							"  path: ./apps\n  sourceRef: {kind: GitRepository, name: including}\n",
+						manifesttest.YAML(
+							manifesttest.KustomizationFrom(
+								"ns",
+								"owner",
+								"./apps",
+								manifesttest.GitSource("", "including"),
+							),
 						),
 					),
 				},
-				"orphan.yaml":             {Data: []byte(strings.Replace(release, "name: claimed", "name: orphan", 1))},
-				"apps/kustomization.yaml": {Data: []byte("resources: [claimed.yaml]\n")},
+				"orphan.yaml":             release("orphan"),
+				"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("claimed.yaml"))},
 			}
 			base["other-owner.yaml"] = &fstest.MapFile{
 				Data: []byte(
-					testutil.KustomizationYAML(
-						"other-owner",
-						"ns",
-						"  path: ./apps\n  sourceRef: {kind: GitRepository, name: other}\n",
+					manifesttest.YAML(
+						manifesttest.KustomizationFrom(
+							"ns",
+							"other-owner",
+							"./apps",
+							manifesttest.GitSource("", "other"),
+						),
 					),
 				),
 			}
@@ -221,10 +239,8 @@ func TestDiscovery_ComposedSeedOwnership(t *testing.T) {
 				&store.SourceArtifact{
 					Content: "input",
 					FS: fstest.MapFS{
-						"claimed.yaml": {Data: []byte(release)},
-						"other.yaml": {
-							Data: []byte(strings.Replace(release, "name: claimed", "name: other-claimed", 1)),
-						},
+						"claimed.yaml": release("claimed"),
+						"other.yaml":   release("other-claimed"),
 					},
 				},
 			)
@@ -335,7 +351,7 @@ func TestDiscovery_ComposedSeedOwnership(t *testing.T) {
 				)
 				data, readErr := fs.ReadFile(owned.artifact.FS, "apps/claimed.yaml")
 				assert.NoError(t, readErr)
-				assert.Equal(t, strings.Contains(string(data), "name: "+owned.id.Name+","), true)
+				assert.Diff(t, data, release(owned.id.Name).Data)
 			}
 
 			record, indexed = result.Index.Lookup(orphan)
@@ -346,7 +362,7 @@ func TestDiscovery_ComposedSeedOwnership(t *testing.T) {
 			assert.Equal(t, errors.Is(statErr, fs.ErrNotExist), true)
 			data, readErr := fs.ReadFile(base, "apps/kustomization.yaml")
 			assert.NoError(t, readErr)
-			assert.Equal(t, string(data), "resources: [claimed.yaml]\n")
+			assert.Equal(t, string(data), manifesttest.Resources("claimed.yaml"))
 		})
 	}
 }
@@ -409,8 +425,8 @@ func TestDiscovery_ComposedBootstrapWaitsForInputs(t *testing.T) {
 		t.Cleanup(support.Retire)
 		support.GetArtifact(input.Named(), store.ArtifactContent)
 		completed := (&store.SourceArtifact{Provider: store.ProviderAlias, Extent: store.ExtentComposed, ComposedFrom: selected, Content: value, LocalPath: filepath.Join(root, "virtual"), LocalRoot: filepath.Join(root, "virtual"), FS: fstest.MapFS{
-			"entry/kustomization.yaml": {Data: []byte("resources: [included.yaml]\n")},
-			"entry/included.yaml":      {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: included}\ndata: {value: " + value + "}\n")},
+			"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("included.yaml"))},
+			"entry/included.yaml":      manifesttest.ManifestFile(manifesttest.ConfigMap("", "included", map[string]string{"value": value})),
 		}}).WithReads(
 			support,
 		)
@@ -447,19 +463,14 @@ func TestDiscovery_ComposedBootstrapWaitsForInputs(t *testing.T) {
 		assert.Diff(
 			t,
 			documents[0].Document,
-			map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "included"},
-				"data":       map[string]any{"value": value},
-			},
+			manifesttest.Document(manifesttest.ConfigMap("", "included", map[string]string{"value": value})),
 		)
 		data, readErr := fs.ReadFile(evidence.source.artifact.FS, "entry/included.yaml")
 		assert.NoError(t, readErr)
 		assert.Equal(
 			t,
 			string(data),
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: included}\ndata: {value: "+value+"}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "included", map[string]string{"value": value})),
 		)
 	}
 }
@@ -629,34 +640,72 @@ func TestDiscovery_PreparedIncludeAuthority(t *testing.T) {
 			trees := kustomize.NewTreeCache(cacheOwner, nil, nil)
 
 			files := fstest.MapFS{
-				"entry/kustomization.yaml": {Data: []byte(`resources: [source.yaml, owner.yaml, instance.yaml]
-patches:
-- target: {kind: GitRepository, name: including}
-  patch: '[{"op":"replace","path":"/spec/include/0/repository/name","value":"prepared-input"}]'
-- target: {kind: Kustomization, name: owner}
-  patch: '[{"op":"replace","path":"/spec/sourceRef/name","value":"including"}]'
-- target: {kind: FluxInstance, name: flux}
-  patch: '[{"op":"replace","path":"/spec/sync/name","value":"prepared-projected"}]'
-`)},
-				"entry/source.yaml": {Data: []byte(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: including, namespace: ns}
-spec:
-  url: https://self.invalid/repo
-  include:
-  - repository: {name: raw-input}
-    fromPath: payload.yaml
-    toPath: leaf/copied.yaml
-`)},
-				"entry/owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "ns",
-					"  path: ./leaf\n  sourceRef: {kind: GitRepository, name: raw-source}\n"))},
-				"entry/instance.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: ns}
-spec:
-  sync: {kind: GitRepository, name: raw-projected, url: 'https://projected.invalid/repo', ref: refs/heads/main, path: ./entry}
-`)},
-				"leaf/kustomization.yaml": {Data: []byte("resources: [copied.yaml]\n")},
+				"entry/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources: []string{"source.yaml", "owner.yaml", "instance.yaml"},
+								Patches: []types.Patch{
+									{
+										Target: &types.Selector{Kind: sourcev1.GitRepositoryKind, Name: "including"},
+										Patch: manifesttest.JSONPatch(
+											"replace",
+											"/spec/include/0/repository/name",
+											"prepared-input",
+										),
+									},
+									{
+										Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "owner"},
+										Patch:  manifesttest.JSONPatch("replace", "/spec/sourceRef/name", "including"),
+									},
+									{
+										Target: &types.Selector{Kind: fluxopv1.FluxInstanceKind, Name: "flux"},
+										Patch: manifesttest.JSONPatch(
+											"replace",
+											"/spec/sync/name",
+											"prepared-projected",
+										),
+									},
+								},
+							},
+						),
+					),
+				},
+				"entry/source.yaml": manifesttest.ManifestFile(
+					&sourcev1.GitRepository{
+						Name:      "including",
+						Namespace: "ns",
+						Spec: sourcev1.GitRepositorySpec{
+							URL: "https://self.invalid/repo",
+							Include: []sourcev1.GitRepositoryInclude{
+								{
+									GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "raw-input"},
+									FromPath:         "payload.yaml",
+									ToPath:           "leaf/copied.yaml",
+								},
+							},
+						},
+					},
+				),
+				"entry/owner.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom("ns", "owner", "./leaf", manifesttest.GitSource("", "raw-source")),
+				),
+				"entry/instance.yaml": manifesttest.ManifestFile(
+					&fluxopv1.FluxInstance{
+						Name:      "flux",
+						Namespace: "ns",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Sync: &fluxopv1.Sync{
+								Kind: sourcev1.GitRepositoryKind,
+								Name: "raw-projected",
+								URL:  "https://projected.invalid/repo",
+								Ref:  "refs/heads/main",
+								Path: "./entry",
+							},
+						},
+					},
+				),
+				"leaf/kustomization.yaml": {Data: []byte(manifesttest.Resources("copied.yaml"))},
 			}
 			bootstrap := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 			d, err := Begin(t.Context(), Config{
@@ -733,7 +782,7 @@ spec:
 			}
 			input := &manifest.GitRepository{Name: "prepared-input", Namespace: "ns", URL: "https://input.invalid/repo"}
 			st.AddObject(input)
-			payload := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: copied, namespace: ns}\n"
+			payload := manifesttest.YAML(manifesttest.ConfigMap("ns", "copied", nil))
 			st.SetArtifact(input.Named(), &store.SourceArtifact{Content: "input", FS: fstest.MapFS{
 				"payload.yaml": {Data: []byte(payload)},
 			}})

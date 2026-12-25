@@ -6,6 +6,8 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -13,10 +15,7 @@ import (
 //nolint:paralleltest // Allocation measurement changes process-wide scheduling.
 func TestDocuments_BorrowsPayload(t *testing.T) {
 	payload := strings.Repeat("immutable payload", 1<<20)
-	doc := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "large"},
-		"data": map[string]any{"payload": payload},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("", "large", map[string]string{"payload": payload}))
 	batches := []manifest.DocumentBatch{testutil.DocumentBatch(nil, []map[string]any{doc})}
 	projected := documents(Snapshot{Manifests: batches})
 	if reflect.ValueOf(projected[0].Manifest).Pointer() != reflect.ValueOf(doc).Pointer() {

@@ -3,9 +3,18 @@ package orchestrator
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,46 +26,53 @@ func TestRender_EntrySelfTransformation(t *testing.T) {
 		t,
 		root,
 		"entry/kustomization.yaml",
-		"resources: [source.yaml, application.yaml, value.yaml, vars.yaml]\n",
+		manifesttest.Resources("source.yaml", "application.yaml", "value.yaml", "vars.yaml"),
 	)
-	testutil.WriteFile(t, root, "entry/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: self, namespace: apps}
-spec:
-  url: `+url+`
-  ignore: |
-    /*
-    !/entry
-`)
-	testutil.WriteFile(t, root, "entry/application.yaml", `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: sync, namespace: apps}
-spec:
-  interval: 1h
-  path: ./entry
-  sourceRef: {kind: GitRepository, name: self}
-  postBuild:
-    substitute: {NAME: accepted}
-    substituteFrom: [{kind: Secret, name: vars, optional: false}]
-  patches:
-    - target: {kind: Kustomization}
-      patch: |-
-        - op: replace
-          path: /spec/interval
-          value: 2h
-`)
-	testutil.WriteFile(t, root, "entry/value.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: '${NAME:=raw}', namespace: apps}
-data: {value: accepted}
-`)
-	testutil.WriteFile(t, root, "entry/vars.yaml", `apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: vars, namespace: apps}
-spec:
-  target: {name: vars}
-  dataFrom: [{extract: {key: vars}}]
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Name:      "self",
+				Namespace: "apps",
+				Spec: sourcev1.GitRepositorySpec{
+					URL:    "https://example.test/self-transform",
+					Ignore: new("/*\n!/entry\n"),
+				},
+			},
+		),
+	)
+	sync := manifesttest.KustomizationFrom("apps", "sync", "./entry", manifesttest.GitSource("", "self"))
+	sync.Spec.Interval.Duration = time.Hour
+	sync.Spec.Patches = []fluxpatch.Patch{
+		{
+			Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind},
+			Patch:  manifesttest.JSONPatch("replace", "/spec/interval", "2h"),
+		},
+	}
+	sync.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute:     map[string]string{"NAME": "accepted"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "vars", Optional: false}},
+	}
+	testutil.WriteManifests(t, root, "entry/application.yaml", sync)
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/value.yaml",
+		manifesttest.ConfigMap("apps", "${NAME:=raw}", map[string]string{"value": "accepted"}),
+	)
+	producer := manifesttest.ExternalSecret("apps", "vars", "vars")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer.Object,
+			[]any{map[string]any{"extract": map[string]any{"key": "vars"}}},
+			"spec",
+			"dataFrom",
+		),
+	)
+	testutil.WriteFile(t, root, "entry/vars.yaml", manifesttest.YAML(producer))
 	o, err := newTestOrchestrator(t, Tree{
 		Path: filepath.Join(root, "entry"), RepoRoot: root, SelfURLs: []string{url},
 	}, Config{CacheDir: t.TempDir(), Concurrency: 2})

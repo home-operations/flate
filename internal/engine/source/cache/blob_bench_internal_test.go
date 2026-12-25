@@ -3,9 +3,14 @@ package cache
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
@@ -35,25 +40,26 @@ func mixedWindowPayload(seed uint64) []byte {
 func syntheticManifests(docs int) []byte {
 	var b strings.Builder
 	for i := range docs {
-		fmt.Fprintf(&b, `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: app-config-%d
-  namespace: flux-system
-  labels:
-    app.kubernetes.io/name: app-%d
-    app.kubernetes.io/instance: app-%d
-    kustomize.toolkit.fluxcd.io/name: apps
-    kustomize.toolkit.fluxcd.io/namespace: flux-system
-data:
-  KEY_ONE: "value-one-%d"
-  KEY_TWO: "value-two-%d"
-  CONFIG: |
-    server.host=example.local
-    server.port=8080
-    log.level=info
-`, i, i, i, i, i)
+		fmt.Fprint(
+			&b,
+			"---\n"+manifesttest.Manifests(
+				&corev1.ConfigMap{
+					Name:      "app-config-" + strconv.Itoa(i),
+					Namespace: "flux-system",
+					Labels: map[string]string{
+						"app.kubernetes.io/name":                "app-" + strconv.Itoa(i),
+						"app.kubernetes.io/instance":            "app-" + strconv.Itoa(i),
+						"kustomize.toolkit.fluxcd.io/name":      "apps",
+						"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
+					},
+					Data: map[string]string{
+						"KEY_ONE": "value-one-" + strconv.Itoa(i),
+						"KEY_TWO": "value-two-" + strconv.Itoa(i),
+						"CONFIG":  "server.host=example.local\nserver.port=8080\nlog.level=info\n",
+					},
+				},
+			),
+		)
 	}
 	return []byte(b.String())
 }

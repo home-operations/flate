@@ -4,21 +4,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/home-operations/flate/internal/testutil/assert"
-
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func cm(name, ns, key, value string) Doc {
 	return Doc{
-		Manifest: map[string]any{
-			"kind": "ConfigMap",
-			"metadata": map[string]any{
-				"name": name, "namespace": ns,
-			},
-			"data": map[string]any{"k": value},
-		},
-		Parent: Parent{NamedResource: testutil.HelmReleaseID(ns, key)},
+		Manifest: manifesttest.Document(manifesttest.ConfigMap(ns, name, map[string]string{"k": value})),
+		Parent:   Parent{NamedResource: testutil.HelmReleaseID(ns, key)},
 	}
 }
 

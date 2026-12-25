@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -27,8 +29,8 @@ func TestFetcher_NoArtifact(t *testing.T) {
 				owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 				s.AddObject(owner)
 				generator := &manifest.RawObject{
-					APIVersion: "source.extensions.fluxcd.io/v1beta1",
-					Kind:       "ArtifactGenerator",
+					APIVersion: watcherv1.GroupVersion.String(),
+					Kind:       watcherv1.ArtifactGeneratorKind,
 					Name:       "generator",
 					Namespace:  "apps",
 					Spec:       map[string]any{"artifacts": []any{map[string]any{"name": ea.Name}}},

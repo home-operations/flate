@@ -7,8 +7,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -17,44 +29,42 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDAG_ParallelRenderedReplayConverges(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [flux/source.yaml, flux/ks.yaml]\n")
-	hr := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: app, namespace: flux-system}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/app
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  valuesFrom:
-    - kind: ConfigMap
-      name: shared-values-aaaaaaaaaa
-`
-	testutil.WriteFile(t, dir, "flux/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://example.test/cluster.git
-`)
-	testutil.WriteFile(t, dir, "flux/ks.yaml",
-		ksYAML("apps", "apps", "")+"  postBuild: {substitute: {GREETING: hello}}\n")
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- hr.yaml\n- values.yaml\n")
+	testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("flux/source.yaml", "flux/ks.yaml"))
+	app := testutil.HelmRelease("app", "flux-system", "charts/app", manifest.BootstrapSourceID)
+	app.Spec.Interval.Duration = 10 * time.Minute
+	app.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "shared-values-aaaaaaaaaa"}}
+	hr := manifesttest.YAML(app)
+	testutil.WriteFile(
+		t,
+		dir,
+		"flux/source.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git"),
+		),
+	)
+	appsInput := dagOwner("apps", "apps", "")
+	appsInput.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"GREETING": "hello"}}
+	testutil.WriteFile(t, dir, "flux/ks.yaml", manifesttest.YAML(appsInput))
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("hr.yaml", "values.yaml"))
 	testutil.WriteFile(t, dir, "apps/hr.yaml", hr)
-	testutil.WriteFile(t, dir, "apps/values.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: shared-values-aaaaaaaaaa, namespace: flux-system}
-data:
-  values.yaml: |
-    greeting: ${GREETING}
-`)
-	testutil.WriteFile(t, dir, "charts/app/Chart.yaml", "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/values.yaml",
+		manifesttest.ConfigMap(
+			"flux-system",
+			"shared-values-aaaaaaaaaa",
+			map[string]string{"values.yaml": manifesttest.YAML(map[string]string{"greeting": "${GREETING}"})},
+		),
+	)
+	testutil.WriteFile(t, dir, "charts/app/Chart.yaml", manifesttest.ChartMetadata("app", "0.1.0"))
 	// A chart may emit Flux resources; replaying its own unchanged HR
 	// must not request another reconcile while that HR is running.
 	testutil.WriteFile(t, dir, "charts/app/templates/hr.yaml", hr)
@@ -62,13 +72,15 @@ data:
 		t,
 		dir,
 		"charts/app/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: greeting, namespace: flux-system}\ndata:\n  greeting: {{ .Values.greeting | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("flux-system", "greeting", map[string]string{"greeting": "{{ .Values.greeting }}"}),
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"charts/app/templates/bare.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: bare}\ndata: {value: retained}\n",
+		manifesttest.ConfigMap("", "bare", map[string]string{"value": "retained"}),
 	)
 	o, err := newTestOrchestrator(
 		t,
@@ -106,7 +118,11 @@ data:
 			originalValues = ksArt.Originals[i]
 		}
 	}
-	assert.Diff(t, originalValues["data"], map[string]any{"values.yaml": "greeting: ${GREETING}\n"})
+	assert.Diff(
+		t,
+		originalValues["data"],
+		map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"greeting": "${GREETING}"})},
+	)
 	assert.FatalIf(t, childDoc == nil, "%v", "bare release document missing")
 	metadata := manifest.DocMetadata(childDoc)
 	ns := metadata.Namespace
@@ -147,7 +163,7 @@ data:
 	_, replay := publishDocumentsResult1.Children, publishDocumentsResult1.Documents
 	assert.FatalIf(t, o.store.GetObject(bare) == nil, "%v", "replay lost release namespace identity")
 	next, err := testutil.DecodeDocs(
-		strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next, namespace: other}\n"),
+		strings.NewReader(manifesttest.YAML(manifesttest.ConfigMap("other", "next", nil))),
 	)
 	assert.FatalIf(t, err != nil, "%v", err)
 	_, err = manifest.ParseDoc(next[0], manifest.ParseDocOptions{DefaultNamespace: ""})
@@ -166,13 +182,17 @@ data:
 	assert.FatalIf(t, ns != "flux-system", "replay release namespace %q", ns)
 }
 
-func ksYAML(name, path, dependsOn string) string {
-	dep := ""
-	if dependsOn != "" {
-		dep = "  dependsOn:\n    - name: " + dependsOn + "\n"
+func dagOwner(name, path, dependency string) *kustomizev1.Kustomization {
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		name,
+		"./"+path,
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	if dependency != "" {
+		owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: dependency}}
 	}
-	return testutil.KustomizationYAML(name, "flux-system", "  path: ./"+path+"\n"+dep+
-		"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n")
+	return owner
 }
 
 // TestDAG_RenderEmittedDependencyResolves is the KS-A2 scenario: a consumer
@@ -183,36 +203,35 @@ func ksYAML(name, path, dependsOn string) string {
 func TestDAG_RenderEmittedDependencyResolves(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	produced := ksYAML("produced", "produced", "") + "  dependsOn: [{name: ready, namespace: '${TEAM}'}]\n"
+	producedOwner := dagOwner("produced", "produced", "")
+	producedOwner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready", Namespace: "${TEAM}"}}
+	produced := manifesttest.YAML(producedOwner)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(produced))
 	}))
 	t.Cleanup(srv.Close)
-	testutil.WriteFile(
-		t,
-		dir,
-		"flux/producer.yaml",
-		ksYAML("producer", "producer", "")+"  postBuild: {substitute: {TEAM: shared}}\n",
-	)
-	testutil.WriteFile(t, dir, "flux/consumer.yaml", ksYAML("consumer", "consumer", "produced"))
-	testutil.WriteFile(t, dir, "producer/kustomization.yaml", "resources:\n- "+srv.URL+"/produced.yaml\n")
-	testutil.WriteFile(t, dir, "consumer/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(
+	producerInput := dagOwner("producer", "producer", "")
+	producerInput.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"TEAM": "shared"}}
+	testutil.WriteFile(t, dir, "flux/producer.yaml", manifesttest.YAML(producerInput))
+	testutil.WriteFile(t, dir, "flux/consumer.yaml", manifesttest.YAML(dagOwner("consumer", "consumer", "produced")))
+	testutil.WriteFile(t, dir, "producer/kustomization.yaml", manifesttest.Resources(srv.URL+"/produced.yaml"))
+	testutil.WriteFile(t, dir, "consumer/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"consumer/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumer}\ndata: {k: v}\n",
+		manifesttest.ConfigMap("", "consumer", map[string]string{"k": "v"}),
 	)
-	testutil.WriteFile(t, dir, "produced/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "produced/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"produced/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: produced}\ndata: {k: v}\n",
+		manifesttest.ConfigMap("", "produced", map[string]string{"k": "v"}),
 	)
 
-	testutil.WriteFile(t, dir, "flux/ready.yaml", testutil.KustomizationYAML("ready", "shared", "  path: ./ready\n"))
-	testutil.WriteFile(t, dir, "ready/kustomization.yaml", "resources: []\n")
+	testutil.WriteManifests(t, dir, "flux/ready.yaml", manifesttest.Kustomization("shared", "ready", "./ready"))
+	testutil.WriteFile(t, dir, "ready/kustomization.yaml", manifesttest.Resources())
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 4})
 	assert.FatalIf(t, err != nil, "New: %v", err)
 	{
@@ -258,7 +277,7 @@ func TestDAG_RenderEmittedDependencyResolves(t *testing.T) {
 			t,
 			escapedRoot,
 			"producer/kustomization.yaml",
-			"resources: ["+escapedServer.URL+"/produced.yaml]\n",
+			manifesttest.Resources(escapedServer.URL+"/produced.yaml"),
 		)
 		escaped, err := newTestOrchestrator(t, Tree{Path: escapedRoot}, Config{Concurrency: 2})
 		assert.NoError(t, err)
@@ -280,17 +299,12 @@ func TestDAG_DanglingDependencyCascadesAndTerminates(t *testing.T) {
 	dir := t.TempDir()
 	// leaf dependsOn a Kustomization that is never defined or emitted; mid
 	// dependsOn leaf.
-	testutil.WriteFile(t, dir, "flux/leaf.yaml", ksYAML("leaf", "leaf", "ghost"))
-	testutil.WriteFile(t, dir, "flux/mid.yaml", ksYAML("mid", "mid", "leaf"))
-	testutil.WriteFile(t, dir, "leaf/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(
-		t,
-		dir,
-		"leaf/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: leaf}\ndata: {k: v}\n",
-	)
-	testutil.WriteFile(t, dir, "mid/kustomization.yaml", "resources:\n- cm.yaml\n")
-	testutil.WriteFile(t, dir, "mid/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: mid}\ndata: {k: v}\n")
+	testutil.WriteFile(t, dir, "flux/leaf.yaml", manifesttest.YAML(dagOwner("leaf", "leaf", "ghost")))
+	testutil.WriteFile(t, dir, "flux/mid.yaml", manifesttest.YAML(dagOwner("mid", "mid", "leaf")))
+	testutil.WriteFile(t, dir, "leaf/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "leaf/cm.yaml", manifesttest.ConfigMap("", "leaf", map[string]string{"k": "v"}))
+	testutil.WriteFile(t, dir, "mid/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, dir, "mid/cm.yaml", manifesttest.ConfigMap("", "mid", map[string]string{"k": "v"}))
 
 	o, err := newTestOrchestrator(t, Tree{Path: dir}, Config{Concurrency: 4})
 	assert.FatalIf(t, err != nil, "New: %v", err)
@@ -324,62 +338,59 @@ func TestDAG_SelectorResourceSetChain(t *testing.T) {
 
 	const depth = 40
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "ks.yaml", ksYAML("apps", "apps", ""))
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- sets.yaml\n- seed.yaml\n")
-	testutil.WriteFile(t, dir, "apps/seed.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: provider-00, namespace: flux-system, labels: {stage: "0"}}
-spec: {type: Static, defaultValues: {value: ready}}
-`)
-	var sets strings.Builder
+	testutil.WriteFile(t, dir, "ks.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("sets.yaml", "seed.yaml"))
+	provider := func(stage int) *fluxopv1.ResourceSetInputProvider {
+		return &fluxopv1.ResourceSetInputProvider{
+			Name:      fmt.Sprintf("provider-%02d", stage),
+			Namespace: "flux-system",
+			Labels:    map[string]string{"stage": strconv.Itoa(stage)},
+			Spec: fluxopv1.ResourceSetInputProviderSpec{
+				Type:          fluxopv1.InputProviderStatic,
+				DefaultValues: manifesttest.SetInput(map[string]any{"value": "ready"}),
+			},
+		}
+	}
+	testutil.WriteManifests(t, dir, "apps/seed.yaml", provider(0))
+	widget := func(name string) *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Widget", Name: name}
+	}
+	foreign := []fluxopv1.InputProviderReference{
+		{APIVersion: "example.test/v1"},
+		{APIVersion: corev1.SchemeGroupVersion.String()},
+		{Kind: manifest.KindResourceSet},
+	}
+	sets := make([]runtime.Object, 0, depth+len(foreign))
 	for i := range depth {
-		fmt.Fprintf(&sets, `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: stage-%02d, namespace: flux-system}
-spec:
-  inputsFrom:
-    - apiVersion: fluxcd.controlplane.io/v1
-      kind: ResourceSetInputProvider
-      selector:
-        matchLabels: {stage: "%d"}
-  resourcesTemplate: |
-    << if inputs >>
-    apiVersion: fluxcd.controlplane.io/v1
-    kind: ResourceSetInputProvider
-    metadata: {name: provider-%02d, namespace: flux-system, labels: {stage: "%d"}}
-    spec: {type: Static, defaultValues: {value: ready}}
-    ---
-    apiVersion: example.com/v1
-    kind: Widget
-    metadata: {name: proof-%02d, namespace: flux-system}
-    << end >>
-`, i, i, i+1, i+1, i+1)
+		proof := widget(fmt.Sprintf("proof-%02d", i+1))
+		proof.Namespace = "flux-system"
+		set := selectedResources(
+			proof.Namespace,
+			fmt.Sprintf("stage-%02d", i),
+			provider(i).Labels,
+			provider(i+1),
+			proof,
+		)
+		ref := &set.Spec.InputsFrom[0]
+		if i == 0 {
+			ref.Kind = ""
+		} else {
+			ref.APIVersion = fluxopv1.GroupVersion.String()
+		}
+		sets = append(sets, set)
 	}
-	for i, ref := range []string{"apiVersion: example.test/v1", "apiVersion: v1", "kind: ResourceSet"} {
-		fmt.Fprintf(&sets, `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: foreign-%d, namespace: flux-system}
-spec:
-  inputsFrom:
-    - %s
-      selector: {matchLabels: {stage: "0"}}
-  resourcesTemplate: |
-    << if inputs >>
-    apiVersion: example.com/v1
-    kind: Widget
-    metadata: {name: forbidden-%d}
-    << end >>
-`, i, ref, i)
+	for i, ref := range foreign {
+		set := selectedResources(
+			"flux-system",
+			fmt.Sprintf("foreign-%d", i),
+			provider(0).Labels,
+			widget(fmt.Sprintf("forbidden-%d", i)),
+		)
+		ref.Selector = set.Spec.InputsFrom[0].Selector
+		set.Spec.InputsFrom[0] = ref
+		sets = append(sets, set)
 	}
-	manifests := strings.Replace(
-		sets.String(),
-		"    - apiVersion: fluxcd.controlplane.io/v1\n      kind: ResourceSetInputProvider\n      selector:",
-		"    - selector:",
-		1,
-	)
-	testutil.WriteFile(t, dir, "apps/sets.yaml", manifests)
+	testutil.WriteManifests(t, dir, "apps/sets.yaml", sets...)
 	var previous []byte
 	for range 2 {
 		renderedSingleton1, err := renderTreesForTest(t.Context(), t,
@@ -394,7 +405,7 @@ spec:
 
 		for i := range depth + 1 {
 			nid := manifest.NamedResource{
-				Group:     "fluxcd.controlplane.io",
+				Group:     fluxopv1.GroupVersion.Group,
 				Kind:      manifest.KindResourceSetInputProvider,
 				Namespace: "flux-system",
 				Name:      fmt.Sprintf("provider-%02d", i),
@@ -486,4 +497,17 @@ func TestDAG_SeedAdmissionPreservesSourceReaders(t *testing.T) {
 			)
 		})
 	}
+}
+
+func selectedResources(
+	namespace, name string,
+	selector map[string]string,
+	objects ...runtime.Object,
+) *fluxopv1.ResourceSet {
+	set := &fluxopv1.ResourceSet{Name: name, Namespace: namespace}
+	set.Spec.InputsFrom = []fluxopv1.InputProviderReference{
+		{Kind: manifest.KindResourceSetInputProvider, Selector: &metav1.LabelSelector{MatchLabels: selector}},
+	}
+	set.Spec.ResourcesTemplate = "<< if inputs >>\n" + manifesttest.Manifests(objects...) + "\n<< end >>"
+	return set
 }

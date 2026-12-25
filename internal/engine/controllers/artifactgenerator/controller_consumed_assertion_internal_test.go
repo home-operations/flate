@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -260,9 +262,9 @@ func (f *consumedFixture) assertRecordedWork(t *testing.T) {
 	t.Helper()
 	st, obj, consumer, change := f.st, f.obj, f.consumer, f.change
 	generatorID := manifest.NamedResource{
-		Group: "source.extensions.fluxcd.io",
+		Group: watcherv1.GroupVersion.Group,
 
-		Kind: "ArtifactGenerator",
+		Kind: watcherv1.ArtifactGeneratorKind,
 
 		Namespace: "apps",
 

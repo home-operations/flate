@@ -7,6 +7,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -17,9 +21,9 @@ import (
 func TestCompleteDeclarations_AfterRender(t *testing.T) {
 	t.Parallel()
 	input := &declarationReadFS{FS: fstest.MapFS{
-		"input.yaml": {Data: []byte(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\ndata: {key: authored}\n",
-		)},
+		"input.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "input", map[string]string{"key": "authored"}),
+		),
 	}}
 	l, changes := completionFixture(t, input)
 	t.Cleanup(l.Close)
@@ -58,18 +62,14 @@ func TestCompleteDeclarations_Demand(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			before := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"input.yaml": {
-					Data: []byte(
-						"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: work}\nspec: {replicas: 1}\n",
-					),
-				},
+				"input.yaml": manifesttest.ManifestFile(
+					&appsv1.Deployment{Name: "work", Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}},
+				),
 			}}
 			input := &declarationReadFS{FS: fstest.MapFS{
-				"input.yaml": {
-					Data: []byte(
-						"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: work}\nspec: {replicas: 2}\n",
-					),
-				},
+				"input.yaml": manifesttest.ManifestFile(
+					&appsv1.Deployment{Name: "work", Spec: appsv1.DeploymentSpec{Replicas: new(int32(2))}},
+				),
 			}}
 			after := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: input}
 			changes, err := change.Detect(t.Context(), before, after, change.DetectConfig{})
@@ -79,7 +79,7 @@ func TestCompleteDeclarations_Demand(t *testing.T) {
 			l := New(st)
 			t.Cleanup(l.Close)
 			l.SourceRoot = root
-			id := manifest.NamedResource{Group: "apps", Kind: "Deployment", Name: "work"}
+			id := manifest.NamedResource{Group: appsv1.GroupName, Kind: "Deployment", Name: "work"}
 			if indexed {
 				l.Index.Records[id] = manifest.DiscoveryRecord{File: "input.yaml", Authored: id}
 			}
@@ -134,9 +134,9 @@ func TestCompleteDeclarations_QualifiedWithoutBootstrap(t *testing.T) {
 		inputs[side] = &declarationReadFS{FS: fstest.MapFS{
 			"input.yaml": {
 				Data: []byte(
-					"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: work}\nspec: {replicas: " + strconv.Itoa(
-						side+1,
-					) + "}\n",
+					manifesttest.YAML(
+						&appsv1.Deployment{Name: "work", Spec: appsv1.DeploymentSpec{Replicas: new(int32(side + 1))}},
+					),
 				),
 			},
 		}}
@@ -157,7 +157,7 @@ func TestCompleteDeclarations_QualifiedWithoutBootstrap(t *testing.T) {
 	l := New(stores[1])
 	t.Cleanup(l.Close)
 	l.SourceRoot = root
-	id := manifest.NamedResource{Group: "apps", Kind: "Deployment", Name: "work"}
+	id := manifest.NamedResource{Group: appsv1.GroupName, Kind: "Deployment", Name: "work"}
 	l.Index.Records[id] = manifest.DiscoveryRecord{File: "input.yaml", Authored: id}
 	inputs[1].opens.Store(0)
 	index, err := l.CompleteDeclarations(t.Context(), selection.DemandDeclarations(manifest.TreeHead, changes, l.Index))

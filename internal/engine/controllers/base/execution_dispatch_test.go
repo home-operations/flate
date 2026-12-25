@@ -9,6 +9,8 @@ import (
 	"testing"
 	"weak"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/values"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -669,7 +671,9 @@ func testFingerprintDedupInputReplacementCase(
 	defer prior.Finish()
 	prior.Fingerprint, prior.Complete = manifest.Fingerprint("A"), true
 	prior.Manifests = testutil.DocumentOccurrences(
-		[]map[string]any{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "A"}}},
+		[]map[string]any{
+			manifesttest.Document(manifesttest.ConfigMap("", "A", nil)),
+		},
 	)
 	st.RecordEmitted(input.Named(), &prior, nil)
 	run := controllertest.NewExecution(c, input.Named())

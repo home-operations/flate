@@ -5,6 +5,14 @@ import (
 	"strconv"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 )
 
@@ -18,38 +26,35 @@ func BenchmarkNormalizeDocs(b *testing.B) {
 	const n = 100
 	docs := make([]Doc, 0, n)
 	for i := range n {
-		docs = append(docs, Doc{
-			Manifest: map[string]any{
-				"apiVersion": "apps/v1",
-				"kind":       "Deployment",
-				"metadata": map[string]any{
-					"name":      fmt.Sprintf("app-%d", i),
-					"namespace": "default",
-					"labels": map[string]any{
-						"app":                    fmt.Sprintf("app-%d", i),
-						"helm.sh/chart":          fmt.Sprintf("chart-%d", i),
-						"app.kubernetes.io/name": fmt.Sprintf("app-%d", i),
-					},
-					"annotations": map[string]any{
-						"checksum/config":                   strconv.Itoa(i * 31),
-						"deployment.kubernetes.io/revision": "1",
-					},
-				},
-				"spec": map[string]any{
-					"template": map[string]any{
-						"metadata": map[string]any{
-							"labels": map[string]any{
-								"app":           fmt.Sprintf("app-%d", i),
-								"helm.sh/chart": fmt.Sprintf("chart-%d", i),
-							},
-							"annotations": map[string]any{
-								"checksum/config": strconv.Itoa(i * 31),
-							},
-						},
+		deployment := manifesttest.Document(&appsv1.Deployment{
+			Annotations: map[string]string{
+				"checksum/config":                   strconv.Itoa(i * 31),
+				"deployment.kubernetes.io/revision": "1",
+			},
+			Labels: map[string]string{
+				"app":                    fmt.Sprintf("app-%d", i),
+				"app.kubernetes.io/name": fmt.Sprintf("app-%d", i),
+				"helm.sh/chart":          fmt.Sprintf("chart-%d", i),
+			},
+			Name:      fmt.Sprintf("app-%d", i),
+			Namespace: "default",
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					Annotations: map[string]string{"checksum/config": strconv.Itoa(i * 31)},
+					Labels: map[string]string{
+						"app":           fmt.Sprintf("app-%d", i),
+						"helm.sh/chart": fmt.Sprintf("chart-%d", i),
 					},
 				},
 			},
-			Parent: Parent{NamedResource: testutil.HelmReleaseID("default", fmt.Sprintf("hr-%d", i))},
+		})
+		delete(deployment, "status")
+		unstructured.RemoveNestedField(deployment, "spec", "selector")
+		unstructured.RemoveNestedField(deployment, "spec", "strategy")
+		unstructured.RemoveNestedField(deployment, "spec", "template", "spec")
+		docs = append(docs, Doc{
+			Manifest: deployment,
+			Parent:   Parent{NamedResource: testutil.HelmReleaseID("default", fmt.Sprintf("hr-%d", i))},
 		})
 	}
 	attrs := []string{

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -124,13 +127,13 @@ func TestAddEmitted_IncomingEvidence(t *testing.T) {
 func TestIntegration_ResourceEscapeSelection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/homelab/kustomization.yaml", "resources: [../base/postgres]\n")
-	testutil.WriteFile(t, root, "apps/base/postgres/kustomization.yaml", "resources: [cluster.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/homelab/kustomization.yaml", manifesttest.Resources("../base/postgres"))
+	testutil.WriteFile(t, root, "apps/base/postgres/kustomization.yaml", manifesttest.Resources("cluster.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/base/postgres/cluster.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cluster, namespace: apps}\ndata: {value: changed}\n",
+		manifesttest.ConfigMap("apps", "cluster", map[string]string{"value": "changed"}),
 	)
 	st := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "apps/homelab"}
@@ -461,8 +464,13 @@ func testAddEmittedEffectiveSourceRootsCase(t *testing.T, testCaseInput *string,
 		if (*testCaseInput) == "changed_component" {
 			changed = "components/common/config.yaml"
 		}
-		testutil.WriteFile(t, root, "apps/app/kustomization.yaml", "resources: []\n")
-		testutil.WriteFile(t, root, "components/common/kustomization.yaml", "kind: Component\n")
+		testutil.WriteFile(t, root, "apps/app/kustomization.yaml", manifesttest.Resources())
+		testutil.WriteFile(
+			t,
+			root,
+			"components/common/kustomization.yaml",
+			manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind}),
+		)
 		st.SetArtifact(
 			source,
 			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: os.DirFS(root)},

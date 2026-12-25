@@ -3,12 +3,14 @@ package helm
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
 	"slices"
 	"testing"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	corev1 "k8s.io/api/core/v1"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"oras.land/oras-go/v2/errdef"
@@ -18,19 +20,15 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestTemplate_AcceptedHistory(t *testing.T) {
 	t.Parallel()
 	chartDir := t.TempDir()
-	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
-		t,
-		chartDir,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n",
-	)
+	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, chartDir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "original", nil))
 	root := t.TempDir()
 	owner := cachetest.New(t, root, cache.New)
 	client := NewClient(owner, nil)
@@ -681,15 +679,11 @@ func testTemplateAcceptedHistoryDurableFrozenPreparation(
 	renderer := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 	current := (*(*testCaseInput).hr).Clone()
 	current.CommonMetadata = &helmv2.CommonMetadata{Annotations: map[string]string{"policy": "before"}}
-	assert.NoError(
-		t,
-		json.Unmarshal(
-			[]byte(
-				`{"dependsOn":[{"name":"before"}],"valuesFrom":[{"kind":"ConfigMap","name":"before"}],"healthCheckExprs":[{"apiVersion":"v1","kind":"Pod","current":"true"}]}`,
-			),
-			&current.HelmReleaseSpec,
-		),
-	)
+	current.DependsOn = []helmv2.DependencyReference{{Name: "before"}}
+	current.ValuesFrom = []helmv2.ValuesReference{{Kind: manifest.KindConfigMap, Name: "before"}}
+	current.HealthCheckExprs = []fluxpatch.CustomHealthCheck{
+		{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Pod", Current: "true"},
+	}
 	before := current.Clone()
 	options := RenderOptions{Sources: (*testCaseInput).input.Sources, SkipKinds: []string{"Skipped"}}
 	_, pending, renderMapsErr := testutil.RenderMaps(renderer.Template(t.Context(), current, nil, options))

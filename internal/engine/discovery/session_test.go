@@ -8,6 +8,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -22,18 +29,24 @@ func TestSession_OnlyRequiredStandaloneConstruction(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := fstest.MapFS{
-		"one/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\nnamePrefix: built-\n")},
-		"two/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"one/cm.yaml": {
-			Data: []byte(
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: one, namespace: apps}\nspec: {resources: []}\n",
-			),
+		"one/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Resources: []string{"cm.yaml"}, NamePrefix: "built-"})),
 		},
-		"two/cm.yaml": {
-			Data: []byte(
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: two, namespace: apps}\nspec: {resources: []}\n",
-			),
-		},
+		"two/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"one/cm.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{
+				Name:      "one",
+				Namespace: "apps",
+				Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+			},
+		),
+		"two/cm.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{
+				Name:      "two",
+				Namespace: "apps",
+				Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+			},
+		),
 	}
 	st := store.New()
 	l := loader.New(st)
@@ -111,18 +124,14 @@ func TestRun_RestrictedUsesSession(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := fstest.MapFS{
-		"one/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"two/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"one/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: one, namespace: apps}\ndata: {value: selected}\n",
-			),
-		},
-		"two/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: two, namespace: apps}\ndata: {value: unrelated}\n",
-			),
-		},
+		"one/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"two/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"one/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "one", map[string]string{"value": "selected"}),
+		),
+		"two/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "two", map[string]string{"value": "unrelated"}),
+		),
 	}
 	st := store.New()
 	l := loader.New(st)
@@ -153,18 +162,14 @@ func testSessionUnchangedEntryConstruction(t *testing.T) {
 			logs.Reset()
 			root := t.TempDir()
 			input := fstest.MapFS{
-				"entry/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-				"entry/child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec: {path: ./workload}
-`)},
-				"workload/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-				"workload/cm.yaml": {
-					Data: []byte(
-						"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: changed}\n",
-					),
-				},
+				"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+				"entry/child.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "child", "./workload"),
+				),
+				"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+				"workload/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "selected", map[string]string{"value": "changed"}),
+				),
 			}
 			st := store.New()
 			l := loader.New(st)

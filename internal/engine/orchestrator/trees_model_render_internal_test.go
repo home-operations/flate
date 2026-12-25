@@ -7,9 +7,15 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strings"
 
-	"github.com/home-operations/flate/internal/testutil"
+	"sigs.k8s.io/yaml"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func renderModelSeeds() []string {
@@ -40,8 +46,8 @@ func renderModelSource(w modelWorld) modelSource {
 func renderModelSourceID(source modelSource) modelID {
 	return modelID{
 		source:    source,
-		group:     "source.toolkit.fluxcd.io",
-		kind:      "GitRepository",
+		group:     sourcev1.GroupVersion.Group,
+		kind:      sourcev1.GitRepositoryKind,
 		namespace: "flux-system",
 		name:      source.binding,
 	}
@@ -65,29 +71,30 @@ func addRenderModelKS(w modelWorld, name, namespace, directory string) modelID {
 	source := renderModelSource(w)
 	id := modelID{
 		source:    source,
-		group:     "kustomize.toolkit.fluxcd.io",
-		kind:      "Kustomization",
+		group:     kustomizev1.GroupVersion.Group,
+		kind:      kustomizev1.KustomizationKind,
 		namespace: namespace,
 		name:      name,
 	}
-	declaration := testutil.KustomizationYAML(
-		name,
-		namespace,
-		"  path: ./"+directory+"\n  sourceRef: {kind: GitRepository, name: "+source.binding+", namespace: flux-system}\n",
+	declaration := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			namespace,
+			name,
+			"./"+directory,
+			manifesttest.GitSource("flux-system", source.binding),
+		),
 	)
 	putRenderModelFile(w, "flux/"+name+"-"+namespace+".yaml", declaration)
-	input := putRenderModelFile(w, directory+"/kustomization.yaml", "resources: [cm.yaml]\n")
+	input := putRenderModelFile(w, directory+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 	body := putRenderModelFile(
 		w,
 		directory+"/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"-output}\ndata: {value: old}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", name+"-output", map[string]string{"value": "old"})),
 	)
 	w.producers[id] = modelProducer{
-		declaration: []byte(
-			declaration,
-		),
-		reads:   []modelRead{{file: input}, {file: body}},
-		sources: []modelID{renderModelSourceID(source)},
+		declaration: []byte(declaration),
+		reads:       []modelRead{{file: input}, {file: body}},
+		sources:     []modelID{renderModelSourceID(source)},
 		documents: []modelDocument{
 			{
 				id: modelObjectID{
@@ -100,9 +107,29 @@ func addRenderModelKS(w modelWorld, name, namespace, directory string) modelID {
 	return id
 }
 
-func changeRenderModelDeclaration(w modelWorld, id *modelID, from, to string) {
+func (p *modelProducer) kustomization() *kustomizev1.Kustomization {
+	var obj kustomizev1.Kustomization
+	if err := yaml.Unmarshal(p.declaration, &obj); err != nil {
+		panic(err)
+	}
+	return &obj
+}
+
+func (p *modelProducer) childDeclaration() string {
+	child := p.kustomization()
+	child.Namespace = ""
+	return manifesttest.YAML(child)
+}
+
+func (p *modelProducer) updateKustomization(edit func(*kustomizev1.Kustomization)) {
+	owner := p.kustomization()
+	edit(owner)
+	p.declaration = []byte(manifesttest.YAML(owner))
+}
+
+func changeRenderModelDeclaration(w modelWorld, id *modelID, edit func(*kustomizev1.Kustomization)) {
 	producer := w.producers[*id]
-	producer.declaration = []byte(strings.Replace(string(producer.declaration), from, to, 1))
+	producer.updateKustomization(edit)
 	w.producers[*id] = producer
 	putRenderModelFile(w, "flux/"+id.name+"-"+id.namespace+".yaml", string(producer.declaration))
 }
@@ -157,7 +184,7 @@ func decodeRenderModelCase(data []byte) renderModelCase {
 	applyModelOperationsResult1 := applyModelOperations(before, operations)
 	result.after, result.unsupported = applyModelOperationsResult1.world, applyModelOperationsResult1.unsupported
 	if seed == 4 {
-		putRenderModelFile(result.after, "apps/app/kustomization.yaml", "resources: [cm.yaml]\n")
+		putRenderModelFile(result.after, "apps/app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 		p := result.after.producers[app]
 		p.reads, p.documents = p.reads[:2], p.documents[:1]
 		result.after.producers[app] = p
@@ -175,7 +202,7 @@ func decodeRenderModelCase(data []byte) renderModelCase {
 		result.after.producers[app] = p
 	}
 	if variant == 1 && seed == 1 {
-		changeRenderModelDeclaration(result.after, &app, "  path:", "  suspend: true\n  path:")
+		changeRenderModelDeclaration(result.after, &app, func(ks *kustomizev1.Kustomization) { ks.Spec.Suspend = true })
 		p := result.after.producers[app]
 		p.suspended = true
 		result.after.producers[app] = p
@@ -212,8 +239,10 @@ func renderModelSubchart(value string) []byte {
 	gz := gzip.NewWriter(&buf)
 	archive := tar.NewWriter(gz)
 	files := map[string]string{
-		"child/Chart.yaml":        "apiVersion: v2\nname: child\nversion: 1.0.0\n",
-		"child/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child-output, namespace: flux-system}\ndata: {value: " + value + "}\n",
+		"child/Chart.yaml": manifesttest.ChartMetadata("child", "1.0.0"),
+		"child/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("flux-system", "child-output", map[string]string{"value": value}),
+		),
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		body := files[name]
@@ -255,12 +284,12 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 		putRenderModelFile(
 			(*statementInput.before),
 			"parents/kustomization.yaml",
-			"namespace: flux-system\nresources: [child.yaml]\n",
+			manifesttest.YAML(types.Kustomization{Namespace: "flux-system", Resources: []string{"child.yaml"}}),
 		)
 		putRenderModelFile(
 			(*statementInput.before),
 			"parents/child.yaml",
-			strings.Replace(string(child.declaration), "  namespace: flux-system\n", "", 1),
+			child.childDeclaration(),
 		)
 		p := statementInput.before.producers[parent]
 		p.reads = []modelRead{
@@ -279,7 +308,13 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 		shared := putRenderModelFile(
 			(*statementInput.before),
 			"shared/component/kustomization.yaml",
-			"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonAnnotations: {shared: old}\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion:        types.ComponentVersion,
+					Kind:              types.ComponentKind,
+					CommonAnnotations: map[string]string{"shared": "old"},
+				},
+			),
 		)
 		for _, id := range []modelID{(*statementInput.app), (*statementInput.stable)} {
 			p := statementInput.before.producers[id]
@@ -287,7 +322,9 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 			putRenderModelFile(
 				(*statementInput.before),
 				input.path,
-				"resources: [cm.yaml]\ncomponents: [../../shared/component]\n",
+				manifesttest.YAML(
+					types.Kustomization{Resources: []string{"cm.yaml"}, Components: []string{"../../shared/component"}},
+				),
 			)
 			p.reads = append(p.reads, modelRead{file: shared})
 			statementInput.before.producers[id] = p
@@ -303,25 +340,24 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 	case 3:
 		statementInput.result.committed = (*statementInput.variant) == 1
 		optional := modelPath{source: statementInput.app.source, path: "flux/optional.yaml"}
-		changeRenderModelDeclaration(
-			(*statementInput.before),
-			statementInput.app,
-			"  path:",
-			"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n  path:",
-		)
+		changeRenderModelDeclaration(*statementInput.before, statementInput.app, func(ks *kustomizev1.Kustomization) {
+			ks.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "optional")
+			ks.Spec.PostBuild.SubstituteFrom[0].Optional = true
+		})
 		p := statementInput.before.producers[(*statementInput.app)]
 		p.reads = append(p.reads, modelRead{file: optional, optional: true})
 		statementInput.before.producers[(*statementInput.app)] = p
 		putRenderModelFile(
 			(*statementInput.before),
 			statementInput.file.path,
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app-output}\ndata: {value: '${VALUE:=old}'}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "app-output", map[string]string{"value": "${VALUE:=old}"})),
 		)
 		changeRenderModelDeclaration(
-			(*statementInput.before),
+			*statementInput.before,
 			statementInput.stable,
-			"  path:",
-			"  dependsOn: [{name: app}]\n  path:",
+			func(ks *kustomizev1.Kustomization) {
+				ks.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: statementInput.app.name}}
+			},
 		)
 		s := statementInput.before.producers[(*statementInput.stable)]
 		s.ordering = []modelID{(*statementInput.app)}
@@ -331,7 +367,9 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 				kind: "write",
 				file: optional,
 				body: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: flux-system}\ndata: {VALUE: new}\n",
+					manifesttest.YAML(
+						manifesttest.ConfigMap("flux-system", "optional", map[string]string{"VALUE": "new"}),
+					),
 				),
 				included: true,
 			},
@@ -356,12 +394,12 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 		putRenderModelFile(
 			(*statementInput.before),
 			"apps/app/removed.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: removed}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "removed", nil)),
 		)
 		putRenderModelFile(
 			(*statementInput.before),
 			"apps/app/kustomization.yaml",
-			"resources: [cm.yaml, removed.yaml]\n",
+			manifesttest.Resources("cm.yaml", "removed.yaml"),
 		)
 		(*statementInput.operations) = append(
 			(*statementInput.operations),
@@ -376,24 +414,33 @@ func decodeRenderModelCaseSegment(statementInput *decodeRenderModelCaseSegmentIn
 		p.reads = append(p.reads, modelRead{file: missing})
 		p.documents = nil
 		statementInput.before.producers[(*statementInput.app)] = p
-		putRenderModelFile((*statementInput.before), "apps/app/kustomization.yaml", "resources: [missing.yaml]\n")
+		putRenderModelFile(
+			(*statementInput.before),
+			"apps/app/kustomization.yaml",
+			manifesttest.Resources("missing.yaml"),
+		)
 		(*statementInput.operations) = []modelOperation{
 			{
 				kind:     "write",
 				file:     missing,
-				body:     []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: recovered}\n"),
+				body:     []byte(manifesttest.YAML(manifesttest.ConfigMap("", "recovered", nil))),
 				included: true,
 			},
 		}
 	case 6:
-		putRenderModelFile((*statementInput.before), "apps/app/kustomization.yaml", "resources: []\n")
+		putRenderModelFile((*statementInput.before), "apps/app/kustomization.yaml", manifesttest.Resources())
 		delete(statementInput.before.files, (*statementInput.file))
 		p := statementInput.before.producers[(*statementInput.app)]
 		p.reads, p.documents = p.reads[:1], nil
 		statementInput.before.producers[(*statementInput.app)] = p
 		input := modelPath{source: statementInput.app.source, path: "apps/app/kustomization.yaml"}
 		(*statementInput.operations) = []modelOperation{
-			{kind: "write", file: input, body: []byte("resources: []\n# changed empty producer\n"), included: true},
+			{
+				kind:     "write",
+				file:     input,
+				body:     []byte(manifesttest.Resources() + "# changed empty producer\n"),
+				included: true,
+			},
 		}
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
@@ -14,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -58,7 +61,17 @@ func assertEnclosingOrderingReplacement(
 			t,
 			root,
 			"apps/kustomization.yaml",
-			"resources: [support.yaml, sibling.yaml]\n"+enclosingSupportPatch,
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"support.yaml", "sibling.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "literal"},
+							Patch:  manifesttest.JSONPatch("replace", "/metadata/name", "support"),
+						},
+					},
+				},
+			),
 		)
 	}
 
@@ -123,10 +136,10 @@ func testEnclosingReplacementOrderingTarget(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for path, data := range map[string]string{
-		"apps/kustomization.yaml":       "resources: [entry, a.yaml, b.yaml]\nnamePrefix: support-\n",
-		"apps/entry/kustomization.yaml": "resources: []\n",
-		"apps/a.yaml":                   testutil.KustomizationYAML("a", "apps", "  path: ./prerequisite\n"),
-		"apps/b.yaml":                   testutil.KustomizationYAML("b", "apps", "  path: ./prerequisite\n"),
+		"apps/kustomization.yaml":       manifesttest.YAML(types.Kustomization{Resources: []string{"entry", "a.yaml", "b.yaml"}, NamePrefix: "support-"}),
+		"apps/entry/kustomization.yaml": manifesttest.Resources(),
+		"apps/a.yaml":                   manifesttest.YAML(manifesttest.Kustomization("apps", "a", "./prerequisite")),
+		"apps/b.yaml":                   manifesttest.YAML(manifesttest.Kustomization("apps", "b", "./prerequisite")),
 	} {
 		testutil.WriteFile(t, root, path, data)
 	}
@@ -177,10 +190,14 @@ func testEnclosingReplacementEntryCoverage(t *testing.T) {
 	root := t.TempDir()
 	replacementRoot := t.TempDir()
 	const entry = "entry"
-	testutil.WriteFile(t, root, entry+"/plain.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n")
-	testutil.WriteFile(t, replacementRoot, entry+"/kustomization.yaml", "resources: [application.yaml]\n")
-	testutil.WriteFile(t, replacementRoot, entry+"/application.yaml",
-		testutil.KustomizationYAML("application", "apps", "  path: ./covered\n"))
+	testutil.WriteManifests(t, root, entry+"/plain.yaml", manifesttest.ConfigMap("", "plain", nil))
+	testutil.WriteFile(t, replacementRoot, entry+"/kustomization.yaml", manifesttest.Resources("application.yaml"))
+	testutil.WriteManifests(
+		t,
+		replacementRoot,
+		entry+"/application.yaml",
+		manifesttest.Kustomization("apps", "application", "./covered"),
+	)
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	replacement := &store.SourceArtifact{
@@ -221,11 +238,10 @@ func testEnclosingTransitiveOrdering(t *testing.T) {
 			const entry = "apps/entry"
 			root := t.TempDir()
 			for path, data := range map[string]string{
-				"apps/kustomization.yaml":     "resources: [entry, support.yaml]\n" + enclosingSupportPatch,
-				entry + "/kustomization.yaml": "resources: [consumer.yaml]\n",
-				entry + "/consumer.yaml": testutil.KustomizationYAML("consumer", "apps",
-					"  path: ./workload\n  dependsOn: [{name: reader}]\n"),
-				"apps/support.yaml": testutil.KustomizationYAML("literal", "apps", "  path: ./prerequisite\n"),
+				"apps/kustomization.yaml":     manifesttest.YAML(types.Kustomization{Resources: []string{"entry", "support.yaml"}, Patches: []types.Patch{{Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "literal"}, Patch: manifesttest.JSONPatch("replace", "/metadata/name", "support")}}}),
+				entry + "/kustomization.yaml": manifesttest.Resources("consumer.yaml"),
+				entry + "/consumer.yaml":      manifesttest.YAML(&kustomizev1.Kustomization{Name: "consumer", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{Path: "./workload", DependsOn: []kustomizev1.DependencyReference{{Name: "reader"}}}}),
+				"apps/support.yaml":           manifesttest.YAML(manifesttest.Kustomization("apps", "literal", "./prerequisite")),
 			} {
 				testutil.WriteFile(t, root, path, data)
 			}

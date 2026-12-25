@@ -12,6 +12,11 @@ import (
 	"testing/fstest"
 	"testing/synctest"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	corev1 "k8s.io/api/core/v1"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -21,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,16 +44,20 @@ func TestReaderFinalizer_ChartDependencies(t *testing.T) {
 				t,
 				root,
 				"parent/Chart.yaml",
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: file://../child\n",
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "child", Version: "1.0.0", Repository: "file://../child"},
+						},
+					},
+				),
 			)
 			if !missing {
-				testutil.WriteFile(t, root, "child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
-				testutil.WriteFile(
-					t,
-					root,
-					"child/templates/cm.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child\n",
-				)
+				testutil.WriteFile(t, root, "child/Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
+				testutil.WriteManifests(t, root, "child/templates/cm.yaml", manifesttest.ConfigMap("", "child", nil))
 			}
 			st := store.New()
 			admitForTest(st, root)
@@ -105,25 +115,25 @@ func TestReaderFinalizer_ChartDependencies(t *testing.T) {
 func TestChartFiles_PartialDependencies(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"parent/Chart.yaml": {Data: []byte(`apiVersion: v2
-name: parent
-version: 1.0.0
-dependencies:
-- name: invalid
-  version: 1.0.0
-  repository: file://../../outside
-- name: missing
-  version: 1.0.0
-  repository: file://../missing
-- name: present
-  version: 1.0.0
-  repository: file://../present
-- name: remote
-  version: 1.0.0
-  repository: https://example.invalid
-`)},
-		"present/Chart.yaml":        {Data: []byte("apiVersion: v2\nname: present\nversion: 1.0.0\n")},
-		"present/templates/cm.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\n")},
+		"parent/Chart.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					chartv2.Metadata{
+						APIVersion: chartv2.APIVersionV2,
+						Name:       "parent",
+						Version:    "1.0.0",
+						Dependencies: []*chartv2.Dependency{
+							{Name: "invalid", Version: "1.0.0", Repository: "file://../../outside"},
+							{Name: "missing", Version: "1.0.0", Repository: "file://../missing"},
+							{Name: "present", Version: "1.0.0", Repository: "file://../present"},
+							{Name: "remote", Version: "1.0.0", Repository: "https://example.invalid"},
+						},
+					},
+				),
+			),
+		},
+		"present/Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("present", "1.0.0"))},
+		"present/templates/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "child", nil)),
 	}
 	files, bodies, err := chartFiles(t.Context(), fileInput{fs: input, name: "parent"}, "parent", true)
 	assert.NoError(t, err)
@@ -145,7 +155,7 @@ func TestReadReference_ChartCaptureLifetime(t *testing.T) {
 	t.Cleanup(l.Close)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	const chart = "apiVersion: v2\nname: chart\nversion: 1.0.0\n"
+	chart := manifesttest.ChartMetadata("chart", "1.0.0")
 	files := &observedChartFS{
 		MapFS:  fstest.MapFS{"chart/Chart.yaml": {Data: []byte(chart)}, "chart/templates/before.yaml": {}},
 		cancel: cancel,
@@ -259,7 +269,7 @@ func TestReadReference_IndexedPeerChart(t *testing.T) {
 				base.Store.AddObject(&replacement)
 				published, peerChart = &replacement, tc.publishedChart
 			}
-			const chart = "apiVersion: v2\nname: chart\nversion: 1.0.0\n"
+			chart := manifesttest.ChartMetadata("chart", "1.0.0")
 			input := &store.SourceArtifact{Content: "before", FS: fstest.MapFS{
 				"before/Chart.yaml":              {Data: []byte(chart)},
 				"before/templates/peer.yaml":     {},
@@ -349,12 +359,46 @@ func testChartDependencyChange(t *testing.T, tc chartDependencyChange) {
 	var indexes [2]*manifest.DiscoveryIndex
 	for side := range loaders {
 		root := t.TempDir()
+		release := testutil.HelmRelease(
+			"release",
+			"apps",
+			"parent",
+			manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "input", Namespace: "charts"},
+		)
+		release.Spec.Interval.Duration = 0
 		files := map[string]string{
-			"flux/release.yaml":     "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: release, namespace: apps}\nspec:\n  chart:\n    spec:\n      chart: parent\n      sourceRef: {kind: GitRepository, name: input, namespace: charts}\n",
-			"parent/Chart.yaml":     "apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: https://repo.example\n",
-			"flux/repository.yaml":  "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: {name: declared, namespace: " + tc.namespace + "}\nspec: {url: https://repo.example, secretRef: {name: auth}, certSecretRef: {name: tls}}\n",
-			"flux/secret.yaml":      "apiVersion: v1\nkind: Secret\nmetadata: {name: auth, namespace: " + tc.namespace + "}\nstringData: {password: before}\n",
-			"flux/certificate.yaml": "apiVersion: v1\nkind: Secret\nmetadata: {name: tls, namespace: " + tc.namespace + "}\nstringData: {ca.crt: before}\n",
+			"flux/release.yaml": manifesttest.YAML(release),
+			"parent/Chart.yaml": manifesttest.YAML(
+				chartv2.Metadata{
+					APIVersion: chartv2.APIVersionV2,
+					Name:       "parent",
+					Version:    "1.0.0",
+					Dependencies: []*chartv2.Dependency{
+						{Name: "child", Version: "1.0.0", Repository: "https://repo.example"},
+					},
+				},
+			),
+			"flux/repository.yaml": manifesttest.YAML(
+				&sourcev1.HelmRepository{
+					Name:      "declared",
+					Namespace: tc.namespace,
+					Spec: sourcev1.HelmRepositorySpec{
+						URL:           "https://repo.example",
+						SecretRef:     &fluxmeta.LocalObjectReference{Name: "auth"},
+						CertSecretRef: &fluxmeta.LocalObjectReference{Name: "tls"},
+					},
+				},
+			),
+			"flux/secret.yaml": manifesttest.YAML(
+				&corev1.Secret{
+					Name:       "auth",
+					Namespace:  tc.namespace,
+					StringData: map[string]string{"password": "before"},
+				},
+			),
+			"flux/certificate.yaml": manifesttest.YAML(
+				&corev1.Secret{Name: "tls", Namespace: tc.namespace, StringData: map[string]string{"ca.crt": "before"}},
+			),
 		}
 		changedPath := "flux/" + tc.file
 		if tc.local {
@@ -364,7 +408,14 @@ func testChartDependencyChange(t *testing.T, tc chartDependencyChange) {
 				"https://repo.example",
 				"file://../child",
 			)
-			files[changedPath] = "apiVersion: v2\nname: child\nversion: 1.0.0\ndescription: before\n"
+			files[changedPath] = manifesttest.YAML(
+				chartv2.Metadata{
+					APIVersion:  chartv2.APIVersionV2,
+					Name:        "child",
+					Version:     "1.0.0",
+					Description: "before",
+				},
+			)
 		}
 		if tc.malformedLocal {
 			files["parent/Chart.yaml"] = strings.ReplaceAll(
@@ -576,7 +627,7 @@ func TestReadReference_ConcurrentChartWalks(t *testing.T) {
 				newInput := func(file string) *store.SourceArtifact {
 					return &store.SourceArtifact{FS: &chartOpenObserver{
 						FS: fstest.MapFS{
-							"chart/Chart.yaml": {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+							"chart/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))},
 							file:               {},
 						},
 						onChart: func() {

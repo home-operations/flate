@@ -20,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,7 +54,12 @@ func TestReview_ErrorPrecedenceDiagnostics(t *testing.T) {
 		t.Logf("render persistence reason=%q backing=disk", cache.RenderPersistenceDisabledReason())
 		root, st, hr := sourceValuesCacheFixture(t)
 		testutil.WriteFile(t, root, "charts/demo/templates/fail.yaml", `{{ fail "action must wait for cache error" }}`)
-		testutil.WriteFile(t, root, "charts/demo/requirements.yaml", "dependencies: []\n")
+		testutil.WriteFile(
+			t,
+			root,
+			"charts/demo/requirements.yaml",
+			manifesttest.YAML(map[string][]chart.Dependency{"dependencies": {}}),
+		)
 		owner := cachetest.New(t, t.TempDir(), cache.New)
 		cli := NewClient(owner, nil)
 		cliSources := NewSources(st, nil)
@@ -111,7 +117,7 @@ func testReviewErrorPrecedenceChartBeforeCapabilityAndValues(t *testing.T) {
 	t.Helper()
 
 	root, st, hr := sourceValuesCacheFixture(t)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: invalid\n")
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "invalid"))
 	hr = hr.Clone()
 	hr.ChartValuesFiles = []string{"absent.yaml"}
 	hr.IgnoreMissingValuesFiles = false
@@ -209,7 +215,7 @@ func testReviewErrorPrecedenceCase2(t *testing.T, testCaseInput *string,
 	want := "load chart " + dir
 	switch *testCaseInput {
 	case "chart lookup", "chart malformed":
-		testutil.WriteFile(t, dir, "Chart.yaml", "apiVersion: v2\nname: podinfo\nversion: invalid\n")
+		testutil.WriteFile(t, dir, "Chart.yaml", manifesttest.ChartMetadata("podinfo", "invalid"))
 		hr.ChartValuesFiles = nil
 	case "OCI tracked", "OCI disabled":
 		art.Revision = "invalid"

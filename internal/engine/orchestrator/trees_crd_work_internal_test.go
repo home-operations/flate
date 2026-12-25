@@ -9,9 +9,18 @@ import (
 	"strings"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,13 +49,19 @@ func crdSelectionOutput(t *testing.T, tc crdSelectionCase, cfgValue *Config) crd
 	want := witnessOutput(full[0].Result, []manifest.NamedResource{hr})
 	literal := map[manifest.NamedResource][]map[string]any{}
 	if tc.success {
-		literal[hr] = []map[string]any{{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": map[string]any{"name": "selected-output", "namespace": "apps", "labels": map[string]any{
-				"helm.toolkit.fluxcd.io/name": "selected", "helm.toolkit.fluxcd.io/namespace": "apps",
-			}},
-			"data": map[string]any{"value": "rendered"},
-		}}
+		literal[hr] = []map[string]any{
+			manifesttest.Document(
+				&corev1.ConfigMap{
+					Data: map[string]string{"value": "rendered"},
+					Labels: map[string]string{
+						"helm.toolkit.fluxcd.io/name":      "selected",
+						"helm.toolkit.fluxcd.io/namespace": "apps",
+					},
+					Name:      "selected-output",
+					Namespace: "apps",
+				},
+			),
+		}
 	}
 	assert.Diff(t, want, literal)
 	return crdOutput{selected: want, literal: literal}
@@ -54,74 +69,96 @@ func crdSelectionOutput(t *testing.T, tc crdSelectionCase, cfgValue *Config) crd
 
 func crdWorkTree(t *testing.T, present, foreign bool) Tree {
 	t.Helper()
-	root := t.TempDir()
-	resources := "resources: [selected.yaml, unrelated.yaml"
+	root := testutil.TempDir(t)
+	resources := []string{"selected.yaml", "unrelated.yaml"}
 	if present {
-		resources += ", crd.yaml"
-		testutil.WriteFile(t, root, "apps/crd.yaml", helmReleaseCRD)
+		resources = append(resources, "crd.yaml")
+		testutil.WriteManifests(t, root, "apps/crd.yaml", helmReleaseCRD())
 	}
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", resources+"]\n")
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml, owner.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources(resources...))
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("source.yaml", "owner.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/owner.yaml",
-		testutil.KustomizationYAML(
-			"owner",
-			"apps",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-		),
+		manifesttest.KustomizationFrom("apps", "owner", "./apps", manifesttest.GitSource("", "cluster")),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {"+
-			"name: cluster, namespace: apps}\nspec: {url: https://fixture.invalid/crd-"+
-			"work}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/crd-work"),
+		),
 	)
-	selected := `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: selected, namespace: apps}
-spec:
-  dependsOn:
-    - apiVersion: apiextensions.k8s.io/v1
-      kind: CustomResourceDefinition
-      name: helmreleases.helm.toolkit.fluxcd.io
-  resources:
-    - apiVersion: source.toolkit.fluxcd.io/v1
-      kind: HelmChart
-      metadata: {name: generated, namespace: apps}
-      spec:
-        chart: charts/demo
-        sourceRef: {kind: GitRepository, name: cluster}
-    - apiVersion: helm.toolkit.fluxcd.io/v2
-      kind: HelmRelease
-      metadata: {name: selected, namespace: apps}
-      spec:
-        releaseName: selected
-        chartRef: {kind: HelmChart, name: generated}
-`
+	selected := manifesttest.YAML(
+		&fluxopv1.ResourceSet{
+			Name:      "selected",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				DependsOn: []fluxopv1.Dependency{
+					{
+						APIVersion: "apiextensions.k8s.io/v1",
+						Kind:       "CustomResourceDefinition",
+						Name:       "helmreleases.helm.toolkit.fluxcd.io",
+					},
+				},
+				Resources: []*apix.JSON{
+					manifesttest.JSON(
+						&sourcev1.HelmChart{
+							Name:      "generated",
+							Namespace: "apps",
+							Spec: sourcev1.HelmChartSpec{
+								Chart: "charts/demo",
+								SourceRef: sourcev1.LocalHelmChartSourceReference{
+									Kind: sourcev1.GitRepositoryKind,
+									Name: "cluster",
+								},
+							},
+						},
+					),
+					manifesttest.JSON(
+						&helmv2.HelmRelease{
+							Name:      "selected",
+							Namespace: "apps",
+							Spec: helmv2.HelmReleaseSpec{
+								ReleaseName: "selected",
+								ChartRef: &helmv2.CrossNamespaceSourceReference{
+									Kind: sourcev1.HelmChartKind,
+									Name: "generated",
+								},
+							},
+						},
+					),
+				},
+			},
+		},
+	)
 	if foreign {
 		selected = strings.Replace(selected, "apiVersion: apiextensions.k8s.io/v1", "apiVersion: fixture.example/v1", 1)
 	}
 	testutil.WriteFile(t, root, "apps/selected.yaml", selected)
-	testutil.WriteFile(t, root, "apps/unrelated.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: unrelated, namespace: other}
-spec:
-  dependsOn: [{apiVersion: fixture.example/v1, kind: Widget, name: missing-widget}]
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: unrelated-output, namespace: other}
-`)
-	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-	testutil.WriteFile(
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/unrelated.yaml",
+		&fluxopv1.ResourceSet{
+			Name:      "unrelated",
+			Namespace: "other",
+			Spec: fluxopv1.ResourceSetSpec{
+				DependsOn: []fluxopv1.Dependency{
+					{APIVersion: "fixture.example/v1", Kind: "Widget", Name: "missing-widget"},
+				},
+				Resources: []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap("other", "unrelated-output", nil))},
+			},
+		},
+	)
+	testutil.WriteFile(t, root, "charts/demo/Chart.yaml", manifesttest.ChartMetadata("demo", "1.0.0"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"charts/demo/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected-output, namesp"+"ace: apps}\ndata: {value: rendered}\n",
+		manifesttest.ConfigMap("apps", "selected-output", map[string]string{"value": "rendered"}),
 	)
 	return Tree{
 		ID:       manifest.TreeID{Cluster: "crd-cluster", Side: manifest.TreeHead},
@@ -226,7 +263,7 @@ func assertCRDSelectionWork(t *testing.T, treeValue *Tree, result *Result, tc cr
 		Name:      "generated",
 	}
 	crd := manifest.NamedResource{
-		Group: "apiextensions.k8s.io",
+		Group: apix.GroupName,
 		Kind:  manifest.KindCustomResourceDefinition,
 		Name:  "helmreleases.helm.toolkit.fluxcd.io",
 	}
@@ -289,7 +326,7 @@ func testCRDSelectionWork(t *testing.T, tc crdSelectionCase) {
 		Name:      "generated",
 	}
 	crd := manifest.NamedResource{
-		Group: "apiextensions.k8s.io",
+		Group: apix.GroupName,
 		Kind:  manifest.KindCustomResourceDefinition,
 		Name:  "helmreleases.helm.toolkit.fluxcd.io",
 	}

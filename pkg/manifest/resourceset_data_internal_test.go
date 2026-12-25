@@ -3,6 +3,11 @@ package manifest
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -12,29 +17,25 @@ import (
 
 func TestResourceSet_DataAnnotationMetadata(t *testing.T) {
 	t.Parallel()
-	const template = `apiVersion: v1
-kind: Namespace
-metadata:
-  name: delegated
-  annotations:
-    source.extensions.fluxcd.io/externalFinalizer: keep
-    fluxcd.controlplane.io/checksumFrom: Secret/sources/authored
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: delegated-no-checksum
-  annotations:
-    source.extensions.fluxcd.io/externalFinalizer: keep
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ordinary
-  annotations:
-    fluxcd.controlplane.io/checksumFrom: Secret/sources/replaced
-    malformed: [value]
-`
+	const finalizer = "source.extensions.fluxcd.io/externalFinalizer"
+	delegated := &corev1.Namespace{
+		Name:        "delegated",
+		Annotations: map[string]string{finalizer: "keep", fluxopv1.ChecksumFromAnnotation: "Secret/sources/authored"},
+	}
+	without := &corev1.Namespace{Name: "delegated-no-checksum", Annotations: map[string]string{finalizer: "keep"}}
+	ordinary := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&corev1.Namespace{
+				Name:        "ordinary",
+				Annotations: map[string]string{fluxopv1.ChecksumFromAnnotation: "Secret/sources/replaced"},
+			},
+		),
+	}
+	assert.NoError(
+		t,
+		unstructured.SetNestedStringSlice(ordinary.Object, []string{"value"}, "metadata", "annotations", "malformed"),
+	)
+	template := manifesttest.Manifests(delegated, without, ordinary)
 	rs := &ResourceSet{
 		Name: "consumer", Namespace: "apps",
 		ResourcesTemplate: template,
@@ -104,26 +105,26 @@ func TestConfigMap_BinaryDataSnapshotAndSupply(t *testing.T) {
 func TestResourceSet_DataAnnotationDraft(t *testing.T) {
 	t.Parallel()
 	rs := &ResourceSet{
-		Name: "consumer", Namespace: "apps",
+		Name:       "consumer",
+		Namespace:  "apps",
 		InputsFrom: []fluxopv1.InputProviderReference{{Name: "provider"}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: output
-  annotations:
-    fluxcd.controlplane.io/copyFrom: 'sources/<< inputs.name >>'
-    '<< inputs.annotation >>': value
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: workload
-spec:
-  template:
-    metadata:
-      annotations:
-        fluxcd.controlplane.io/checksumFrom: 'Secret/sources/shared'
-`,
+		ResourcesTemplate: manifesttest.Manifests(
+			&corev1.ConfigMap{
+				Name: "output",
+				Annotations: map[string]string{
+					"fluxcd.controlplane.io/copyFrom": "sources/<< inputs.name >>",
+					"<< inputs.annotation >>":         "value",
+				},
+			},
+			&appsv1.Deployment{
+				Name: "workload",
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						Annotations: map[string]string{"fluxcd.controlplane.io/checksumFrom": "Secret/sources/shared"},
+					},
+				},
+			},
+		),
 	}
 	projection, _ := ProjectProducer(rs, nil)
 	var found []TemplateInput

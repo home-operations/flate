@@ -39,6 +39,7 @@ func CopyCache(tb testing.TB, cache, target string) string {
 type DiffInput struct {
 	Entry, Original, Revision, Implicit string
 	BaseDir, Cache                      string
+	SiblingGrants                       bool
 }
 
 // DiffSnapshot contains the base and head paths and their reference input identities.
@@ -206,8 +207,14 @@ func (f *Fixture) historySnapshot(tb testing.TB, head string, input *DiffInput) 
 		return "", err
 	}
 	target := input.BaseDir
-	if target == "" {
-		target = tb.TempDir()
+	if input.SiblingGrants {
+		//nolint:usetesting // Granted ../ references must resolve from a sibling of the working copy.
+		target, err = os.MkdirTemp(f.root, ".snapshot-")
+		must(tb, err)
+		tb.Cleanup(func() { must(tb, os.RemoveAll(target)) })
+	} else if target == "" {
+		target, err = filepath.EvalSymlinks(tb.TempDir())
+		must(tb, err)
 	}
 	// Keep the head's repository identity even when the commit lives in a peer.
 	must(tb, copyTree(filepath.Join(root, gitDirectory), filepath.Join(target, gitDirectory), nil))
@@ -248,7 +255,8 @@ func (f *Fixture) directorySnapshot(tb testing.TB, original, head, target string
 		return base, nil
 	}
 	if target == "" {
-		target = tb.TempDir()
+		target, err = filepath.EvalSymlinks(tb.TempDir())
+		must(tb, err)
 	}
 	must(tb, copyTree(root, target, nil))
 	snapshot, err := git.PlainInit(target, false)

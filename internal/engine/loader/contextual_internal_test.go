@@ -1,13 +1,18 @@
 package loader
 
 import (
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	yaml "go.yaml.in/yaml/v4"
@@ -18,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -68,15 +74,14 @@ func TestSubstitutionResolution_RepeatedScalar(t *testing.T) {
 	l.scopes = &scopeConstruction{}
 	l.documents.compact = true
 	file := filepath.Join(l.SourceRoot, "shared", "child.yaml")
-	doc := map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata": map[string]any{
-			"name": "${VALUE}", "namespace": "${VALUE}",
-			"labels": map[string]any{"role": "${VALUE}"},
+	doc := manifesttest.Document(
+		&kustomizev1.Kustomization{
+			Labels:    map[string]string{"role": "${VALUE}"},
+			Name:      "${VALUE}",
+			Namespace: "${VALUE}",
+			Spec:      kustomizev1.KustomizationSpec{Path: "${VALUE}", TargetNamespace: "${VALUE}"},
 		},
-		"spec": map[string]any{"path": "${VALUE}", "targetNamespace": "${VALUE}"},
-	}
+	)
 	child := new(
 		documentReader,
 	).prepareStreamObject(manifest.ParseDocOptions{}, &manifest.DocOccurrence{Document: doc})
@@ -253,25 +258,30 @@ func TestFinalizeIndex_ContextualChildren(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"root/kustomization.yaml":     {Data: []byte("resources: [red.yaml, blue.yaml]\n")},
-		"children/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-		"children/child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: '${NAME}', namespace: '${NS}'}
-spec: {path: './${DIR}'}
-`)},
-		"work/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"work/cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: out}\n")},
+		"root/kustomization.yaml":     {Data: []byte(manifesttest.Resources("red.yaml", "blue.yaml"))},
+		"children/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+		"children/child.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("${NS}", "${NAME}", "./${DIR}"),
+		),
+		"work/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"work/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "out", nil)),
 	}
 	for _, color := range []string{"red", "blue"} {
 		files["root/"+color+".yaml"] = &fstest.MapFile{
-			Data: []byte(fmt.Sprintf(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: %s, namespace: flux-system}
-spec:
-  path: ./children
-  postBuild: {substitute: {NAME: child-%s, NS: %s, DIR: work}}
-`, color, color, color)),
+			Data: []byte(
+				manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      color,
+						Namespace: "flux-system",
+						Spec: kustomizev1.KustomizationSpec{
+							Path: "./children",
+							PostBuild: &kustomizev1.PostBuild{
+								Substitute: map[string]string{"NAME": "child-" + color, "NS": color, "DIR": "work"},
+							},
+						},
+					},
+				),
+			),
 		}
 	}
 	st := store.New()
@@ -330,17 +340,24 @@ spec:
 	files = maps.Clone(files)
 	for _, color := range []string{"red", "blue"} {
 		files["root/"+color+".yaml"] = &fstest.MapFile{
-			Data: []byte(fmt.Sprintf(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: %s, namespace: flux-system}
-spec:
-  path: ./children
-  postBuild: {substitute: {NAME: next-%s, NS: %s, DIR: next}}
-`, color, color, color)),
+			Data: []byte(
+				manifesttest.YAML(
+					&kustomizev1.Kustomization{
+						Name:      color,
+						Namespace: "flux-system",
+						Spec: kustomizev1.KustomizationSpec{
+							Path: "./children",
+							PostBuild: &kustomizev1.PostBuild{
+								Substitute: map[string]string{"NAME": "next-" + color, "NS": color, "DIR": "next"},
+							},
+						},
+					},
+				),
+			),
 		}
 	}
-	files["next/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [cm.yaml]\n")}
-	files["next/cm.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next}\n")}
+	files["next/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("cm.yaml"))}
+	files["next/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "next", nil))
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
@@ -374,19 +391,25 @@ func TestFinalizeIndex_UnknownChildOwnerReach(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"root/owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: owner, namespace: flux-system}
-spec:
-  path: ./children
-  postBuild: {substitute: {ACTIVE: "true"}, substituteFrom: [{kind: ConfigMap, name: unavailable, optional: true}]}
-`)},
-			"children/child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: '${NAME:-a}', namespace: flux-system}
-spec: {path: ./work}
-`)},
-			"work/cm.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: out}\n")},
+			"root/owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "owner",
+					Namespace: "flux-system",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./children",
+						PostBuild: &kustomizev1.PostBuild{
+							Substitute: map[string]string{"ACTIVE": "true"},
+							SubstituteFrom: []kustomizev1.SubstituteReference{
+								{Kind: "ConfigMap", Name: "unavailable", Optional: true},
+							},
+						},
+					},
+				},
+			),
+			"children/child.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("flux-system", "${NAME:-a}", "./work"),
+			),
+			"work/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "out", nil)),
 		}},
 	)
 	l := New(st)
@@ -422,12 +445,7 @@ func TestFinalizeIndex_MetadataKeepsScopes(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	st := store.New()
-	files := contextualSelectorFiles()
-	files["root/provider-owner.yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(
-		string(files["root/provider-owner.yaml"].Data),
-		"postBuild: {substitute:",
-		"postBuild: {substituteFrom: [{kind: ConfigMap, name: vars}], substitute:",
-	))}
+	files := contextualSelectorFiles(kustomizev1.SubstituteReference{Kind: "ConfigMap", Name: "vars"})
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
@@ -534,31 +552,31 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 			st.AddObject(owner)
 			l := New(st)
 			l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
-			doc := map[string]any{
-				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-				"kind":       "Kustomization",
-				"metadata": map[string]any{
-					"name":      "child",
-					"namespace": "authored",
-					"labels":    map[string]any{"${LABEL:-role}": "${VALUE:-y}"},
-				},
-				"spec": map[string]any{
-					"path":            "./${DIR:-a}",
-					"targetNamespace": "${TARGET:-work}",
-					"sourceRef": map[string]any{
-						"kind":      "GitRepository",
-						"name":      "${SOURCE:-repo}",
-						"namespace": "${NS:-apps}",
-					},
-					"components": []any{"${COMP:-../../shared}"},
-					"dependsOn":  []any{map[string]any{"name": "${DEP:-prior}", "namespace": "${NS:-apps}"}},
-					"postBuild": map[string]any{
-						"substituteFrom": []any{
-							map[string]any{"kind": "ConfigMap", "name": "${INPUT:-vars}", "optional": true},
+			doc := manifesttest.Document(
+				&kustomizev1.Kustomization{
+					Labels:    map[string]string{"${LABEL:-role}": "${VALUE:-y}"},
+					Name:      "child",
+					Namespace: "authored",
+					Spec: kustomizev1.KustomizationSpec{
+						Components: []string{"${COMP:-../../shared}"},
+						DependsOn: []fluxmeta.DependencyReference{
+							{Name: "${DEP:-prior}", Namespace: "${NS:-apps}"},
 						},
+						Path: "./${DIR:-a}",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{
+								{Kind: "ConfigMap", Name: "${INPUT:-vars}", Optional: true},
+							},
+						},
+						SourceRef: kustomizev1.CrossNamespaceSourceReference{
+							Kind:      sourcev1.GitRepositoryKind,
+							Name:      "${SOURCE:-repo}",
+							Namespace: "${NS:-apps}",
+						},
+						TargetNamespace: "${TARGET:-work}",
 					},
 				},
-			}
+			)
 			metadata := doc["metadata"].(map[string]any)
 			switch tc.disabled {
 			case "annotations":
@@ -675,19 +693,27 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 			assert.Equal(t, substitute.NamespaceDefault, true)
 			assert.Equal(t, substitute.Optional, true)
 			assert.Equal(t, substitute.Position, 0)
-			selectorDoc := map[string]any{
-				"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet", "metadata": doc["metadata"],
-				"spec": map[string]any{"inputsFrom": []any{map[string]any{"selector": map[string]any{
-					"matchLabels": map[string]any{"${LABEL:-role}": "${VALUE:-y}"},
-					"matchExpressions": []any{
-						map[string]any{
-							"key":      "${KEY:-peer}",
-							"operator": "${OP:-NotIn}",
-							"values":   []any{"${SELF:-excluded}"},
+			selectorDoc := manifesttest.Document(
+				&fluxopv1.ResourceSet{
+					Spec: fluxopv1.ResourceSetSpec{
+						InputsFrom: []fluxopv1.InputProviderReference{
+							{
+								Selector: &metav1.LabelSelector{
+									MatchLabels: map[string]string{"${LABEL:-role}": "${VALUE:-y}"},
+									MatchExpressions: []metav1.LabelSelectorRequirement{
+										{
+											Key:      "${KEY:-peer}",
+											Operator: "${OP:-NotIn}",
+											Values:   []string{"${SELF:-excluded}"},
+										},
+									},
+								},
+							},
 						},
 					},
-				}}}},
-			}
+				},
+			)
+			selectorDoc["metadata"] = doc["metadata"]
 			set := new(
 				documentReader,
 			).prepareStreamObject(manifest.ParseDocOptions{}, &manifest.DocOccurrence{Document: selectorDoc})
@@ -733,35 +759,44 @@ func TestSubstitutionResolution_ContextualScalars(t *testing.T) {
 	}
 }
 
-func contextualSelectorFiles() fstest.MapFS {
+func contextualSelectorFiles(refs ...kustomizev1.SubstituteReference) fstest.MapFS {
+	owner := manifesttest.Kustomization("apps", "reader-owner", "./readers")
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute: map[string]string{"KEY": "role", "OP": "NotIn", "VALUE": "x"},
+	}
+	ownerOwner := manifesttest.Kustomization("apps", "provider-owner", "./providers")
+	ownerOwner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: refs,
+		Substitute:     map[string]string{"KEY": "role", "VALUE": "y"},
+	}
 	return fstest.MapFS{
-		"root/kustomization.yaml": {Data: []byte("resources: [reader-owner.yaml, provider-owner.yaml]\n")},
-		"root/reader-owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: reader-owner, namespace: apps}
-spec:
-  path: ./readers
-  postBuild: {substitute: {KEY: role, OP: NotIn, VALUE: x}}
-`)},
-		"root/provider-owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: provider-owner, namespace: apps}
-spec:
-  path: ./providers
-  postBuild: {substitute: {KEY: role, VALUE: y}}
-`)},
-		"readers/set.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: reader, namespace: apps}
-spec:
-  inputsFrom:
-    - selector:
-        matchExpressions: [{key: "${KEY}", operator: "${OP}", values: ["${VALUE}"]}]
-`)},
-		"providers/provider.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: provider, namespace: apps, labels: {"${KEY}": "${VALUE}"}}
-spec: {type: Static}
-`)},
+		"root/kustomization.yaml":  {Data: []byte(manifesttest.Resources("reader-owner.yaml", "provider-owner.yaml"))},
+		"root/reader-owner.yaml":   manifesttest.ManifestFile(owner),
+		"root/provider-owner.yaml": manifesttest.ManifestFile(ownerOwner),
+		"readers/set.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSet{
+				Name:      "reader",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					InputsFrom: []fluxopv1.InputProviderReference{
+						{
+							Selector: &metav1.LabelSelector{
+								MatchExpressions: []metav1.LabelSelectorRequirement{
+									{Key: "${KEY}", Operator: "${OP}", Values: []string{"${VALUE}"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		),
+		"providers/provider.yaml": manifesttest.ManifestFile(
+			&fluxopv1.ResourceSetInputProvider{
+				Name:      "provider",
+				Namespace: "apps",
+				Labels:    map[string]string{"${KEY}": "${VALUE}"},
+				Spec:      fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+			},
+		),
 	}
 }

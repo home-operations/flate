@@ -1,19 +1,30 @@
 package loader
 
 import (
-	"strings"
 	"testing"
 	"testing/fstest"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func settingsConsumer() *kustomizev1.Kustomization {
+	return &kustomizev1.Kustomization{Name: "consumer", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{
+		Path: "./app",
+		PostBuild: &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "settings"}},
+		},
+	}}
+}
 
 func duplicateAdmissionInputPair(t *testing.T, scenario string) ([2]*Loader, [2]*store.Store) {
 	t.Helper()
@@ -21,22 +32,12 @@ func duplicateAdmissionInputPair(t *testing.T, scenario string) ([2]*Loader, [2]
 	var stores [2]*store.Store
 	for side := range loaders {
 		root := t.TempDir()
-		data := []byte(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: old}\n",
-		)
+		data := manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "old"})
 		files := fstest.MapFS{
-			"flux/consumer.yaml": {
-				Data: []byte(
-					testutil.KustomizationYAML(
-						"consumer",
-						"apps",
-						"  path: ./app\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-					),
-				),
-			},
-			"app/kustomization.yaml": {Data: []byte("resources: []\n")},
-			"a/settings.yaml":        {Data: data},
-			"b/settings.yaml":        {Data: data},
+			"flux/consumer.yaml":     manifesttest.ManifestFile(settingsConsumer()),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+			"a/settings.yaml":        manifesttest.ManifestFile(data),
+			"b/settings.yaml":        manifesttest.ManifestFile(data),
 			".sourceignore":          {},
 		}
 		if side == 1 {
@@ -46,7 +47,8 @@ func duplicateAdmissionInputPair(t *testing.T, scenario string) ([2]*Loader, [2]
 			}
 			files[".sourceignore"].Data = []byte(ignore)
 			if scenario == "changed_content" {
-				files["b/settings.yaml"].Data = []byte(strings.ReplaceAll(string(data), "old", "new"))
+				data.Data["VALUE"] = "new"
+				files["b/settings.yaml"] = manifesttest.ManifestFile(data)
 			}
 		}
 		view, _, err := gittree.New(
@@ -92,43 +94,35 @@ func admissionVisibilityPair(t *testing.T, policy string, hide bool) ([2]*Loader
 				}
 			}
 		}
+		ordering := manifesttest.Kustomization("apps", "ordering", "./ordering")
+		ordering.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
 		files := fstest.MapFS{
 			".krmignore": {Data: []byte(ignore)},
-			"opaque.yaml": {Data: []byte("apiVersion: helm.toolkit.fluxcd.io/v2\n" + "kind: HelmRelease\n" +
-				"metadata: {name: opaque, namespace: apps}\n" +
-				"spec: {chartRef: {kind: OCIRepository, name: absent}}\n")},
-			"consumer.yaml": {
-				Data: []byte(
-					testutil.KustomizationYAML(
-						"consumer",
-						"apps",
-						"  path: ./app\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-					),
-				),
-			},
-			"stable.yaml": {Data: []byte(testutil.KustomizationYAML("stable", "apps", "  path: ./stable\n"))},
-			"ordering.yaml": {
-				Data: []byte(
-					testutil.KustomizationYAML(
-						"ordering",
-						"apps",
-						"  path: ./ordering\n  dependsOn: [{name: ready}]\n",
-					),
-				),
-			},
-			"ready.yaml": {Data: []byte(testutil.KustomizationYAML("ready", "apps", "  path: ./ready\n"))},
-			"settings.yaml": {
-				Data: []byte(
-					"apiVersion: v1\n" + "kind: ConfigMap\n" + "metadata: {name: settings, namespace: apps}\n" +
-						"data: {VALUE: unchanged}\n",
-				),
-			},
-			"unused.yaml": {Data: []byte("apiVersion: source.toolkit.fluxcd.io/v1\n" + "kind: GitRepository\n" +
-				"metadata: {name: unused, namespace: apps}\n" +
-				"spec: {url: https://fixture.invalid/unused}\n")},
+			"opaque.yaml": manifesttest.ManifestFile(
+				&helmv2.HelmRelease{
+					Name:      "opaque",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "absent",
+						},
+					},
+				},
+			),
+			"consumer.yaml": manifesttest.ManifestFile(settingsConsumer()),
+			"stable.yaml":   manifesttest.ManifestFile(manifesttest.Kustomization("apps", "stable", "./stable")),
+			"ordering.yaml": manifesttest.ManifestFile(ordering),
+			"ready.yaml":    manifesttest.ManifestFile(manifesttest.Kustomization("apps", "ready", "./ready")),
+			"settings.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "unchanged"}),
+			),
+			"unused.yaml": manifesttest.ManifestFile(
+				manifesttest.GitRepository("apps", "unused", "https://fixture.invalid/unused"),
+			),
 		}
 		for _, directory := range []string{"app", "stable", "ordering", "ready"} {
-			files[directory+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+			files[directory+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 		}
 		input, _, err := gittree.New(
 			t.Context(),

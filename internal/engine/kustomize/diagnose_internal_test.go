@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	fluxfilesys "github.com/fluxcd/pkg/kustomize/filesys"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
@@ -19,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -29,16 +32,20 @@ func fluxKS() *manifest.Kustomization {
 func cmChild(t *testing.T, root, name string, id manifest.NamedResource) {
 	t.Helper()
 	dir := "apps/" + name
-	testutil.WriteFile(t, root, dir+"/kustomization.yaml", "namespace: "+id.Namespace+"\nresources:\n- cm.yaml\n")
-	testutil.WriteFile(t, root, dir+"/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+id.Name+"}\ndata: {k: v}\n")
+	testutil.WriteFile(
+		t,
+		root,
+		dir+"/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: id.Namespace, Resources: []string{"cm.yaml"}}),
+	)
+	testutil.WriteManifests(t, root, dir+"/cm.yaml", manifesttest.ConfigMap("", id.Name, map[string]string{"k": "v"}))
 }
 
 func TestRender_DuplicateID_NamesProducers(t *testing.T) {
 	t.Parallel()
-	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dup, namespace: shared}\ndata: {k: v}\n"
-	alpha := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: alpha}\n"
-	zeta := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: zeta}\n"
+	cm := manifesttest.YAML(manifesttest.ConfigMap("shared", "dup", map[string]string{"k": "v"}))
+	alpha := manifesttest.YAML(manifesttest.ConfigMap("", "alpha", nil))
+	zeta := manifesttest.YAML(manifesttest.ConfigMap("", "zeta", nil))
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -47,9 +54,9 @@ func TestRender_DuplicateID_NamesProducers(t *testing.T) {
 		{
 			name: "directories",
 			files: map[string]string{
-				"a/kustomization.yaml": "namespace: shared\nresources: [cm.yaml]\n",
+				"a/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "shared", Resources: []string{"cm.yaml"}}),
 				"a/cm.yaml":            cm,
-				"b/kustomization.yaml": "namespace: shared\nresources: [cm.yaml]\n",
+				"b/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "shared", Resources: []string{"cm.yaml"}}),
 				"b/cm.yaml":            cm,
 			},
 			want: "    ConfigMap.v1.[noGrp]/dup.shared\n      - ./apps/a\n      - ./apps/b",
@@ -57,11 +64,11 @@ func TestRender_DuplicateID_NamesProducers(t *testing.T) {
 		{
 			name: "mixed",
 			files: map[string]string{
-				"one/kustomization.yaml": "namespace: default\nresources: [cm.yaml]\n",
+				"one/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "default", Resources: []string{"cm.yaml"}}),
 				"one/cm.yaml":            cmYAML("shared"),
-				"two/kustomization.yaml": "namespace: default\nresources: [cm.yaml]\n",
+				"two/kustomization.yaml": manifesttest.YAML(types.Kustomization{Namespace: "default", Resources: []string{"cm.yaml"}}),
 				"two/cm.yaml":            cmYAML("shared"),
-				"loose.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: default}\n",
+				"loose.yaml":             manifesttest.YAML(manifesttest.ConfigMap("default", "shared", nil)),
 			},
 			want: "    ConfigMap.v1.[noGrp]/shared.default\n      - ./apps/loose.yaml\n      - ./apps/one\n      - ./apps/two",
 		},
@@ -74,7 +81,7 @@ func TestRender_DuplicateID_NamesProducers(t *testing.T) {
 		{
 			name: "kubernetes_list",
 			files: map[string]string{
-				"one.yaml": "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: zeta}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: alpha}\n",
+				"one.yaml": manifesttest.YAML(manifesttest.List(manifesttest.ConfigMap("", "zeta", nil), manifesttest.ConfigMap("", "alpha", nil))),
 				"two.yaml": alpha + "---\n" + zeta,
 			},
 			want: "    ConfigMap.v1.[noGrp]/alpha.[noNs]\n      - ./apps/one.yaml\n      - ./apps/two.yaml\n" +
@@ -134,8 +141,12 @@ func TestRender_DistinctIDs_NoDiagnostic(t *testing.T) {
 	cmChild(t, root, "a", manifest.NamedResource{Namespace: "shared", Name: "a-cm"})
 	cmChild(t, root, "b", manifest.NamedResource{Namespace: "shared", Name: "b-cm"})
 
-	testutil.WriteFile(t, root, "apps/loose.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c-cm, namespace: shared}\ndata: {k: v}\n")
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/loose.yaml",
+		manifesttest.ConfigMap("shared", "c-cm", map[string]string{"k": "v"}),
+	)
 	var first []byte
 	for run := range 2 {
 		out, _, err := Render(
@@ -172,7 +183,7 @@ func TestRender_NonDuplicateError_Unannotated(t *testing.T) {
 	generated := generatedDiagnosticSource(t)
 	mount := generated.LocalPath
 	const subPath = "a: b"
-	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", "resources:\n- missing.yaml\n")
+	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 
 	for _, tc := range []struct {
 		name, field, path string
@@ -206,8 +217,13 @@ func TestRender_NonDuplicateError_Unannotated(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			escaped := strings.ReplaceAll(tc.path, "'", "''")
-			testutil.WriteFile(t, dir, subPath+"/kustomization.yaml", tc.field+":\n- '"+escaped+"'\n")
+			recipe := types.Kustomization{}
+			if tc.field == "components" {
+				recipe.Components = []string{tc.path}
+			} else {
+				recipe.Resources = []string{tc.path}
+			}
+			testutil.WriteFile(t, dir, subPath+"/kustomization.yaml", manifesttest.YAML(recipe))
 			artifact := generated
 			artifact.FS = localSource(t, dir).FS
 			_, _, err := testutil.RenderMaps(Render(t.Context(), newTestTreeCache(t, ""), RenderRequest{
@@ -336,7 +352,7 @@ func TestRenderPaths_BuildMessageConstraint(t *testing.T) {
 func TestRender_NonDuplicateError_DuplicatesBehindIt(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", "resources:\n- missing.yaml\n")
+	testutil.WriteFile(t, root, "apps/a/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 	cmChild(t, root, "b", manifest.NamedResource{Namespace: "shared", Name: "dup"})
 	cmChild(t, root, "c", manifest.NamedResource{Namespace: "shared", Name: "dup"})
 	_, _, err := testutil.RenderMaps(
@@ -360,11 +376,9 @@ func TestRender_DuplicateID_FilesNameProducers(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "apps/kustomization.yaml",
-		"namespace: shared\nresources:\n- one.yaml\n- two.yaml\n")
-	testutil.WriteFile(t, root, "apps/one.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dup}\ndata: {k: v}\n")
-	testutil.WriteFile(t, root, "apps/two.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dup}\ndata: {k: v}\n")
+		manifesttest.YAML(types.Kustomization{Namespace: "shared", Resources: []string{"one.yaml", "two.yaml"}}))
+	testutil.WriteManifests(t, root, "apps/one.yaml", manifesttest.ConfigMap("", "dup", map[string]string{"k": "v"}))
+	testutil.WriteManifests(t, root, "apps/two.yaml", manifesttest.ConfigMap("", "dup", map[string]string{"k": "v"}))
 
 	assertDuplicateReport(t, root,
 		"    ConfigMap.v1.[noGrp]/dup.[noNs]\n      - ./apps/one.yaml\n      - ./apps/two.yaml")
@@ -415,10 +429,8 @@ func TestRender_DuplicateID_EffectiveNamespace(t *testing.T) {
 	root := t.TempDir()
 	cmChild(t, root, "directory", manifest.NamedResource{Namespace: "default", Name: "shared"})
 	testutil.WriteFile(t, root, "apps/omitted.yaml", cmYAML("shared"))
-	testutil.WriteFile(t, root, "apps/default.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: default}\n")
-	testutil.WriteFile(t, root, "apps/distinct.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, namespace: other}\n")
+	testutil.WriteManifests(t, root, "apps/default.yaml", manifesttest.ConfigMap("default", "shared", nil))
+	testutil.WriteManifests(t, root, "apps/distinct.yaml", manifesttest.ConfigMap("other", "shared", nil))
 	assertDuplicateReport(
 		t,
 		root,
@@ -461,10 +473,10 @@ func TestDuplicateID_BoundedRebuilds(t *testing.T) {
 	assert.NoError(t, fsys.WriteFile("/apps/before.yaml", []byte(cmYAML("dup"))))
 	assert.NoError(t, fsys.WriteFile("/apps/after.yaml", []byte(cmYAML("dup"))))
 	var data strings.Builder
-	data.WriteString("resources:\n- before.yaml\n")
+	data.WriteString(manifesttest.Resources("before.yaml"))
 	for i := range 300 {
 		dir := fmt.Sprintf("/apps/k%03d", i)
-		assert.NoError(t, fsys.WriteFile(dir+"/kustomization.yaml", []byte("resources: [missing.yaml]\n")))
+		assert.NoError(t, fsys.WriteFile(dir+"/kustomization.yaml", []byte(manifesttest.Resources("missing.yaml"))))
 		fmt.Fprintf(&data, "- k%03d\n", i)
 	}
 	data.WriteString("- after.yaml\n")
@@ -513,19 +525,23 @@ func TestDuplicateID_FileLoadFailures(t *testing.T) {
 //nolint:paralleltest // The witness changes the process-global OpenAPI schema.
 func TestDuplicateID_SchemaIsolation(t *testing.T) {
 	fsys := filesys.MakeFsInMemory()
-	widget := "apiVersion: diagnostic.example/v1\nkind: Widget\nmetadata: {name: shared"
+	widget := func(namespace string) string {
+		return manifesttest.YAML(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "diagnostic.example/v1",
+				Kind:       "Widget",
+				Name:       "shared",
+				Namespace:  namespace,
+			},
+		)
+	}
 	for name, body := range map[string]string{
-		"/schema/kustomization.yaml": "openapi: {path: schema.json}\nresources: [cm.yaml]\n",
-		"/schema/schema.json": `{"definitions":{},"paths":{
-			"/apis/diagnostic.example/v1/widgets":{"get":{
-				"x-kubernetes-action":"get",
-				"x-kubernetes-group-version-kind":{"group":"diagnostic.example","version":"v1","kind":"Widget"}
-			}}
-		}}`,
-		"/schema/cm.yaml":  cmYAML("schema"),
-		"/apps/one.yaml":   widget + "}\n",
-		"/apps/two.yaml":   widget + ", namespace: default}\n",
-		"/apps/other.yaml": widget + ", namespace: other}\n",
+		"/schema/kustomization.yaml": manifesttest.YAML(types.Kustomization{OpenAPI: map[string]string{"path": "schema.json"}, Resources: []string{"cm.yaml"}}),
+		"/schema/schema.json":        string(manifesttest.ClusterScopeSchema(metav1.GroupVersionKind{Group: "diagnostic.example", Version: "v1", Kind: "Widget"})),
+		"/schema/cm.yaml":            cmYAML("schema"),
+		"/apps/one.yaml":             widget(""),
+		"/apps/two.yaml":             widget("default"),
+		"/apps/other.yaml":           widget("other"),
 	} {
 		assert.NoError(t, fsys.WriteFile(name, []byte(body)))
 	}

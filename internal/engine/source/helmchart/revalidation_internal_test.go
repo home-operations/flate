@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -60,7 +61,8 @@ func TestFetchIndex_Revalidation(t *testing.T) {
 		_, err := fixture.fetchIndex(t)
 		assert.NoError(t, err)
 		reply := *fixture.index.reply.Load()
-		reply.body = []byte(strings.ReplaceAll(string(reply.body), "1.0.0", "2.0.0"))
+		entry := testutil.IndexedChart("app-template", "2.0.0", "", chartDigest(fixture.chart.reply.Load().body))
+		reply.body = []byte(testutil.HelmIndex(entry))
 		reply.etag = `"new-index"`
 		fixture.index.reply.Store(&reply)
 		index, err := fixture.fetcher.fetchIndex(t.Context(), fixture.repository, &sourcecache.Policy{})
@@ -123,12 +125,11 @@ func testHelmChartSelectionRevalidation(t *testing.T, name string) {
 		fixture.chart.reply.Store(&revalidationReply{body: changed, etag: `"new-chart"`})
 		want = changed
 	case "changed URL", "changed version":
-		index.body = []byte(
-			strings.ReplaceAll(helmRepoIndex(chartDigest(changed)), "app-template-1.0.0.tgz", "alternate.tgz"),
-		)
+		entry := testutil.IndexedChart("app-template", "1.0.0", "alternate.tgz", chartDigest(changed))
 		if name == "changed version" {
-			index.body = []byte(strings.ReplaceAll(string(index.body), "version: 1.0.0", "version: 2.0.0"))
+			entry.Version = "2.0.0"
 		}
+		index.body = []byte(testutil.HelmIndex(entry))
 		index.etag = `"new-index"`
 		fixture.index.reply.Store(&index)
 		fixture.alternate.reply.Store(&revalidationReply{body: changed, etag: `"chart"`})

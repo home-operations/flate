@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -190,7 +192,7 @@ func TestStore_PublicationAndWorkAllocations(t *testing.T) {
 					Child{
 						Obj: &manifest.RawObject{
 							Kind:       "Deployment",
-							APIVersion: "apps/v1",
+							APIVersion: appsv1.SchemeGroupVersion.String(),
 							Name:       fmt.Sprintf("app-%d-%d", version, i),
 							Namespace:  "ns",
 						},

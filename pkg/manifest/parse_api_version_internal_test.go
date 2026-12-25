@@ -4,6 +4,10 @@ import (
 	"errors"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -36,7 +40,9 @@ func TestCheckAPIVersion_ExactGroup(t *testing.T) {
 			assert.Equal(t, invalid, tc.invalid)
 			if tc.invalid {
 				for _, kind := range []string{KindGitRepository, "Widget"} {
-					doc := map[string]any{"apiVersion": tc.version, "kind": kind, "metadata": 7, "spec": "bad"}
+					doc := manifesttest.Document(&metav1.PartialObjectMetadata{Kind: kind, APIVersion: tc.version})
+					doc["metadata"] = 7
+					doc["spec"] = "bad"
 					parsed, err := ParseDoc(doc, ParseDocOptions{DefaultNamespace: "apps"})
 					authoritative, changed := parsed.Document, parsed.Changed
 					invalid, ok := errors.AsType[*field.Error](err)

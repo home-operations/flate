@@ -9,11 +9,24 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -36,42 +49,29 @@ func TestLoad_ReadIntentReuse(t *testing.T) {
 func testLoadReadIntentReuse(t *testing.T, stage selection.CommitStage, physicalFirst bool) {
 	t.Helper()
 	root := t.TempDir()
+	supplierOwner := manifesttest.Kustomization("apps", "supplier", "")
+	supplierOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-"}}
 	files := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [objects.yaml, negative.yaml, empty.yaml]\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("objects.yaml", "negative.yaml", "empty.yaml"))},
 		"objects.yaml": {
 			Data: []byte(
-				testutil.KustomizationYAML(
-					"entry",
-					"apps",
-					"  path: ./entry\n",
-				) + "---\n" + testutil.KustomizationYAML(
-					"supplier",
-					"apps",
-					"  postBuild: {substitute: {PREFIX: prod-}}\n",
-				) + `---
-apiVersion: v1
-kind: List
-items:
-  - apiVersion: v1
-    kind: List
-    items:
-      - apiVersion: v1
-        kind: ConfigMap
-        metadata: {name: data}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: producer, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: projected, namespace: apps}
-    spec: {path: ./entry}
-`,
+				manifesttest.Manifests(
+					manifesttest.Kustomization("apps", "entry", "./entry"),
+					supplierOwner,
+					manifesttest.List(manifesttest.List(manifesttest.ConfigMap("", "data", nil))),
+					&fluxopv1.ResourceSet{
+						Name:      "producer",
+						Namespace: "apps",
+						Spec: fluxopv1.ResourceSetSpec{
+							ResourcesTemplate: manifesttest.YAML(
+								manifesttest.Kustomization("apps", "projected", "./entry"),
+							),
+						},
+					},
+				),
 			),
 		},
-		"negative.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: negative}\n")},
+		"negative.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "negative", nil)),
 		"empty.yaml":    {Data: []byte("# empty\n")},
 	}
 	reads := map[string]*atomic.Int64{}
@@ -175,22 +175,38 @@ spec:
 func TestDecodeFileObjects_ApplicationPrecondition(t *testing.T) {
 	t.Parallel()
 	for _, api := range []string{
-		"kustomize.toolkit.fluxcd.io/v1",
-		"kustomize.toolkit.fluxcd.io/v1beta1",
-		"kustomize.toolkit.fluxcd.io/v1beta2",
-		`kustomize.toolkit.fluxcd.io/v\x31`,
-		"fluxcd.controlplane.io/v1",
-		`fluxcd.controlplane.io/v\x31`,
+		kustomizev1.GroupVersion.String(),
+		kustomizev1.GroupVersion.Group + "/v1beta1",
+		kustomizev1.GroupVersion.Group + "/v1beta2",
+		kustomizev1.GroupVersion.Group + `/v\x31`,
+		fluxopv1.GroupVersion.String(),
+		fluxopv1.GroupVersion.Group + `/v\x31`,
 	} {
 		t.Run(api, func(t *testing.T) {
 			t.Parallel()
-			kind, spec := "Kustomization", "path: ./entry"
-			if strings.HasPrefix(api, manifest.FluxOperatorDomain) {
-				kind, spec = "FluxInstance", "sync: {kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./entry}"
-			}
 			root := t.TempDir()
-			// Authored escapes MUST reach the YAML decoder unchanged.
-			document := "apiVersion: \"" + api + "\"\nkind: " + kind + "\nmetadata: {name: app, namespace: apps}\nspec: {" + spec + "}\n"
+			var object runtime.Object = &kustomizev1.Kustomization{Name: "app", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{Path: "./entry"}}
+			if strings.HasPrefix(api, fluxopv1.GroupVersion.Group) {
+				object = &fluxopv1.FluxInstance{
+					Name:      "app",
+					Namespace: "apps",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Kind: sourcev1.GitRepositoryKind,
+							URL:  "https://fixture.invalid/repo",
+							Ref:  "refs/heads/main",
+							Path: "./entry",
+						},
+					},
+				}
+			}
+			// Authored escapes must reach the YAML decoder unchanged.
+			doc := manifesttest.Document(object)
+			doc["apiVersion"] = api
+			document := manifesttest.YAML(doc)
+			if strings.Contains(api, "\\") {
+				document = strings.Replace(document, api, "\""+api+"\"", 1)
+			}
 			st := store.New()
 			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
 				Provider:  store.ProviderInput,
@@ -245,7 +261,7 @@ func TestCensusFile_ApplicationCoverage(t *testing.T) {
 			t.Parallel()
 			probe := &applicationReads{}
 			application := &manifest.RawObject{
-				Kind: "FluxInstance", APIVersion: manifest.FluxOperatorDomain + "/v1",
+				Kind: fluxopv1.FluxInstanceKind, APIVersion: manifest.FluxOperatorDomain + "/v1",
 				Name: "cluster", Namespace: "apps", Spec: map[string]any{"sync": probe},
 			}
 			objects := []parsedObject{{Obj: application}}
@@ -274,7 +290,7 @@ func TestSubstitutionResolution_FileCoverage(t *testing.T) {
 	l.documents.intent = manifest.ApplicationDocuments
 	probe := &applicationReads{}
 	application := &manifest.RawObject{
-		Kind: "FluxInstance", APIVersion: manifest.FluxOperatorDomain + "/v1",
+		Kind: fluxopv1.FluxInstanceKind, APIVersion: manifest.FluxOperatorDomain + "/v1",
 		Name: "cluster", Namespace: "apps", Spec: map[string]any{"sync": probe},
 	}
 	fact := new(occurrenceFacts).compactOccurrence(application, manifest.TemplateProjection{})
@@ -299,19 +315,43 @@ func TestSubstitutionResolution_FileCoverage(t *testing.T) {
 func TestLoad_PreparedOwnerRetainsInputDeclarations(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "namespace: apps\nresources: [owner.yaml]\n")
-	testutil.WriteFile(t, root, "entry/owner.yaml", testutil.KustomizationYAML("owner", "", "  path: ./workload\n"))
-	testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [source.yaml, release.yaml]\n")
-	testutil.WriteFile(t, root, "workload/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: chart, namespace: apps}
-spec: {url: "oci://fixture.invalid/chart", ref: {tag: "1.0.0"}, interval: 1m}
-`)
-	testutil.WriteFile(t, root, "workload/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: peer, namespace: apps}
-spec: {interval: 1m, chartRef: {kind: OCIRepository, name: chart}}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"owner.yaml"}}),
+	)
+	testutil.WriteManifests(t, root, "entry/owner.yaml", manifesttest.Kustomization("", "owner", "./workload"))
+	testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("source.yaml", "release.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"workload/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.OCIRepository{
+				Name:      "chart",
+				Namespace: "apps",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL:       "oci://fixture.invalid/chart",
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+					Interval:  &metav1.Duration{Duration: time.Minute},
+				},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
+		"workload/release.yaml",
+		&helmv2.HelmRelease{
+			Name:      "peer",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: time.Minute},
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+			},
+		},
+	)
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -324,7 +364,7 @@ spec: {interval: 1m, chartRef: {kind: OCIRepository, name: chart}}
 	_, _, registrationErr := l.RegisterBuilt(t.Context(), supportedBuiltInputForTest(l, &BuiltInput{
 		Root: entry, Source: manifest.BootstrapSourceID,
 		Owner: manifest.NewEntryKustomization(manifest.BootstrapSourceID, "entry", manifest.NamedResource{}).Named(),
-	}), builtObjectsForTest(t, testutil.KustomizationYAML("owner", "apps", "  path: ./workload\n")))
+	}), builtObjectsForTest(t, manifesttest.YAML(manifesttest.Kustomization("apps", "owner", "./workload"))))
 	assert.NoError(t, registrationErr)
 	evidence := rootEvidenceForTest(l, owner, nil)
 	assert.Equal(t, selection.Root(evidence).Independent, false)

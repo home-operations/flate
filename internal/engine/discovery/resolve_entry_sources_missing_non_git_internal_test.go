@@ -11,6 +11,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -30,6 +36,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -46,7 +53,7 @@ func TestResolveEntrySources_MissingNonGit(t *testing.T) {
 				LocalRoot: root,
 				FS: fstest.MapFS{
 					"apps/file":  {Data: []byte("decoy")},
-					"Chart.yaml": {Data: []byte("apiVersion: v2\nname: decoy\nversion: 1.0.0\n")},
+					"Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("decoy", "1.0.0"))},
 				},
 			}
 			st.SetArtifact(manifest.BootstrapSourceID, bootstrap)
@@ -242,13 +249,32 @@ func TestResolveEntrySources_IndexedDeclarations(t *testing.T) {
 	t.Run("outside selected entry", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "entry/consumer.yaml", testutil.KustomizationYAML("consumer", "apps",
-			"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: outside, namespace: sources}\n"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"entry/consumer.yaml",
+			manifesttest.KustomizationFrom(
+				"apps",
+				"consumer",
+				"./payload",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "outside",
+					Namespace: "sources",
+				},
+			),
+		)
 		testutil.WriteFile(
 			t,
 			root,
 			"outside/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: outside, namespace: sources}\nspec: {url: 'oci://fixture.invalid/actual'}\n",
+			manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "outside",
+					Namespace: "sources",
+					Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/actual"},
+				},
+			),
 		)
 		st := store.New()
 		l := loader.New(st)
@@ -281,11 +307,20 @@ func TestResolveEntrySources_IndexedDeclarations(t *testing.T) {
 		t.Run(fmt.Sprintf("missing chart/stored=%t", stored), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"release.yaml",
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: release, namespace: apps}\nspec: {chartRef: {kind: OCIRepository, name: missing}}\n",
+				&helmv2.HelmRelease{
+					Name:      "release",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "missing",
+						},
+					},
+				},
 			)
 			st := store.New()
 			l := loader.New(st)
@@ -408,38 +443,56 @@ func testResolveEntrySourcesIndexedDeclarationsCase(
 		Namespace: "sources",
 		Name:      "declared",
 	}
-	spec := "{url: 'oci://fixture.invalid/artifact', interval: 5m}"
-	if (*testCaseInput.kind) == manifest.KindGitRepository {
-		spec = "{url: 'https://fixture.invalid/actual', interval: 5m}"
+	meta := metav1.ObjectMeta{Name: "declared", Namespace: "sources", UID: "authored-source"}
+	interval := metav1.Duration{Duration: 5 * time.Minute}
+	var declaration runtime.Object
+	switch *testCaseInput.kind {
+	case manifest.KindGitRepository:
+		declaration = &sourcev1.GitRepository{
+			ObjectMeta: meta,
+			Spec:       sourcev1.GitRepositorySpec{URL: "https://fixture.invalid/actual", Interval: interval},
+		}
+	case manifest.KindExternalArtifact:
+		declaration = &sourcev1.ExternalArtifact{ObjectMeta: meta}
+	case manifest.KindHelmRepository:
+		declaration = &sourcev1.HelmRepository{
+			ObjectMeta: meta,
+			Spec:       sourcev1.HelmRepositorySpec{URL: "https://fixture.invalid/charts", Interval: interval},
+		}
+	case manifest.KindHelmChart:
+		declaration = &sourcev1.HelmChart{
+			ObjectMeta: meta,
+			Spec: sourcev1.HelmChartSpec{
+				Chart: "app",
+				SourceRef: sourcev1.LocalHelmChartSourceReference{
+					Kind: sourcev1.HelmRepositoryKind,
+					Name: "repository",
+				},
+				Interval: interval,
+			},
+		}
+	case manifest.KindBucket:
+		declaration = &sourcev1.Bucket{
+			ObjectMeta: meta,
+			Spec:       sourcev1.BucketSpec{Endpoint: "fixture.invalid", BucketName: "published", Interval: interval},
+		}
+	case manifest.KindOCIRepository:
+		declaration = &sourcev1.OCIRepository{
+			ObjectMeta: meta,
+			Spec:       sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/artifact", Interval: &interval},
+		}
 	}
-	if (*testCaseInput.kind) == manifest.KindExternalArtifact {
-		spec = "{}"
-	}
-	if (*testCaseInput.kind) == manifest.KindHelmRepository {
-		spec = "{url: 'https://fixture.invalid/charts', interval: 5m}"
-	}
-	if (*testCaseInput.kind) == manifest.KindHelmChart {
-		spec = "{chart: app, sourceRef: {kind: HelmRepository, name: repository}, interval: 5m}"
-	}
-	if (*testCaseInput.kind) == manifest.KindBucket {
-		spec = "{endpoint: fixture.invalid, bucketName: published, interval: 5m}"
-	}
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/source.yaml",
-		fmt.Sprintf(
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: %s\nmetadata: {name: declared, namespace: sources, uid: authored-source}\nspec: %s\n",
-			(*testCaseInput.kind),
-			spec,
-		),
-	)
+	testutil.WriteManifests(t, root, "entry/source.yaml", declaration)
 	testutil.GitCommitAll(t, repo, "indexed declaration", &git.CommitOptions{
 		Author: &object.Signature{Name: "t", Email: "t@e"},
 	})
 	testutil.WriteFile(t, root, ".gitignore", "*.yaml\n")
-	testutil.WriteFile(t, root, "entry/ignored.yaml", testutil.KustomizationYAML("ignored", "apps",
-		"  path: ./payload\n  sourceRef: {kind: GitRepository, name: ignored-source}\n"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/ignored.yaml",
+		manifesttest.KustomizationFrom("apps", "ignored", "./payload", manifesttest.GitSource("", "ignored-source")),
+	)
 	st := store.New()
 	l := loader.New(st)
 	l.SourceRoot = root
@@ -447,23 +500,24 @@ func testResolveEntrySourcesIndexedDeclarationsCase(
 	if (*testCaseInput.kind) == manifest.KindHelmRepository {
 		var err error
 		parseDocResult, parseDocResultErr := manifest.ParseDoc(
-			map[string]any{
-				"apiVersion": "helm.toolkit.fluxcd.io/v2",
-				"kind":       manifest.KindHelmRelease,
-				"metadata":   map[string]any{"name": "requester", "namespace": "apps"},
-				"spec": map[string]any{
-					"chart": map[string]any{
-						"spec": map[string]any{
-							"chart": "chart",
-							"sourceRef": map[string]any{
-								"kind":      (*testCaseInput.kind),
-								"name":      id.Name,
-								"namespace": id.Namespace,
+			manifesttest.Document(
+				&helmv2.HelmRelease{
+					Name:      "requester",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						Chart: &helmv2.HelmChartTemplate{
+							Spec: helmv2.HelmChartTemplateSpec{
+								Chart: "chart",
+								SourceRef: &helmv2.CrossNamespaceObjectReference{
+									Kind:      (*testCaseInput.kind),
+									Name:      id.Name,
+									Namespace: id.Namespace,
+								},
 							},
 						},
 					},
 				},
-			},
+			),
 			manifest.ParseDocOptions{},
 		)
 		requester, err = parseDocResult.Object, parseDocResultErr
@@ -587,23 +641,38 @@ func TestRun_ProducedBootstrapOCI(t *testing.T) {
 				Namespace: "flux-system",
 				Name:      "flux-system",
 			}
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"entry/consumer.yaml",
-				testutil.KustomizationYAML(
-					"consumer",
+				manifesttest.KustomizationFrom(
 					"flux-system",
-					"  path: ./payload\n  sourceRef: {kind: OCIRepository, name: flux-system}\n",
+					"consumer",
+					"./payload",
+					kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "flux-system"},
 				),
 			)
-			testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
 			if route == "indexed application" {
 				testutil.WriteFile(
 					t,
 					root,
 					"entry/operator.yaml",
-					"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: flux, namespace: flux-system}\nspec:\n  sync: {kind: OCIRepository, name: flux-system, url: 'oci://fixture.invalid/cluster', ref: latest, path: ./payload}\n",
+					manifesttest.YAML(
+						&fluxopv1.FluxInstance{
+							Name:      "flux",
+							Namespace: "flux-system",
+							Spec: fluxopv1.FluxInstanceSpec{
+								Sync: &fluxopv1.Sync{
+									Kind: sourcev1.OCIRepositoryKind,
+									Name: "flux-system",
+									URL:  "oci://fixture.invalid/cluster",
+									Ref:  "latest",
+									Path: "./payload",
+								},
+							},
+						},
+					),
 				)
 			} else {
 				owner := &manifest.Kustomization{Name: "producer", Namespace: "flux-system"}
@@ -680,19 +749,34 @@ func testDeclaredSyncAliasWarning(t *testing.T, scenario *syncAliasWarningCase, 
 	t.Helper()
 	root := t.TempDir()
 	kind := declared.kind
-	spec := "kind: " + kind + ", url: " + declared.url + ", ref: " + declared.ref + ", path: ./entry"
+	sync := &fluxopv1.Sync{Kind: kind, URL: declared.url, Ref: declared.ref, Path: "./entry"}
 	if scenario.sync != scenario.namespace {
-		spec += ", name: " + scenario.sync
+		sync.Name = scenario.sync
 	}
-	testutil.WriteFile(t, root, "entry/instance.yaml", "apiVersion: fluxcd.controlplane.io/v1\n"+
-		"kind: FluxInstance\nmetadata: {name: flux, namespace: "+scenario.namespace+"}\nspec:\n"+
-		"  sync: {"+spec+"}\n")
+	testutil.WriteManifests(
+		t,
+		root,
+		"entry/instance.yaml",
+		&fluxopv1.FluxInstance{
+			Name:      "flux",
+			Namespace: scenario.namespace,
+			Spec:      fluxopv1.FluxInstanceSpec{Sync: sync},
+		},
+	)
 	for _, name := range []string{scenario.sync, scenario.alias} {
-		testutil.WriteFile(t, root, "entry/"+name+".yaml", testutil.KustomizationYAML(
-			name+"-apps", scenario.namespace, "  path: ./payload\n  sourceRef: {kind: "+kind+", name: "+name+"}\n",
-		))
+		testutil.WriteManifests(
+			t,
+			root,
+			"entry/"+name+".yaml",
+			manifesttest.KustomizationFrom(
+				scenario.namespace,
+				name+"-apps",
+				"./payload",
+				kustomizev1.CrossNamespaceSourceReference{Kind: kind, Name: name},
+			),
+		)
 	}
-	testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	result, err := Run(
 		t.Context(),

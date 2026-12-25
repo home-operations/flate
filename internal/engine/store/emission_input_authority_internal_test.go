@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -57,8 +59,8 @@ func TestRecordEmitted_ReplacedInputRejected(t *testing.T) {
 		t.Parallel()
 		st := New()
 		input := &manifest.RawObject{
-			APIVersion: "source.extensions.fluxcd.io/v1beta1",
-			Kind:       "ArtifactGenerator",
+			APIVersion: watcherv1.GroupVersion.String(),
+			Kind:       watcherv1.ArtifactGeneratorKind,
 			Name:       "producer",
 			Namespace:  "apps",
 			Spec: map[string]any{

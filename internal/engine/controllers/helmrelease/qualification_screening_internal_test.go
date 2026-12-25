@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -21,8 +23,10 @@ func TestReconcile_QualificationDemandPromotion(t *testing.T) {
 	t.Parallel()
 	c, hr := qualificationRelease(
 		t,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered, namespace: apps}\ndata: {value: {{ .Values.value | quote }}}\n",
-		"value: stable\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "rendered", map[string]string{"value": "{{ .Values.value }}"}),
+		),
+		manifesttest.YAML(map[string]string{"value": "stable"}),
 	)
 	id := hr.Named()
 	var publications atomic.Int64
@@ -84,7 +88,11 @@ func TestReconcile_QualificationResolvedValues(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			c, hr := qualificationRelease(t, `{{ fail "Helm body ran" }}`, "marker: '"+marker+"'\n")
+			c, hr := qualificationRelease(
+				t,
+				`{{ fail "Helm body ran" }}`,
+				manifesttest.YAML(map[string]string{"marker": marker}),
+			)
 			run := reconcileQualificationRelease(t, c, hr.Named())
 			assert.Equal(t, run.Outcome(), schedule.Terminal)
 			assert.Equal(t, run.Valid(), true)
@@ -121,7 +129,7 @@ func qualificationRelease(t *testing.T, body, values string) (*Controller, *mani
 		Revision: "1.0.0@sha256:abcdef12345675476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8",
 		Digest:   "sha256:abcdef12345675476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8",
 		FS: fstest.MapFS{
-			"chart/Chart.yaml":            {Data: []byte("apiVersion: v2\nname: candidate\nversion: 1.0.0\n")},
+			"chart/Chart.yaml":            {Data: []byte(manifesttest.ChartMetadata("candidate", "1.0.0"))},
 			"chart/templates/result.yaml": {Data: []byte(body)},
 		},
 	})
@@ -169,12 +177,14 @@ func TestReconcile_QualificationPendingInput(t *testing.T) {
 	c, producer := qualificationRelease(
 		t,
 		`{{ fail "resolved body ran" }}`,
-		"marker: '"+manifest.FluxOperatorDomain+"'\n",
+		manifesttest.YAML(map[string]string{"marker": manifest.FluxOperatorDomain}),
 	)
 	input := &manifest.ConfigMap{
 		Name:      "values",
 		Namespace: "apps",
-		Data:      map[string]any{"values.yaml": "marker: '" + manifest.FluxOperatorDomain + "'\n"},
+		Data: map[string]any{
+			"values.yaml": manifesttest.YAML(map[string]string{"marker": manifest.FluxOperatorDomain}),
+		},
 	}
 	c.Store.DeleteObject(input.Named())
 	pending := reconcileQualificationRelease(t, c, producer.Named())
@@ -199,14 +209,20 @@ func TestReconcile_QualificationPendingInput(t *testing.T) {
 
 func TestReconcile_QualificationInputReplacement(t *testing.T) {
 	t.Parallel()
-	c, producer := qualificationRelease(t, `{{ fail "replacement body ran" }}`, "marker: stable\n")
+	c, producer := qualificationRelease(
+		t,
+		`{{ fail "replacement body ran" }}`,
+		manifesttest.YAML(map[string]string{"marker": "stable"}),
+	)
 	settled := reconcileQualificationRelease(t, c, producer.Named())
 	assert.Equal(t, settled.Disposition, store.AssessmentQualificationSettled)
 	c.Store.AddObject(
 		&manifest.ConfigMap{
 			Name:      "values",
 			Namespace: "apps",
-			Data:      map[string]any{"values.yaml": "marker: '" + manifest.FluxOperatorDomain + "'\n"},
+			Data: map[string]any{
+				"values.yaml": manifesttest.YAML(map[string]string{"marker": manifest.FluxOperatorDomain}),
+			},
 		},
 	)
 	assert.Equal(t, settled.Valid(), false)
@@ -222,7 +238,11 @@ func TestReconcile_QualificationInputError(t *testing.T) {
 	for _, fault := range []string{"capability", "OCI revision"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
-			c, producer := qualificationRelease(t, `{{ fail "body ran" }}`, "marker: stable\n")
+			c, producer := qualificationRelease(
+				t,
+				`{{ fail "body ran" }}`,
+				manifesttest.YAML(map[string]string{"marker": "stable"}),
+			)
 			message := `could not parse "invalid" as version`
 			if fault == "capability" {
 				c.Options.KubeVersion = "invalid"

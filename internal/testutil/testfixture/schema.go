@@ -1,13 +1,11 @@
-// Package testfixture owns disk scenarios and their isolated repositories and caches.
+// Package testfixture owns scenario validation and isolated repositories and caches.
 package testfixture
 
 import (
-	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
+	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,94 +16,85 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-type fixtureMode bool
-
-const (
-	authored  fixtureMode = false
-	generated fixtureMode = true
-)
-
-// Schema is shared by fixture writers and the scenario loader.
-type Schema struct {
-	Source       Provenance   `json:"source"`
-	Repositories []Repository `json:"repositories"`
-	Commits      []Commit     `json:"commits"`
-	Overlays     []Overlay    `json:"overlays"`
-	Inputs       string       `json:"inputs,omitempty"`
-	Tokens       []token      `json:"tokens,omitempty"`
-	Transport    []Response   `json:"transport,omitempty"`
-	Cases        []Case       `json:"cases"`
-	Files        []fileUse    `json:"files"`
-	mode         fixtureMode
+// Generated describes one immutable input tree and its replayable operations.
+type Generated struct {
+	Schema Schema
+	Files  map[string]string
 }
 
-// Provenance records either the pinned authored source or the generator input.
+// Schema binds one replay sequence to its repositories and generated inputs.
+type Schema struct {
+	Source       Provenance
+	Repositories []Repository
+	Commits      []Commit
+	Overlays     []Overlay
+	Inputs       string
+	Tokens       []Token
+	Transport    []Response
+	Case         Case
+}
+
+// Provenance preserves the seed and resolved choices required for replay.
 type Provenance struct {
-	Repository string          `json:"repository,omitempty"`
-	Revision   string          `json:"revision,omitempty"`
-	Paths      []string        `json:"paths,omitempty"`
-	Reductions string          `json:"reductions,omitempty"`
-	Seed       *uint64         `json:"seed,omitempty"`
-	Choices    json.RawMessage `json:"choices,omitempty"`
+	Seed    *uint64
+	Choices json.RawMessage
 }
 
 // Repository declares a distinct Git tree inside the replay root.
 type Repository struct {
-	Name      string   `json:"name"`
-	Directory string   `json:"directory"`
-	Remotes   []Remote `json:"remotes,omitempty"`
+	Name      string
+	Directory string
+	Remotes   []Remote
+	Linked    bool
 }
 
 // Remote declares the URL that a fixture repository can serve during replay.
 type Remote struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	Name string
+	URL  string
 }
 
 // Commit pins metadata so a replay can recreate the same revision.
 type Commit struct {
-	Repository string   `json:"repository"`
-	Name       string   `json:"name"`
-	Overlay    string   `json:"overlay,omitempty"`
-	Author     string   `json:"author"`
-	Email      string   `json:"email"`
-	Time       string   `json:"time"`
-	Parents    []string `json:"parents"`
-	Refs       []string `json:"refs,omitempty"`
+	Repository string
+	Name       string
+	Overlay    string
+	Author     string
+	Email      string
+	Time       string
+	Parents    []string
+	Refs       []string
+	Branch     plumbing.ReferenceName
 }
 
 // Overlay can replace files and remove paths from a fixture tree.
 type Overlay struct {
-	Name       string      `json:"name"`
-	Directory  string      `json:"directory,omitempty"`
-	Operations []Operation `json:"operations,omitempty"`
+	Name       string
+	Directory  string
+	Operations []Operation
 }
 
-type token struct {
-	File     string `json:"file"`
-	Sentinel string `json:"sentinel"`
-	Value    string `json:"value"`
+// Token resolves a sentinel in changed source bytes before the commit is indexed.
+type Token struct {
+	File     string
+	Sentinel string
+	Value    string
 }
 
 // Operation requires exactly one action.
 type Operation struct {
-	Overlay      string        `json:"overlay,omitempty"`
-	Commit       string        `json:"commit,omitempty"`
-	Delete       string        `json:"delete,omitempty"`
-	Rename       *rename       `json:"rename,omitempty"`
-	Chmod        *mode         `json:"chmod,omitempty"`
-	Symlink      *symlink      `json:"symlink,omitempty"`
-	CacheFailure *cacheFailure `json:"cacheFailure,omitempty"`
-	Shallow      string        `json:"shallow,omitempty"`
-	MissingBlob  *blob         `json:"missingBlob,omitempty"`
-	Ref          *reference    `json:"ref,omitempty"`
-	NoGit        string        `json:"noGit,omitempty"`
-	Submodule    *blob         `json:"submodule,omitempty"`
-	Registry     *registry     `json:"registry,omitempty"`
-}
-
-func (op *Operation) usesCaseState() bool {
-	return op.CacheFailure != nil || op.Registry != nil
+	Overlay      string
+	Commit       string
+	Delete       string
+	Rename       *Rename
+	Chmod        *Mode
+	Symlink      *Symlink
+	CacheFailure *CacheFailure
+	Shallow      string
+	MissingBlob  *Blob
+	Ref          *Reference
+	NoGit        string
+	Submodule    *Blob
 }
 
 func (op *Operation) overlayEligible() bool {
@@ -115,189 +104,157 @@ func (op *Operation) overlayEligible() bool {
 	remaining.Chmod = nil
 	remaining.Symlink = nil
 	remaining.CacheFailure = nil
-	remaining.Registry = nil
 	return remaining == (Operation{})
 }
 
-type registry struct {
-	Chart    string   `json:"chart"`
-	Files    []string `json:"files"`
-	Sentinel string   `json:"sentinel"`
+// Rename preserves bytes and file metadata across a move.
+type Rename struct {
+	From string
+	To   string
 }
 
-type rename struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+// CacheFailure seeds a terminal chart acquisition failure for replay.
+type CacheFailure struct {
+	Cache      string
+	Repository string
+	Chart      string
+	Version    string
+	Attempts   int
 }
 
-type cacheFailure struct {
-	Cache      string `json:"cache"`
-	Repository string `json:"repository"`
-	Chart      string `json:"chart"`
-	Version    string `json:"version"`
-	Attempts   int    `json:"attempts"`
+// Symlink targets must stay within the fixture root, which can span repositories.
+type Symlink struct {
+	Path   string
+	Target string
 }
 
-type symlink struct {
-	Path   string `json:"path"`
-	Target string `json:"target"`
+// Mode keeps a zero permission mask distinct from an absent chmod operation.
+type Mode struct {
+	Path string
+	Mode uint32
 }
 
-type mode struct {
-	Path string `json:"path"`
-	Mode uint32 `json:"mode"`
+// Blob identifies a path in a named commit for missing-object and gitlink operations.
+type Blob struct {
+	Commit string
+	Path   string
 }
 
-type blob struct {
-	Commit string `json:"commit"`
-	Path   string `json:"path"`
+// Reference points a named Git ref at a fixture commit during setup.
+type Reference struct {
+	Repository string
+	Name       string
+	Commit     string
 }
 
-type reference struct {
-	Repository string `json:"repository"`
-	Name       string `json:"name"`
-	Commit     string `json:"commit"`
-}
-
-type fileUse struct {
-	Path     string   `json:"path"`
-	Cases    []string `json:"cases"`
-	Purpose  string   `json:"purpose"`
-	Package  string   `json:"package,omitempty"`
-	Consumer string   `json:"consumer,omitempty"`
-}
-
-// Case requires an explicit cache policy and ordered edits or invocations.
+// Case orders edits and CLI invocations over the same checkout.
 type Case struct {
-	Name          string            `json:"name"`
-	Description   string            `json:"description"`
-	Setup         []Operation       `json:"setup"`
-	Directory     string            `json:"directory,omitempty"`
-	Env           map[string]string `json:"env"`
-	Cache         ReplayCache       `json:"cache"`
-	Steps         []Step            `json:"steps"`
-	ProducerMoves []ProducerMove    `json:"producerMoves,omitempty"`
+	Setup         []Operation
+	Directory     string
+	Env           map[string]string
+	ReuseCache    bool
+	Steps         []Step
+	ProducerMoves []ProducerMove
 }
 
 // ProducerMove identifies the fixture declarations that own a moved object.
 type ProducerMove struct {
-	Suppressed bool     `json:"suppressed,omitempty"`
-	Steps      []string `json:"steps,omitempty"`
-	Cluster    string   `json:"cluster,omitempty"`
-	APIVersion string   `json:"apiVersion"`
-	Kind       string   `json:"kind"`
-	Namespace  string   `json:"namespace,omitempty"`
-	Name       string   `json:"name"`
-	From       Producer `json:"from"`
-	To         Producer `json:"to"`
+	Suppressed bool
+	Steps      []string
+	Cluster    string
+	APIVersion string
+	Kind       string
+	Namespace  string
+	Name       string
+	From       Producer
+	To         Producer
 }
 
 // Producer identifies a named declaration or an entry with no Flux owner.
 type Producer struct {
 	manifest.NamedResource
 
-	Path string `json:"path,omitempty"`
-}
-
-// ReplayCache declares whether a later replay retains the previous cache.
-type ReplayCache struct {
-	Repeat string `json:"repeat"`
+	Path string
 }
 
 // Step permits exactly one edit or invocation.
 type Step struct {
-	ID     string      `json:"id"`
-	Edit   *Operation  `json:"edit,omitempty"`
-	Invoke *Invocation `json:"invoke,omitempty"`
+	ID     string
+	Edit   *Operation
+	Invoke *Invocation
 }
 
-// Invocation requires a declared exit code and, for authored scenarios, both stream expectations.
+// Invocation requires an exit code and an independent verification policy.
 type Invocation struct {
-	ProbeGeneratorPath        string               `json:"probeGeneratorPath,omitempty"`
-	ProbeExits                [2]int               `json:"probeExits,omitempty"`
-	ProbeClusters             [2]string            `json:"probeClusters,omitempty"`
-	ProbeNamespaceIndependent bool                 `json:"probeNamespaceIndependent,omitempty"`
-	ProbeSourceRoot           string               `json:"probeSourceRoot,omitempty"`
-	OutOfScope                []OutOfScopeDocument `json:"outOfScope,omitempty"`
-	ImplicitBase              string               `json:"implicitBase,omitempty"`
-	Argv                      []string             `json:"argv"`
-	Transport                 []Response           `json:"transport,omitempty"`
-	Env                       map[string]string    `json:"env,omitempty"`
-	Cache                     cacheSelection       `json:"cache"`
-	Expect                    Expectation          `json:"expect"`
+	ProbeUnlabelled           []manifest.NamedResource
+	ProbeGeneratorPath        string
+	ProbeExits                [2]int
+	RejectionBuilds           [2]BuildReport
+	ProbeClusters             [2]string
+	ProbeNamespaceIndependent bool
+	ProbeSourceRoot           string
+	OutOfScope                []OutOfScopeDocument
+	ImplicitBase              string
+	Argv                      []string
+	Transport                 []Response
+	Env                       map[string]string
+	Cache                     cacheSelection
+	Code                      *int
+}
+
+// BuildReport pins the complete standalone streams for a pair rejected before a diff report exists.
+type BuildReport struct {
+	Stdout, Stderr string
 }
 
 const baseSnapshot = "base"
 
 // OutOfScopeDocument names a full-build document outside the diff's paired scope.
 type OutOfScopeDocument struct {
-	Side       string `json:"side"`
-	Cluster    string `json:"cluster,omitempty"`
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Namespace  string `json:"namespace,omitempty"`
-	Name       string `json:"name"`
-	Reason     string `json:"reason"`
-	Ownerless  bool   `json:"ownerless,omitempty"`
+	Side       string
+	Cluster    string
+	APIVersion string
+	Kind       string
+	Namespace  string
+	Name       string
+	Reason     string
+	Ownerless  bool
 }
 
 type cacheSelection struct {
-	Name  string `json:"name,omitempty"`
-	Reset bool   `json:"reset,omitempty"`
-}
-
-// Expectation always requires Code, including for a successful invocation.
-type Expectation struct {
-	Stdout string `json:"stdout,omitempty"`
-	Stderr string `json:"stderr,omitempty"`
-	Code   *int   `json:"code"`
+	Name  string
+	Reset bool
 }
 
 // Response limits fixture transport to a declared host, method, and path.
 type Response struct {
-	Host    string            `json:"host"`
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Status  int               `json:"status,omitempty"`
-	Error   string            `json:"error,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Body    string            `json:"body,omitempty"`
-}
-
-func load(dir string, mode fixtureMode) (*Schema, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "scenario.json"))
-	if err != nil {
-		return nil, fmt.Errorf("read scenario: %w", err)
-	}
-	s := Schema{mode: mode}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil {
-		return nil, fmt.Errorf("parse scenario: %w", err)
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("scenario requires one JSON value")
-	}
-	if err := s.validate(dir); err != nil {
-		return nil, err
-	}
-	return &s, nil
+	Host    string
+	Method  string
+	Path    string
+	Status  int
+	Error   string
+	Headers map[string]string
+	Body    string
 }
 
 func local(path string) bool {
 	return filepath.IsLocal(path) && !strings.Contains(path, "\\")
 }
 
-func (s *Schema) validate(dir string) error {
-	if s.mode == authored {
-		if s.Source.Repository == "" || len(s.Source.Revision) != 40 || len(s.Source.Paths) == 0 ||
-			s.Source.Reductions == "" {
-			return fmt.Errorf("scenario requires pinned source provenance")
-		}
-		if _, err := hex.DecodeString(s.Source.Revision); err != nil {
-			return fmt.Errorf("invalid source revision: %w", err)
+func (g *Generated) validate() error {
+	source := &g.Schema.Source
+	if source.Seed == nil || !json.Valid(source.Choices) {
+		return fmt.Errorf("generated scenario requires seed and resolved choices")
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.Files)) {
+		if !local(name) || !fs.ValidPath(name) || name == "." {
+			return fmt.Errorf("invalid generated input path %q", name)
 		}
 	}
+	return g.Schema.validate()
+}
+
+func (s *Schema) validate() error {
 	if s.Inputs != "" && !local(s.Inputs) {
 		return fmt.Errorf("inputs path escapes scenario")
 	}
@@ -316,15 +273,7 @@ func (s *Schema) validate(dir string) error {
 	if overlayErr := s.validateOverlayOperations(overlays, commitRepos, repos); overlayErr != nil {
 		return overlayErr
 	}
-	names, err := s.validateCases(dir, overlays, commitRepos, repos)
-	if err != nil {
-		return err
-	}
-	return s.validateInputs(names, repos)
-}
-
-func (s *Schema) validateInputs(names, repos map[string]bool) error {
-	if err := s.validateFileUses(names, repos); err != nil {
+	if err := s.Case.validate(overlays, commitRepos, repos); err != nil {
 		return err
 	}
 	if err := validateResponses(s.Transport); err != nil {
@@ -333,32 +282,6 @@ func (s *Schema) validateInputs(names, repos map[string]bool) error {
 	for _, token := range s.Tokens {
 		if !treePath(token.File, repos) || token.Sentinel == "" || token.Value == "" {
 			return fmt.Errorf("invalid source token %q", token.File)
-		}
-	}
-	return nil
-}
-
-func (s *Schema) validateFileUses(names, repos map[string]bool) error {
-	for _, f := range s.Files {
-		if !local(f.Path) || len(f.Cases) == 0 || f.Purpose == "" {
-			return fmt.Errorf("invalid file use %q", f.Path)
-		}
-		switch f.Package {
-		case "", "failure", "excluded":
-			if f.Consumer != "" {
-				return fmt.Errorf("only a component declares a consumer")
-			}
-		case "component":
-			if !treePath(f.Consumer, repos) {
-				return fmt.Errorf("component consumer escapes fixture")
-			}
-		default:
-			return fmt.Errorf("invalid package role %q", f.Package)
-		}
-		for _, name := range f.Cases {
-			if !names[name] {
-				return fmt.Errorf("unknown file-use case %q", name)
-			}
 		}
 	}
 	return nil
@@ -438,7 +361,7 @@ func (s *Schema) validateOverlayOperations(
 		for i := range o.Operations {
 			op := &o.Operations[i]
 			if !op.overlayEligible() {
-				return fmt.Errorf("overlay operations require delete, rename, chmod, symlink, cacheFailure or registry")
+				return fmt.Errorf("overlay operations require delete, rename, chmod, symlink or cacheFailure")
 			}
 			if err := validateOperation(op, overlays, commitRepos, repos); err != nil {
 				return err
@@ -448,41 +371,15 @@ func (s *Schema) validateOverlayOperations(
 	return nil
 }
 
-func (s *Schema) validateCases(
-	dir string,
-	overlays map[string]bool,
-	commitRepos map[string]string,
-	repos map[string]bool,
-) (map[string]bool, error) {
-	validateInvoke := func(inv *Invocation) error { return s.validateInvocation(dir, inv) }
-	names := map[string]bool{}
-	for i := range s.Cases {
-		c := &s.Cases[i]
-		if c.Name == "" || names[c.Name] || c.Description == "" {
-			return nil, fmt.Errorf("invalid case %q", c.Name)
-		}
-		names[c.Name] = true
-		if c.Cache.Repeat != resetReplay && c.Cache.Repeat != "reuse" {
-			return nil, fmt.Errorf("case %s requires cache repeat reset or reuse", c.Name)
-		}
-		for i := range c.Setup {
-			if err := validateOperation(&c.Setup[i], overlays, commitRepos, repos); err != nil {
-				return nil, err
-			}
-		}
-		if err := c.validateSteps(validateInvoke, overlays, commitRepos, repos); err != nil {
-			return nil, err
+func (c *Case) validate(overlays map[string]bool, commits map[string]string, repos map[string]bool) error {
+	for i := range c.Setup {
+		if err := validateOperation(&c.Setup[i], overlays, commits, repos); err != nil {
+			return err
 		}
 	}
-	return names, nil
-}
-
-func (c *Case) validateSteps(
-	validateInvoke func(*Invocation) error, overlays map[string]bool, commits map[string]string, repos map[string]bool,
-) error {
 	ids := map[string]bool{}
 	if len(c.Steps) == 0 {
-		return fmt.Errorf("case %s has no steps", c.Name)
+		return fmt.Errorf("replay requires at least one step")
 	}
 	for _, step := range c.Steps {
 		if step.ID == "" || ids[step.ID] || (step.Edit == nil) == (step.Invoke == nil) {
@@ -496,7 +393,7 @@ func (c *Case) validateSteps(
 			if err := validateOperation(step.Edit, overlays, commits, repos); err != nil {
 				return fmt.Errorf("edit %s: %w", step.ID, err)
 			}
-		} else if err := validateInvoke(step.Invoke); err != nil {
+		} else if err := validateInvocation(step.Invoke); err != nil {
 			return err
 		}
 	}
@@ -521,7 +418,7 @@ func validateProbeEvidence(inv *Invocation) error {
 	return nil
 }
 
-func (s *Schema) validateInvocation(dir string, inv *Invocation) error {
+func validateInvocation(inv *Invocation) error {
 	if err := validateProbeEvidence(inv); err != nil {
 		return err
 	}
@@ -529,28 +426,14 @@ func (s *Schema) validateInvocation(dir string, inv *Invocation) error {
 	if err := validateResponses(inv.Transport); err != nil {
 		return err
 	}
-	if len(inv.Argv) == 0 || inv.Expect.Code == nil {
+	if len(inv.Argv) == 0 || inv.Code == nil {
 		return fmt.Errorf("invocation requires argv and an exit code")
+	}
+	if code := *inv.Code; code != 0 && code != 1 {
+		return fmt.Errorf("invalid invocation exit %d", code)
 	}
 	if inv.Cache.Name != "" && !local(inv.Cache.Name) {
 		return fmt.Errorf("invalid cache name %q", inv.Cache.Name)
-	}
-	if s.mode == generated {
-		if inv.Expect.Stdout != "" || inv.Expect.Stderr != "" {
-			return fmt.Errorf("generated invocation permits no stream expectations")
-		}
-		return nil
-	}
-	if inv.Expect.Stdout == "" || inv.Expect.Stderr == "" {
-		return fmt.Errorf("authored invocation requires stdout and stderr expectations")
-	}
-	for _, path := range []string{inv.Expect.Stdout, inv.Expect.Stderr} {
-		if !local(path) || !strings.HasPrefix(path, "expect/") {
-			return fmt.Errorf("invalid expectation path %q", path)
-		}
-		if _, err := os.Stat(filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("read expectation: %w", err)
-		}
 	}
 	return nil
 }
@@ -591,7 +474,7 @@ func validateOperation(
 
 func validateOperationAction(op *Operation) error {
 	count := 0
-	for _, set := range []bool{op.Overlay != "", op.Commit != "", op.Delete != "", op.Rename != nil, op.Chmod != nil, op.Symlink != nil, op.CacheFailure != nil, op.Shallow != "", op.MissingBlob != nil, op.Ref != nil, op.NoGit != "", op.Submodule != nil, op.Registry != nil} {
+	for _, set := range []bool{op.Overlay != "", op.Commit != "", op.Delete != "", op.Rename != nil, op.Chmod != nil, op.Symlink != nil, op.CacheFailure != nil, op.Shallow != "", op.MissingBlob != nil, op.Ref != nil, op.NoGit != "", op.Submodule != nil} {
 		if set {
 			count++
 		}
@@ -606,19 +489,11 @@ func validateOperationAction(op *Operation) error {
 			return fmt.Errorf("invalid cache failure operation")
 		}
 	}
-	if registry := op.Registry; registry != nil {
-		if !local(registry.Chart) || len(registry.Files) == 0 || registry.Sentinel == "" {
-			return fmt.Errorf("registry requires a local chart, source files and a sentinel")
-		}
-	}
 	return nil
 }
 
 func validateOperationPaths(op *Operation, commits map[string]string, repos map[string]bool) error {
 	paths := []string{op.Delete}
-	if op.Registry != nil {
-		paths = append(paths, op.Registry.Files...)
-	}
 	if op.Symlink != nil {
 		link := op.Symlink
 		if link.Target == "" || filepath.IsAbs(link.Target) || strings.Contains(link.Target, "\\") ||

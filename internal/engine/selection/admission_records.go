@@ -94,12 +94,20 @@ func (c *admissionClosure) sourceForOccurrence(
 	id manifest.NamedResource, occurrence *OccurrenceFacts,
 ) manifest.NamedResource {
 	record, _ := c.facts.SelectionIndex().Lookup(id)
-	if record.Builder != "" && (c.incoming(id).Obj == nil || record.BuilderOwner == c.owner) {
-		for i := range record.Productions {
-			production := &record.Productions[i]
-			if production.Owner == record.BuilderOwner && production.Source != (manifest.NamedResource{}) {
-				return production.Source
-			}
+	// A pending emission has no file coordinates. Its indexed parent still identifies the source.
+	owner := record.BuilderOwner
+	if c.incoming(id).Obj != nil {
+		owner = c.owner
+	}
+	prepared := record.Builder != "" && owner == record.BuilderOwner
+	var indexed []manifest.Production
+	if prepared || owner != (manifest.NamedResource{}) && owner == record.Parent {
+		indexed = record.Productions
+	}
+	for i := range indexed {
+		production := &indexed[i]
+		if production.Owner == owner && production.Source != (manifest.NamedResource{}) {
+			return production.Source
 		}
 	}
 	known := occurrence != nil
@@ -677,13 +685,19 @@ func (e *declarationEvidence) allowsOwner(owner manifest.NamedResource) bool {
 }
 
 // A changed input can arrive before the entry producer publishes the effective reader.
-func (c *admissionClosure) canPromoteReader(id manifest.NamedResource) bool {
+func (c *admissionClosure) promoteReader(id manifest.NamedResource, role admissionRole) {
 	route := c.proposal.entry
-	if !c.context.Frozen || route == nil || route.Producer != (manifest.NamedResource{}) {
-		return true
+	if c.context.Frozen && route != nil && route.Producer == (manifest.NamedResource{}) {
+		evidence := c.declarationEvidence(id, nil)
+		if !evidence.accepted && !evidence.authored && !Root(*c.capturedRoot(id)).InitialIndependent {
+			// An indexed reference cannot authorize the reader before its owner publishes it.
+			if !c.outsideEntry(evidence.owner, id) {
+				c.requireDeclarationParent(evidence.owner, false)
+			}
+			return
+		}
 	}
-	evidence := c.declarationEvidence(id, nil)
-	return evidence.accepted || evidence.authored || Root(*c.capturedRoot(id)).InitialIndependent
+	c.assignRole(id, role)
 }
 
 func (c *admissionClosure) declarationEvidence(id manifest.NamedResource, root *RootResult) declarationEvidence {
@@ -775,6 +789,10 @@ func (c *admissionClosure) classifyAuthoredDeclaration(
 	authored := located && rawCandidate && store.RawDeclarationAuthority(c.facts.SelectionIndex(), id, false)
 	inputNeeded := sourceNeeded && authored
 	acquire := inputNeeded || c.states[id].requested && c.bootstrapPrerequisite(id)
+	// A changed file can identify a reader after its package leaves the active tree.
+	if scope.Eligibility == RootInactive && !acquire {
+		return
+	}
 	if root.Owner != (manifest.NamedResource{}) && !acquire && !authored {
 		evidence.owner = root.Owner
 		return

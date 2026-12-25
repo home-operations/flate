@@ -3,6 +3,10 @@ package base
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	_ "github.com/home-operations/flate/internal/engine/kustomize/krusty" // Standalone controller tests MUST install the process scope owner before parsing.
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
@@ -29,11 +33,12 @@ func TestParseChildren_SkippedDiagnostics(t *testing.T) {
 					Detail:   []string{"VALUE"},
 				},
 			},
-			Document: map[string]any{
-				"apiVersion": "v1", "kind": manifest.KindSecret,
-				"metadata":   map[string]any{"name": "input"},
-				"stringData": map[string]any{"VALUE": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
-			},
+			Document: manifesttest.Document(
+				&corev1.Secret{
+					Name:       "input",
+					StringData: map[string]string{"VALUE": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+				},
+			),
 		},
 	}
 	result1 := e.ParseChildren(owner, docs, manifest.ParseDocOptions{})

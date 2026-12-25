@@ -10,6 +10,11 @@ import (
 	"testing"
 	"time"
 
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,13 +32,8 @@ func TestTemplate_HistoryPolicyProjection(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	chartDir := t.TempDir()
-	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
-		t,
-		chartDir,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: original}\n",
-	)
+	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, chartDir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "original", nil))
 	directory := t.TempDir()
 	renderer := NewClient(cachetest.New(t, directory, cache.New), nil)
 	hr := newHR()
@@ -154,7 +155,7 @@ func TestTemplate_HistoryPolicyProjection(t *testing.T) {
 		{"chart ref", `{"chartRef":{"kind":"HelmChart","name":"other","namespace":"flux-system"}}`, false},
 		{"depends on", `{"dependsOn":[{"name":"dependency","readyExpr":"true"}]}`, false},
 		{"values from", `{"valuesFrom":[{"kind":"ConfigMap","name":"values","valuesKey":"key","targetPath":"root","optional":true}]}`, false},
-		{"health expressions", `{"healthCheckExprs":[{"apiVersion":"v1","kind":"Pod","current":"true"}]}`, false},
+		{"health expressions", manifesttest.MergePatch(&helmv2.HelmReleaseSpec{HealthCheckExprs: []fluxpatch.CustomHealthCheck{{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Pod", Current: "true"}}}), false},
 		{"post render strategy", `{"postRenderStrategy":"separate"}`, false},
 		{"common annotations", `{"commonMetadata":{"annotations":{"policy":"changed"}}}`, false},
 		{"release name", `{"releaseName":"different"}`, false},
@@ -229,12 +230,12 @@ func TestTemplate_SelectedActionHistory(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	chartDir := t.TempDir()
-	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(
 		t,
 		chartDir,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}'}\n",
+		manifesttest.ConfigMap("", "{{ .Release.Name }}", nil),
 	)
 
 	t.Run("install", func(t *testing.T) {
@@ -366,7 +367,7 @@ func TestPreviousRender_InlineOCITemplatePolicy(t *testing.T) {
 		{"url", func(h *manifest.HelmRelease) { h.HelmReleaseSpec.Chart.Spec.URL += "/other" }},
 		{"ref", func(h *manifest.HelmRelease) { h.HelmReleaseSpec.Chart.Spec.Reference.Tag = "next" }},
 		{"selector", func(h *manifest.HelmRelease) {
-			h.HelmReleaseSpec.Chart.Spec.LayerSelector = &sourcev1.OCILayerSelector{MediaType: "application/vnd.cncf.helm.chart.content.v1.tar+gzip", Operation: sourcev1.OCILayerExtract}
+			h.HelmReleaseSpec.Chart.Spec.LayerSelector = &sourcev1.OCILayerSelector{MediaType: helmregistry.ChartLayerMediaType, Operation: sourcev1.OCILayerExtract}
 		}},
 		{"metadata", func(h *manifest.HelmRelease) { h.HelmReleaseSpec.Chart.ObjectMeta.Labels["label"] = "two" }},
 		{"interval", func(h *manifest.HelmRelease) { h.HelmReleaseSpec.Chart.Spec.Interval.Duration *= 2 }},

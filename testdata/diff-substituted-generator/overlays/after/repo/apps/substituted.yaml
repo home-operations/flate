@@ -1,3 +1,0 @@
-replicas: 2
-greeting: ${GREETING}
-default: ${MISSING:=hello}

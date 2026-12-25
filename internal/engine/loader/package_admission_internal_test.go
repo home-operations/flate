@@ -9,17 +9,29 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPackages_RootAdmission(t *testing.T) {
 	t.Parallel()
-	source := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: cluster, namespace: flux-system}\nspec: {url: oci://fixture.invalid/cluster}\n"
-	configMap := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values}\n"
+	source := manifesttest.YAML(
+		&sourcev1.OCIRepository{
+			Name:      "cluster",
+			Namespace: "flux-system",
+			Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/cluster"},
+		},
+	)
+	configMap := manifesttest.YAML(manifesttest.ConfigMap("", "values", nil))
 	for _, tc := range []struct {
 		name     string
 		files    map[string]string
@@ -33,15 +45,15 @@ func TestPackages_RootAdmission(t *testing.T) {
 		},
 		{
 			name:  "native operands",
-			files: map[string]string{"one/kustomization.yaml": "resources: [../operand]\n", "operand/kustomization.yaml": "resources: [source.yaml]\n", "operand/source.yaml": source},
+			files: map[string]string{"one/kustomization.yaml": manifesttest.Resources("../operand"), "operand/kustomization.yaml": manifesttest.Resources("source.yaml"), "operand/source.yaml": source},
 			want:  map[string]bool{"one": true, "operand": false},
 		},
 		{
 			name: "shared native operand",
 			files: map[string]string{
-				"one/kustomization.yaml":    "resources: [../shared]\n",
-				"two/kustomization.yaml":    "resources: [../shared]\n",
-				"shared/kustomization.yaml": "resources: [source.yaml]\n",
+				"one/kustomization.yaml":    manifesttest.Resources("../shared"),
+				"two/kustomization.yaml":    manifesttest.Resources("../shared"),
+				"shared/kustomization.yaml": manifesttest.Resources("source.yaml"),
 				"shared/source.yaml":        source,
 			},
 			want: map[string]bool{"one": true, "two": true, "shared": false},
@@ -49,14 +61,14 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "generator only",
 			files: map[string]string{
-				"gen/kustomization.yaml": "configMapGenerator: [{name: generated, literals: [value=retained]}]\n",
+				"gen/kustomization.yaml": manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", LiteralSources: []string{"value=retained"}}}}),
 			},
 			want: map[string]bool{"gen": true},
 		},
 		{
 			name: "inactive generator only",
 			files: map[string]string{
-				"gen/kustomization.yaml": "configMapGenerator: [{name: generated, literals: [value=retained]}]\n",
+				"gen/kustomization.yaml": manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", LiteralSources: []string{"value=retained"}}}}),
 			},
 			inactive: "gen/kustomization.yaml",
 			want:     map[string]bool{"gen": false},
@@ -64,16 +76,16 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "owned generator only",
 			files: map[string]string{
-				"one/kustomization.yaml": "resources: [../gen]\n",
-				"gen/kustomization.yaml": "configMapGenerator: [{name: generated, literals: [value=retained]}]\n",
+				"one/kustomization.yaml": manifesttest.Resources("../gen"),
+				"gen/kustomization.yaml": manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", LiteralSources: []string{"value=retained"}}}}),
 			},
 			want: map[string]bool{"one": true, "gen": false},
 		},
 		{
 			name: "components and generators",
 			files: map[string]string{
-				"one/kustomization.yaml":       "components: [../component]\nconfigMapGenerator: [{name: values, files: [../generated/source.yaml]}]\n",
-				"component/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [source.yaml]\n",
+				"one/kustomization.yaml":       manifesttest.YAML(types.Kustomization{Components: []string{"../component"}, ConfigMapGenerator: []types.ConfigMapArgs{{Name: "values", FileSources: []string{"../generated/source.yaml"}}}}),
+				"component/kustomization.yaml": manifesttest.YAML(types.Kustomization{APIVersion: types.ComponentVersion, Kind: types.ComponentKind, Resources: []string{"source.yaml"}}),
 				"component/source.yaml":        source,
 				"generated/source.yaml":        source,
 			},
@@ -82,16 +94,16 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "explicit composition",
 			files: map[string]string{
-				"kustomization.yaml":     "resources: [one, two]\n",
-				"one/kustomization.yaml": "resources: [source.yaml]\n", "one/source.yaml": source,
-				"two/kustomization.yaml": "resources: [source.yaml]\n", "two/source.yaml": source,
+				"kustomization.yaml":     manifesttest.Resources("one", "two"),
+				"one/kustomization.yaml": manifesttest.Resources("source.yaml"), "one/source.yaml": source,
+				"two/kustomization.yaml": manifesttest.Resources("source.yaml"), "two/source.yaml": source,
 			},
 			want: map[string]bool{".": true, "one": false, "two": false},
 		},
 		{
 			name: "application ownership",
 			files: map[string]string{
-				"one/owner.yaml":  testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
+				"one/owner.yaml":  manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
 				"two/source.yaml": source,
 			},
 			want: map[string]bool{"one": true, "two": false},
@@ -99,7 +111,7 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "nested claims preserve sibling prefixes",
 			files: map[string]string{
-				"one/owner.yaml":          testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
+				"one/owner.yaml":          manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
 				"two/source.yaml":         source,
 				"two/nested/source.yaml":  source,
 				"two-sibling/source.yaml": source,
@@ -109,7 +121,7 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "host case and separators in application claims",
 			files: map[string]string{
-				"one/owner.yaml":          testutil.KustomizationYAML("one", "apps", "  path: './TWO\\K'\n"),
+				"one/owner.yaml":          manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./TWO\\K")),
 				"two/k/source.yaml":       source,
 				"two/k-other/source.yaml": source,
 			},
@@ -118,9 +130,9 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "native and application claims agree",
 			files: map[string]string{
-				"one/kustomization.yaml": "resources: [owner.yaml, ../two]\n",
-				"one/owner.yaml":         testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
-				"two/kustomization.yaml": "resources: [source.yaml]\n",
+				"one/kustomization.yaml": manifesttest.Resources("owner.yaml", "../two"),
+				"one/owner.yaml":         manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
+				"two/kustomization.yaml": manifesttest.Resources("source.yaml"),
 				"two/source.yaml":        source,
 			},
 			want: map[string]bool{"one": true, "two": false},
@@ -128,35 +140,35 @@ func TestPackages_RootAdmission(t *testing.T) {
 		{
 			name: "mutual application ownership",
 			files: map[string]string{
-				"one/owner.yaml": testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
-				"two/owner.yaml": testutil.KustomizationYAML("two", "apps", "  path: ./one\n"),
+				"one/owner.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
+				"two/owner.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "two", "./one")),
 			},
 			want: map[string]bool{"one": true, "two": false},
 		},
 		{
 			name: "transitive application cycle",
 			files: map[string]string{
-				"one/owner.yaml":   testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
-				"two/owner.yaml":   testutil.KustomizationYAML("two", "apps", "  path: ./three\n"),
-				"three/owner.yaml": testutil.KustomizationYAML("three", "apps", "  path: ./one\n"),
+				"one/owner.yaml":   manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
+				"two/owner.yaml":   manifesttest.YAML(manifesttest.Kustomization("apps", "two", "./three")),
+				"three/owner.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "three", "./one")),
 			},
 			want: map[string]bool{"one": true, "two": false, "three": false},
 		},
 		{
 			name: "transitively owned application cycle",
 			files: map[string]string{
-				"outer/owner.yaml": testutil.KustomizationYAML("outer", "apps", "  path: ./one\n"),
-				"one/owner.yaml":   testutil.KustomizationYAML("one", "apps", "  path: ./two\n"),
-				"two/owner.yaml":   testutil.KustomizationYAML("two", "apps", "  path: ./three\n"),
-				"three/owner.yaml": testutil.KustomizationYAML("three", "apps", "  path: ./one\n"),
+				"outer/owner.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "outer", "./one")),
+				"one/owner.yaml":   manifesttest.YAML(manifesttest.Kustomization("apps", "one", "./two")),
+				"two/owner.yaml":   manifesttest.YAML(manifesttest.Kustomization("apps", "two", "./three")),
+				"three/owner.yaml": manifesttest.YAML(manifesttest.Kustomization("apps", "three", "./one")),
 			},
 			want: map[string]bool{"outer": true, "one": false, "two": false, "three": false},
 		},
 		{
 			name: "self application anchors",
 			files: map[string]string{
-				"one/owner.yaml": testutil.KustomizationYAML("same", "apps", "  path: ./one\n  sourceRef: {kind: GitRepository, name: local}\n"),
-				"two/owner.yaml": testutil.KustomizationYAML("same", "apps", "  path: ./two\n  sourceRef: {kind: GitRepository, name: local}\n"),
+				"one/owner.yaml": manifesttest.YAML(manifesttest.KustomizationFrom("apps", "same", "./one", manifesttest.GitSource("", "local"))),
+				"two/owner.yaml": manifesttest.YAML(manifesttest.KustomizationFrom("apps", "same", "./two", manifesttest.GitSource("", "local"))),
 			},
 			want: map[string]bool{"one": true, "two": true},
 		},
@@ -236,14 +248,11 @@ func TestPackages_AliasApplicationOwnership(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"one/owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps",
-			"  path: ./two\n  sourceRef: {kind: GitRepository, name: self}\n"))},
-		"two/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child, namespace: apps}\n"),
-		},
-		"two-sibling/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling, namespace: apps}\n"),
-		},
+		"one/owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "owner", "./two", manifesttest.GitSource("", "self")),
+		),
+		"two/cm.yaml":         manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "child", nil)),
+		"two-sibling/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "sibling", nil)),
 	}
 	st := store.New()
 	st.SetArtifact(
@@ -279,12 +288,27 @@ func TestPackages_UnboundSourceScope(t *testing.T) {
 				t.Run(strconv.FormatBool(compact), func(t *testing.T) {
 					t.Parallel()
 					files := map[string]string{
-						"one/owner.yaml": testutil.KustomizationYAML(
-							"owner", "apps", "  path: ./target\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+						"one/owner.yaml": manifesttest.YAML(
+							manifesttest.KustomizationFrom(
+								"apps",
+								"owner",
+								"./target",
+								manifesttest.GitSource("", "cluster"),
+							),
 						),
-						"one/source.yaml":    "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/one'}\n",
-						"two/source.yaml":    "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/two'}\n",
-						"target/source.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: target, namespace: apps}\nspec: {url: oci://fixture.invalid/target}\n",
+						"one/source.yaml": manifesttest.YAML(
+							manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/one"),
+						),
+						"two/source.yaml": manifesttest.YAML(
+							manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/two"),
+						),
+						"target/source.yaml": manifesttest.YAML(
+							&sourcev1.OCIRepository{
+								Name:      "target",
+								Namespace: "apps",
+								Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/target"},
+							},
+						),
 					}
 					name := pinnedDirectory + "/source.yaml"
 					files[name] = strings.Replace(
@@ -322,13 +346,15 @@ func TestPackages_AdmissionRetiresWorkingTreeEvidence(t *testing.T) {
 			source := &manifest.GitRepository{Name: "cluster", Namespace: "control"}
 			st.AddObject(source)
 			files := fstest.MapFS{
-				"flux/owner.yaml": {Data: []byte(testutil.KustomizationYAML("root", "control",
-					"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n"))},
-				"apps/phantom.yaml": {Data: []byte(testutil.KustomizationYAML("phantom", "control",
-					"  path: ./phantom\n"))},
+				"flux/owner.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom("control", "root", "./apps", manifesttest.GitSource("", "cluster")),
+				),
+				"apps/phantom.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("control", "phantom", "./phantom"),
+				),
 			}
 			if tc.native {
-				files["apps/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [phantom.yaml]\n")}
+				files["apps/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("phantom.yaml"))}
 			}
 			st.SetArtifact(
 				manifest.BootstrapSourceID,
@@ -350,10 +376,8 @@ func TestPackages_AdmissionRetiresWorkingTreeEvidence(t *testing.T) {
 			st.SetArtifact(source.Named(), &store.SourceArtifact{
 				Provider:  store.ProviderCommit,
 				LocalPath: pin, LocalRoot: root, Content: "committed", FS: fstest.MapFS{
-					"apps/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-					"apps/cm.yaml": {
-						Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: pinned}\n"),
-					},
+					"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+					"apps/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "pinned", nil)),
 				},
 			})
 			_, err = l.Load(t.Context(), filepath.Join(pin, "apps"), manifest.NamedResource{}, nil)
@@ -422,25 +446,15 @@ func TestOccurrenceObject_SourceDeclarations(t *testing.T) {
 func sourceDeclarationsForTest(compact bool) fstest.MapFS {
 	files := fstest.MapFS{}
 	for _, dir := range []string{"one", "two"} {
-		first := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/" + dir + "', ref: {commit: '" + strings.Repeat(
-			"a",
-			40,
-		) + "'}}\n"
-		second := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/" + dir + "-second', ref: {commit: '" + strings.Repeat(
-			"b",
-			40,
-		) + "'}}\n"
-		body := "{}\n---\n" + first + "---\n" + second
+		source := func(suffix, letter string) *sourcev1.GitRepository {
+			obj := manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/"+dir+suffix)
+			obj.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: strings.Repeat(letter, 40)}
+			return obj
+		}
+		first, second := source("", "a"), source("-second", "b")
+		body := "{}\n---\n" + manifesttest.Manifests(first, second)
 		if compact {
-			body = "{}\n---\napiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(
-				strings.TrimSuffix(first, "\n"),
-				"\n",
-				"\n  ",
-			) + "\n- " + strings.ReplaceAll(
-				strings.TrimSuffix(second, "\n"),
-				"\n",
-				"\n  ",
-			) + "\n"
+			body = "{}\n---\n" + manifesttest.YAML(manifesttest.List(first, second))
 		}
 		files[dir+"/source.yaml"] = &fstest.MapFile{Data: []byte(body)}
 	}
@@ -503,11 +517,9 @@ func TestOccurrenceObject_SourceReplacement(t *testing.T) {
 					LocalPath: root,
 					Content:   side,
 					FS: fstest.MapFS{
-						"source.yaml": {
-							Data: []byte(
-								"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster, namespace: apps}\nspec: {url: 'https://fixture.invalid/" + side + "'}\n",
-							),
-						},
+						"source.yaml": manifesttest.ManifestFile(
+							manifesttest.GitRepository("apps", "cluster", "https://fixture.invalid/"+side),
+						),
 					},
 				}
 			}
@@ -564,7 +576,13 @@ func TestEntryRoots_DeclarationCoordinates(t *testing.T) {
 	for _, path := range []string{"one", "two"} {
 		files[path+"/producer.yaml"] = &fstest.MapFile{
 			Data: []byte(
-				"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: same, namespace: apps}\nspec: {resources: []}\n",
+				manifesttest.YAML(
+					&fluxopv1.ResourceSet{
+						Name:      "same",
+						Namespace: "apps",
+						Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+					},
+				),
 			),
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -48,9 +49,13 @@ func TestAdmit_CancellationDuringRound(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	input := &contextualCancellationFS{FS: fstest.MapFS{
-		"kustomization.yaml":      {Data: []byte("namespace: apps\nresources: [seed/child.yaml]\n")},
-		"seed/child.yaml":         {Data: []byte(testutil.KustomizationYAML("child", "", "  path: ./next\n"))},
-		"next/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"seed/child.yaml"}}),
+			),
+		},
+		"seed/child.yaml":         manifesttest.ManifestFile(manifesttest.Kustomization("", "child", "./next")),
+		"next/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}, target: "kustomization.yaml"}
 	st := store.New()
 	st.SetArtifact(
@@ -87,7 +92,7 @@ func TestAdmit_CancellationDuringProjection(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			input := &contextualCancellationFS{FS: fstest.MapFS{
-				"overlay/transformer/kustomization.yaml": {Data: []byte("resources: []\n")},
+				"overlay/transformer/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 			}, target: "overlay/transformer/kustomization.yaml"}
 			st := store.New()
 			st.SetArtifact(
@@ -137,8 +142,8 @@ func TestRegisterBuilt_CancellationDuringRound(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			input := &contextualCancellationFS{FS: fstest.MapFS{
-				"kustomization.yaml":      {Data: []byte("resources: []\n")},
-				"next/kustomization.yaml": {Data: []byte("resources: []\n")},
+				"kustomization.yaml":      {Data: []byte(manifesttest.Resources())},
+				"next/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 			}}
 			st := store.New()
 			source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: input}
@@ -211,7 +216,7 @@ func TestFinalizeIndex_AdmissionCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	input := &contextualCancellationFS{FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: []\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}, target: "kustomization.yaml", cancel: cancel}
 	st := store.New()
 	st.SetArtifact(

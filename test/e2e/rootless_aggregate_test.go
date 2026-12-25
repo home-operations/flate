@@ -3,15 +3,25 @@ package e2e_test
 import (
 	"testing"
 
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 	"github.com/home-operations/flate/test/e2e/internal/harness"
 )
 
-//nolint:paralleltest // cli.Run changes process-wide logging and environment.
-func TestE2E_RootlessAggregate(t *testing.T) {
-	for _, name := range []string{"plain-files", "compatible-packages-and-plain-files", "authored-builder-authority", "incompatible-packages", "generator-only-package", "generator-only-package-diff", "namespace-dependencies", "ancestor-bootstrap", "ancestor-bootstrap-indexed-producer"} {
-		t.Run(name, func(t *testing.T) {
-			fixture := harness.Open(t, "rootless-aggregate", name)
-			fixture.Check(t)
+//nolint:paralleltest // CLI fixtures change process-wide state.
+func TestE2E_EntryAssembly(t *testing.T) {
+	harness.RunRepositories(t, fluxgen.EntryAssemblyLayouts, fluxgen.GenerateEntryAssembly(false))
+	if seed, pinned := harness.ReplayFixtureSeed(t); pinned && fluxgen.EntryAlias(seed) {
+		t.Run("alias", func(t *testing.T) {
+			harness.CheckRepository(t, seed, harness.ExplorationCutoff(t), fluxgen.GenerateEntryAssembly(true))
 		})
 	}
+}
+
+func FuzzEntryAssembly(f *testing.F) {
+	f.Add(uint64(10), false)
+	f.Add(uint64(10), true)
+	f.Add(uint64(12), true)
+	f.Fuzz(func(t *testing.T, seed uint64, alias bool) {
+		harness.CheckRepository(t, seed, harness.ExplorationCutoff(t), fluxgen.GenerateEntryAssembly(alias))
+	})
 }

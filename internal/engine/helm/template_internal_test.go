@@ -7,6 +7,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"helm.sh/helm/v4/pkg/action"
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
@@ -16,39 +20,33 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestTemplate_CRDsPolicy(t *testing.T) {
 	t.Parallel()
-	const crd = `apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: widgets.example.com
-spec:
-  group: example.com
-  names:
-    kind: Widget
-    plural: widgets
-  scope: Namespaced
-  versions:
-    - name: v1
-      served: true
-      storage: true
-      schema:
-        openAPIV3Schema:
-          type: object
-`
-	const cm = `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: demo-cm
-  namespace: default
-data:
-  greeting: hello
-`
+	crd := manifesttest.YAML(
+		&apix.CustomResourceDefinition{
+			Name: "widgets.example.com",
+			Spec: apix.CustomResourceDefinitionSpec{
+				Group: "example.com",
+				Names: apix.CustomResourceDefinitionNames{Kind: "Widget", Plural: "widgets"},
+				Scope: "Namespaced",
+				Versions: []apix.CustomResourceDefinitionVersion{
+					{
+						Name:    "v1",
+						Served:  true,
+						Storage: true,
+						Schema:  &apix.CustomResourceValidation{OpenAPIV3Schema: &apix.JSONSchemaProps{Type: "object"}},
+					},
+				},
+			},
+		},
+	)
+	cm := manifesttest.YAML(manifesttest.ConfigMap("default", "demo-cm", map[string]string{"greeting": "hello"}))
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/crds/widgets.yaml", crd)
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", cm)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
@@ -83,12 +81,12 @@ data:
 func TestTemplate_ReleaseName(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(
 		t,
 		dir,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}', namespace: '{{ .Release.Namespace }}'}\n",
+		manifesttest.ConfigMap("{{ .Release.Namespace }}", "{{ .Release.Name }}", nil),
 	)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	for _, tc := range []struct{ name, target, explicit, want string }{
@@ -133,26 +131,19 @@ func TestTemplate_SelectedActionPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parsed2, err := manifest.ParseDoc(map[string]any{
-				"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-				"metadata": map[string]any{"name": "demo", "namespace": "default"},
-				"spec": map[string]any{
-					"chart": map[string]any{
-						"spec": map[string]any{
-							"chart":     "mychart",
-							"sourceRef": map[string]any{"kind": "GitRepository", "name": "chart-repo"},
-						},
-					},
-					"install": map[string]any{
-						"crds":                     string(tc.install),
-						"disableOpenAPIValidation": tc.installOpenAPI,
-					},
-					"upgrade": map[string]any{
-						"crds":                     string(tc.upgrade),
-						"disableOpenAPIValidation": tc.upgradeOpenAPI,
-					},
-				},
-			}, manifest.ParseDocOptions{})
+			demo := testutil.HelmRelease(
+				"demo",
+				"default",
+				"mychart",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "chart-repo"},
+			)
+			demo.Spec.Install = &helmv2.Install{CRDs: tc.install, DisableOpenAPIValidation: tc.installOpenAPI}
+			demo.Spec.Upgrade = &helmv2.Upgrade{CRDs: tc.upgrade, DisableOpenAPIValidation: tc.upgradeOpenAPI}
+			demo.Spec.Interval.Duration = 0
+			parsed2, err := manifest.ParseDoc(
+				manifesttest.Document(demo),
+				manifest.ParseDocOptions{},
+			)
 			parsed := parsed2.Object
 			assert.NoError(t, err)
 			hr := parsed.(*manifest.HelmRelease)
@@ -172,9 +163,9 @@ func TestTemplate_SelectedActionPolicy(t *testing.T) {
 
 func TestTemplate_MalformedCRDsPolicy(t *testing.T) {
 	t.Parallel()
-	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo-cm\n"
+	cm := manifesttest.YAML(manifesttest.ConfigMap("", "demo-cm", nil))
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/crds/a-valid.yaml", cm)
 	testutil.WriteFile(t, dir, "mychart/crds/bad.yaml", "apiVersion: [\n")
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", cm)
@@ -234,11 +225,11 @@ func TestTemplate_MalformedCRDsPolicy(t *testing.T) {
 
 func TestTemplate_MalformedSubchartCRDs(t *testing.T) {
 	t.Parallel()
-	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo-cm\n"
+	cm := manifesttest.YAML(manifesttest.ConfigMap("", "demo-cm", nil))
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/crds/valid.yaml", cm)
-	testutil.WriteFile(t, dir, "mychart/charts/child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 0.1.0\n")
+	testutil.WriteFile(t, dir, "mychart/charts/child/Chart.yaml", manifesttest.ChartMetadata("child", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/charts/child/crds/bad.yaml", cm+"---\napiVersion: [\n")
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", cm)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
@@ -267,18 +258,28 @@ func TestTemplate_MalformedSubchartCRDs(t *testing.T) {
 
 func TestTemplate_MalformedDisabledSubchartCRDs(t *testing.T) {
 	t.Parallel()
-	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo-cm\n"
+	cm := manifesttest.YAML(manifesttest.ConfigMap("", "demo-cm", nil))
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", `apiVersion: v2
-name: mychart
-version: 0.1.0
-dependencies:
-  - name: child
-    version: 0.1.0
-    condition: child.enabled
-`)
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "child:\n  enabled: false\n")
-	testutil.WriteFile(t, dir, "mychart/charts/child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 0.1.0\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{
+				APIVersion:   chart.APIVersionV2,
+				Name:         "mychart",
+				Version:      "0.1.0",
+				Dependencies: []*chart.Dependency{{Name: "child", Version: "0.1.0", Condition: "child.enabled"}},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/values.yaml",
+		manifesttest.YAML(chartcommon.Values{"child": map[string]bool{"enabled": false}}),
+	)
+	testutil.WriteFile(t, dir, "mychart/charts/child/Chart.yaml", manifesttest.ChartMetadata("child", "0.1.0"))
 	testutil.WriteFile(t, dir, "mychart/charts/child/crds/bad.yaml", "apiVersion: [\n")
 	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", cm)
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
@@ -345,7 +346,12 @@ func TestMergeChartValuesFiles_Cached(t *testing.T) {
 		Metadata: &chart.Metadata{Name: "mychart", Version: "0.1.0"},
 		Values:   map[string]any{"image": map[string]any{"tag": "default", "repository": "canonical"}},
 		Files: []*chartcommon.File{
-			{Name: "values-prod.yaml", Data: []byte("replicaCount: 3\nimage:\n  tag: v1\n")},
+			{
+				Name: "values-prod.yaml",
+				Data: []byte(
+					manifesttest.YAML(chartcommon.Values{"replicaCount": 3, "image": map[string]string{"tag": "v1"}}),
+				),
+			},
 		},
 	}
 	loaded := chartDescription{chart: ch, fingerprint: chartFixtureDescription(t, ch).fingerprint}
@@ -383,13 +389,13 @@ func TestMergeChartValuesFiles_DifferentKeysDontShare(t *testing.T) {
 	chA := &chart.Chart{
 		Metadata: &chart.Metadata{Name: "a", Version: "1.0.0"},
 		Files: []*chartcommon.File{
-			{Name: "prod.yaml", Data: []byte("kind: chartA\n")},
+			{Name: "prod.yaml", Data: []byte(manifesttest.YAML(map[string]string{"kind": "chartA"}))},
 		},
 	}
 	chB := &chart.Chart{
 		Metadata: &chart.Metadata{Name: "b", Version: "1.0.0"},
 		Files: []*chartcommon.File{
-			{Name: "prod.yaml", Data: []byte("kind: chartB\n")},
+			{Name: "prod.yaml", Data: []byte(manifesttest.YAML(map[string]string{"kind": "chartB"}))},
 		},
 	}
 
@@ -426,7 +432,7 @@ func TestMergeChartValuesFiles_UnfingerprintedChartsDontShare(t *testing.T) {
 				Metadata: &chart.Metadata{Name: name, Version: "1.0.0"},
 				Values:   map[string]any{"n": math.NaN()},
 				Files: []*chartcommon.File{
-					{Name: "prod.yaml", Data: []byte("k: " + name + "\n")},
+					{Name: "prod.yaml", Data: []byte(manifesttest.YAML(map[string]string{"k": name}))},
 				},
 			}
 			loaded := chartDescription{chart: ch, fingerprint: ""}
@@ -442,8 +448,8 @@ func TestMergeChartValuesFiles_OrderedPolicy(t *testing.T) {
 	t.Parallel()
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	ch := &chart.Chart{Metadata: &chart.Metadata{Name: "fixture", Version: "1.0.0"}, Files: []*chartcommon.File{
-		{Name: "first.yaml", Data: []byte("marker: first\n")},
-		{Name: "second.yaml", Data: []byte("marker: second\n")},
+		{Name: "first.yaml", Data: []byte(manifesttest.YAML(map[string]string{"marker": "first"}))},
+		{Name: "second.yaml", Data: []byte(manifesttest.YAML(map[string]string{"marker": "second"}))},
 	}}
 	loaded := chartDescription{chart: ch, fingerprint: chartFixtureDescription(t, ch).fingerprint}
 	for _, tc := range []struct {

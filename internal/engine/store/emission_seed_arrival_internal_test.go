@@ -3,6 +3,10 @@ package store
 import (
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -14,11 +18,13 @@ func TestRecordEmitted_SeedDocumentArrival(t *testing.T) {
 	s := New()
 	p := ownerID("publisher")
 	s.AddObject(&manifest.Kustomization{Name: p.Name, Namespace: p.Namespace})
-	doc := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindHelmRepository,
-		"metadata": map[string]any{"name": "shared", "namespace": "apps"},
-		"spec":     map[string]any{"url": "https://charts.example"},
-	}
+	doc := manifesttest.Document(
+		&sourcev1.HelmRepository{
+			Name:      "shared",
+			Namespace: "apps",
+			Spec:      sourcev1.HelmRepositorySpec{URL: "https://charts.example"},
+		},
+	)
 	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj := parsed.Object
 	assert.NoError(t, err)
@@ -104,11 +110,13 @@ func TestRecordEmitted_CrossGroupSeedDocumentArrival(t *testing.T) {
 	s := New()
 	p := ownerID("publisher")
 	s.AddObject(&manifest.Kustomization{Name: p.Name, Namespace: p.Namespace})
-	doc := map[string]any{
-		"apiVersion": manifest.SourceDomain + "/v1", "kind": manifest.KindHelmRepository,
-		"metadata": map[string]any{"name": "shared", "namespace": "apps"},
-		"spec":     map[string]any{"url": "https://charts.example"},
-	}
+	doc := manifesttest.Document(
+		&sourcev1.HelmRepository{
+			Name:      "shared",
+			Namespace: "apps",
+			Spec:      sourcev1.HelmRepositorySpec{URL: "https://charts.example"},
+		},
+	)
 	parsed3, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj := parsed3.Object
 	assert.NoError(t, err)

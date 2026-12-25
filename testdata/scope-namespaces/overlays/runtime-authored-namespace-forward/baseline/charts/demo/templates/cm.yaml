@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: demo-chart
-  namespace: {{ .Release.Namespace }}
-data: {value: {{ .Values.value }}}

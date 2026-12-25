@@ -1,4 +1,0 @@
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: bootstrap, namespace: flux-system}
-spec: {url: https://example.invalid/fixture}

@@ -10,6 +10,11 @@ import (
 	"testing"
 	"time"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
@@ -30,6 +35,8 @@ type SparseGit struct {
 // NewSparseGit writes exactly files committed files, streaming the unrelated blob.
 func NewSparseGit(tb testing.TB, files int, blobBytes int64) SparseGit {
 	tb.Helper()
+	const outputKey = "value"
+	const interval = 10 * time.Minute
 	root := tb.TempDir()
 	repo := GitInit(tb, root)
 	for _, name := range []string{fixtureAppName, "sibling"} {
@@ -37,18 +44,24 @@ func NewSparseGit(tb testing.TB, files int, blobBytes int64) SparseGit {
 			tb,
 			root,
 			"flux/"+name+".yaml",
-			fmt.Sprintf(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: %s, namespace: flux-system}\nspec:\n  interval: 10m\n  path: ./%s\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-				name,
-				name,
+			manifesttest.YAML(
+				&kustomizev1.Kustomization{
+					Name:      name,
+					Namespace: "flux-system",
+					Spec: kustomizev1.KustomizationSpec{
+						Interval:  metav1.Duration{Duration: interval},
+						Path:      "./" + name,
+						SourceRef: manifesttest.GitSource("", "cluster"),
+					},
+				},
 			),
 		)
-		WriteFile(tb, root, name+"/kustomization.yaml", "resources: [input.yaml]\n")
+		WriteFile(tb, root, name+"/kustomization.yaml", manifesttest.Resources("input.yaml"))
 		WriteFile(
 			tb,
 			root,
 			name+"/input.yaml",
-			fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s-output}\ndata: {value: before}\n", name),
+			manifesttest.YAML(manifesttest.ConfigMap("", name+"-output", map[string]string{outputKey: "before"})),
 		)
 	}
 	for n := range files - 7 {
@@ -88,8 +101,7 @@ func NewSparseGit(tb testing.TB, files int, blobBytes int64) SparseGit {
 	if setIndexErr := repo.Storer.SetIndex(idx); setIndexErr != nil {
 		tb.Fatal(setIndexErr)
 	}
-	const authorName = "fixture"
-	opts := &git.CommitOptions{Author: &object.Signature{Name: authorName, Email: "fixture@example.test"}}
+	opts := &git.CommitOptions{Author: &object.Signature{Name: gitAuthor, Email: "fixture@example.test"}}
 	base, err := wt.Commit("before", opts)
 	if err != nil {
 		tb.Fatal(err)
@@ -98,7 +110,7 @@ func NewSparseGit(tb testing.TB, files int, blobBytes int64) SparseGit {
 		tb,
 		root,
 		"app/input.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app-output}\ndata: {value: after!}\n",
+		manifesttest.YAML(manifesttest.ConfigMap("", "app-output", map[string]string{outputKey: "after!"})),
 	)
 	if _, addErr := wt.Add("app/input.yaml"); addErr != nil {
 		tb.Fatal(addErr)
@@ -246,7 +258,7 @@ func (s *SparseGit) AddSparsePolicy(tb testing.TB) plumbing.Hash {
 		}
 	}
 	head, err := wt.Commit("sparse policy", &git.CommitOptions{Author: &object.Signature{
-		Name: "fixture", Email: "fixture@example.test", When: time.Unix(1, 0).UTC(),
+		Name: gitAuthor, Email: "fixture@example.test", When: time.Unix(1, 0).UTC(),
 	}})
 	if err != nil {
 		tb.Fatal(err)

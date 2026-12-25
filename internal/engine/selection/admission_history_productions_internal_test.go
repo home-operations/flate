@@ -10,6 +10,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -112,7 +113,7 @@ func TestAdmission_HistoryProductionRefresh(t *testing.T) {
 			Provider:  store.ProviderInput,
 			LocalPath: root,
 			FS: fstest.MapFS{
-				"owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps", "  path: ./payload\n"))},
+				"owner.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./payload")),
 			},
 		},
 	)

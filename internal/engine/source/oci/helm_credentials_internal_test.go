@@ -14,6 +14,12 @@ import (
 	"testing"
 	"time"
 
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -40,11 +46,11 @@ func TestFetcher_OCIHelmRepositoryCredentials(t *testing.T) {
 		return nil
 	})
 	const user, pass = "alice", "hunter2"
-	const chart = "name: app\nversion: 1.0.0\n"
+	chart := manifesttest.YAML(chartv2.Metadata{Name: "app", Version: "1.0.0"})
 	art := newFakeOCIArtifact(t, map[string]string{"Chart.yaml": chart})
 	art.manifest = mustManifestJSON(t,
 		manifestBlob{data: art.config, mediaType: "application/vnd.cncf.flux.config.v1+json"},
-		manifestBlob{data: art.layer, mediaType: "application/vnd.cncf.helm.chart.content.v1.tar+gzip"},
+		manifestBlob{data: art.layer, mediaType: helmregistry.ChartLayerMediaType},
 	)
 	upstream := startFakeRegistry(t, art.manifest, art.config, art.layer)
 	var failNext atomic.Bool

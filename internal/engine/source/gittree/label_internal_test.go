@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -23,13 +25,13 @@ func TestLabelPublication_Composition(t *testing.T) {
 		basePath, baseRoot string
 		remount            bool
 	}{
-		{name: "base", id: id, kind: "GitRepository", url: "repo-a", basePath: loc, baseRoot: root, remount: true},
-		{name: "kind", id: id, kind: "Bucket", url: "repo-a", basePath: loc, baseRoot: root, remount: true},
-		{name: "url", id: id, kind: "GitRepository", url: "repo-b", basePath: loc, baseRoot: root, remount: true},
-		{name: "root", id: id, kind: "GitRepository", url: "repo-a", basePath: loc, baseRoot: loc, remount: true},
-		{name: "path supplies root", id: id, kind: "GitRepository", url: "repo-a", basePath: loc, remount: true},
-		{name: "empty base path", id: id, kind: "GitRepository", url: "repo-a", baseRoot: root},
-		{name: "bootstrap", id: manifest.BootstrapSourceID, kind: "GitRepository", url: "repo-a", basePath: loc, baseRoot: root},
+		{name: "base", id: id, kind: sourcev1.GitRepositoryKind, url: "repo-a", basePath: loc, baseRoot: root, remount: true},
+		{name: "kind", id: id, kind: sourcev1.BucketKind, url: "repo-a", basePath: loc, baseRoot: root, remount: true},
+		{name: "url", id: id, kind: sourcev1.GitRepositoryKind, url: "repo-b", basePath: loc, baseRoot: root, remount: true},
+		{name: "root", id: id, kind: sourcev1.GitRepositoryKind, url: "repo-a", basePath: loc, baseRoot: loc, remount: true},
+		{name: "path supplies root", id: id, kind: sourcev1.GitRepositoryKind, url: "repo-a", basePath: loc, remount: true},
+		{name: "empty base path", id: id, kind: sourcev1.GitRepositoryKind, url: "repo-a", baseRoot: root},
+		{name: "bootstrap", id: manifest.BootstrapSourceID, kind: sourcev1.GitRepositoryKind, url: "repo-a", basePath: loc, baseRoot: root},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

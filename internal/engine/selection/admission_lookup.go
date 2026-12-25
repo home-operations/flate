@@ -162,7 +162,9 @@ func (c *admissionClosure) admitMatchedMaterializer(
 func LookupPackageMatches(
 	target manifest.NamedResource, policy *manifest.EmissionPolicy, source manifest.NamedResource, reachable bool,
 ) bool {
-	return reachable && source.KindInfo().SourceArtifact && policy != nil && policy.MatchesNamespace(target)
+	// A package cannot supply the very artifact it needs to render.
+	return reachable && source != target && source.KindInfo().SourceArtifact && policy != nil &&
+		policy.MatchesNamespace(target)
 }
 
 func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource, facts *OccurrenceFacts) bool {
@@ -174,7 +176,7 @@ func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource
 		return false
 	}
 	bound := c.boundSource(source)
-	if bound.PendingGeneration || bound.Input != nil && bound.Input.Provider.Generated() {
+	if bound.generated() {
 		return true
 	}
 	generated := func(production manifest.Production) bool {

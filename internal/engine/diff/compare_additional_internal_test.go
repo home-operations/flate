@@ -13,6 +13,13 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -28,14 +35,17 @@ func TestCompare_OwnerlessDocuments(t *testing.T) {
 		store.StatusInfo{Status: store.StatusFailed, Message: "real driver failed"},
 	)
 	makeDoc := func(name, image string) map[string]any {
-		return map[string]any{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata":   map[string]any{"name": name, "namespace": "apps"},
-			"spec": map[string]any{
-				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"image": image}}}},
+		return manifesttest.Document(
+			&appsv1.Deployment{
+				Name:      name,
+				Namespace: "apps",
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: image}}},
+					},
+				},
 			},
-		}
+		)
 	}
 	left.Manifests = append(
 		left.Manifests,
@@ -115,7 +125,7 @@ func TestCompare_OwnerlessDocuments(t *testing.T) {
 
 func TestCompare_EntryParentDisplay(t *testing.T) {
 	t.Parallel()
-	for _, applier := range []manifest.NamedResource{{}, {Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: "cluster"}} {
+	for _, applier := range []manifest.NamedResource{{}, {Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Namespace: "apps", Name: "cluster"}} {
 		t.Run(applier.Name, func(t *testing.T) {
 			t.Parallel()
 			root := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "cluster", applier)
@@ -274,7 +284,7 @@ func TestCompare_ProducerAfterSuppression(t *testing.T) {
 	missing := Parent{NamedResource: testutil.KustomizationID("apps", "unavailable")}
 	reporting := Parent{NamedResource: testutil.KustomizationID("apps", "reporting")}
 	emitter := manifest.NamedResource{
-		Group: "resourceset.fluxcd.controlplane.io", Kind: "ResourceSet", Namespace: "apps", Name: "actual",
+		Group: "resourceset.fluxcd.controlplane.io", Kind: fluxopv1.ResourceSetKind, Namespace: "apps", Name: "actual",
 	}
 	doc := ncm("moved", "key", "same")
 	left := selectedSnapshot(&missing, []Doc{ncm("withheld", "key", "value")}, store.StatusInfo{})

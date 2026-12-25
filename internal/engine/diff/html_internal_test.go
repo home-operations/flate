@@ -1,11 +1,12 @@
 package diff
 
 import (
-	"fmt"
 	"html"
 	"maps"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/alecthomas/chroma/v3"
 	"github.com/alecthomas/chroma/v3/lexers"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -38,11 +40,15 @@ func TestRenderHTML_Changed(t *testing.T) {
 	t.Parallel()
 	from := htmlDoc(
 		t,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n  namespace: apps\ndata:\n  replicas: keep  red end\n  level: info\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "web", map[string]string{"replicas": "keep  red end", "level": "info"}),
+		),
 	)
 	to := htmlDoc(
 		t,
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n  namespace: apps\ndata:\n  replicas: keep  blue end\n  level: info\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "web", map[string]string{"replicas": "keep  blue end", "level": "info"}),
+		),
 	)
 	for _, d := range []*Doc{&from, &to} {
 		d.Manifest["metadata"].(map[string]any)["name"] = "web<resource>"
@@ -178,10 +184,16 @@ func TestRenderHTML_Changed(t *testing.T) {
 
 func TestRenderHTML_AddedAndRemoved(t *testing.T) {
 	t.Parallel()
-	added := htmlDoc(t, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: added\n  namespace: apps\ndata:\n  k: v\n")
+	added := htmlDoc(t, manifesttest.YAML(manifesttest.ConfigMap("apps", "added", map[string]string{"k": "v"})))
 	removed := htmlDoc(
 		t,
-		"apiVersion: v1\nkind: Service\nmetadata:\n  name: removed\n  namespace: apps\nspec:\n  ports:\n    - port: 80\n",
+		manifesttest.YAML(
+			&corev1.Service{
+				Name:      "removed",
+				Namespace: "apps",
+				Spec:      corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
+			},
+		),
 	)
 	out := renderHTMLString(t, []Doc{removed}, []Doc{added})
 
@@ -199,27 +211,52 @@ func TestRenderHTML_FoldsContext(t *testing.T) {
 	// A single change surrounded by many unchanged lines: the context beyond 3
 	// lines is collapsed behind expanders, but the dropped lines stay embedded
 	// in the page so the whole file can be revealed in-browser.
-	const base = `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: web
-  namespace: apps
-data:
-  k00: val00
-  k01: val01
-  k02: val02
-  k03: val03
-  k04: val04
-  k05: val05
-  k06: %s
-  k07: val07
-  k08: val08
-  k09: val09
-  k10: val10
-  k11: val11
-`
-	from := htmlDoc(t, fmt.Sprintf(base, "old06"))
-	to := htmlDoc(t, fmt.Sprintf(base, "new06"))
+	from := htmlDoc(
+		t,
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"apps",
+				"web",
+				map[string]string{
+					"k00": "val00",
+					"k01": "val01",
+					"k02": "val02",
+					"k03": "val03",
+					"k04": "val04",
+					"k05": "val05",
+					"k06": "old06",
+					"k07": "val07",
+					"k08": "val08",
+					"k09": "val09",
+					"k10": "val10",
+					"k11": "val11",
+				},
+			),
+		),
+	)
+	to := htmlDoc(
+		t,
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"apps",
+				"web",
+				map[string]string{
+					"k00": "val00",
+					"k01": "val01",
+					"k02": "val02",
+					"k03": "val03",
+					"k04": "val04",
+					"k05": "val05",
+					"k06": "new06",
+					"k07": "val07",
+					"k08": "val08",
+					"k09": "val09",
+					"k10": "val10",
+					"k11": "val11",
+				},
+			),
+		),
+	)
 	out := renderHTMLString(t, []Doc{from}, []Doc{to})
 
 	for _, want := range []string{
@@ -237,7 +274,7 @@ data:
 
 func TestRenderHTML_Identical(t *testing.T) {
 	t.Parallel()
-	d := htmlDoc(t, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n  namespace: apps\ndata:\n  k: v\n")
+	d := htmlDoc(t, manifesttest.YAML(manifesttest.ConfigMap("apps", "web", map[string]string{"k": "v"})))
 	out := renderHTMLString(t, []Doc{d}, []Doc{d})
 
 	assert.ErrorIf(t, out != "", "identical docs should render empty, got:\n%s", out)

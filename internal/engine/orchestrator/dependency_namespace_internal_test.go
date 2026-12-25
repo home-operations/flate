@@ -5,12 +5,15 @@ import (
 	"path/filepath"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -25,11 +28,9 @@ func testDependencyNamespaceHistory(t *testing.T, regime string) {
 				namespaces = [2]string{"new", "old"}
 			}
 			parent := func(namespace string) string {
-				return testutil.KustomizationYAML(
-					"parent",
-					"apps",
-					"  path: ./children\n  postBuild: {substitute: {TEAM: "+namespace+"}}\n",
-				)
+				owner := manifesttest.Kustomization("apps", "parent", "./children")
+				owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"TEAM": namespace}}
+				return manifesttest.YAML(owner)
 			}
 			for side, root := range roots {
 				testutil.WriteFile(t, root, "flux/parent.yaml", parent(namespaces[side]))
@@ -116,38 +117,32 @@ func testDependencyNamespaceHistory(t *testing.T, regime string) {
 
 func writeDependencyNamespaceTree(t *testing.T, root string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "children/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"children/child.yaml",
-		testutil.KustomizationYAML(
-			"child",
-			"apps",
-			"  path: ./work\n  dependsOn: [{name: ready, namespace: '${TEAM}'}]\n  postBuild: {substitute: {TEAM: '${TEAM}'}}\n",
-		),
-	)
+	testutil.WriteFile(t, root, "children/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	child := manifesttest.Kustomization("apps", "child", "./work")
+	child.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready", Namespace: "${TEAM}"}}
+	child.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"TEAM": "${TEAM}"}}
+	testutil.WriteManifests(t, root, "children/child.yaml", child)
 	for _, namespace := range []string{"old", "new"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/ready-"+namespace+".yaml",
-			testutil.KustomizationYAML("ready", namespace, "  path: ./ready-"+namespace+"\n"),
+			manifesttest.Kustomization(namespace, "ready", "./ready-"+namespace),
 		)
-		testutil.WriteFile(t, root, "ready-"+namespace+"/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "ready-"+namespace+"/kustomization.yaml", manifesttest.Resources())
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/unrelated.yaml",
-		testutil.KustomizationYAML("unrelated", "apps", "  path: ./unrelated\n"),
+		manifesttest.Kustomization("apps", "unrelated", "./unrelated"),
 	)
-	testutil.WriteFile(t, root, "unrelated/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "work/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "unrelated/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "work/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"work/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child, namespace: apps}\ndata: {value: '${TEAM}'}\n",
+		manifesttest.ConfigMap("apps", "child", map[string]string{"value": "${TEAM}"}),
 	)
 }

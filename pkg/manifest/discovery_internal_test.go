@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -180,7 +182,7 @@ func TestDiscoveryIndex_IsFileIndexed(t *testing.T) {
 			}
 		})
 	}
-	id := NamedResource{Group: "apps", Kind: "Deployment", Name: "inventory-only"}
+	id := NamedResource{Group: appsv1.GroupName, Kind: "Deployment", Name: "inventory-only"}
 	accepted := discoveryRecordFixture(t)
 	indexWithEvidence := &DiscoveryIndex{
 		Records: map[NamedResource]DiscoveryRecord{{Name: "accepted"}: accepted},

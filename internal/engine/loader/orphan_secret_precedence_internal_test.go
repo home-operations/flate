@@ -7,9 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -40,7 +43,13 @@ func testPromoteSecretPrecedence(t *testing.T, scenario string) {
 	var body strings.Builder
 	for _, id := range ids {
 		body.WriteString(
-			"---\napiVersion: v1\nkind: Secret\nmetadata: {name: " + id.Name + ", namespace: secure}\nstringData: {HOST: fixture-value}\n",
+			"---\n" + manifesttest.Manifests(
+				&corev1.Secret{
+					Name:       id.Name,
+					Namespace:  "secure",
+					StringData: map[string]string{"HOST": "fixture-value"},
+				},
+			),
 		)
 		l.Index.Records[id] = manifest.DiscoveryRecord{
 			Authored: id,
@@ -93,13 +102,11 @@ func testPromoteSecretPrecedence(t *testing.T, scenario string) {
 func prepareOrphanSecretOwner(t *testing.T, l *Loader, dir string, saved []*manifest.Secret) {
 	t.Helper()
 	st := l.Store
-	testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources: [../bundle.yaml]\n")
+	testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("../bundle.yaml"))
 	ksDoc, err := testutil.SplitDocs(
 		[]byte(
-			testutil.KustomizationYAML(
-				"owner",
-				"flux-system",
-				"  {path: ./apps, sourceRef: {kind: GitRepository, name: source}}\n",
+			manifesttest.YAML(
+				manifesttest.KustomizationFrom("flux-system", "owner", "./apps", manifesttest.GitSource("", "source")),
 			),
 		),
 	)

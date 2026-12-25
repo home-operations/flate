@@ -1,9 +1,18 @@
 package resourceset_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -22,25 +31,28 @@ import (
 func TestRender_PermuteScopesByProviderName(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
-		Name: "myrset", Namespace: "default",
+		Name:          "myrset",
+		Namespace:     "default",
 		InputStrategy: &fluxopv1.InputStrategySpec{Name: fluxopv1.InputStrategyPermute},
-		Inputs:        []fluxopv1.ResourceSetInput{{"env": jsonTmpl(t, `"prod"`)}},
+		Inputs:        []fluxopv1.ResourceSetInput{{"env": manifesttest.JSON("prod")}},
 		InputsFrom: []fluxopv1.InputProviderReference{{
 			Kind: manifest.KindResourceSetInputProvider, Name: "myrsip",
 		}},
 		// Permute templates dereference inputs by provider name.
 		// `myrset` (the rs.Name) wraps the inline input;
 		// `myrsip` wraps the RSIP's defaultValues.
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: << index inputs "myrset" "env" >>-<< index inputs "myrsip" "tenant" >>
-  namespace: default`,
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"default",
+				"<< index inputs \"myrset\" \"env\" >>-<< index inputs \"myrsip\" \"tenant\" >>",
+				nil,
+			),
+		),
 	}
 	rsip := &manifest.ResourceSetInputProvider{
 		Name: "myrsip", Namespace: "default",
 		Type:          fluxopv1.InputProviderStatic,
-		DefaultValues: fluxopv1.ResourceSetInput{"tenant": jsonTmpl(t, `"alpha"`)},
+		DefaultValues: fluxopv1.ResourceSetInput{"tenant": manifesttest.JSON("alpha")},
 	}
 	resolver := func(ref fluxopv1.InputProviderReference, _ manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {
 		if ref.Name == "myrsip" {
@@ -66,26 +78,29 @@ metadata:
 func TestRender_PermuteMultiInlineCartesian(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
-		Name: "rset", Namespace: "default",
+		Name:          "rset",
+		Namespace:     "default",
 		InputStrategy: &fluxopv1.InputStrategySpec{Name: fluxopv1.InputStrategyPermute},
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"env": jsonTmpl(t, `"prod"`)},
-			{"env": jsonTmpl(t, `"stage"`)},
+			{"env": manifesttest.JSON("prod")},
+			{"env": manifesttest.JSON("stage")},
 		},
 		InputsFrom: []fluxopv1.InputProviderReference{{
 			Kind: manifest.KindResourceSetInputProvider, Name: "rsip",
 		}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: << index inputs "rset" "env" >>-<< index inputs "rsip" "tenant" >>
-  namespace: default`,
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"default",
+				"<< index inputs \"rset\" \"env\" >>-<< index inputs \"rsip\" \"tenant\" >>",
+				nil,
+			),
+		),
 	}
 	resolver := func(_ fluxopv1.InputProviderReference, _ manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {
 		return []*manifest.ResourceSetInputProvider{{
 			Name: "rsip", Namespace: "default",
 			Type:          fluxopv1.InputProviderStatic,
-			DefaultValues: fluxopv1.ResourceSetInput{"tenant": jsonTmpl(t, `"alpha"`)},
+			DefaultValues: fluxopv1.ResourceSetInput{"tenant": manifesttest.JSON("alpha")},
 		}}, nil
 	}
 	docs, _, err := renderProviders(rs, resolver, nil)
@@ -107,17 +122,16 @@ metadata:
 func TestRender_PermuteSkipsEmptyProviderByDefault(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
-		Name: "rset", Namespace: "default",
+		Name:          "rset",
+		Namespace:     "default",
 		InputStrategy: &fluxopv1.InputStrategySpec{Name: fluxopv1.InputStrategyPermute},
-		Inputs:        []fluxopv1.ResourceSetInput{{"env": jsonTmpl(t, `"prod"`)}},
+		Inputs:        []fluxopv1.ResourceSetInput{{"env": manifesttest.JSON("prod")}},
 		InputsFrom: []fluxopv1.InputProviderReference{{
 			Kind: manifest.KindResourceSetInputProvider, Name: "dyn",
 		}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: << index inputs "rset" "env" >>
-  namespace: default`,
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap("default", "<< index inputs \"rset\" \"env\" >>", nil),
+		),
 	}
 	resolver := func(_ fluxopv1.InputProviderReference, _ manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {
 		// Dynamic provider (GitHubBranch etc.) — flate can't fetch
@@ -151,13 +165,11 @@ func TestRender_PermuteIncludeEmptyProvidersCollapses(t *testing.T) {
 			Name:                  fluxopv1.InputStrategyPermute,
 			IncludeEmptyProviders: true,
 		},
-		Inputs: []fluxopv1.ResourceSetInput{{"env": jsonTmpl(t, `"prod"`)}},
+		Inputs: []fluxopv1.ResourceSetInput{{"env": manifesttest.JSON("prod")}},
 		InputsFrom: []fluxopv1.InputProviderReference{{
 			Kind: manifest.KindResourceSetInputProvider, Name: "dyn",
 		}},
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: x, namespace: default}`,
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("default", "x", nil)),
 	}
 	resolver := func(_ fluxopv1.InputProviderReference, _ manifest.NamedResource) ([]*manifest.ResourceSetInputProvider, error) {
 		return []*manifest.ResourceSetInputProvider{{
@@ -184,15 +196,13 @@ func TestRender_PermuteMaxPermutationsRejected(t *testing.T) {
 	t.Parallel()
 	inputs := make([]fluxopv1.ResourceSetInput, 10001)
 	for i := range inputs {
-		inputs[i] = fluxopv1.ResourceSetInput{"i": jsonTmpl(t, `"x"`)}
+		inputs[i] = fluxopv1.ResourceSetInput{"i": manifesttest.JSON("x")}
 	}
 	rs := &manifest.ResourceSet{
 		Name: "rset", Namespace: "default",
-		InputStrategy: &fluxopv1.InputStrategySpec{Name: fluxopv1.InputStrategyPermute},
-		Inputs:        inputs,
-		ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: x, namespace: default}`,
+		InputStrategy:     &fluxopv1.InputStrategySpec{Name: fluxopv1.InputStrategyPermute},
+		Inputs:            inputs,
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("default", "x", nil)),
 	}
 	_, _, err := renderProviders(rs, nil, nil)
 	assert.FatalIf(t, err == nil, "%s", "expected Render to reject the >10000-permutation case")
@@ -204,11 +214,6 @@ metadata: {name: x, namespace: default}`,
 	)
 }
 
-func jsonTmpl(t *testing.T, raw string) *apix.JSON {
-	t.Helper()
-	return &apix.JSON{Raw: []byte(raw)}
-}
-
 // TestRender_InputsExpandTemplates locks the core ResourceSet semantics:
 // one template + N inputs → N rendered objects, each substituting
 // inputs.X with the per-input value.
@@ -217,15 +222,11 @@ func TestRender_InputsExpandTemplates(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "apps", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"tenant": jsonTmpl(t, `"frontend"`)},
-			{"tenant": jsonTmpl(t, `"backend"`)},
+			{"tenant": manifesttest.JSON("frontend")},
+			{"tenant": manifesttest.JSON("backend")},
 		},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1",
-					"kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.tenant >>-cm", "namespace": "<< inputs.tenant >>"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("<< inputs.tenant >>", "<< inputs.tenant >>-cm", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -247,20 +248,14 @@ func TestRender_Deduplication(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "apps", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"tenant": jsonTmpl(t, `"a"`)},
-			{"tenant": jsonTmpl(t, `"b"`)},
+			{"tenant": manifesttest.JSON("a")},
+			{"tenant": manifesttest.JSON("b")},
 		},
 		Resources: []*apix.JSON{
 			// Shared — same name regardless of input.
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "shared", "namespace": "flux-system"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("flux-system", "shared", nil)),
 			// Per-tenant.
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.tenant >>", "namespace": "flux-system"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("flux-system", "<< inputs.tenant >>", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -276,10 +271,7 @@ func TestRender_NoInputsRendersOnce(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "policies", Namespace: "flux-system",
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "flux-allowlist", "namespace": "flux-system"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("flux-system", "flux-allowlist", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -291,22 +283,13 @@ func TestRender_PreservesNamespaces(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "tenant-x",
-		Inputs: []fluxopv1.ResourceSetInput{{"name": jsonTmpl(t, `"a"`)}},
+		Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("a")}},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "<< inputs.name >>"}}`),
-			jsonTmpl(t, `{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "<< inputs.name >>"}}`),
-			jsonTmpl(
-				t,
-				`{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": "<< inputs.name >>"}}`,
-			),
-			jsonTmpl(
-				t,
-				`{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "<< inputs.name >>", "namespace": "authored"}}`,
-			),
-			jsonTmpl(
-				t,
-				`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "explicit", "namespace": "authored"}}`,
-			),
+			manifesttest.JSON(manifesttest.ConfigMap("", "<< inputs.name >>", nil)),
+			manifesttest.JSON(&appsv1.Deployment{Name: "<< inputs.name >>"}),
+			manifesttest.JSON(&rbacv1.ClusterRole{Name: "<< inputs.name >>"}),
+			manifesttest.JSON(&corev1.Namespace{Name: "<< inputs.name >>", Namespace: "authored"}),
+			manifesttest.JSON(manifesttest.ConfigMap("authored", "explicit", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -330,10 +313,7 @@ func TestRender_UnstampedCommonMetadata(t *testing.T) {
 			Annotations: map[string]string{"owner": "x"},
 		},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "x", "namespace": "flux-system"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("flux-system", "x", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -357,10 +337,7 @@ func TestRender_UnstampedOwnerLabels(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "apps", Namespace: "tenant-a",
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "x"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("", "x", nil)),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -390,14 +367,16 @@ func TestRender_SprigFunctions(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"tenant": jsonTmpl(t, `"Team One"`)},
+			{"tenant": manifesttest.JSON("Team One")},
 		},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.tenant | slugify >>", "namespace": "flux-system"},
-					"data": {"upper": "<< inputs.tenant | upper >>"}
-				}`),
+			manifesttest.JSON(
+				manifesttest.ConfigMap(
+					"flux-system",
+					"<< inputs.tenant | slugify >>",
+					map[string]string{"upper": "<< inputs.tenant | upper >>"},
+				),
+			),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -420,19 +399,19 @@ func TestRender_DisabledReconcileAnnotationSkips(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"tenant": jsonTmpl(t, `"a"`)},
-			{"tenant": jsonTmpl(t, `"b"`)},
+			{"tenant": manifesttest.JSON("a")},
+			{"tenant": manifesttest.JSON("b")},
 		},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {
-						"name": "<< inputs.tenant >>", "namespace": "flux-system",
-						"annotations": {
-							"fluxcd.controlplane.io/reconcile": "<< if eq inputs.tenant \"a\" >>enabled<< else >>disabled<< end >>"
-						}
-					}
-				}`),
+			manifesttest.JSON(
+				&corev1.ConfigMap{
+					Name:      "<< inputs.tenant >>",
+					Namespace: "flux-system",
+					Annotations: map[string]string{
+						"fluxcd.controlplane.io/reconcile": "<< if eq inputs.tenant \"a\" >>enabled<< else >>disabled<< end >>",
+					},
+				},
+			),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -443,11 +422,13 @@ func TestRender_DisabledReconcileAnnotationSkips(t *testing.T) {
 		t.Errorf("wrong tenant kept: %v", md["name"])
 	}
 	rs.Resources = []*apix.JSON{
-		jsonTmpl(
-			t,
-			`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"same","annotations":{"fluxcd.controlplane.io/reconcile":"disabled"}}}`,
+		manifesttest.JSON(
+			&corev1.ConfigMap{
+				Name:        "same",
+				Annotations: map[string]string{"fluxcd.controlplane.io/reconcile": "disabled"},
+			},
 		),
-		jsonTmpl(t, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"same"},"data":{"value":"enabled"}}`),
+		manifesttest.JSON(manifesttest.ConfigMap("", "same", map[string]string{"value": "enabled"})),
 	}
 	docs, _, err = renderProviders(rs, nil, nil)
 	assert.NoError(t, err)
@@ -458,9 +439,11 @@ func TestRender_DisabledReconcileAnnotationSkips(t *testing.T) {
 			t.Parallel()
 			candidate := &manifest.ResourceSet{
 				Name: "exact",
-				ResourcesTemplate: fmt.Sprintf(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n name: exact\n annotations: {fluxcd.controlplane.io/reconcile: %q}",
-					value,
+				ResourcesTemplate: manifesttest.YAML(
+					&corev1.ConfigMap{
+						Name:        "exact",
+						Annotations: map[string]string{"fluxcd.controlplane.io/reconcile": value},
+					},
 				),
 			}
 			docs, _, err := renderProviders(candidate, nil, nil)
@@ -474,18 +457,20 @@ func TestRender_InputsProviderBuiltinField(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
 		Name: "apps", Namespace: "flux-system",
-		Inputs: []fluxopv1.ResourceSetInput{{"tenant": jsonTmpl(t, `"a"`)}},
+		Inputs: []fluxopv1.ResourceSetInput{{"tenant": manifesttest.JSON("a")}},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "x", "namespace": "flux-system"},
-					"data": {
+			manifesttest.JSON(
+				manifesttest.ConfigMap(
+					"flux-system",
+					"x",
+					map[string]string{
 						"providerAPIVersion": "<< inputs.provider.apiVersion >>",
-						"providerKind":      "<< inputs.provider.kind >>",
-						"providerName":      "<< inputs.provider.name >>",
-						"providerNamespace": "<< inputs.provider.namespace >>"
-					}
-				}`),
+						"providerKind":       "<< inputs.provider.kind >>",
+						"providerName":       "<< inputs.provider.name >>",
+						"providerNamespace":  "<< inputs.provider.namespace >>",
+					},
+				),
+			),
 		},
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
@@ -513,12 +498,9 @@ func TestRender_MissingKeyErrors(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
-		Inputs: []fluxopv1.ResourceSetInput{{"tenant": jsonTmpl(t, `"a"`)}},
+		Inputs: []fluxopv1.ResourceSetInput{{"tenant": manifesttest.JSON("a")}},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.nonexistent >>", "namespace": "flux-system"}
-				}`),
+			manifesttest.JSON(manifesttest.ConfigMap("flux-system", "<< inputs.nonexistent >>", nil)),
 		},
 	}
 	_, _, err := renderProviders(rs, nil, nil)
@@ -533,11 +515,13 @@ func TestRender_UsesResourceSetInputProviderStatusExportedInputs(t *testing.T) {
 			Kind: manifest.KindResourceSetInputProvider, Name: "branches",
 		}},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.name >>", "namespace": "flux-system"},
-					"data": {"id": "<< inputs.id >>"}
-				}`),
+			manifesttest.JSON(
+				manifesttest.ConfigMap(
+					"flux-system",
+					"<< inputs.name >>",
+					map[string]string{"id": "<< inputs.id >>"},
+				),
+			),
 		},
 	}
 	rsip := &manifest.ResourceSetInputProvider{
@@ -545,8 +529,8 @@ func TestRender_UsesResourceSetInputProviderStatusExportedInputs(t *testing.T) {
 		Type: fluxopv1.InputProviderGitHubBranch,
 		Status: fluxopv1.ResourceSetInputProviderStatus{
 			ExportedInputs: []fluxopv1.ResourceSetInput{{
-				"name": jsonTmpl(t, `"feature-a"`),
-				"id":   jsonTmpl(t, `"status-id"`),
+				"name": manifesttest.JSON("feature-a"),
+				"id":   manifesttest.JSON("status-id"),
 			}},
 		},
 	}
@@ -573,10 +557,10 @@ func TestResourceSetInputProvider_StatusExportedInputsOverrideDerivedID(t *testi
 	rsip := &manifest.ResourceSetInputProvider{
 		Name: "static", Namespace: "flux-system",
 		Type:          fluxopv1.InputProviderStatic,
-		DefaultValues: fluxopv1.ResourceSetInput{"id": jsonTmpl(t, `"default-id"`)},
+		DefaultValues: fluxopv1.ResourceSetInput{"id": manifesttest.JSON("default-id")},
 		Status: fluxopv1.ResourceSetInputProviderStatus{
 			ExportedInputs: []fluxopv1.ResourceSetInput{{
-				"id": jsonTmpl(t, `"exported-id"`),
+				"id": manifesttest.JSON("exported-id"),
 			}},
 		},
 	}
@@ -598,12 +582,9 @@ func TestRender_MalformedTemplateErrors(t *testing.T) {
 	t.Parallel()
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
-		Inputs: []fluxopv1.ResourceSetInput{{"name": jsonTmpl(t, `"a"`)}},
+		Inputs: []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON("a")}},
 		Resources: []*apix.JSON{
-			jsonTmpl(t, `{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": {"name": "<< inputs.name "}
-				}`), // unterminated template
+			manifesttest.JSON(manifesttest.ConfigMap("", "<< inputs.name ", nil)), // unterminated template
 		},
 	}
 	_, _, err := renderProviders(rs, nil, nil)
@@ -617,19 +598,17 @@ func TestRender_MalformedTemplateErrors(t *testing.T) {
 // up with the surrounding YAML.
 func TestRender_ToYamlNindent(t *testing.T) {
 	t.Parallel()
+	repo := manifesttest.Document(&sourcev1.OCIRepository{Name: "app", Namespace: "flux-system"})
+	assert.NoError(
+		t,
+		unstructured.SetNestedField(repo, "<< inputs.layerSelector | toYaml | nindent 4 >>", "spec", "layerSelector"),
+	)
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"layerSelector": jsonTmpl(t, `{"mediaType": "x", "operation": "copy"}`)},
+			{"layerSelector": manifesttest.JSON(sourcev1.OCILayerSelector{MediaType: "x", Operation: "copy"})},
 		},
-		ResourcesTemplate: `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: app
-  namespace: flux-system
-spec:
-  layerSelector: << inputs.layerSelector | toYaml | nindent 4 >>
-`,
+		ResourcesTemplate: manifesttest.YAML(repo),
 	}
 	docs, _, err := renderProviders(rs, nil, nil)
 	assert.FatalIf(t, err != nil, "Render: %v", err)

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -119,8 +121,8 @@ func (b *revalidationBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestFetcher_Revalidation(t *testing.T) {
 	t.Parallel()
-	a := revalidationObject{"a.yaml", "a1", "kind: ConfigMap\nmetadata:\n  name: a\n"}
-	b := revalidationObject{"b.yaml", "b1", "kind: ConfigMap\nmetadata:\n  name: b\n"}
+	a := revalidationObject{"a.yaml", "a1", manifesttest.YAML(manifesttest.ConfigMap("", "a", nil))}
+	b := revalidationObject{"b.yaml", "b1", manifesttest.YAML(manifesttest.ConfigMap("", "b", nil))}
 	missing := revalidationObject{"a.yaml", "", a.body}
 	large := revalidationObject{"large", "large1", strings.Repeat("x", int(chunkBytes)+1)}
 	largeMissing := revalidationObject{"large", "", large.body}

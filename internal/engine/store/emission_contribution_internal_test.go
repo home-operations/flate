@@ -6,6 +6,10 @@ import (
 	"sync"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
@@ -71,18 +75,20 @@ func TestRecordEmitted_ContributionContext(t *testing.T) {
 	}
 	childWithLabels := func(owner string) Child {
 		t.Helper()
-		labels := map[string]any{}
+		labels := map[string]string{}
 		for _, producer := range []manifest.BaseManifest{&manifest.Kustomization{}, &manifest.HelmRelease{}, &manifest.ResourceSet{}} {
 			for _, key := range producer.EmissionPolicy().OwnerKeys {
 				labels[key] = owner
 			}
 		}
-		doc := map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-			"kind":       manifest.KindKustomization,
-			"metadata":   map[string]any{"name": "shared", "namespace": "apps", "labels": labels},
-			"spec":       map[string]any{"path": "app"},
-		}
+		doc := manifesttest.Document(
+			&kustomizev1.Kustomization{
+				Name:      "shared",
+				Namespace: "apps",
+				Labels:    labels,
+				Spec:      kustomizev1.KustomizationSpec{Path: "app"},
+			},
+		)
 		parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 		obj, authoritative := parsed.Object, parsed.Document
 		assert.NoError(t, err)

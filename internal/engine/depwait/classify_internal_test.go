@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -128,7 +130,7 @@ func TestClassify_CoreStates(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		caseWaiter := *w
 		caseWaiter.Missing = crdMissingPolicy(allow)
-		for _, group := range []string{"apiextensions.k8s.io", "example.test", ""} {
+		for _, group := range []string{apix.GroupName, "example.test", ""} {
 			t.Run(fmt.Sprintf("CRD/group=%s/allow=%t", group, allow), func(t *testing.T) {
 				t.Parallel()
 				localWaiter := caseWaiter
@@ -464,7 +466,7 @@ func testClassifyCoreStatesCase3(t *testing.T, testCaseInput testClassifyCoreSta
 		want := Classification{Kind: schedule.DependencyFailed, Message: "dependency not found"}
 		if level == manifest.DrainNone {
 			want = Classification{Kind: schedule.Blocked}
-		} else if (*testCaseInput.allow) && (*testCaseInput.group) == "apiextensions.k8s.io" {
+		} else if (*testCaseInput.allow) && (*testCaseInput.group) == apix.GroupName {
 			want = Classification{Kind: schedule.Terminal, ToleratedCRD: true}
 		}
 		{

@@ -3,9 +3,10 @@ package loader
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -14,14 +15,14 @@ import (
 
 func BenchmarkFinalizeIndex_WideDirectory(b *testing.B) {
 	root := b.TempDir()
-	var resources strings.Builder
+	resources := make([]string, 0, 4000)
 	files := make(map[manifest.NamedResource]string, 4000)
 	for i := range 4000 {
 		file := fmt.Sprintf("cm-%d.yaml", i)
-		fmt.Fprintf(&resources, "  - %s\n", file)
+		resources = append(resources, file)
 		files[manifest.NamedResource{Kind: manifest.KindConfigMap, Name: file}] = file
 	}
-	testutil.WriteFile(b, root, "kustomization.yaml", "resources:\n"+resources.String())
+	testutil.WriteFile(b, root, "kustomization.yaml", manifesttest.Resources(resources...))
 	documents := readerForTest(root)
 	documents.read(root)
 	b.ReportAllocs()

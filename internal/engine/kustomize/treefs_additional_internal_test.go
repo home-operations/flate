@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	fluxfilesys "github.com/fluxcd/pkg/kustomize/filesys"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -18,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -75,7 +78,7 @@ func TestRender_GitBaselineReferenceReads(t *testing.T) {
 	workspace, err := filepath.EvalSymlinks(t.TempDir())
 	assert.NoError(t, err)
 	project, shared := filepath.Join(workspace, "project"), filepath.Join(workspace, "shared")
-	testutil.WriteFile(t, project, "kustomization.yaml", "resources: [../shared/cm.yaml]\n")
+	testutil.WriteFile(t, project, "kustomization.yaml", manifesttest.Resources("../shared/cm.yaml"))
 	testutil.WriteFile(t, shared, "cm.yaml", cmYAML("before"))
 	repo := testutil.GitInit(t, project)
 	commit := testutil.GitCommitAll(
@@ -210,7 +213,7 @@ func TestRender_CacheInvalidatesTypeTransitions(t *testing.T) {
 func TestRender_CacheMissingComponentAppearance(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		"kustomization.yaml": "resources: [cm.yaml]\n",
+		"kustomization.yaml": manifesttest.Resources("cm.yaml"),
 		"cm.yaml":            cmYAML("base"),
 	})
 	cache := newTestTreeCache(t, t.TempDir())
@@ -224,7 +227,13 @@ func TestRender_CacheMissingComponentAppearance(t *testing.T) {
 		t,
 		root,
 		"missing/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [cm.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"cm.yaml"},
+			},
+		),
 	)
 	testutil.WriteFile(t, root, "missing/cm.yaml", cmYAML("arrived"))
 	out, _, err := testutil.RenderMaps(Render(t.Context(), cache, req, sourcecache.RetryConfig{}))

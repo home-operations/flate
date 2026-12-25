@@ -4,6 +4,9 @@ import (
 	"maps"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -26,8 +29,8 @@ func TestPrepareNames_CoreCollision(t *testing.T) {
 	assert.Equal(t, single.Groups[0].Subjects[custom].Kind, "Widget")
 	assert.Equal(t, single.Groups[0].Subjects[custom].Name, "same")
 
-	entry := manifest.NamedResource{Kind: "Kustomization", Name: "entry"}
-	path := manifest.NamedResource{Kind: "Kustomization", Name: "path"}
+	entry := manifest.NamedResource{Kind: kustomizev1.KustomizationKind, Name: "entry"}
+	path := manifest.NamedResource{Kind: kustomizev1.KustomizationKind, Name: "path"}
 	otherEntry := manifest.NamedResource{Group: "custom.example", Kind: "entry", Name: "custom"}
 	coreEntry := manifest.NamedResource{Kind: "entry", Name: "core"}
 	for _, tc := range []struct {
@@ -128,7 +131,7 @@ func TestNaming_RestoresContexts(t *testing.T) {
 	restored()
 	empty := naming.Model(0, map[manifest.NamedResource]manifest.DiagnosticIdentity{})
 	assert.Diff(t, empty, Names{Prefix: "alpha: ", Subjects: map[manifest.NamedResource]Subject{
-		raw: {ID: raw, Kind: "OCIRepository", Name: "alpha: apps/source"},
+		raw: {ID: raw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/source"},
 		b:   {ID: b, Kind: "Widget", Name: "alpha: apps/b"},
 	}})
 	restored()
@@ -150,7 +153,7 @@ func TestNaming_RestoresContexts(t *testing.T) {
 	restored()
 	assert.Diff(t, naming.Warning(0, manifest.Warning{
 		Resource: raw, Subject: manifest.DiagnosticFor(raw, nil),
-	}), Subject{ID: raw, Kind: "OCIRepository", Name: "alpha: apps/source"})
+	}), Subject{ID: raw, Kind: sourcev1.OCIRepositoryKind, Name: "alpha: apps/source"})
 	restored()
 	assert.Diff(t, naming.Model(0, captured), initial[0])
 	restored()

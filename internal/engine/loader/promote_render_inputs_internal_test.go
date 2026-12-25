@@ -10,6 +10,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -24,8 +25,10 @@ func TestRegisterBuilt_RenderInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [child.yaml]\n")
-			child := testutil.KustomizationYAML("child", "apps", "  path: ./app\n  prune: true\n")
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("child.yaml"))
+			childOwner := manifesttest.Kustomization("apps", "child", "./app")
+			childOwner.Spec.Prune = true
+			child := manifesttest.YAML(childOwner)
 			testutil.WriteFile(t, root, "child.yaml", child)
 			st := store.New()
 			admitForTest(st, root)
@@ -56,8 +59,8 @@ func TestRegisterBuilt_RenderInputs(t *testing.T) {
 func TestRegisterBuilt_CompleteEmptyReplacementRetiresOnlyItsOwner(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "previous/kustomization.yaml", "resources: [release.yaml]\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "previous/kustomization.yaml", manifesttest.Resources("release.yaml"))
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -97,7 +100,7 @@ func TestRegisterBuilt_CompleteEmptyReplacementRetiresOnlyItsOwner(t *testing.T)
 func TestRegisterBuilt_EntryScopeSurvivesOrdinaryRegistration(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)

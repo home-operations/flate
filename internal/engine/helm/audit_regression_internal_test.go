@@ -13,6 +13,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestComputeTemplateKey_UnmarshalableInput(t *testing.T) {
@@ -63,8 +64,8 @@ func TestMergeChartValuesFiles_EmptyArchiveFile(t *testing.T) {
 func TestTemplate_UnmarshalableValuesSkipCache(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n")
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, dir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "cm", nil))
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	cliSources := localChartResolver(t, "chart-repo", "flux-system", dir)
 	hr := newHR()

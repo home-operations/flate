@@ -3,12 +3,21 @@ package orchestrator
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/go-git/go-git/v6"
+	gitconfig "github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"helm.sh/helm/v4/pkg/chart/common"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	"helm.sh/helm/v4/pkg/ignore"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/diff"
@@ -17,10 +26,13 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+const scopeOrigin = "https://example.test/cluster.git"
 
 func TestRenderTrees_ScopeInputCorpus(t *testing.T) {
 	t.Parallel()
@@ -51,19 +63,19 @@ func TestRenderTrees_ScopeInputCorpus(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "scope-inputs-"+name, name)
+			snapshots := scopeInputPaths(t, name)
+			paths, revision := snapshots.paths, snapshots.revision
 			cache := cachetest.New(t, "", sourcecache.New)
-			paths := [2]string{fixture.Resolve(t, "@@baseline@@/flux", ""), filepath.Join(fixture.Repo, "flux")}
 			universal, want := scopeInputFullOracle(t, name, paths, cache)
 			var resolved *baseline.Result
 			var err error
-			if strings.Contains(name, "committed") {
+			if revision != "" {
 				resolved, err = baseline.AutoResolve(
 					t.Context(),
 					baseline.Config{
 						Network: networktest.New(t),
 						Path:    paths[1],
-						Base:    fixture.Resolve(t, "@@commit:"+name+"-base@@", ""),
+						Base:    revision,
 						Cache:   cache,
 					},
 				)
@@ -73,28 +85,12 @@ func TestRenderTrees_ScopeInputCorpus(t *testing.T) {
 			assert.NoError(t, err)
 			var previous []byte
 			for run := range 2 {
-				trees := scopeInputTrees(resolved, []string{"https://example.test/cluster.git"})
+				trees := scopeInputTrees(resolved, []string{scopeOrigin})
 				selected := testScopeInputRun(t, name, trees, cache)
 				if strings.HasPrefix(name, "optional-changed-") {
 					testScopeInputManifests(t, selected, universal)
 				}
-				comparison1, preparationErr1 := diff.Compare(
-					[]diff.Group{
-						{
-							Orig:        scopeInputSnapshot(selected[0]),
-							Current:     scopeInputSnapshot(selected[1]),
-							SelectedErr: nil,
-						},
-					},
-					diff.Options{Format: diff.FormatDiff},
-				)
-				var comparisonOutput1 bytes.Buffer
-				writeErr1 := comparison1.Write(&comparisonOutput1, nil)
-				got, _, _, err := comparisonOutput1.Bytes(), comparison1.Groups[0].Warnings, comparison1.Groups[0].Suppressed, errors.Join(
-					preparationErr1,
-					writeErr1,
-				)
-				assert.NoError(t, err)
+				got := scopeInputDiff(t, selected[0], selected[1], diff.FormatDiff)
 				if !bytes.Equal(got, want) || run == 1 && !bytes.Equal(got, previous) {
 					t.Fatalf(
 						"scoped output differs from universal oracle: want %q, got %q, previous %q",
@@ -107,6 +103,205 @@ func TestRenderTrees_ScopeInputCorpus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func scopeInputDiff(t *testing.T, before, after *selection.Result, format diff.Format) []byte {
+	t.Helper()
+	result, err := diff.Compare(
+		[]diff.Group{{Orig: scopeInputSnapshot(before), Current: scopeInputSnapshot(after)}},
+		diff.Options{Format: format},
+	)
+	assert.NoError(t, err)
+	var buf bytes.Buffer
+	assert.NoError(t, result.Write(&buf, nil))
+	return buf.Bytes()
+}
+
+type scopeSnapshots struct {
+	paths    [2]string
+	revision string
+}
+
+func scopeInputPaths(t *testing.T, name string) scopeSnapshots {
+	t.Helper()
+	var s scopeSnapshots
+	if name == "cross-source-optional-removal" {
+		for side, root := range testutil.CrossSourceOptionalInputs(t) {
+			s.paths[side] = filepath.Join(root, "flux")
+		}
+		return s
+	}
+	edit, chart := strings.CutPrefix(name, "chart-input-")
+	committed := strings.HasSuffix(edit, "-committed")
+	edit = strings.TrimSuffix(strings.TrimSuffix(edit, "-committed"), "-directories")
+	for side := range s.paths {
+		root := testutil.WriteTree(t, nil)
+		repo := testutil.GitInit(t, root)
+		_, err := repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{scopeOrigin}})
+		assert.NoError(t, err)
+		opts := &git.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"}}
+		s.paths[side] = filepath.Join(root, "flux")
+		if chart && side == 1 && committed {
+			writeScopeChart(t, root, edit, false)
+			s.revision = testutil.GitCommitAll(t, repo, "base", opts).String()
+		}
+		if s.revision != "" && edit == "template-deleted" {
+			wt, err := repo.Worktree()
+			assert.NoError(t, err)
+			_, err = wt.Remove("charts/demo/templates/extra.yaml")
+			assert.NoError(t, err)
+		}
+		if chart {
+			writeScopeChart(t, root, edit, side == 1)
+		} else {
+			present := (side == 1) != strings.HasSuffix(name, "remove")
+			input := writeOptionalInput(t, root, strings.HasPrefix(name, "optional-sides-projected-"), present)
+			if name == "optional-changed-committed" && present {
+				s.revision = testutil.GitCommitAll(t, repo, "base", opts).String()
+			}
+			if input != "" {
+				testutil.WriteFile(t, root, "flux/optional.yaml", input)
+			}
+		}
+		testutil.GitCommitAll(t, repo, "checkout", opts)
+	}
+	return s
+}
+
+func writeScopeChart(t *testing.T, root, edit string, head bool) {
+	t.Helper()
+	source := manifest.BootstrapSourceID
+	dir := "charts/demo"
+	if edit == "root-chart" {
+		dir = "."
+	}
+	if edit == "remote-chart-excludes-local-payload" {
+		source = manifest.NamedResource{Kind: sourcev1.OCIRepositoryKind, Name: "remote"}
+	}
+	hr := testutil.HelmRelease("demo", "apps", dir, source)
+	hr.Spec.Suspend = hr.Spec.ChartRef != nil
+	other := manifesttest.Kustomization("flux-system", "unrelated", "./unrelated")
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources("hr.yaml", "unrelated.yaml"))
+	testutil.WriteFile(t, root, "flux/hr.yaml", manifesttest.YAML(hr))
+	testutil.WriteFile(t, root, "flux/unrelated.yaml", manifesttest.YAML(other))
+	testutil.WriteFile(t, root, "unrelated/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"unrelated/cm.yaml",
+		manifesttest.YAML(manifesttest.ConfigMap("", other.Name, map[string]string{"value": "fixed"})),
+	)
+	write := func(file, content string) { testutil.WriteFile(t, root, filepath.Join(dir, file), content) }
+	write(chartutil.ChartfileName, manifesttest.ChartMetadata(hr.Name, "1.0.0"))
+	policy := ".git/\nflux/\nunrelated/\nexcluded/\n" + ignore.HelmIgnore + "\n"
+	if strings.HasPrefix(edit, "policy-") && head == (edit == "policy-removes-template" || edit == "policy-created") {
+		policy += "templates/cm.yaml\n"
+	}
+	if (edit != "policy-created" || head) && (edit != "policy-deleted" || !head) {
+		write(ignore.HelmIgnore, policy)
+	}
+	before, after := "before", "after"
+	value, unused, expression := before, before, "{{ .Values.value }}"
+	if head {
+		switch edit {
+		case "default-values":
+			value = after
+		case "excluded-payload":
+			unused = after
+		case "template", "root-chart", "remote-chart-excludes-local-payload":
+			expression = after
+		}
+	}
+	write("excluded/unused", unused)
+	write(chartutil.ValuesfileName, manifesttest.YAML(map[string]string{"value": value}))
+	output := manifesttest.ConfigMap(hr.Namespace, "chart-input", map[string]string{"value": expression})
+	if edit == "packaged-subchart" {
+		output.Data["value"] = before
+		if head {
+			output.Data["value"] = after
+		}
+		archive := testutil.ArchiveChart(t, &chartv2.Chart{
+			Metadata:  &chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "child", Version: "1.0.0"},
+			Templates: []*common.File{{Name: "templates/cm.yaml", Data: []byte(manifesttest.YAML(output))}},
+		})
+		write(filepath.Join(chartutil.ChartsDir, archive.Name), string(archive.Data))
+		return
+	}
+	write("templates/cm.yaml", manifesttest.YAML(output))
+	if edit == "template-added" && head || edit == "template-deleted" && !head {
+		output.Name += "-extra"
+		write("templates/extra.yaml", manifesttest.YAML(output))
+	}
+}
+
+func writeOptionalInput(t *testing.T, root string, projected, present bool) string {
+	t.Helper()
+	cluster := manifesttest.GitRepository("flux-system", "cluster", scopeOrigin)
+	input := manifesttest.ConfigMap(cluster.Namespace, "optional", map[string]string{"VALUE": "available"})
+	app := manifesttest.KustomizationFrom(
+		cluster.Namespace,
+		"app",
+		"./apps/app",
+		manifesttest.GitSource("", cluster.Name),
+	)
+	app.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute: map[string]string{"SENTINEL": "active"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{
+			{Kind: manifest.KindConfigMap, Name: input.Name, Optional: true},
+		},
+	}
+	output := manifesttest.ConfigMap(
+		app.Namespace,
+		"rendered",
+		map[string]string{"sentinel": "${SENTINEL}", "value": "${VALUE:-fallback}"},
+	)
+	if projected {
+		members := []string{"sentinel.yaml"}
+		testutil.WriteFile(
+			t,
+			root,
+			"inputs/sentinel.yaml",
+			manifesttest.YAML(manifesttest.ConfigMap("", "input-sentinel", map[string]string{"value": "unchanged"})),
+		)
+		if present {
+			members = append(members, "optional.yaml")
+			testutil.WriteFile(t, root, "inputs/optional.yaml", manifesttest.YAML(input))
+		}
+		testutil.WriteFile(t, root, "inputs/kustomization.yaml", manifesttest.Resources(members...))
+		provider := manifesttest.KustomizationFrom(
+			cluster.Namespace,
+			"inputs",
+			"./inputs",
+			manifesttest.GitSource(cluster.Namespace, cluster.Name),
+		)
+		provider.Spec.TargetNamespace = cluster.Namespace
+		other := app.DeepCopy()
+		other.Name, other.Namespace, other.Spec.Path = "other", "other", "./apps/other"
+		other.Spec.SourceRef.Namespace = cluster.Namespace
+		testutil.WriteFile(t, root, "flux/other.yaml", manifesttest.YAML(other))
+		testutil.WriteFile(t, root, "apps/other/kustomization.yaml", manifesttest.Resources("output.yaml"))
+		testutil.WriteFile(
+			t,
+			root,
+			"apps/other/output.yaml",
+			manifesttest.YAML(
+				manifesttest.ConfigMap(
+					other.Namespace,
+					"unaffected",
+					map[string]string{"value": output.Data["value"]},
+				),
+			),
+		)
+		app.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: provider.Name}}
+		testutil.WriteFile(t, root, "flux/inputs.yaml", manifesttest.YAML(provider))
+	}
+	testutil.WriteFile(t, root, "flux/cluster.yaml", manifesttest.Manifests(cluster, app))
+	testutil.WriteFile(t, root, "apps/app/kustomization.yaml", manifesttest.Resources("output.yaml"))
+	testutil.WriteFile(t, root, "apps/app/output.yaml", manifesttest.YAML(output))
+	if present && !projected {
+		return manifesttest.YAML(input)
+	}
+	return ""
 }
 
 //nolint:nonamedreturns // gocritic requires names for these distinct oracle results.
@@ -123,30 +318,17 @@ func scopeInputFullOracle(
 	for side, path := range paths {
 		runs, err := renderTreesForTest(t.Context(), t, []Tree{{
 			Path: path, RepoRoot: filepath.Dir(path),
-			SelfURLs: []string{"https://example.test/cluster.git"},
+			SelfURLs: []string{scopeOrigin},
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
 		}}, Config{Cache: cache, Concurrency: 2})
 		assert.NoError(t, err)
-		projectedResults0, projectionErrors0 := Select(runs, err, roots, nil)
-		selected, selectedErr, remainder := projectedResults0, projectionErrors0.Selected, projectionErrors0.Remaining
-		assert.NoError(t, selectedErr)
-		assert.NoError(t, remainder)
+		selected, failures := Select(runs, err, roots, nil)
+		assert.NoError(t, failures.Selected)
+		assert.NoError(t, failures.Remaining)
 		assert.Equal(t, len(selected), 1)
 		universal[side] = selected[0]
 	}
-	comparison2, preparationErr2 := diff.Compare(
-		[]diff.Group{
-			{Orig: scopeInputSnapshot(universal[0]), Current: scopeInputSnapshot(universal[1]), SelectedErr: nil},
-		},
-		diff.Options{Format: diff.FormatDiff},
-	)
-	var comparisonOutput2 bytes.Buffer
-	writeErr2 := comparison2.Write(&comparisonOutput2, nil)
-	changes, _, _, err := comparisonOutput2.Bytes(), comparison2.Groups[0].Warnings, comparison2.Groups[0].Suppressed, errors.Join(
-		preparationErr2,
-		writeErr2,
-	)
-	assert.NoError(t, err)
+	changes = scopeInputDiff(t, universal[0], universal[1], diff.FormatDiff)
 	if strings.HasPrefix(name, "chart-input-") {
 		testScopeChartOracle(t, name, universal, changes)
 	} else {
@@ -174,12 +356,11 @@ func testScopeInputRun(t *testing.T, name string, trees []Tree, cache *sourcecac
 	t.Helper()
 	runs, err := renderTreesForTest(t.Context(), t, trees, Config{Cache: cache, Concurrency: 2, RecordWork: true})
 	assert.NoError(t, err)
-	projectedResults1, projectionErrors1 := Select(runs, err, []manifest.NamedResource{
+	selected, failures := Select(runs, err, []manifest.NamedResource{
 		testutil.KustomizationID("", ""), testutil.HelmReleaseID("", ""),
 	}, nil)
-	selected, selectedErr, remainder := projectedResults1, projectionErrors1.Selected, projectionErrors1.Remaining
-	assert.NoError(t, selectedErr)
-	assert.NoError(t, remainder)
+	assert.NoError(t, failures.Selected)
+	assert.NoError(t, failures.Remaining)
 	assert.Equal(t, len(selected), 2)
 	for side, rendered := range runs {
 		testScopeInputWork(t, name, side, rendered)
@@ -209,19 +390,7 @@ func testScopeChartOracle(t *testing.T, name string, universal [2]*selection.Res
 
 func testScopeChartLifecycle(t *testing.T, name string, universal [2]*selection.Result) {
 	t.Helper()
-	comparison3, preparationErr3 := diff.Compare(
-		[]diff.Group{
-			{Orig: scopeInputSnapshot(universal[0]), Current: scopeInputSnapshot(universal[1]), SelectedErr: nil},
-		},
-		diff.Options{Format: diff.FormatJSON},
-	)
-	var comparisonOutput3 bytes.Buffer
-	writeErr3 := comparison3.Write(&comparisonOutput3, nil)
-	document, _, _, err := comparisonOutput3.Bytes(), comparison3.Groups[0].Warnings, comparison3.Groups[0].Suppressed, errors.Join(
-		preparationErr3,
-		writeErr3,
-	)
-	assert.NoError(t, err)
+	document := scopeInputDiff(t, universal[0], universal[1], diff.FormatJSON)
 	var got struct {
 		Changes []diff.Change `json:"changes"`
 	}
@@ -277,7 +446,7 @@ func testScopeOptionalProjection(t *testing.T, batches []manifest.DocumentBatch,
 	assert.Equal(t, input, present)
 }
 
-func TestRenderTrees_InTreeCacheCorpus(t *testing.T) {
+func TestRenderTrees_CacheReuse(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"implicit", "self"} {
 		for _, state := range []string{"unchanged", "changed", "suspended-current", "suspended-orig"} {
@@ -289,24 +458,63 @@ func TestRenderTrees_InTreeCacheCorpus(t *testing.T) {
 				name := "cache-" + source + "-" + state + "-" + layout
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					testScopeInputCacheLifecycle(t, name, layout)
+					testScopeInputCacheLifecycle(t, source, state, layout)
 				})
 			}
 		}
 	}
 }
 
-func testScopeInputCacheLifecycle(t *testing.T, name, layout string) {
+func testScopeInputCacheLifecycle(t *testing.T, source, state, layout string) {
 	t.Helper()
-	fixture := testfixture.Materialize(t, "scope-selection-"+name, name)
-	cachePath := fixture.CachePath("package-proof")
+	root := t.TempDir()
+	repo := testutil.GitInit(t, root)
+	const origin = "https://cluster.invalid/repo.git"
+	_, err := repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{origin}})
+	assert.NoError(t, err)
+	ref := manifest.BootstrapSourceID
+	files := []string{"owner.yaml"}
+	if source == "self" {
+		ref.Name = "cluster"
+		files = append(files, "source.yaml")
+		testutil.WriteFile(
+			t,
+			root,
+			"flux/source.yaml",
+			manifesttest.YAML(manifesttest.GitRepository(ref.Namespace, ref.Name, origin)),
+		)
+	}
+	testutil.WriteFile(t, root, "flux/kustomization.yaml", manifesttest.Resources(files...))
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("config.yaml"))
+	owner := manifesttest.KustomizationFrom(
+		ref.Namespace,
+		"apps",
+		"./apps",
+		manifesttest.GitSource(ref.Namespace, ref.Name),
+	)
+	owner.Spec.Suspend = state == "suspended-orig"
+	config := manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "before"})
+	testutil.WriteFile(t, root, "flux/owner.yaml", manifesttest.YAML(owner))
+	testutil.WriteFile(t, root, "apps/config.yaml", manifesttest.YAML(config))
+	base := testutil.GitCommitAll(t, repo, "base", &git.CommitOptions{
+		Author: &object.Signature{Name: "fixture", Email: "fixture@example.test"},
+	})
+	switch state {
+	case "changed":
+		config.Data["value"] = "after"
+		testutil.WriteFile(t, root, "apps/config.yaml", manifesttest.YAML(config))
+	case "suspended-orig", "suspended-current":
+		owner.Spec.Suspend = state == "suspended-current"
+		testutil.WriteFile(t, root, "flux/owner.yaml", manifesttest.YAML(owner))
+	}
+	cachePath := filepath.Join(t.TempDir(), "cache")
 	switch layout {
 	case "relative":
-		cachePath = filepath.Join(fixture.Repo, ".cache")
+		cachePath = filepath.Join(root, ".cache")
 	case "absolute":
-		cachePath = filepath.Join(fixture.Repo, ".absolute-cache")
+		cachePath = filepath.Join(root, ".absolute-cache")
 	}
-	_, err := os.Stat(cachePath)
+	_, err = os.Stat(cachePath)
 	assert.Equal(t, os.IsNotExist(err), true)
 	var prior []byte
 	for run := range 2 {
@@ -315,8 +523,8 @@ func testScopeInputCacheLifecycle(t *testing.T, name, layout string) {
 			t.Context(),
 			baseline.Config{
 				Network: networktest.New(t),
-				Path:    filepath.Join(fixture.Repo, "flux"),
-				Base:    fixture.Resolve(t, "@@commit:"+name+"-base@@", ""),
+				Path:    filepath.Join(root, "flux"),
+				Base:    base.String(),
 				Cache:   cache,
 			},
 		)
@@ -324,25 +532,13 @@ func testScopeInputCacheLifecycle(t *testing.T, name, layout string) {
 		trees := scopeInputTrees(resolved, resolved.SelfURLs)
 		rendered, renderErr := renderTreesForTest(t.Context(), t, trees, Config{Cache: cache, Concurrency: 2})
 		assert.NoError(t, renderErr)
-		projectedResults2, projectionErrors2 := Select(rendered, renderErr, []manifest.NamedResource{
+		selected, failures := Select(rendered, renderErr, []manifest.NamedResource{
 			testutil.KustomizationID("", ""), testutil.HelmReleaseID("", ""),
 		}, nil)
-		selected, selectedErr, remainder := projectedResults2, projectionErrors2.Selected, projectionErrors2.Remaining
-		assert.NoError(t, selectedErr)
-		assert.NoError(t, remainder)
-		comparison4, preparationErr4 := diff.Compare(
-			[]diff.Group{
-				{Orig: scopeInputSnapshot(selected[0]), Current: scopeInputSnapshot(selected[1]), SelectedErr: nil},
-			},
-			diff.Options{Format: diff.FormatDiff},
-		)
-		var comparisonOutput4 bytes.Buffer
-		writeErr4 := comparison4.Write(&comparisonOutput4, nil)
-		body, _, _, err := comparisonOutput4.Bytes(), comparison4.Groups[0].Warnings, comparison4.Groups[0].Suppressed, errors.Join(
-			preparationErr4,
-			writeErr4,
-		)
-		assert.NoError(t, err)
+		assert.NoError(t, failures.Selected)
+		assert.NoError(t, failures.Remaining)
+		body := scopeInputDiff(t, selected[0], selected[1], diff.FormatDiff)
+		assert.Equal(t, len(body) != 0, state != "unchanged")
 		if run == 1 && !bytes.Equal(body, prior) {
 			t.Fatalf("cache output changes after reuse: first %q, second %q", prior, body)
 		}

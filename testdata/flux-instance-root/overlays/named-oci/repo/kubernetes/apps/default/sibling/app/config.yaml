@@ -1,4 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: sibling, namespace: default}
-data: {scope: sibling}

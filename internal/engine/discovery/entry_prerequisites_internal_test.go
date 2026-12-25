@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -102,7 +103,7 @@ func TestEntryCandidateReady_UnconditionalBootstrap(t *testing.T) {
 func TestRun_EntryPreparationFailure(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	const configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: duplicate}\n"
+	configMap := manifesttest.YAML(manifesttest.ConfigMap("", "duplicate", nil))
 	owner := &manifest.Kustomization{
 		Name: "owner", Namespace: "apps", Path: "./entry",
 		SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: manifest.KindGitRepository, Name: "fleet"},
@@ -110,7 +111,7 @@ func TestRun_EntryPreparationFailure(t *testing.T) {
 	encoded, err := json.Marshal(testutil.ObjectDocument(owner))
 	assert.NoError(t, err)
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [owner.yaml, first.yaml, second.yaml]\n")},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "first.yaml", "second.yaml"))},
 		"entry/owner.yaml":         {Data: encoded},
 		"entry/first.yaml":         {Data: []byte(configMap)},
 		"entry/second.yaml":        {Data: []byte(configMap)},

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -95,14 +97,22 @@ func TestAdmission_ReverseInputForIndexedReader(t *testing.T) {
 				ValuesFrom: []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "settings", ValuesKey: "selected"}},
 			}
 			before := &manifest.ConfigMap{
-				Name: "settings", Namespace: reader.Namespace,
-				Data: map[string]any{"selected": "data: before", "unrelated": "data: before"},
+				Name:      "settings",
+				Namespace: reader.Namespace,
+				Data: map[string]any{
+					"selected":  manifesttest.YAML(map[string]string{"data": "before"}),
+					"unrelated": manifesttest.YAML(map[string]string{"data": "before"}),
+				},
 			}
 			after := &manifest.ConfigMap{
-				Name: before.Name, Namespace: before.Namespace,
-				Data: map[string]any{"selected": "data: before", "unrelated": "data: before"},
+				Name:      before.Name,
+				Namespace: before.Namespace,
+				Data: map[string]any{
+					"selected":  manifesttest.YAML(map[string]string{"data": "before"}),
+					"unrelated": manifesttest.YAML(map[string]string{"data": "before"}),
+				},
 			}
-			after.Data[changedKey] = "data: after"
+			after.Data[changedKey] = manifesttest.YAML(map[string]string{"data": "after"})
 			input := after.Named()
 			stores := [2]*store.Store{store.New(), store.New()}
 			for side, obj := range [2]*manifest.ConfigMap{before, after} {

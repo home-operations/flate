@@ -1,11 +1,17 @@
 package orchestrator
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
@@ -18,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -43,31 +50,39 @@ func TestMissingCRDs_SharedWarningsAndOutput(t *testing.T) {
 	dir := t.TempDir()
 	testutil.GitInit(t, dir)
 	for range 2 {
-		testutil.WriteFile(t, dir, "flux/ks.yaml", ksYAML("apps", "apps", ""))
-		testutil.WriteFile(t, dir, "apps/kustomization.yaml", "resources:\n- sets.yaml\n")
-		var sets strings.Builder
-		for _, name := range []string{"z", "a", "unrelated"} {
-			dependencies := ""
-			if name != "unrelated" {
-				dependencies = ` dependsOn:
- - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, name: z.example.com}
- - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, name: a.example.com}
- - {apiVersion: apiextensions.k8s.io/v1, kind: CustomResourceDefinition, name: a.example.com}
-`
+		testutil.WriteFile(t, dir, "flux/ks.yaml", manifesttest.YAML(dagOwner("apps", "apps", "")))
+		testutil.WriteFile(t, dir, "apps/kustomization.yaml", manifesttest.Resources("sets.yaml"))
+		names := []string{"z", "a", "unrelated"}
+		sets := make([]runtime.Object, 0, len(names))
+		for _, name := range names {
+			widget := &unstructured.Unstructured{
+				Object: manifesttest.Document(
+					&metav1.PartialObjectMetadata{
+						APIVersion: "example.com/v1",
+						Kind:       "Widget",
+						Name:       name,
+						Namespace:  "flux-system",
+					},
+				),
 			}
-			fmt.Fprintf(&sets, `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: %s, namespace: flux-system}
-spec:
-%s resources:
- - apiVersion: example.com/v1
-   kind: Widget
-   metadata: {name: %s, namespace: flux-system}
-   spec: {value: %s}
-`, name, dependencies, name, name)
+			assert.NoError(t, unstructured.SetNestedField(widget.Object, name, "spec", "value"))
+			set := &fluxopv1.ResourceSet{Name: name, Namespace: "flux-system"}
+			set.Spec.Resources = []*apix.JSON{manifesttest.JSON(widget)}
+			if name != "unrelated" {
+				for _, dep := range []string{"z.example.com", "a.example.com", "a.example.com"} {
+					set.Spec.DependsOn = append(
+						set.Spec.DependsOn,
+						fluxopv1.Dependency{
+							APIVersion: apix.SchemeGroupVersion.String(),
+							Kind:       manifest.KindCustomResourceDefinition,
+							Name:       dep,
+						},
+					)
+				}
+			}
+			sets = append(sets, set)
 		}
-		testutil.WriteFile(t, dir, "apps/sets.yaml", sets.String())
+		testutil.WriteManifests(t, dir, "apps/sets.yaml", sets...)
 		renderedSingleton2, err := renderTreesForTest(t.Context(), t,
 			[]Tree{{Path: dir, RepoRoot: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
 			Config{CacheDir: cache, Concurrency: 2, AllowMissingKinds: []string{manifest.KindCustomResourceDefinition}},
@@ -79,7 +94,7 @@ spec:
 		want := slices.Grow([]manifest.Warning{}, 2-0)
 		for _, name := range []string{"a.example.com", "z.example.com"} {
 			crd := manifest.NamedResource{
-				Group: "apiextensions.k8s.io",
+				Group: apix.GroupName,
 				Kind:  manifest.KindCustomResourceDefinition,
 				Name:  name,
 			}
@@ -90,13 +105,13 @@ spec:
 					Subject:  manifest.DiagnosticFor(crd, nil),
 					Related: []manifest.NamedResource{
 						{
-							Group:     "fluxcd.controlplane.io",
+							Group:     fluxopv1.GroupVersion.Group,
 							Kind:      manifest.KindResourceSet,
 							Namespace: "flux-system",
 							Name:      "a",
 						},
 						{
-							Group:     "fluxcd.controlplane.io",
+							Group:     fluxopv1.GroupVersion.Group,
 							Kind:      manifest.KindResourceSet,
 							Namespace: "flux-system",
 							Name:      "z",
@@ -111,7 +126,7 @@ spec:
 		assert.Diff(t, res.Warnings, want)
 		for _, name := range []string{"a", "z", "unrelated"} {
 			id := manifest.NamedResource{
-				Group:     "fluxcd.controlplane.io",
+				Group:     fluxopv1.GroupVersion.Group,
 				Kind:      manifest.KindResourceSet,
 				Namespace: "flux-system",
 				Name:      name,
@@ -158,14 +173,20 @@ func testWarnMissingCRDsReplacementAndRetainedOutputCase(
 
 	t.Cleanup(tasks.BlockTillDone)
 	crd := fluxopv1.Dependency{
-		APIVersion: "apiextensions.k8s.io/v1",
+		APIVersion: apix.SchemeGroupVersion.String(),
 		Kind:       manifest.KindCustomResourceDefinition,
 		Name:       "widgets.example.com",
 	}
+	widget := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Widget", Name: "old"},
+		),
+	}
+	widget.Object["spec"] = map[string]any{"value": "old"}
 	rs := &manifest.ResourceSet{
 		Name:              "app",
 		Namespace:         "ns",
-		ResourcesTemplate: "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: old}\nspec: {value: old}\n",
+		ResourcesTemplate: manifesttest.YAML(widget),
 	}
 	if (*testCaseInput) != "add" && (*testCaseInput) != "filter add" {
 		rs.DependsOn = []fluxopv1.Dependency{crd}
@@ -259,12 +280,12 @@ func testWarnMissingCRDsReplacementAndRetainedOutputCase(
 	}
 	var wantRequired []manifest.NamedResource
 	if (*testCaseInput) == "unchanged" || (*testCaseInput) == "add" || (*testCaseInput) == "dedup" {
-		wantRequired = []manifest.NamedResource{{Group: "apiextensions.k8s.io", Kind: crd.Kind, Name: crd.Name}}
+		wantRequired = []manifest.NamedResource{{Group: apix.GroupName, Kind: crd.Kind, Name: crd.Name}}
 	}
 	if (*testCaseInput) == "failed gate" {
 		wantRequired = []manifest.NamedResource{
 			{Kind: manifest.KindConfigMap, Namespace: "ns", Name: "missing"},
-			{Group: "apiextensions.k8s.io", Kind: crd.Kind, Name: crd.Name},
+			{Group: apix.GroupName, Kind: crd.Kind, Name: crd.Name},
 		}
 	}
 	assert.Diff(

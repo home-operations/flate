@@ -50,6 +50,7 @@ type reportedChange struct {
 	Namespace      string            `json:"namespace"`
 	Name           string            `json:"name"`
 	Status         diff.ChangeStatus `json:"status"`
+	Parent         diff.Parent       `json:"parent"`
 	Old            document          `json:"old"`
 	New            document          `json:"new"`
 	ProducerChange *struct {

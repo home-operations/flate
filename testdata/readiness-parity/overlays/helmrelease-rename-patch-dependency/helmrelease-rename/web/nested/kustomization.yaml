@@ -1,8 +1,0 @@
-namespace: web
-resources: [web.yaml]
-patches:
-  - target: {kind: HelmRelease, name: web}
-    patch: |-
-      - op: add
-        path: /spec/dependsOn
-        value: [{name: db}]

@@ -11,36 +11,34 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestAdvance_ReferencedProducerRequiresReconciliation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/parent.yaml",
-		testutil.KustomizationYAML(
-			"parent",
-			"apps",
-			"  path: ./parent\n"+
-				"  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"+
-				"  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-		),
+	parentOwner := manifesttest.KustomizationFrom(
+		"apps",
+		"parent",
+		"./parent",
+		manifesttest.GitSource("flux-system", "flux-system"),
 	)
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(
+	parentOwner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
+	testutil.WriteManifests(t, root, "flux/parent.yaml", parentOwner)
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"parent/child.yaml",
-		testutil.KustomizationYAML(
-			"child",
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./child\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"child",
+			"./child",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
-	testutil.WriteFile(t, root, "child/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "child/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	l := loader.New(st)
 	configureSelection(t, l, selection.Request{Changed: true})
@@ -77,7 +75,7 @@ func TestAdvance_ProducerDemandRejectsChangedAuthority(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "outside/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "outside/kustomization.yaml", manifesttest.Resources())
 			st := store.New()
 			owner := &manifest.Kustomization{Name: "producer", Namespace: "apps", Path: "outside"}
 			replacement := owner.Clone()

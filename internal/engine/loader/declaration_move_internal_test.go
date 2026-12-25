@@ -7,10 +7,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
@@ -18,6 +24,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,15 +60,17 @@ func TestWithReaders_ReusesCompleteDeclarations(t *testing.T) {
 					if changed {
 						value = side
 					}
+					doc := manifesttest.Document(
+						&sourcev1.OCIRepository{
+							Name:      "chart",
+							Namespace: "apps",
+							Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+						},
+					)
+					doc["spec"].(map[string]any)["undiscovered"] = value
 					input := &declarationReadFS{FS: fstest.MapFS{
 						"entry/source.yaml": {
-							Data: fmt.Appendf(
-								nil,
-								"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: "+
-									"{name: chart, namespace: apps}\nspec: {url: oci://fixture.invalid/chart"+
-									", undiscovered: %d}\n",
-								value,
-							),
+							Data: []byte(manifesttest.YAML(doc)),
 						},
 					}}
 					root := fmt.Sprintf("/virtual/declaration-reuse/%d", side)
@@ -276,34 +285,45 @@ func TestAdmission_DeclarationMoveChanges(t *testing.T) {
 func declarationMoveFiles(t *testing.T, scenario string, side int) string {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/owners.yaml",
-		testutil.KustomizationYAML(
+		manifesttest.KustomizationFrom(
+			"apps",
 			"old-owner",
+			"./old",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		),
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./old\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-		)+"---\n"+testutil.KustomizationYAML(
 			"new-owner",
+			"./new",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		),
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./new\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-		)+"---\n"+testutil.KustomizationYAML(
 			"reader-owner",
-			"apps",
-			"  path: ./reader\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+			"./reader",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		),
 	)
 	writeDeclarationMoveSources(t, root, scenario, side)
-	testutil.WriteFile(t, root, "reader/kustomization.yaml", "resources: [release.yaml]\n")
-	body := "apiVersion: helm.toolkit.fluxcd.io/v2\n" + "kind: HelmRelease\n" + "metadata: {name: reader, namespace: apps}\n" +
-		"spec: {interval: 1h, chartRef: {kind: OCIRepository, name: chart}}\n"
+	testutil.WriteFile(t, root, "reader/kustomization.yaml", manifesttest.Resources("release.yaml"))
+	reader := &helmv2.HelmRelease{
+		Name:      "reader",
+		Namespace: "apps",
+		Spec: helmv2.HelmReleaseSpec{
+			Interval: metav1.Duration{Duration: time.Hour},
+			ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+		},
+	}
+	body := manifesttest.YAML(reader)
 	if scenario == "mixed" {
-		body += "---\n" + strings.ReplaceAll(
-			strings.ReplaceAll(body, "name: reader", "name: data-reader"),
-			"interval: 1h,",
-			"interval: 1h, valuesFrom: [{kind: ConfigMap, name: settings}],",
-		)
+		dataReader := reader.DeepCopy()
+		dataReader.Name = "data-reader"
+		dataReader.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "settings"}}
+		body = manifesttest.Manifests(reader, dataReader)
 	}
 	testutil.WriteFile(t, root, "reader/release.yaml", body)
 	return root
@@ -312,14 +332,22 @@ func declarationMoveFiles(t *testing.T, scenario string, side int) string {
 func writeDeclarationMoveSources(t *testing.T, root, scenario string, side int) {
 	t.Helper()
 	for i, owner := range []string{"old", "new"} {
-		resources := "resources: []\n"
+		resources := manifesttest.Resources()
 		if side == i && (scenario != "added" || side != 0) && (scenario != "removed" || side != 1) {
-			resources = "resources: [source.yaml]\n"
+			resources = manifesttest.Resources("source.yaml")
 			body := declarationMoveSource(scenario, side)
 			testutil.WriteFile(t, root, owner+"/source.yaml", body)
 			if scenario == "build_input" {
-				resources += fmt.Sprintf("patches:\n"+"- target: {kind: OCIRepository, name: chart}\n"+
-					"  patch: '[{\"op\":\"add\",\"path\":\"/spec/interval\",\"value\":\"%dh\"}]'\n", side+1)
+				resources += manifesttest.YAML(
+					types.Kustomization{
+						Patches: []types.Patch{
+							{
+								Target: &types.Selector{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+								Patch:  manifesttest.JSONPatch("add", "/spec/interval", strconv.Itoa(side+1)+"h"),
+							},
+						},
+					},
+				)
 			}
 		}
 		testutil.WriteFile(t, root, owner+"/kustomization.yaml", resources)
@@ -382,14 +410,23 @@ func declarationMoveSource(scenario string, side int) string {
 	if side == 1 && scenario == "namespace" {
 		namespace = "other"
 	}
-	body := fmt.Sprintf("apiVersion: source.toolkit.fluxcd.io/v1\n"+"kind: OCIRepository\n"+
-		"metadata: {name: chart, namespace: %s}\n"+
-		"spec: {url: oci://fixture.invalid/chart, ref: {tag: %s}}\n", namespace, tag)
+	body := manifesttest.YAML(
+		&sourcev1.OCIRepository{
+			Name:      "chart",
+			Namespace: namespace,
+			Spec: sourcev1.OCIRepositorySpec{
+				URL:       "oci://fixture.invalid/chart",
+				Reference: &sourcev1.OCIRepositoryRef{Tag: tag},
+			},
+		},
+	)
 	if scenario == "mixed" {
-		body += fmt.Sprintf(
-			"---\n"+"apiVersion: v1\n"+"kind: ConfigMap\n"+"metadata: {name: settings, namespace: apps}\n"+
-				"data: {values.yaml: 'value: side-%d'}\n",
-			side,
+		body += "---\n" + manifesttest.Manifests(
+			manifesttest.ConfigMap(
+				"apps",
+				"settings",
+				map[string]string{"values.yaml": "value: side-" + strconv.Itoa(side)},
+			),
 		)
 	}
 

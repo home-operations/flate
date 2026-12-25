@@ -3,6 +3,11 @@ package cli
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -10,18 +15,24 @@ import (
 func TestCompareDocs_OrdersByIdentity(t *testing.T) {
 	t.Parallel()
 	mkDoc := func(apiVersion, kind, ns, name string) map[string]any {
-		return map[string]any{
-			"apiVersion": apiVersion,
-			"kind":       kind,
-			"metadata":   map[string]any{"namespace": ns, "name": name},
-		}
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion(apiVersion)
+		obj.SetKind(kind)
+		obj.SetName(name)
+		obj.SetNamespace(ns)
+		return obj.Object
 	}
 	cases := []struct {
 		name string
 		a, b map[string]any
 		want int
 	}{
-		{"kind", mkDoc("v1", "ConfigMap", "a", "x"), mkDoc("v1", "Secret", "a", "x"), -1},
+		{
+			"kind",
+			manifesttest.Document(manifesttest.ConfigMap("a", "x", nil)),
+			manifesttest.Document(&corev1.Secret{Namespace: "a", Name: "x"}),
+			-1,
+		},
 		{"group", mkDoc("a.example/v1", "CM", "z", "x"), mkDoc("z.example/v1", "CM", "a", "x"), -1},
 		{"core", mkDoc("v1", "CM", "z", "x"), mkDoc("a.example/v1", "CM", "a", "x"), -1},
 		{"namespace", mkDoc("v1", "CM", "a", "x"), mkDoc("v1", "CM", "b", "x"), -1},

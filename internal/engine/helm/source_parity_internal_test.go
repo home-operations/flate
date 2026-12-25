@@ -7,11 +7,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,16 +30,25 @@ func TestTemplate_UnchangedSourceBytes(t *testing.T) {
 			files := fstest.MapFS{
 				"Chart.yaml": {
 					Data: []byte(
-						"apiVersion: v2\nname: mychart\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: file://../unread\n",
+						manifesttest.YAML(
+							chartv2.Metadata{
+								APIVersion: chartv2.APIVersionV2,
+								Name:       "mychart",
+								Version:    "1.0.0",
+								Dependencies: []*chartv2.Dependency{
+									{Name: "child", Version: "1.0.0", Repository: "file://../unread"},
+								},
+							},
+						),
 					),
 				},
-				"templates/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: parent}\ndata: {value: stable}\n"),
-				},
-				"charts/child/Chart.yaml": {Data: []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n")},
-				"charts/child/templates/cm.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\ndata: {value: stable}\n"),
-				},
+				"templates/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "parent", map[string]string{"value": "stable"}),
+				),
+				"charts/child/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("child", "1.0.0"))},
+				"charts/child/templates/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "child", map[string]string{"value": "stable"}),
+				),
 			}
 			var input fs.FS
 			if kind == manifest.KindGitRepository {

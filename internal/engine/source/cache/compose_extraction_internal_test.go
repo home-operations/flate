@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/home-operations/flate/internal/engine/tree"
@@ -18,7 +20,7 @@ func TestComposition_ExtractionWork(t *testing.T) {
 	t.Parallel()
 	owner := cachetest.New(t, "", New)
 	recorder := &manifest.WorkRecorder{
-		Key: manifest.WorkKey{Owner: manifest.NamedResource{Kind: "ArtifactGenerator", Name: "generator"}},
+		Key: manifest.WorkKey{Owner: manifest.NamedResource{Kind: watcherv1.ArtifactGeneratorKind, Name: "generator"}},
 	}
 	scope := recorder.Scope()
 	e := composition{

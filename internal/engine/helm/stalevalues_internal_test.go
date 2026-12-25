@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
@@ -42,8 +44,12 @@ func TestUnreferencedValuePaths(t *testing.T) {
 		want   []string
 	}{
 		{
-			name:   "key no template references is flagged",
-			src:    "data:\n  g: {{ .Values.greeting }}\n  r: {{ .Values.replicas }}\n",
+			name: "key no template references is flagged",
+			src: manifesttest.YAML(
+				chartcommon.Values{
+					"data": map[string]string{"g": "{{ .Values.greeting }}", "r": "{{ .Values.replicas }}"},
+				},
+			),
 			values: vals("greeting", "replicas", "oldKey"),
 			want:   []string{"oldKey"},
 		},
@@ -80,7 +86,7 @@ func TestUnreferencedValuePaths(t *testing.T) {
 		},
 		{
 			name:   "opaque toYaml .Values bails (reports nothing)",
-			src:    "config.yaml: |\n  {{- toYaml .Values | nindent 4 }}",
+			src:    "{{- toYaml .Values | nindent 4 }}",
 			values: vals("anything", "more"),
 			want:   nil,
 		},
@@ -288,7 +294,7 @@ func TestKnownTopLevelKeys(t *testing.T) {
 func TestStaleValuePaths_MutableCapture(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"Chart.yaml":        {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+		"Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))},
 		"templates/cm.yaml": {Data: []byte("{{ .Values.first }}")},
 	}
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)

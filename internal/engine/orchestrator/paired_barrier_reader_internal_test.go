@@ -3,15 +3,16 @@ package orchestrator
 import (
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -53,19 +54,8 @@ func TestRenderTrees_JoinsPreparationBeforeDispatch(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		for side, root := range roots {
 			writeCluster(t, root, []string{"before", "after"}[side], "same")
-			for _, name := range []string{"ks-a.yaml", "ks-b.yaml"} {
-				body, err := os.ReadFile(filepath.Join(root, name))
-				assert.NoError(t, err)
-				testutil.WriteFile(
-					t,
-					root,
-					name,
-					strings.ReplaceAll(
-						string(body),
-						"name: flux-system, namespace: flux-system",
-						"name: selected, namespace: flux-system",
-					),
-				)
+			for _, suffix := range []string{"a", "b"} {
+				writeClusterOwner(t, root, suffix, "selected")
 			}
 			testutil.WriteFile(t, root, "block.env", "BLOCK=once\n")
 			testutil.WriteFile(t, root, "apps/app-a/render-input.env", "VALUE=selected\n")
@@ -73,7 +63,14 @@ func TestRenderTrees_JoinsPreparationBeforeDispatch(t *testing.T) {
 				t,
 				root,
 				"apps/app-a/kustomization.yaml",
-				"resources: [cm.yaml]\nconfigMapGenerator: [{name: generated, envs: [render-input.env]}]\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"cm.yaml"},
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "generated", EnvSources: []string{"render-input.env"}},
+						},
+					},
+				),
 			)
 			readers[side] = &pairedBarrierReader{FS: os.DirFS(root)}
 			if side == 1 {

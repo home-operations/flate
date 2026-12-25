@@ -8,6 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -19,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -73,7 +77,7 @@ func TestReconcile_UnresolvedWarningReplay(t *testing.T) {
 func TestReconcile_FingerprintDedup_SkipsRender(t *testing.T) {
 	t.Parallel()
 	c, s, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "apps/cm.yaml", namespaceIdentityDocs)
+	testutil.WriteManifests(t, root, "apps/cm.yaml", namespaceIdentityDocs()...)
 	ks := &manifest.Kustomization{
 		Name: "apps", Namespace: "flux-system",
 		Path: "./apps", TargetNamespace: "release",
@@ -126,7 +130,7 @@ func TestReconcile_FingerprintDedup_SkipsRender(t *testing.T) {
 		metadata := manifest.DocMetadata(doc.Document)
 		name, ns := metadata.Name, metadata.Namespace
 		want := ks.TargetNamespace
-		if manifest.DocAPIVersion(doc.Document) == "rbac.authorization.k8s.io/v1" {
+		if manifest.DocAPIVersion(doc.Document) == rbacv1.SchemeGroupVersion.String() {
 			want = ""
 		}
 		assert.Equal(t, ns, want)
@@ -314,18 +318,17 @@ func testReconcileUnresolvedWarningReplayCase(
 	c.StartLifecycle()
 	consumers := make([]*manifest.Kustomization, 2)
 	for i := range consumers {
-		parsed, err := manifest.ParseDoc(map[string]any{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": fmt.Sprintf("apps-%d", i), "namespace": "flux-system"},
-			"spec": map[string]any{
-				"path":      "./apps",
-				"sourceRef": map[string]any{"kind": "GitRepository", "name": "flux-system"},
-				"postBuild": map[string]any{
-					"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "cluster-secrets"}},
-				},
-			},
-		}, manifest.ParseDocOptions{})
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			fmt.Sprintf("apps-%d", i),
+			"./apps",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+		)
+		owner.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "cluster-secrets")
+		parsed, err := manifest.ParseDoc(
+			manifesttest.Document(owner),
+			manifest.ParseDocOptions{},
+		)
 		obj := parsed.Object
 		assert.NoError(t, err)
 		consumers[i] = obj.(*manifest.Kustomization)
@@ -550,11 +553,11 @@ func testReconcileAlreadyReadyNoTransientPendingCase(
 		assert.ErrorIf(t, info.Status != store.StatusReady, "KS not Ready after no-op re-run: %+v", info)
 	}
 	if !(*testCaseInput) {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: default}\ndata: {greeting: changed}\n",
+			manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": "changed"}),
 		)
 		c.Tasks.Go(
 			t.Context(),

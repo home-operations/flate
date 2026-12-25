@@ -3,11 +3,13 @@ package manifestscope_test
 import (
 	"testing"
 
-	"github.com/home-operations/flate/internal/testutil/assert"
-
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 
+	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,7 +39,10 @@ func TestScopeStartup(t *testing.T) {
 	}
 	assert.FatalIf(
 		t,
-		!panics(func() { manifest.KindOf(&manifest.RawObject{APIVersion: "v1", Kind: "ConfigMap"}).Namespaced() }),
+		!panics(func() {
+			manifest.KindOf(&manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"}).
+				Namespaced()
+		}),
 		"%v",
 		"missing scope resolver silently supplied an answer",
 	)
@@ -51,30 +56,19 @@ func TestScopeStartup(t *testing.T) {
 	r := &resolver{memo: make(map[yaml.TypeMeta]bool)}
 	manifest.RegisterScopeResolver(r)
 	parsed, err := manifest.ParseDoc(
-		map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "cm"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "cm", nil)),
 		manifest.ParseDocOptions{DefaultNamespace: "apps"},
 	)
 	obj := parsed.Object
 	assert.FatalIf(t, err != nil || obj.Named().Namespace != "apps", "standalone namespace default = %v, %v", obj, err)
-	parsed2, parsedErr := manifest.ParseDoc(map[string]any{
-		"apiVersion": manifest.FluxOperatorDomain + "/v1",
-		"kind":       manifest.KindResourceSet,
-		"metadata":   map[string]any{"name": "set", "namespace": "authored"},
-		"spec": map[string]any{
-			"dependsOn": []any{
-				map[string]any{
-					"apiVersion": "rbac.authorization.k8s.io/v1",
-					"kind":       "ClusterRole",
-					"name":       "role",
-					"namespace":  "explicit",
-				},
-			},
-		},
-	}, manifest.ParseDocOptions{})
-	obj, err = parsed2.Object, parsedErr
+	set := &fluxopv1.ResourceSet{Name: "set", Namespace: "authored"}
+	set.Spec.DependsOn = []fluxopv1.Dependency{
+		{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole", Name: "role", Namespace: "explicit"},
+	}
+	parsed, err = manifest.ParseDoc(manifesttest.Document(set), manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	before := r.resolutions
-	for ref := range manifest.References(obj, manifest.ReferenceRelations) {
+	for ref := range manifest.References(parsed.Object, manifest.ReferenceRelations) {
 		assert.FatalIf(t, ref.Namespace != "", "cluster dependency namespace = %q", ref.Namespace)
 	}
 	direct := &manifest.ResourceSet{

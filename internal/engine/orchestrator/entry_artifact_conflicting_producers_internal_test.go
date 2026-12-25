@@ -6,9 +6,18 @@ import (
 	"testing"
 	"time"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -45,32 +54,68 @@ func TestRenderTrees_EntryArtifactConflictingProducers(t *testing.T) {
 func entryArtifactConflictTree(t *testing.T, side manifest.TreeSide, value string) Tree {
 	t.Helper()
 	const url = "https://fixture.invalid/entry-artifact-conflict"
-	instance := "apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\n" +
-		"metadata: {name: flux, namespace: apps, labels: {revision: " + value + "}}\nspec:\n" +
-		"  sync: {name: self, kind: GitRepository, url: " + url + ", ref: refs/heads/main, path: "
-	revision := "  commonMetadata: {labels: {revision: " + value + "}}\n"
-	root := writeWitness(t, map[string]string{
-		"entry/source.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-			"metadata: {name: self, namespace: apps}\nspec: {url: " + url + "}\n",
-		"entry/a.yaml": testutil.KustomizationYAML("a", "apps",
-			"  path: ./a\n  sourceRef: {kind: ExternalArtifact, name: instance}\n"+
-				revision),
-		"entry/z.yaml": testutil.KustomizationYAML("z", "apps",
-			"  path: ./z\n  sourceRef: {kind: ExternalArtifact, name: instance}\n"+
-				revision),
-		"entry/generator.yaml": "apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\n" +
-			"metadata: {name: generator, namespace: apps}\nspec:\n" +
-			"  sources: [{alias: repo, kind: GitRepository, name: self}]\n" +
-			"  artifacts:\n    - name: instance\n" +
-			"      copy:\n" +
-			"        - {from: '@repo/instances/a/', to: '@artifact/a/'}\n" +
-			"        - {from: '@repo/instances/z/', to: '@artifact/z/'}\n",
-		"instances/a/instance.yaml": instance + "./losing}\n",
-		"instances/z/instance.yaml": instance + "./entry}\n",
-		"losing/kustomization.yaml": "resources: []\n",
-		"entry/workload.yaml":       testutil.KustomizationYAML("workload", "apps", "  path: ./workload\n"+revision),
-		"workload/config.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n" +
-			"data: {value: " + value + "}\n",
+	metadata := &kustomizev1.CommonMetadata{Labels: map[string]string{"revision": value}}
+	instance := func(path string) string {
+		return manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "apps",
+				Labels:    metadata.Labels,
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  url,
+						Ref:  "refs/heads/main",
+						Path: path,
+					},
+				},
+			},
+		)
+	}
+	ownerInput := func(name string) string {
+		owner := manifesttest.Kustomization("apps", name, "./"+name)
+		owner.Spec.CommonMetadata = metadata
+		if name != "workload" {
+			owner.Spec.SourceRef = kustomizev1.CrossNamespaceSourceReference{
+				Kind: sourcev1.ExternalArtifactKind,
+				Name: "instance",
+			}
+		}
+		return manifesttest.YAML(owner)
+	}
+	root := testutil.WriteTree(t, map[string]string{
+		"entry/source.yaml": manifesttest.YAML(manifesttest.GitRepository("apps", "self", url)),
+		"entry/a.yaml":      ownerInput("a"),
+		"entry/z.yaml":      ownerInput("z"),
+
+		"entry/generator.yaml": manifesttest.YAML(
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "self"},
+					},
+					OutputArtifacts: []watcherv1.OutputArtifact{
+						{
+							Name: "instance",
+							Copy: []watcherv1.CopyOperation{
+								{From: "@repo/instances/a/", To: "@artifact/a/"},
+								{From: "@repo/instances/z/", To: "@artifact/z/"},
+							},
+						},
+					},
+				},
+			},
+		),
+		"instances/a/instance.yaml": instance("./losing"),
+		"instances/z/instance.yaml": instance("./entry"),
+		"losing/kustomization.yaml": manifesttest.Resources(),
+		"entry/workload.yaml":       ownerInput("workload"),
+		"workload/config.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "output", map[string]string{"value": value}),
+		),
 	})
 	return Tree{
 		ID:       manifest.TreeID{Cluster: ".", Side: side},
@@ -130,7 +175,7 @@ func renderEntryArtifactConflict(t *testing.T, trees []Tree, order [2]string) []
 func entryArtifactWorkload(t *testing.T, run Rendered) map[string]any {
 	t.Helper()
 	instance := manifest.NamedResource{
-		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: "flux",
+		Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Namespace: "apps", Name: "flux",
 	}
 	winner := testutil.KustomizationID("apps", "z")
 	syncID := testutil.KustomizationID("apps", "self")

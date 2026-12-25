@@ -4,16 +4,15 @@ import (
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// minimalChart returns a tiny *chart.Chart fixture for the key-derivation
-// tests; it shares the same shape the real chart-loading path produces.
 func minimalChart() *chart.Chart {
 	return &chart.Chart{
-		Metadata: &chart.Metadata{Name: "test", Version: "0.1.0", APIVersion: "v2"},
+		Metadata: &chart.Metadata{Name: "test", Version: "0.1.0", APIVersion: chart.APIVersionV2},
 		Templates: []*chartcommon.File{
-			{Name: "templates/cm.yaml", Data: []byte("kind: ConfigMap\n")},
+			{Name: "templates/cm.yaml", Data: []byte(manifesttest.YAML(manifesttest.ConfigMap("", "test", nil)))},
 		},
 		Values: map[string]any{"default": true},
 	}

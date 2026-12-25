@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -31,7 +33,7 @@ func TestClassify_AdmissionErrorPrecedesAbsence(t *testing.T) {
 		Missing:   NewMissingPolicy([]string{manifest.KindCustomResourceDefinition}),
 	}
 	dep := manifest.DependencyRef{
-		Group: "apiextensions.k8s.io",
+		Group: apix.GroupName,
 		Kind:  manifest.KindCustomResourceDefinition,
 		Name:  "examples.test",
 	}

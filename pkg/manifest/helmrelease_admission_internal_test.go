@@ -5,69 +5,134 @@ import (
 	"strings"
 	"testing"
 
-	"sigs.k8s.io/yaml"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestParseHelmRelease_ChartTemplateAdmission(t *testing.T) {
 	t.Parallel()
+	template := func(kind string, spec helmv2.HelmChartTemplateSpec) helmv2.HelmReleaseSpec {
+		return helmv2.HelmReleaseSpec{Chart: &helmv2.HelmChartTemplate{Kind: kind, Spec: spec}}
+	}
+	charts := &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "charts"}
+	ordinary := helmv2.HelmChartTemplateSpec{Chart: "app", SourceRef: charts}
+	helm := template("", ordinary)
+	git := template(
+		sourcev1.HelmChartKind,
+		helmv2.HelmChartTemplateSpec{
+			Chart: "./app",
+			SourceRef: &helmv2.CrossNamespaceObjectReference{
+				Kind:      sourcev1.GitRepositoryKind,
+				Name:      charts.Name,
+				Namespace: "sources",
+			},
+		},
+	)
+	bucket := template(
+		"",
+		helmv2.HelmChartTemplateSpec{
+			Chart:     ordinary.Chart,
+			SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.BucketKind, Name: charts.Name},
+		},
+	)
+	registry := sourcev1.OCIRepositorySpec{URL: "oci://registry.example/app"}
+	oci := template(sourcev1.OCIRepositoryKind, helmv2.HelmChartTemplateSpec{OCIRepositorySpec: registry})
+	wildcard := template(
+		sourcev1.OCIRepositoryKind,
+		helmv2.HelmChartTemplateSpec{
+			OCIRepositorySpec: registry,
+			Version:           "*",
+			ReconcileStrategy: sourcev1.ReconcileStrategyChartVersion,
+		},
+	)
+	ref := &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"}
+	combined := helm
+	combined.ChartRef = ref
+	mixed := ordinary
+	mixed.OCIRepositorySpec = sourcev1.OCIRepositorySpec{
+		Provider:           "aws",
+		LayerSelector:      &sourcev1.OCILayerSelector{},
+		Reference:          &sourcev1.OCIRepositoryRef{Tag: "latest"},
+		ServiceAccountName: "pull",
+		Insecure:           true,
+		Verify:             &sourcev1.OCIRepositoryVerification{Provider: "notation"},
+	}
+	emptyOCI := template(sourcev1.OCIRepositoryKind, helmv2.HelmChartTemplateSpec{})
+	missingChart := template("", helmv2.HelmChartTemplateSpec{SourceRef: charts})
+	missingSource := template("", helmv2.HelmChartTemplateSpec{Chart: ordinary.Chart})
 	for _, tc := range []struct {
-		name, spec, field string
+		name string
+		spec helmv2.HelmReleaseSpec
+		// The wire distinguishes explicit empty and null fields from omitted fields.
+		fields map[string]any
+		field  string
 	}{
-		{"default kind", "chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}}", ""},
-		{"explicit HelmChart", "chart: {kind: HelmChart, spec: {chart: ./app, sourceRef: {kind: GitRepository, name: charts, namespace: sources}}}", ""},
-		{"OCI", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app'}}", ""},
-		{"OCI star version", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', version: '*', reconcileStrategy: ChartVersion}}", ""},
-		{"OCI null fields", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', chart: null, sourceRef: null, version: null, reconcileStrategy: null, valuesFiles: null, ignoreMissingValuesFiles: null}}", ""},
-		{"null kind", "chart: {kind: null, spec: {chart: app, sourceRef: {kind: Bucket, name: charts}, url: null}}", ""},
-		{"null chart", "chart: null\nchartRef: {kind: OCIRepository, name: chart}", ""},
-		{"null optional fields", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', interval: null, timeout: null, provider: null, layerSelector: {operation: null}, verify: {provider: null}}}", ""},
-		{"HelmChart OCI fields", "chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}, provider: aws, layerSelector: {}, ref: {tag: latest}, serviceAccountName: pull, insecure: true, verify: {provider: notation}}}", ""},
-		{"HelmChart empty version", "chart: {spec: {chart: app, version: '', sourceRef: {kind: HelmRepository, name: charts}}}", ""},
-		{"no chart", "{}", "chart"},
-		{"both charts", "chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}}\nchartRef: {kind: OCIRepository, name: chart}", "chartRef"},
-		{"empty kind", "chart: {kind: '', spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}}", "kind"},
-		{"unknown kind", "chart: {kind: Bucket, spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}}", "kind"},
-		{"wrong kind type", "chart: {kind: false, spec: {}}", "decode"},
-		{"OCI missing URL", "chart: {kind: OCIRepository, spec: {}}", "url"},
-		{"OCI empty URL", "chart: {kind: OCIRepository, spec: {url: ''}}", "url"},
-		{"OCI URL scheme", "chart: {kind: OCIRepository, spec: {url: 'https://registry.example/app'}}", "url"},
-		{"OCI empty chart", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', chart: ''}}", "chart"},
-		{"OCI empty source", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', sourceRef: {}}}", "HelmChart-only"},
-		{"OCI empty values files", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', valuesFiles: []}}", "valuesFiles"},
-		{"OCI false ignore", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', ignoreMissingValuesFiles: false}}", "ignoreMissingValuesFiles"},
-		{"OCI empty version", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', version: ''}}", "version"},
-		{"OCI concrete version", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', version: '1.0.0'}}", "HelmChart-only"},
-		{"OCI empty strategy", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', reconcileStrategy: ''}}", "reconcileStrategy"},
-		{"OCI revision strategy", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', reconcileStrategy: Revision}}", "HelmChart-only"},
-		{"HelmChart URL presence", "chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}, url: ''}}", "url"},
-		{"HelmChart no chart", "chart: {spec: {sourceRef: {kind: HelmRepository, name: charts}}}", "chart"},
-		{"HelmChart empty chart", "chart: {spec: {chart: '', sourceRef: {kind: HelmRepository, name: charts}}}", "chart"},
-		{"HelmChart no source", "chart: {spec: {chart: app}}", "sourceRef"},
-		{"HelmChart null source", "chart: {spec: {chart: app, sourceRef: null}}", "sourceRef"},
-		{"HelmChart no source kind", "chart: {spec: {chart: app, sourceRef: {name: charts}}}", "sourceRef"},
-		{"HelmChart bad source kind", "chart: {spec: {chart: app, sourceRef: {kind: OCIRepository, name: charts}}}", "sourceRef"},
-		{"HelmChart empty source namespace", "chart: {spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts, namespace: ''}}}", "namespace"},
-		{"empty provider", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', provider: ''}}", "provider"},
-		{"unknown provider", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', provider: other}}", "provider"},
-		{"empty operation", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', layerSelector: {operation: ''}}}", "operation"},
-		{"unknown operation", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', layerSelector: {operation: other}}}", "operation"},
-		{"timeout hours", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', timeout: 1h}}", "timeout"},
-		{"negative interval", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', interval: '-1m'}}", "interval"},
-		{"wrong field type", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', valuesFiles: false}}", "decode"},
-		{"missing credential name", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', secretRef: {}}}", "secretRef.name"},
-		{"empty verification provider", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', verify: {provider: ''}}}", "verify.provider"},
-		{"unknown verification provider", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', verify: {provider: other}}}", "verify.provider"},
-		{"missing OIDC subject", "chart: {kind: OCIRepository, spec: {url: 'oci://registry.example/app', verify: {matchOIDCIdentity: [{issuer: issuer}]}}}", "matchOIDCIdentity"},
+		{"default kind", helm, nil, ""},
+		{"explicit HelmChart", git, nil, ""},
+		{"OCI", oci, nil, ""},
+		{"OCI star version", wildcard, nil, ""},
+		{"OCI null fields", oci, map[string]any{"chart": nil, "sourceRef": nil, "version": nil, "reconcileStrategy": nil, "valuesFiles": nil, "ignoreMissingValuesFiles": nil}, ""},
+		{"null kind", bucket, map[string]any{"kind": nil, "url": nil}, ""},
+		{"null chart", helmv2.HelmReleaseSpec{ChartRef: ref}, nil, ""},
+		{"null optional fields", oci, map[string]any{"interval": nil, "timeout": nil, "provider": nil, "layerSelector.operation": nil, "verify.provider": nil}, ""},
+		{"HelmChart OCI fields", template("", mixed), nil, ""},
+		{"HelmChart empty version", helm, map[string]any{"version": ""}, ""},
+		{"no chart", helmv2.HelmReleaseSpec{}, nil, "chart"},
+		{"both charts", combined, nil, "chartRef"},
+		{"empty kind", helm, map[string]any{"kind": ""}, "kind"},
+		{"unknown kind", template(sourcev1.BucketKind, ordinary), nil, "kind"},
+		{"wrong kind type", template("", helmv2.HelmChartTemplateSpec{}), map[string]any{"kind": false}, "decode"},
+		{"OCI missing URL", emptyOCI, nil, "url"},
+		{"OCI empty URL", emptyOCI, map[string]any{"url": ""}, "url"},
+		{"OCI URL scheme", oci, map[string]any{"url": "https://registry.example/app"}, "url"},
+		{"OCI empty chart", oci, map[string]any{"chart": ""}, "chart"},
+		{"OCI empty source", oci, map[string]any{"sourceRef": map[string]any{}}, "HelmChart-only"},
+		{"OCI empty values files", oci, map[string]any{"valuesFiles": []any{}}, "valuesFiles"},
+		{"OCI false ignore", oci, map[string]any{"ignoreMissingValuesFiles": false}, "ignoreMissingValuesFiles"},
+		{"OCI empty version", oci, map[string]any{"version": ""}, "version"},
+		{"OCI concrete version", oci, map[string]any{"version": "1.0.0"}, "HelmChart-only"},
+		{"OCI empty strategy", oci, map[string]any{"reconcileStrategy": ""}, "reconcileStrategy"},
+		{"OCI revision strategy", oci, map[string]any{"reconcileStrategy": sourcev1.ReconcileStrategyRevision}, "HelmChart-only"},
+		{"HelmChart URL presence", helm, map[string]any{"url": ""}, "url"},
+		{"HelmChart no chart", missingChart, nil, "chart"},
+		{"HelmChart empty chart", missingChart, map[string]any{"chart": ""}, "chart"},
+		{"HelmChart no source", missingSource, nil, "sourceRef"},
+		{"HelmChart null source", missingSource, map[string]any{"sourceRef": nil}, "sourceRef"},
+		{"HelmChart no source kind", missingSource, map[string]any{"sourceRef.name": charts.Name}, "sourceRef"},
+		{"HelmChart bad source kind", helm, map[string]any{"sourceRef.kind": sourcev1.OCIRepositoryKind}, "sourceRef"},
+		{"HelmChart empty source namespace", helm, map[string]any{"sourceRef.namespace": ""}, "namespace"},
+		{"empty provider", oci, map[string]any{"provider": ""}, "provider"},
+		{"unknown provider", oci, map[string]any{"provider": "other"}, "provider"},
+		{"empty operation", oci, map[string]any{"layerSelector.operation": ""}, "operation"},
+		{"unknown operation", oci, map[string]any{"layerSelector.operation": "other"}, "operation"},
+		{"timeout hours", oci, map[string]any{"timeout": "1h"}, "timeout"},
+		{"negative interval", oci, map[string]any{"interval": "-1m"}, "interval"},
+		{"wrong field type", oci, map[string]any{"valuesFiles": false}, "decode"},
+		{"missing credential name", oci, map[string]any{"secretRef": map[string]any{}}, "secretRef.name"},
+		{"empty verification provider", oci, map[string]any{"verify.provider": ""}, "verify.provider"},
+		{"unknown verification provider", oci, map[string]any{"verify.provider": "other"}, "verify.provider"},
+		{"missing OIDC subject", oci, map[string]any{"verify.matchOIDCIdentity": []any{map[string]any{"issuer": "issuer"}}}, "matchOIDCIdentity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var spec map[string]any
-			assert.NoError(t, yaml.Unmarshal([]byte(tc.spec), &spec))
-			doc := map[string]any{
-				"apiVersion": HelmReleaseDomain + "/v2", "kind": KindHelmRelease,
-				"metadata": map[string]any{"name": "app", "namespace": "apps"}, "spec": spec,
+			doc := manifesttest.Document(&helmv2.HelmRelease{Name: "app", Namespace: "apps", Spec: tc.spec})
+			if tc.spec.Chart == nil && tc.spec.ChartRef != nil {
+				assert.NoError(t, unstructured.SetNestedField(doc, nil, "spec", "chart"))
+			}
+			for key, value := range tc.fields {
+				fields := []string{"spec", "chart"}
+				if key != "kind" {
+					fields = append(fields, "spec")
+				}
+				assert.NoError(
+					t,
+					unstructured.SetNestedField(doc, value, append(fields, strings.Split(key, ".")...)...),
+				)
 			}
 			before := DeepCopyMap(doc)
 			parsed, err := ParseDoc(doc, ParseDocOptions{})

@@ -1,6 +1,0 @@
-resources: [helmrelease.yaml]
-configMapGenerator:
-- name: kromgo-configmap
-  files:
-  - ./resources/config.yaml
-generatorOptions: {disableNameSuffixHash: true}

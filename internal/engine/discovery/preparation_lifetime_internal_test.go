@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"github.com/home-operations/flate/internal/engine/source/gittree"
@@ -24,18 +26,19 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRun_RejectedPreparationRetiresSupport(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [owner.yaml, ready.yaml]\n")
-	testutil.WriteFile(t, root, "entry/owner.yaml", testutil.KustomizationYAML(
-		"owner", "apps", "  path: ./entry\n  dependsOn: [{name: ready}]\n",
-	))
-	testutil.WriteFile(t, root, "entry/ready.yaml", testutil.KustomizationYAML("ready", "apps", "  path: ./ready\n"))
-	testutil.WriteFile(t, root, "ready/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("owner.yaml", "ready.yaml"))
+	owner := manifesttest.Kustomization("apps", "owner", "./entry")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
+	testutil.WriteManifests(t, root, "entry/owner.yaml", owner)
+	testutil.WriteManifests(t, root, "entry/ready.yaml", manifesttest.Kustomization("apps", "ready", "./ready"))
+	testutil.WriteFile(t, root, "ready/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	result, err := Run(t.Context(), testConfig(t, Config{
@@ -53,7 +56,7 @@ func TestRun_RejectedPreparationRetiresSupport(t *testing.T) {
 func TestPrepareDocuments_ReplacementRetiresSupport(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "."}
@@ -97,10 +100,10 @@ func TestRetireSupport_ReleasesInventoryCapture(t *testing.T) {
 func TestPreparePlannedPackages_CountsInactiveInventory(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		"apps/kustomization.yaml":   "resources: []\n",
-		"apps/disabled.yaml":        testutil.KustomizationYAML("disabled", "apps", "  path: ./target\n"),
-		"target/kustomization.yaml": "resources: [cm.yaml]\n",
-		"target/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: inventory}\n",
+		"apps/kustomization.yaml":   manifesttest.Resources(),
+		"apps/disabled.yaml":        manifesttest.YAML(manifesttest.Kustomization("apps", "disabled", "./target")),
+		"target/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"target/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "inventory", nil)),
 	})
 	st := store.New()
 	source := &store.SourceArtifact{LocalPath: root, FS: os.DirFS(root), Provider: store.ProviderInput}
@@ -146,10 +149,12 @@ func TestPrepareDocuments_ImplicitSourceIgnore(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			testutil.WriteFile(t, root, ".sourceignore", tc.ignore)
-			testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(
-				t, root, "apps/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: default}\ndata: {greeting: hi}\n",
+			testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(
+				t,
+				root,
+				"apps/cm.yaml",
+				manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": "hi"}),
 			)
 			st := store.New()
 			source := &store.SourceArtifact{
@@ -180,17 +185,21 @@ func TestPrepareDocuments_ImplicitSourceIgnore(t *testing.T) {
 			assert.FatalIf(t, len(prepared.children) != 1, "prepared children = %d", len(prepared.children))
 			output, err := yaml.Marshal(prepared.children[0].Doc)
 			assert.NoError(t, err)
-			assert.Equal(t, string(output), `apiVersion: v1
-data:
-  greeting: hi
-kind: ConfigMap
-metadata:
-  labels:
-    kustomize.toolkit.fluxcd.io/name: apps
-    kustomize.toolkit.fluxcd.io/namespace: flux-system
-  name: hello
-  namespace: default
-`)
+			assert.Equal(
+				t,
+				string(output),
+				manifesttest.YAML(
+					&corev1.ConfigMap{
+						Name:      "hello",
+						Namespace: "default",
+						Data:      map[string]string{"greeting": "hi"},
+						Labels: map[string]string{
+							kustomizev1.GroupVersion.Group + "/name":      "apps",
+							kustomizev1.GroupVersion.Group + "/namespace": "flux-system",
+						},
+					},
+				),
+			)
 		})
 	}
 }
@@ -198,8 +207,8 @@ metadata:
 func TestPreparePendingProducer_ReferencedSubstitutionSupport(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(t, root, "child.yaml", testutil.KustomizationYAML("child", "apps", "  path: ./${TARGET}\n"))
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("child.yaml"))
+	testutil.WriteManifests(t, root, "child.yaml", manifesttest.Kustomization("apps", "child", "./${TARGET}"))
 	st := store.New()
 	source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	st.SetArtifact(manifest.BootstrapSourceID, source)
@@ -239,7 +248,7 @@ func TestPrepareProducer_RegistrationCancellation(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
 			st := store.New()
 			source := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 			st.SetArtifact(manifest.BootstrapSourceID, source)
@@ -292,8 +301,8 @@ func TestPrepareProducer_RegistrationCancellation(t *testing.T) {
 func TestAcceptPrepared_RetiredSupport(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		"kustomization.yaml": "resources: [cm.yaml]\n",
-		"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n",
+		"kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("apps", "output", nil)),
 	})
 	fixture := testReceiptTrees(t, t.TempDir(), sourcecache.RenderPersistenceDisabledReason() == "")
 	st := store.New()

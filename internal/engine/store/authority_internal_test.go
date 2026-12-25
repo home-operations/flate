@@ -7,6 +7,13 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -40,7 +47,7 @@ func TestStore_CollectionAuthority(t *testing.T) {
 			for i, label := range []string{"a", "a", "b"} {
 				if raw {
 					versions[i] = &manifest.RawObject{
-						APIVersion: "v1",
+						APIVersion: corev1.SchemeGroupVersion.String(),
 						Kind:       "ConfigMap",
 						Name:       "input",
 						Spec: map[string]any{
@@ -354,16 +361,19 @@ func TestStore_AnchorRechecksEffective(t *testing.T) {
 		producer := ownerID("producer")
 		st.AddObject(&manifest.Kustomization{Name: producer.Name, Namespace: producer.Namespace})
 		obj := &manifest.RawObject{
-			APIVersion: "source.extensions.fluxcd.io/v1beta1",
-			Kind:       "ArtifactGenerator",
+			APIVersion: watcherv1.GroupVersion.String(),
+			Kind:       watcherv1.ArtifactGeneratorKind,
 			Name:       "generator",
 			Namespace:  "apps",
 		}
-		doc := map[string]any{
-			"apiVersion": obj.APIVersion,
-			"kind":       obj.Kind,
-			"metadata":   map[string]any{"name": obj.Name, "namespace": obj.Namespace},
-		}
+		doc := manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: obj.APIVersion,
+				Kind:       obj.Kind,
+				Name:       obj.Name,
+				Namespace:  obj.Namespace,
+			},
+		)
 		st.RecordEmitted(producer, &Emission{Children: []Child{{Obj: obj, Doc: doc}}, Complete: true}, nil)
 		shard := st.shardFor(obj.Named())
 		shard.mu.RLock()

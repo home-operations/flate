@@ -6,12 +6,17 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/home-operations/flate/internal/engine/depwait"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -227,10 +232,10 @@ func TestGeneratedObjects_ReplayReadinessAndReceipt(t *testing.T) {
 
 func TestGeneratedObjects_OriginalPositions(t *testing.T) {
 	t.Parallel()
-	prefix := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "prefix"}}
-	discarded := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "discarded"}}
-	other := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "other"}}
-	retained := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "retained"}}
+	prefix := manifesttest.Document(manifesttest.ConfigMap("", "prefix", nil))
+	discarded := manifesttest.Document(manifesttest.ConfigMap("", "discarded", nil))
+	other := manifesttest.Document(manifesttest.ConfigMap("", "other", nil))
+	retained := manifesttest.Document(manifesttest.ConfigMap("", "retained", nil))
 	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
 	documents := []manifest.DocOccurrence{
 		{Document: prefix},
@@ -241,7 +246,7 @@ func TestGeneratedObjects_OriginalPositions(t *testing.T) {
 	}
 	originals := map[int]map[string]any{0: prefix, 1: discarded, 2: other, 3: original, 4: discarded}
 	emission := store.Emission{Manifests: documents, Originals: originals}
-	missing := map[string]any{"kind": "ConfigMap", "metadata": map[string]any{"name": "missing"}}
+	missing := manifesttest.Document(manifesttest.ConfigMap("", "missing", nil))
 	generationDocuments(&emission, []store.Child{{Doc: missing, VisibleGeneration: true}})
 	assert.Equal(t, &emission.Manifests[0], &documents[0])
 	emission.Originals[3] = discarded
@@ -275,11 +280,7 @@ func TestGeneratedObjects_ProvisionalDropsReplacedOriginal(t *testing.T) {
 	}
 	id := owner.Named()
 	s.AddObject(owner)
-	document := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": child.Name, "namespace": child.Namespace},
-	}
+	document := manifesttest.Document(manifesttest.ConfigMap(child.Namespace, child.Name, nil))
 	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
 	_, _, initial := s.GetEmission(id)
 	defer initial.Finish()
@@ -342,10 +343,7 @@ func TestExecution_ConstructionReplayOriginal(t *testing.T) {
 	assert.Equal(t, first.Reads.GetObject(dependency.Named()), manifest.BaseManifest(dependency))
 	defer first.Close()
 	first.construction = true
-	document := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "generated"},
-		"data": map[string]any{"value": "output"},
-	}
+	document := manifesttest.Document(manifesttest.ConfigMap("", "generated", map[string]string{"value": "output"}))
 	original := manifest.DeepCopyMap(document)
 	original["data"].(map[string]any)["value"] = "${VALUE}"
 	output := store.Emission{
@@ -465,12 +463,9 @@ func testGeneratedObjectsLifecycleCase(t *testing.T, testCaseInput *string,
 			defer output.Finish()
 			output.Children, output.Manifests, output.Complete = nil, nil, true
 			if (*testCaseInput) == "collision" {
-				doc := map[string]any{
-					"apiVersion": "v1",
-					"kind":       manifest.KindConfigMap,
-					"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"data":       map[string]any{"value": "authored"},
-				}
+				doc := manifesttest.Document(
+					manifesttest.ConfigMap(id.Namespace, id.Name, map[string]string{"value": "authored"}),
+				)
 				parseChildrenResult := run.ParseChildren(
 					&next,
 					[]manifest.DocOccurrence{{Document: doc}},
@@ -545,12 +540,9 @@ func testGeneratedObjectsReplayReadinessAndReceiptCase(
 			}
 			_, _, output := run.Reads.GetEmission(object.Named())
 			defer output.Finish()
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "rendered", "namespace": "apps"},
-				"data":       map[string]any{"VALUE": "output"},
-			}
+			doc := manifesttest.Document(
+				manifesttest.ConfigMap("apps", "rendered", map[string]string{"VALUE": "output"}),
+			)
 			output.Children = append(
 				output.Children,
 				store.Child{
@@ -664,28 +656,31 @@ func TestGeneratedObjects_EffectiveChildWithdrawal(t *testing.T) {
 			c := New(st, task.NewBounded(2))
 			parent := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 			st.AddObject(parent)
-			instance := &manifest.RawObject{
-				Kind: "FluxInstance", APIVersion: manifest.FluxOperatorDomain + "/v1",
-				Name: "instance", Namespace: "apps",
-				Spec: map[string]any{
-					"distribution": map[string]any{"version": version.flux},
-					"sync": map[string]any{
-						"kind": version.kind, "url": version.prefix + "before.example.invalid",
-						"ref": "latest", "path": "./entry",
-					},
-					"kustomize": map[string]any{"patches": []any{
-						map[string]any{
-							"patch": "apiVersion: source.toolkit.fluxcd.io/" + version.api + "\nkind: " + version.kind + "\n" +
-								"metadata: {name: apps, namespace: apps}\nspec: {" + version.field + ": '" +
-								version.prefix + "after.example.invalid'}\n",
-						},
-					}},
+			instance := &fluxopv1.FluxInstance{Name: "instance", Namespace: "apps", Spec: fluxopv1.FluxInstanceSpec{
+				Distribution: fluxopv1.Distribution{Version: version.flux},
+				Sync: &fluxopv1.Sync{
+					Kind: version.kind,
+					URL:  version.prefix + "before.example.invalid",
+					Ref:  "latest",
+					Path: "./entry",
 				},
-			}
+				Kustomize: &fluxopv1.Kustomize{
+					Patches: []fluxpatch.Patch{
+						manifesttest.SyncSourcePatch(
+							version.kind,
+							version.api,
+							&metav1.ObjectMeta{Namespace: "apps", Name: "apps"},
+							version.prefix+"after.example.invalid",
+						),
+					},
+				},
+			}}
+			parsed, err := manifest.ParseDoc(manifesttest.Document(instance), manifest.ParseDocOptions{})
+			assert.NoError(t, err)
 			run := newExecution(c, parent.Named())
 			defer run.Close()
-			err := run.Emit(t.Context(), parent.Named(), &store.Emission{
-				Children: []store.Child{{Obj: instance}}, Complete: true,
+			err = run.Emit(t.Context(), parent.Named(), &store.Emission{
+				Children: []store.Child{{Obj: parsed.Object}}, Complete: true,
 			}, nil)
 			assert.NoError(t, err)
 			id := manifest.NamedResource{

@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -54,9 +56,9 @@ type revalidationOutput struct {
 func checkRevalidationOutput(t *testing.T, output revalidationOutput) {
 	t.Helper()
 	if output.operation == sourcev1.OCILayerExtract {
-		want := "version: v1\n"
+		want := manifesttest.YAML(map[string]string{"version": "v1"})
 		if output.phase == "changed" || output.phase == "missing" || output.phase == "truncated" {
-			want = "version: v2\n"
+			want = manifesttest.YAML(map[string]string{"version": "v2"})
 		}
 		{
 			got := mustReadFile(t, output.art.FS, "app.yaml")

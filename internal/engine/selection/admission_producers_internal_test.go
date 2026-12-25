@@ -7,6 +7,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -149,8 +153,8 @@ func TestAdmission_ProducerFrontierLineage(t *testing.T) {
 				consumer = (&manifest.ExternalArtifact{Name: "application", Namespace: "apps"}).Named()
 			}
 			generator := &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
-				Kind:       "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
 				Name:       "generator",
 				Namespace:  "apps",
 			}
@@ -483,8 +487,8 @@ func TestAdmission_ProducerFrontierGeneratedSource(t *testing.T) {
 			st := store.New()
 			parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "factory"}
 			generator := &manifest.RawObject{
-				APIVersion: "source.extensions.fluxcd.io/v1beta1",
-				Kind:       "ArtifactGenerator",
+				APIVersion: watcherv1.GroupVersion.String(),
+				Kind:       watcherv1.ArtifactGeneratorKind,
 				Name:       "generator",
 				Namespace:  "apps",
 			}
@@ -594,7 +598,7 @@ func TestAdmission_ProducerFrontierGeneratedSource(t *testing.T) {
 			if tc.name == "replacement" {
 				replacement := *generator
 				replacement.Spec = map[string]any{
-					"sources": []any{map[string]any{"kind": "GitRepository", "name": "replacement"}},
+					"sources": []any{map[string]any{"kind": sourcev1.GitRepositoryKind, "name": "replacement"}},
 				}
 				st.RecordEmitted(
 					parent.Named(),
@@ -670,6 +674,110 @@ func testGeneratedSourceMaterializerEligibility(t *testing.T) {
 				owners = append(owners, owner)
 			}
 			assert.Diff(t, owners, want)
+		})
+	}
+}
+
+func TestAdmission_GeneratedReaderAwaitsArtifact(t *testing.T) {
+	t.Parallel()
+	source := (&manifest.ExternalArtifact{Name: "bundle", Namespace: "apps"}).Named()
+	reader := testutil.KustomizationID("apps", "reader")
+	facts := OccurrenceFacts{
+		Identity: reader,
+		Source:   source,
+		HasPath:  true,
+		Path:     "./app",
+		Policy:   &manifest.EmissionPolicy{},
+	}
+	changed := func() []manifest.NamedResource {
+		return []manifest.NamedResource{(&manifest.ConfigMap{Namespace: "apps", Name: "values"}).Named()}
+	}
+	st := store.New()
+	solver := &solverFacts{
+		store:   st,
+		sources: map[manifest.NamedResource]SourceFacts{source: {PendingGeneration: true}},
+	}
+	parent := testutil.KustomizationID("apps", "parent")
+	solver.index.Records = map[manifest.NamedResource]manifest.DiscoveryRecord{reader: {Parent: parent}}
+	initial := solverClosure(t, st, solver)
+	initial.proposal.Request.construction = true
+	assert.NoError(t, initial.qualifyGeneratedReaders(t.Context(), &facts, changed))
+	assert.Equal(t, initial.role(reader).ordinary, false)
+	unpublished := solverClosure(t, st, solver)
+	assert.NoError(t, unpublished.qualifyGeneratedReaders(t.Context(), &facts, changed))
+	assert.Equal(t, unpublished.role(reader).ordinary, true)
+	solver.index.Records[reader] = manifest.DiscoveryRecord{
+		Parent: parent, Declaration: &manifest.Kustomization{
+			Name: reader.Name, Namespace: reader.Namespace, Path: facts.Path,
+			SourceRef: kustomizev1.CrossNamespaceSourceReference{Kind: source.Kind, Name: source.Name},
+		},
+	}
+	before := solverClosure(t, st, solver)
+	assert.NoError(t, before.qualifyGeneratedReaders(t.Context(), &facts, changed))
+	assert.Equal(t, before.role(reader).ordinary, false)
+	st.SetArtifact(
+		source,
+		&store.SourceArtifact{Provider: store.ProviderGenerator, LocalPath: "/bundle", FS: fstest.MapFS{}},
+	)
+	after := solverClosure(t, st, &solverFacts{store: st, index: solver.index})
+	assert.NoError(t, after.qualifyGeneratedReaders(t.Context(), &facts, changed))
+	assert.Equal(t, after.role(reader).ordinary, true)
+}
+
+func TestAdmission_RequiredInputFromGeneratedPackage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                                string
+		provider                                            store.SourceProvider
+		optional, ordering, otherNamespace, ownSource, want bool
+	}{
+		{name: "required", provider: store.ProviderGenerator, want: true},
+		{name: "other namespace", provider: store.ProviderGenerator, otherNamespace: true},
+		{name: "own unresolved source", provider: store.ProviderGenerator, ownSource: true},
+		{name: "optional", provider: store.ProviderGenerator, optional: true},
+		{name: "ordering", provider: store.ProviderGenerator, ordering: true},
+		{name: "unrelated checkout", provider: store.ProviderFetch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			owner := &manifest.Kustomization{
+				Name:            "producer",
+				Namespace:       "apps",
+				TargetNamespace: "apps",
+				Path:            "./data",
+				SourceRef: kustomizev1.CrossNamespaceSourceReference{
+					Kind: sourcev1.ExternalArtifactKind, Name: "bundle",
+				},
+			}
+			if tc.provider == store.ProviderFetch {
+				owner.SourceRef.Kind = sourcev1.GitRepositoryKind
+			}
+			input := (&manifest.ConfigMap{Name: "settings", Namespace: "apps"}).Named()
+			if tc.otherNamespace {
+				input.Namespace = "other"
+			} else if tc.ownSource {
+				input = owner.SourceID()
+			}
+			st := store.New()
+			st.SetArtifact(owner.SourceID(), &store.SourceArtifact{
+				Provider: tc.provider, LocalPath: "/bundle", FS: fstest.MapFS{},
+			})
+			facts := &solverFacts{
+				store: st,
+				index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+					owner.Named(): {File: "producer.yaml"},
+				}},
+				occurrences: map[manifest.NamedResource]OccurrenceFacts{
+					owner.Named(): applicationOccurrence(owner, "/root"),
+				},
+			}
+			c := solverClosure(t, st, facts)
+			pending := c.materializers(materializerDemand{
+				target: input, source: "/root", required: !tc.optional, ordering: tc.ordering,
+			}, testutil.KustomizationID("apps", "reader"))
+			assert.Equal(t, pending, tc.want)
+			assert.Equal(t, c.role(owner.Named()).needed, tc.want)
+			assert.Equal(t, c.role(owner.Named()).selected, false)
 		})
 	}
 }

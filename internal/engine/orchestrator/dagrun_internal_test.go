@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -35,7 +39,7 @@ func TestAdmitEntry_CancellationDuringRound(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: []\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	st := store.New()
 	l := loader.New(st)
@@ -111,52 +115,59 @@ func TestDAG_ScalePublications(t *testing.T) {
 func renderScalePublications(t *testing.T, workers, producers, width int) []byte {
 	t.Helper()
 	root := t.TempDir()
-	var resources strings.Builder
+	resources := make([]string, 0, 10)
 	for n := range 10 {
 		name := fmt.Sprintf("object-%02d", n)
-		fmt.Fprintf(&resources, "- %s.yaml\n", name)
-		testutil.WriteFile(
+		resources = append(resources, name+".yaml")
+		testutil.WriteManifests(
 			t,
 			root,
 			"shared/"+name+".yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+", namespace: apps}\ndata: {value: shared}\n",
+			manifesttest.ConfigMap("apps", name, map[string]string{"value": "shared"}),
 		)
 	}
-	testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources:\n"+resources.String())
+	testutil.WriteFile(t, root, "shared/kustomization.yaml", manifesttest.Resources(resources...))
 	ids := make([]manifest.NamedResource, producers)
 	roots := make(map[manifest.NamedResource]bool, producers-2*width)
 	for n := range producers {
 		name := fmt.Sprintf("producer-%04d", n)
 		ids[n] = testutil.KustomizationID("flux-system", name)
-		var deps strings.Builder
+		producer := manifesttest.KustomizationFrom(
+			"flux-system",
+			name,
+			"./apps/"+name,
+			manifesttest.GitSource("", "flux-system"),
+		)
+		addDependency := func(index int) {
+			producer.Spec.DependsOn = append(
+				producer.Spec.DependsOn,
+				kustomizev1.DependencyReference{Name: ids[index].Name},
+			)
+		}
 		switch {
 		case n > 0 && n < width:
-			fmt.Fprintf(&deps, "  dependsOn: [{name: producer-%04d}]\n", n-1)
+			addDependency(n - 1)
 		case n >= width && n < 2*width:
-			deps.WriteString("  dependsOn: [{name: producer-0000}]\n")
+			addDependency(0)
 		case n == 2*width:
-			deps.WriteString("  dependsOn:\n")
 			for dep := width; dep < 2*width; dep++ {
-				fmt.Fprintf(&deps, "    - name: producer-%04d\n", dep)
+				addDependency(dep)
 			}
 		default:
 			roots[ids[n]] = true
 		}
+
 		testutil.WriteFile(
 			t,
 			root,
 			"apps/"+name+"/kustomization.yaml",
-			"resources: [../../shared]\nnamePrefix: "+name+"-\n",
+			manifesttest.YAML(types.Kustomization{Resources: []string{"../../shared"}, NamePrefix: name + "-"}),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"flux/"+name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				"flux-system",
-				"  path: ./apps/"+name+"\n"+deps.String()+"  sourceRef: {kind: GitRepository, name: flux-system}\n",
-			),
+			manifesttest.YAML(producer),
 		)
 	}
 	return renderScalePublicationsTail(
@@ -338,18 +349,10 @@ func testDAGKeepBeforeLateDataPublicationCase(
 	c := base.New(st, tasks)
 	c.Configure(base.Options{Session: session, Loader: filterLoader, Index: index})
 	c.StartLifecycle()
+	owner := manifesttest.Kustomization("", child.Name, "./child")
+	owner.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, data.Name)
 	childDocs := []map[string]any{
-		{
-			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-			"kind":       "Kustomization",
-			"metadata":   map[string]any{"name": child.Name},
-			"spec": map[string]any{
-				"path": "./child",
-				"postBuild": map[string]any{
-					"substituteFrom": []any{map[string]any{"kind": manifest.KindConfigMap, "name": data.Name}},
-				},
-			},
-		},
+		manifesttest.Document(owner),
 	}
 	parseChildrenResult1 := (&base.Execution{Controller: c}).ParseChildren(
 		parent,
@@ -484,15 +487,12 @@ func testDAGSuspensionAfterRefreshCase(t *testing.T, testCaseInput testDAGSuspen
 		t,
 		root,
 		"kustomization.yaml",
-		"resources: [flux/gate.yaml, unused/child.yaml, flux/dependent.yaml, flux/independent.yaml]\n",
+		manifesttest.Resources("flux/gate.yaml", "unused/child.yaml", "flux/dependent.yaml", "flux/independent.yaml"),
 	)
-	testutil.WriteFile(t, root, "unused/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/gate.yaml",
-		strings.Replace(ksYAML("gate", "unused", ""), "spec:\n", "spec:\n  suspend: true\n", 1),
-	)
+	testutil.WriteFile(t, root, "unused/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	gateInput := dagOwner("gate", "unused", "")
+	gateInput.Spec.Suspend = true
+	testutil.WriteFile(t, root, "flux/gate.yaml", manifesttest.YAML(gateInput))
 	writeSuspensionWorkloads(t, root)
 	cfg := treeConfig{CacheDir: t.TempDir(), Concurrency: (*testCaseInput.workers), Path: root, RepoRoot: root}
 	if *testCaseInput.changedOnly {
@@ -681,33 +681,22 @@ func writeSuspensionWorkloads(t *testing.T, root string) {
 		if name == "child" {
 			file = "unused/child.yaml"
 		}
-		testutil.WriteFile(t, root, file, ksYAML(name, name, dep))
-		testutil.WriteFile(t, root, name+"/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, file, manifesttest.YAML(dagOwner(name, name, dep)))
+		testutil.WriteFile(t, root, name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"}\ndata: {value: active}\n",
+			manifesttest.ConfigMap("", name, map[string]string{"value": "active"}),
 		)
 	}
 }
 
 func publishSuspendedChild(t *testing.T, o *Orchestrator, gate manifest.NamedResource) {
 	t.Helper()
-	docs, localErr := testutil.DecodeDocs(
-		strings.NewReader(
-			strings.Replace(
-				ksYAML("child", "child", "gate"),
-				"spec:\n",
-				"spec:\n  suspend: true\n",
-				1,
-			),
-		),
-	)
-	if localErr != nil {
-		t.Error(localErr)
-		return
-	}
+	childInput := dagOwner("child", "child", "gate")
+	childInput.Spec.Suspend = true
+	docs := []map[string]any{manifesttest.Document(childInput)}
 	parseChildrenForTestResult1 := parseChildrenForTest(
 		gate,
 		docs,
@@ -743,15 +732,9 @@ func retainedSuspensionArtifact(
 ) *store.Emission {
 	var artifact *store.Emission
 	if *testCaseInput.retained {
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       manifest.KindConfigMap,
-			"metadata": map[string]any{
-				"name":      retainedID.Name,
-				"namespace": retainedID.Namespace,
-			},
-			"data": map[string]any{"value": "prior"},
-		}
+		doc := manifesttest.Document(
+			manifesttest.ConfigMap(retainedID.Namespace, retainedID.Name, map[string]string{"value": "prior"}),
+		)
 		publishDocuments(
 			o.ksc.Controller,
 			child,

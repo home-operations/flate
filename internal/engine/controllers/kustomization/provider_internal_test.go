@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
@@ -15,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -147,12 +150,12 @@ func TestSubstitutionProvider_SuppliedLookupAllocations(t *testing.T) {
 func TestReconcile_StrictSubstitutionClassification(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '${MISSING}'}\n",
+		manifesttest.ConfigMap("", "output", map[string]string{"value": "${MISSING}"}),
 	)
 	st := store.New()
 	location, err := gitrepo.Locate(t.Context(), root, "")
@@ -167,9 +170,11 @@ func TestReconcile_StrictSubstitutionClassification(t *testing.T) {
 	trees := kustomize.NewTreeCache(owner, nil, tasks)
 	c := New(st, tasks, trees)
 	c.Configure(Options{Cache: owner, StrictSubstitutions: true}, sourcecache.RetryConfig{})
+	consumer := manifesttest.Kustomization("apps", "consumer", "app")
+	consumer.Spec.PostBuild = &kustomizev1.PostBuild{SubstituteStrategy: kustomizev1.SubstituteStrategyAlways}
 	docs, err := testutil.SplitDocs(
 		[]byte(
-			testutil.KustomizationYAML("consumer", "apps", "  {path: app, postBuild: {substituteStrategy: Always}}\n"),
+			manifesttest.YAML(consumer),
 		),
 	)
 	assert.FatalIf(t, err != nil, "%v", err)

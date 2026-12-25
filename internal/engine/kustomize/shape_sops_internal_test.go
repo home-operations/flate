@@ -1,8 +1,11 @@
 package kustomize
 
 import (
-	"encoding/base64"
 	"testing"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/engine/values"
 
@@ -22,26 +25,24 @@ func TestShape_SanitizesBeforeSubstitution(t *testing.T) {
 			if mode != "inactive" {
 				ks.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"VAR": "readable"}}
 			}
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Secret",
-				"metadata":   map[string]any{"name": "input"},
-				"stringData": map[string]any{
-					"KEY":        "ENC[AES256_GCM,data:${VAR},iv:y,tag:z,type:str]",
-					"UNKNOWN":    "ENC[AES256_GCM,data:${UNDEFINED},iv:y,tag:z,type:str]",
-					"BARE":       "ENC[AES256_GCM,data:$PID,iv:y,tag:z,type:str]",
-					"TRAILING":   "ENC[AES256_GCM,data:token$,iv:y,tag:z,type:str]",
-					"ESCAPED":    "ENC[AES256_GCM,data:$$PID,iv:y,tag:z,type:str]",
-					"PLAIN":      "plain",
-					"EXPRESSION": "${VAR}",
+			doc := manifesttest.WithSOPS(
+				&corev1.Secret{
+					Name: "input",
+					StringData: map[string]string{
+						"BARE":       "ENC[AES256_GCM,data:$PID,iv:y,tag:z,type:str]",
+						"ESCAPED":    "ENC[AES256_GCM,data:$$PID,iv:y,tag:z,type:str]",
+						"EXPRESSION": "${VAR}",
+						"KEY":        "ENC[AES256_GCM,data:${VAR},iv:y,tag:z,type:str]",
+						"PLAIN":      "plain",
+						"TRAILING":   "ENC[AES256_GCM,data:token$,iv:y,tag:z,type:str]",
+						"UNKNOWN":    "ENC[AES256_GCM,data:${UNDEFINED},iv:y,tag:z,type:str]",
+					},
+					Data: map[string][]byte{
+						"ENCODED": []byte("ENC[AES256_GCM,data:${UNDEFINED},iv:y,tag:z,type:str]"),
+					},
 				},
-				"data": map[string]any{
-					"ENCODED": base64.StdEncoding.EncodeToString(
-						[]byte("ENC[AES256_GCM,data:${UNDEFINED},iv:y,tag:z,type:str]"),
-					),
-				},
-				"sops": map[string]any{"mac": "encrypted"},
-			}
+				map[string]any{"mac": "encrypted"},
+			).Object
 			if mode == "disabled" {
 				doc["metadata"].(map[string]any)["annotations"] = map[string]any{
 					manifest.SubstituteAnnotationKey: "disabled",

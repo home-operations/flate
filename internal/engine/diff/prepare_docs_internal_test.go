@@ -4,10 +4,13 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -20,15 +23,15 @@ func TestDocuments_PreservesProducerAndEmissionOrder(t *testing.T) {
 	single := &manifest.Kustomization{Name: "single", Namespace: "ns", Path: "./apps/a"}
 	manifests := []manifest.DocumentBatch{
 		testutil.DocumentBatch(a, []map[string]any{
-			{"kind": "ConfigMap", "metadata": map[string]any{"name": "a1"}},
-			{"kind": "ConfigMap", "metadata": map[string]any{"name": "a2"}},
+			manifesttest.Document(manifesttest.ConfigMap("", "a1", nil)),
+			manifesttest.Document(manifesttest.ConfigMap("", "a2", nil)),
 		}),
-		testutil.DocumentBatch(b, []map[string]any{{"kind": "ConfigMap", "metadata": map[string]any{"name": "b1"}}}),
-		testutil.DocumentBatch(hr, []map[string]any{{"kind": "Service"}}),
-		testutil.DocumentBatch(single, []map[string]any{{"kind": "ConfigMap"}}),
+		testutil.DocumentBatch(b, []map[string]any{manifesttest.Document(manifesttest.ConfigMap("", "b1", nil))}),
+		testutil.DocumentBatch(hr, []map[string]any{manifesttest.Document(&corev1.Service{})}),
+		testutil.DocumentBatch(single, []map[string]any{manifesttest.Document(&corev1.ConfigMap{})}),
 		testutil.DocumentBatch(
 			nil,
-			[]map[string]any{{"kind": "Namespace", "metadata": map[string]any{"name": "root"}}},
+			[]map[string]any{manifesttest.Document(&corev1.Namespace{Name: "root"})},
 		),
 	}
 	docs := documents(Snapshot{Manifests: manifests})
@@ -70,10 +73,10 @@ func TestDocuments_ProducerAfterSuppressedBatch(t *testing.T) {
 	}
 	orig := Snapshot{
 		Manifests: []manifest.DocumentBatch{
-			{Parent: failed, Documents: []map[string]any{{"kind": "ConfigMap"}}},
+			{Parent: failed, Documents: []map[string]any{manifesttest.Document(&corev1.ConfigMap{})}},
 			{Parent: parent, Documents: []map[string]any{
-				{"kind": "ConfigMap", "metadata": map[string]any{"name": "first"}},
-				{"kind": "ConfigMap", "metadata": map[string]any{"name": "second"}},
+				manifesttest.Document(manifesttest.ConfigMap("", "first", nil)),
+				manifesttest.Document(manifesttest.ConfigMap("", "second", nil)),
 			}},
 		},
 		DocumentMetadata: metadata,

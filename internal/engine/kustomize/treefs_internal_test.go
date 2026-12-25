@@ -13,6 +13,14 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	fluxfilesys "github.com/fluxcd/pkg/kustomize/filesys"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -314,7 +322,7 @@ func TestRender_ConcurrentPrivateOverlays(t *testing.T) {
 	t.Parallel()
 	scopeCases := []struct{ version, kind, namespace string }{
 		{"v1", "ConfigMap", "apps"},
-		{"rbac.authorization.k8s.io/v1", "ClusterRole", ""},
+		{rbacv1.SchemeGroupVersion.String(), "ClusterRole", ""},
 		{"foreign.example/v1", "ClusterRole", "apps"},
 		{"rbac.authorization.k8s.io/v999", "ClusterRole", "apps"},
 		{"nvidia.com/v1", "ClusterPolicy", "apps"},
@@ -328,11 +336,26 @@ func TestRender_ConcurrentPrivateOverlays(t *testing.T) {
 	t.Cleanup(srv.Close)
 	files := map[string]string{
 		"cm.yaml": cmYAML("shared"),
-		"kustomization.yaml": existingKustomization(
-			"cm.yaml",
-		) + "generators: [generator.yaml]\npatchesStrategicMerge:\n- |\n" +
-			"  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: shared}\n  data: {marker: patched}\n",
-		"generator.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [payload=" + srv.URL + "/file.txt]\n",
+		"kustomization.yaml": manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"cm.yaml"},
+				Generators: []string{"generator.yaml"},
+				//nolint:staticcheck // This test exercises Kustomize support for a deprecated field.
+				PatchesStrategicMerge: []types.PatchStrategicMerge{
+					types.PatchStrategicMerge(
+						manifesttest.YAML(manifesttest.ConfigMap("", "shared", map[string]string{"marker": "patched"})),
+					),
+				},
+			},
+		),
+		"generator.yaml": manifesttest.YAML(
+			manifesttest.Builtin(
+				"generated",
+				&builtins.ConfigMapGeneratorPlugin{FileSources: []string{"payload=" + srv.URL + "/file.txt"}},
+			),
+		),
 	}
 	for name, artifact := range map[string]*store.SourceArtifact{
 		"immutable": treeRef(memoryTree(t, files), "pin"),

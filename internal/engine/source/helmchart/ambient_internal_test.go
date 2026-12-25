@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	repo "helm.sh/helm/v4/pkg/repo/v1"
@@ -68,7 +70,7 @@ func helmLogin(t *testing.T, entries ...*repo.Entry) string {
 	root := t.TempDir()
 	t.Setenv("HELM_CONFIG_HOME", root)
 	t.Setenv("HELM_REPOSITORY_CONFIG", "")
-	data, err := json.Marshal(&repo.File{APIVersion: "v1", Repositories: entries})
+	data, err := json.Marshal(&repo.File{APIVersion: corev1.SchemeGroupVersion.String(), Repositories: entries})
 	assert.NoError(t, err)
 	path := filepath.Join(root, "repositories.yaml")
 	testutil.WriteFileAt(t, path, string(data))

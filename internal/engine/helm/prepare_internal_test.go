@@ -13,6 +13,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -33,7 +34,9 @@ func TestPrepare_AuthoredReferencePolicy(t *testing.T) {
 		var facts store.ReferenceFacts
 		if i == 1 {
 			data := &manifest.ConfigMap{
-				Name: "late", Namespace: hr.Namespace, Data: map[string]any{"values.yaml": "VALUE: late\n"},
+				Name:      "late",
+				Namespace: hr.Namespace,
+				Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"VALUE": "late"})},
 			}
 			facts = store.ReferenceFacts{Declared: true, Data: data, Original: data}
 		}
@@ -64,7 +67,7 @@ func TestPrepare_AuthoredReferencePolicy(t *testing.T) {
 		releases[1].Content("chart", values.OmittedIDs(inputs[1])),
 	), false)
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+		"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 	})
 	client := NewClient(cachetest.New(t, "", cache.New), nil)
 	var previous Preparation

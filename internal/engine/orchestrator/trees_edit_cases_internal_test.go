@@ -1,9 +1,15 @@
 package orchestrator
 
 import (
-	"strings"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,25 +23,51 @@ type editWitnessCase struct {
 }
 
 func witnessChartDependencies() map[string]string {
+	release := witnessRelease()
+	release.Spec.Values = manifesttest.JSON(map[string]any{"value": "old", "child": map[string]bool{"enabled": true}})
 	return map[string]string{
-		"charts/demo/Chart.yaml": workWitnessFiles()["charts/demo/Chart.yaml"] +
-			"dependencies:\n  - name: child\n    version: 1.0.0\n    alias: copy\n    " +
-			"condition: child.enabled\n",
-
-		"charts/demo/charts/child/Chart.yaml": "apiVersion: v2\nname: child\nversion: 1.0.0\n",
-
-		"charts/demo/charts/child/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: {{ .Chart.Name }}-output, namespace: apps}\n",
-
-		"flux/release.yaml": strings.ReplaceAll(
-			workWitnessFiles()["flux/release.yaml"],
-			"value: old",
-			"value: old, child: {enabled: true}",
+		"charts/demo/Chart.yaml": manifesttest.YAML(
+			chartv2.Metadata{
+				APIVersion: chartv2.APIVersionV2,
+				Name:       "demo",
+				Version:    "1.0.0",
+				Dependencies: []*chartv2.Dependency{
+					{Name: "child", Version: "1.0.0", Alias: "copy", Condition: "child.enabled"},
+				},
+			},
 		),
+		"charts/demo/charts/child/Chart.yaml": manifesttest.ChartMetadata("child", "1.0.0"),
+		"charts/demo/charts/child/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "{{ .Chart.Name }}-output", nil),
+		),
+		"flux/release.yaml": manifesttest.YAML(release),
 	}
 }
 
 func editWitnessCases() []editWitnessCase {
+	patched := witnessApp()
+	patched.Spec.Patches = []fluxpatch.Patch{
+		{
+			Target: &fluxpatch.Selector{Kind: manifest.KindConfigMap, Name: "a-output"},
+			Patch: manifesttest.YAML(
+				[]fluxpatch.JSON6902{{Op: "add", Path: "/data/patched", Value: manifesttest.JSON("new")}},
+			),
+		},
+	}
+	postRender := witnessRelease()
+	postRender.Spec.PostRenderers = []helmv2.PostRenderer{{Kustomize: &helmv2.Kustomize{Patches: []fluxpatch.Patch{{
+		Target: &fluxpatch.Selector{Kind: manifest.KindConfigMap, Name: "release-output"},
+		Patch:  manifesttest.YAML(manifesttest.ConfigMap("", "release-output", map[string]string{"post": "old"})),
+	}}}}}
+	longer := witnessApp()
+	longer.Spec.Interval.Duration = 2 * time.Hour
+	lock := chartv2.Lock{
+		Generated: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+		Digest:    "sha256:fixture", Dependencies: []*chartv2.Dependency{},
+	}
+	refreshed := lock
+	refreshed.Generated = lock.Generated.AddDate(0, 0, 1)
+
 	return []editWitnessCase{
 		{
 			name:   "release-values",
@@ -54,28 +86,35 @@ func editWitnessCases() []editWitnessCase {
 		},
 
 		{
-			name: "kustomization-patch",
-			file: "flux/a.yaml",
-			old:  "  interval: 1h",
-			next: "  interval: 1h\n  patches:\n    - target: {kind: ConfigMap, name: a-outpu" +
-				"t}\n      patch: '[{\"op\": \"add\", \"path\": \"/data/patched\", \"value" +
-				"\": \"new\"}]'",
+			name:   "kustomization-patch",
+			file:   "flux/a.yaml",
+			next:   manifesttest.YAML(patched),
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
 
 		{
-			name:   "annotation",
-			file:   "apps/a/kustomization.yaml",
-			old:    "resources: [cm.yaml]",
-			next:   "resources: [cm.yaml]\ncommonAnnotations: {edited: yes}",
+			name: "annotation",
+			file: "apps/a/kustomization.yaml",
+			next: manifesttest.YAML(
+				types.Kustomization{
+					Resources:         []string{"cm.yaml"},
+					Components:        []string{"../../shared"},
+					CommonAnnotations: map[string]string{"edited": "yes"},
+				},
+			),
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
 
 		{
-			name:   "namespace",
-			file:   "apps/a/kustomization.yaml",
-			old:    "resources: [cm.yaml]",
-			next:   "resources: [cm.yaml]\nnamespace: moved",
+			name: "namespace",
+			file: "apps/a/kustomization.yaml",
+			next: manifesttest.YAML(
+				types.Kustomization{
+					Resources:  []string{"cm.yaml"},
+					Components: []string{"../../shared"},
+					Namespace:  "moved",
+				},
+			),
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
 
@@ -98,7 +137,7 @@ func editWitnessCases() []editWitnessCase {
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
 
-		{name: "interval", file: "flux/a.yaml", old: "interval: 1h", next: "interval: 2h"},
+		{name: "interval", file: "flux/a.yaml", next: manifesttest.YAML(longer)},
 
 		{
 			name: "nested-patch",
@@ -106,12 +145,20 @@ func editWitnessCases() []editWitnessCase {
 			old:  "patched: old",
 			next: "patched: new",
 			prepare: map[string]string{
-				"apps/a/kustomization.yaml": "resources: [../../bases/a]\ncomponents: [../../shared]\n",
+				"apps/a/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{Resources: []string{"../../bases/a"}, Components: []string{"../../shared"}},
+				),
 
-				"bases/a/kustomization.yaml": "resources: [../../apps/a/cm.yaml]\npatches: [{path: ../../patches/nested/patch.yaml}]\n",
+				"bases/a/kustomization.yaml": manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"../../apps/a/cm.yaml"},
+						Patches:   []types.Patch{{Path: "../../patches/nested/patch.yaml"}},
+					},
+				),
 
-				"patches/nested/patch.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a-output, namespace: ap" +
-					"ps}\ndata: {patched: old}\n",
+				"patches/nested/patch.yaml": manifesttest.YAML(
+					manifesttest.ConfigMap("apps", "a-output", map[string]string{"patched": "old"}),
+				),
 			},
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
@@ -148,7 +195,7 @@ func editWitnessCases() []editWitnessCase {
 		{
 			name: "unused",
 			file: "apps/a/unused.yaml",
-			next: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unused}\n",
+			next: manifesttest.YAML(manifesttest.ConfigMap("", "unused", nil)),
 		},
 
 		{
@@ -180,18 +227,23 @@ func editWitnessCases() []editWitnessCase {
 		},
 
 		{
-			name:   "scalar-whitespace",
-			file:   "apps/a/cm.yaml",
-			old:    "'${VALUE}'",
-			next:   "'${VALUE} '",
+			name: "scalar-whitespace",
+			file: "apps/a/cm.yaml",
+			next: manifesttest.YAML(
+				manifesttest.ConfigMap(
+					"apps",
+					"a-output",
+					map[string]string{"value": "${VALUE} ", "image": "busybox:1"},
+				),
+			),
 			owners: []manifest.NamedResource{testutil.KustomizationID("apps", "a")},
 		},
 
 		{
 			name:   "template-whitespace",
 			file:   "charts/demo/templates/cm.yaml",
-			old:    ".Values.value | quote",
-			next:   "printf \"%s \" .Values.value | quote",
+			old:    ".Values.value",
+			next:   "printf \"%s \" .Values.value",
 			owners: []manifest.NamedResource{testutil.HelmReleaseID("apps", "release")},
 		},
 
@@ -206,10 +258,9 @@ func editWitnessCases() []editWitnessCase {
 		{
 			name: "chart-lock",
 			file: "charts/demo/Chart.lock",
-			old:  "generated: 2026-01-01",
-			next: "generated: 2026-01-02",
+			next: manifesttest.YAML(refreshed),
 			prepare: map[string]string{
-				"charts/demo/Chart.lock": "dependencies: []\ndigest: sha256:fixture\ngenerated: 2026-01-01T00:00:00Z\n",
+				"charts/demo/Chart.lock": manifesttest.YAML(lock),
 			},
 			owners: []manifest.NamedResource{testutil.HelmReleaseID("apps", "release")},
 		},
@@ -220,11 +271,7 @@ func editWitnessCases() []editWitnessCase {
 			old:  "post: old",
 			next: "post: new",
 			prepare: map[string]string{
-				"flux/release.yaml": workWitnessFiles()["flux/release.yaml"] +
-					"  postRenderers:\n    - kustomize:\n        patches:\n          - target:" +
-					" {kind: ConfigMap, name: release-output}\n            patch: |-\n        " +
-					"      apiVersion: v1\n              kind: ConfigMap\n              metada" +
-					"ta: {name: release-output}\n              data: {post: old}\n",
+				"flux/release.yaml": manifesttest.YAML(postRender),
 			},
 			owners:     []manifest.NamedResource{testutil.HelmReleaseID("apps", "release")},
 			postRender: true,

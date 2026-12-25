@@ -8,10 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -21,8 +24,10 @@ func TestReplaceBuiltRecords_ChangedDeclarationEvidence(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
-				"parent/kustomization.yaml": "resources: [child.yaml]\n",
-				"parent/child.yaml":         testutil.KustomizationYAML("child", "apps", "  path: ./authored\n"),
+				"parent/kustomization.yaml": manifesttest.Resources("child.yaml"),
+				"parent/child.yaml": manifesttest.YAML(
+					manifesttest.Kustomization("apps", "child", "./authored"),
+				),
 			})
 			st := store.New()
 			admitForTest(st, root)
@@ -34,7 +39,7 @@ func TestReplaceBuiltRecords_ChangedDeclarationEvidence(t *testing.T) {
 			packageRoot := filepath.Join(root, "parent")
 			_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
-			docs := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./built\n"))
+			docs := builtObjectsForTest(t, manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./built")))
 			child := &docs[0]
 			id := child.Obj.Named()
 			child.Warnings = []manifest.Warning{{Resource: id, Category: manifest.WarnMissingCRD, Count: 1}}
@@ -54,7 +59,10 @@ func TestReplaceBuiltRecords_ChangedDeclarationEvidence(t *testing.T) {
 			assert.Equal(t, reader.GetDeclaration(id), child.Obj)
 
 			if change == "equal" {
-				fresh := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./built\n"))
+				fresh := builtObjectsForTest(
+					t,
+					manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./built")),
+				)
 				fresh[0].Warnings = slices.Clone(child.Warnings)
 				freshObject := fresh[0].Obj
 				freshDocument := reflect.ValueOf(fresh[0].Doc).Pointer()
@@ -112,15 +120,10 @@ func testRegisterBuiltStandaloneRootsInactivePackageBatch(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/disabled.yaml",
-		testutil.KustomizationYAML("disabled", "apps", "  path: ./target\n"),
-	)
-	testutil.WriteFile(t, root, "target/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, "target/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: raw}\n")
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteManifests(t, root, "apps/disabled.yaml", manifesttest.Kustomization("apps", "disabled", "./target"))
+	testutil.WriteFile(t, root, "target/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "target/cm.yaml", manifesttest.ConfigMap("", "raw", nil))
 	l := New(store.New())
 	t.Cleanup(l.Close)
 	l.SourceRoot = root
@@ -198,11 +201,17 @@ func testRegisterBuiltStandaloneRootsCase(t *testing.T, testCaseInput *struct {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [cm.yaml, nested]\n")
-	testutil.WriteFile(t, root, "entry/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: outer}\n")
-	nested := "resources: []\n"
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("cm.yaml", "nested"))
+	testutil.WriteManifests(t, root, "entry/cm.yaml", manifesttest.ConfigMap("", "outer", nil))
+	nested := manifesttest.Resources()
 	if testCaseInput.reader {
-		nested += "configMapGenerator: [{name: read, files: [../kustomization.yaml]}]\n"
+		nested = manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "read", FileSources: []string{"../kustomization.yaml"}},
+				},
+			},
+		)
 	}
 	testutil.WriteFile(t, root, "entry/nested/kustomization.yaml", nested)
 	st := store.New()
@@ -248,4 +257,87 @@ func testRegisterBuiltStandaloneRootsCase(t *testing.T, testCaseInput *struct {
 			)
 		}
 	}
+}
+
+func TestPreparedObject_SharedDirectoryProducerLifetimes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("parent.yaml", "child.yaml"))
+	parentYAML := manifesttest.YAML(manifesttest.Kustomization("apps", "parent", "./parent"))
+	childYAML := manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./workload"))
+	testutil.WriteFile(t, root, "parent/parent.yaml", parentYAML)
+	testutil.WriteFile(t, root, "parent/child.yaml", childYAML)
+	st := store.New()
+	admitForTest(st, root)
+	native := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "parent", manifest.NamedResource{})
+	st.AddObject(native)
+	l := New(st)
+	defer l.Close()
+	l.SourceRoot = root
+	configureSelection(t, l, selection.Request{})
+	packageRoot := filepath.Join(root, "parent")
+	_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	initial := builtObjectsForTest(t, parentYAML+"---\n"+childYAML)
+	nativeInput := supportedBuiltInputForTest(l, &BuiltInput{
+		Root: packageRoot, Owner: native.Named(), Source: manifest.BootstrapSourceID,
+	})
+	_, _, registrationErr := l.RegisterBuilt(t.Context(), nativeInput, initial)
+	assert.NoError(t, registrationErr)
+	parent, child := initial[0].Obj.Named(), initial[1].Obj.Named()
+	current := builtObjectsForTest(t, parentYAML+"---\n"+childYAML)
+	parentInput := supportedBuiltInputForTest(l, &BuiltInput{
+		Root: packageRoot, Owner: parent, Source: manifest.BootstrapSourceID,
+	})
+	_, _, registrationErr2 := l.RegisterBuilt(t.Context(), parentInput, current)
+	assert.NoError(t, registrationErr2)
+	var reads store.ReadSet
+	reads.Init(st, manifest.NamedResource{}, nil)
+	defer st.Retire(&reads)
+	retained, valid := l.PreparedObject(parent, &reads)
+	assert.Equal(t, valid, true)
+	assert.Equal(t, retained.Obj, initial[0].Obj)
+	prepared, valid := l.BuiltChildren(packageRoot, parent, &reads)
+	assert.Equal(t, valid, true)
+	assert.Equal(t, len(prepared), 1)
+	assert.Equal(t, prepared[0].Obj, current[1].Obj)
+	replacement := supportedBuiltInputForTest(l, &BuiltInput{
+		Root: packageRoot, Owner: parent, Source: manifest.BootstrapSourceID,
+	})
+	validationInput := testutil.KustomizationID("apps", "validation-input")
+	replacement.Support.GetDeclaration(validationInput)
+	_, _, registrationErr3 := l.RegisterBuilt(t.Context(), replacement, nil)
+	assert.NoError(t, registrationErr3)
+	assert.Equal(t, l.builtBatches[parent].input.Support, replacement.Support)
+	record, _ := l.Index.Lookup(parent)
+	assert.Equal(t, l.registeredRoot(parent, &record), packageRoot)
+	_, known := l.Index.Lookup(child)
+	assert.Equal(t, known, false)
+	assert.Equal(t, nativeInput.Support.Valid(), true)
+	l.scopes.roots = []string{"parent"}
+	assert.NoError(t, l.captureNativeRoots(root))
+	st.AddObject(&manifest.Kustomization{Name: validationInput.Name, Namespace: validationInput.Namespace})
+	assert.Equal(t, replacement.Support.Valid(), false)
+	l.SweepPreparations()
+	assert.Equal(t, l.builtBatches[parent] == nil, true)
+	assert.Equal(t, nativeInput.Support.Valid(), true)
+	var survivingReads store.ReadSet
+	survivingReads.Init(st, manifest.NamedResource{}, nil)
+	defer st.Retire(&survivingReads)
+	retained, valid = l.PreparedObject(parent, &survivingReads)
+	assert.Equal(t, valid, true)
+	assert.Equal(t, retained.Obj, initial[0].Obj)
+	assert.Equal(t, l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots[0].Built, true)
+	assert.NoError(t, l.captureNativeRoots(root))
+	roots := l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots
+	assert.FatalIf(t, len(roots) != 1, "native roots = %v", roots)
+	assert.Equal(t, roots[0].Path, "parent")
+	assert.Equal(t, roots[0].Built, true)
+	st.DeleteObject(native.Named())
+	l.SweepPreparations()
+	assert.Equal(t, l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots[0].Built, false)
+	assert.Equal(t, roots[0].Built, true)
+	l.Close()
+	assert.Equal(t, len(l.builtBatches), 0)
+	assert.Equal(t, l.registeredRoot(parent, &record), "")
 }

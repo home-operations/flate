@@ -7,6 +7,12 @@ import (
 	"slices"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
+
 	"github.com/home-operations/flate/internal/cli/testrunner"
 	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/orchestrator"
@@ -14,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -55,7 +62,7 @@ func completedScopeFixture(tb testing.TB, count int, failures, cycle bool) orche
 		runErr = &selection.FailuresError{Message: "raw resource failures"}
 	}
 	run := orchestrator.Rendered{Orchestrator: o, Result: res, Err: runErr}
-	roots := []manifest.NamedResource{{Group: "kustomize.toolkit.fluxcd.io", Kind: manifest.KindKustomization}}
+	roots := []manifest.NamedResource{{Group: kustomizev1.GroupVersion.Group, Kind: kustomizev1.KustomizationKind}}
 	projectedResults0, projectionErrors0 := orchestrator.Select([]orchestrator.Rendered{run}, runErr, roots, nil)
 	selected, _, _ := projectedResults0, projectionErrors0.Selected, projectionErrors0.Remaining
 	documents := 0
@@ -106,12 +113,11 @@ func keepSetFixture(tb testing.TB, count, sides int) []orchestrator.Rendered {
 			id := testutil.KustomizationID(fmt.Sprintf("side-%d-ns-%d", i, j%8), fmt.Sprintf("item-%05d", j))
 			want[i][j] = id
 			paths[j] = id.Name + ".yaml"
-			testutil.WriteFile(
-				tb,
-				root,
-				paths[j],
-				testutil.KustomizationYAML(id.Name, id.Namespace, "  suspend: true\n"),
-			)
+			owner := manifesttest.Kustomization(id.Namespace, id.Name, "")
+			owner.Spec.Suspend = true
+			body, err := yaml.JSONToYAML([]byte(manifesttest.MergePatch(owner)))
+			assert.NoError(tb, err)
+			testutil.WriteFile(tb, root, paths[j], string(body))
 		}
 		side := manifest.TreeHead
 		if sides == 2 && i == 0 {
@@ -279,6 +285,27 @@ func completedScopeFixtureLoop(loopInputs struct {
 	res   **orchestrator.Result
 },
 ) {
+	app := &appsv1.Deployment{}
+	app.Spec.Template.Spec.Containers = []corev1.Container{{Name: "app", Image: "example.test/app:v1"}}
+	service := &corev1.Service{}
+	service.Spec.Ports = []corev1.ServicePort{{Port: 80}}
+	deployment, exposure := manifesttest.Document(app), manifesttest.Document(service)
+	// Keep the measured documents sparse even when the API emits defaults.
+	delete(deployment, "status")
+	delete(exposure, "status")
+	spec := deployment["spec"].(map[string]any)
+	delete(spec, "strategy")
+	delete(spec, "selector")
+	template := spec["template"].(map[string]any)
+	delete(template, "metadata")
+	pod := template["spec"].(map[string]any)
+	delete(pod["containers"].([]any)[0].(map[string]any), "resources")
+	ports := exposure["spec"].(map[string]any)["ports"].([]any)
+	delete(ports[0].(map[string]any), "targetPort")
+	config := manifesttest.ConfigMap("", "", map[string]string{"mode": "fixture"})
+	templates := [...]unstructured.Unstructured{
+		{Object: deployment}, {Object: exposure}, {Object: manifesttest.Document(config)},
+	}
 	for i, id := range *loopInputs.ids {
 		if i%64 != 0 {
 			_, _, next := (*loopInputs.o).Store().GetEmission((*loopInputs.ids)[i-1])
@@ -296,32 +323,18 @@ func completedScopeFixtureLoop(loopInputs struct {
 			(*loopInputs.o).Store().AddObject(next.Children[0].Obj)
 			next.Finish()
 		}
+
+		// The upstream converter sizes each map for the full API struct. DeepCopy retains only populated fields.
+		docs := make([]map[string]any, len(templates))
+		for j := range templates {
+			object := templates[j].DeepCopy()
+			object.SetName(id.Name)
+			object.SetNamespace(id.Namespace)
+			docs[j] = object.Object
+		}
 		(*loopInputs.res).Manifests = append(
 			(*loopInputs.res).Manifests,
-			testutil.DocumentBatch((*loopInputs.o).Store().GetObject(id), []map[string]any{
-				{
-					"apiVersion": "apps/v1",
-					"kind":       "Deployment",
-					"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"spec": map[string]any{
-						"template": map[string]any{
-							"spec": map[string]any{
-								"containers": []any{map[string]any{"name": "app", "image": "example.test/app:v1"}},
-							},
-						},
-					},
-				},
-				{
-					"apiVersion": "v1", "kind": "Service",
-					"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"spec":     map[string]any{"ports": []any{map[string]any{"port": 80}}},
-				},
-				{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"data":     map[string]any{"mode": "fixture"},
-				},
-			}),
+			testutil.DocumentBatch((*loopInputs.o).Store().GetObject(id), docs),
 		)
 	}
 }

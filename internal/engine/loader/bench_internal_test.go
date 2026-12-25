@@ -8,9 +8,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -50,23 +60,20 @@ func BenchmarkLoad_DeepComponents(b *testing.B) {
 func BenchmarkParseFile_Kustomization(b *testing.B) {
 	dir := b.TempDir()
 	path := filepath.Join(dir, "ks.yaml")
-	body := testutil.KustomizationYAML("apps", "flux-system", `  interval: 10m
-  path: ./apps
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-    namespace: flux-system
-  postBuild:
-    substitute:
-      CLUSTER_NAME: home
-    substituteFrom:
-    - kind: ConfigMap
-      name: cluster-settings
-  dependsOn:
-  - name: cluster-config
-    namespace: flux-system
-`)
+	apps := manifesttest.KustomizationFrom(
+		"flux-system",
+		"apps",
+		"./apps",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	apps.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "cluster-config", Namespace: "flux-system"}}
+	apps.Spec.Interval.Duration = 10 * time.Minute
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute:     map[string]string{"CLUSTER_NAME": "home"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "cluster-settings"}},
+	}
+	apps.Spec.Prune = true
+	body := manifesttest.YAML(apps)
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		b.Fatal(err)
 	}
@@ -88,56 +95,43 @@ func BenchmarkParseFile_Kustomization(b *testing.B) {
 func BenchmarkParseFile_HelmRelease(b *testing.B) {
 	dir := b.TempDir()
 	path := filepath.Join(dir, "hr.yaml")
-	body := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: app-template
-  namespace: default
-spec:
-  interval: 15m
-  chart:
-    spec:
-      chart: app-template
-      version: "3.5.1"
-      sourceRef:
-        kind: HelmRepository
-        name: bjw-s
-        namespace: flux-system
-      valuesFiles:
-      - values.yaml
-      - values-prod.yaml
-  install:
-    crds: CreateReplace
-    remediation:
-      retries: 3
-  upgrade:
-    cleanupOnFail: true
-    remediation:
-      strategy: rollback
-      retries: 3
-  values:
-    controllers:
-      main:
-        replicas: 2
-        containers:
-          main:
-            image:
-              repository: nginx
-              tag: latest
-            env:
-              TZ: UTC
-            resources:
-              requests:
-                cpu: 10m
-                memory: 64Mi
-              limits:
-                memory: 256Mi
-    service:
-      main:
-        ports:
-          http:
-            port: 80
-`
+	release := testutil.HelmRelease(
+		"app-template",
+		"default",
+		"app-template",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "bjw-s", Namespace: "flux-system"},
+	)
+	release.Spec.Install = &helmv2.Install{CRDs: "CreateReplace", Remediation: &helmv2.InstallRemediation{Retries: 3}}
+	release.Spec.Interval.Duration = 15 * time.Minute
+	release.Spec.Upgrade = &helmv2.Upgrade{
+		CleanupOnFail: true,
+		Remediation:   &helmv2.UpgradeRemediation{Strategy: new(helmv2.RollbackRemediationStrategy), Retries: 3},
+	}
+	release.Spec.Values = manifesttest.JSON(
+		map[string]any{
+			"controllers": map[string]any{
+				"main": map[string]any{
+					"replicas": 2,
+					"containers": map[string]any{
+						"main": map[string]any{
+							"image": map[string]any{"repository": "nginx", "tag": "latest"},
+							"env":   map[string]any{"TZ": "UTC"},
+							"resources": map[string]any{
+								"requests": map[string]any{"cpu": "10m", "memory": "64Mi"},
+								"limits":   map[string]any{"memory": "256Mi"},
+							},
+						},
+					},
+				},
+			},
+			"service": map[string]any{
+				"main": map[string]any{"ports": map[string]any{"http": map[string]any{"port": 80}}},
+			},
+		},
+	)
+	release.Spec.Chart.Spec.ValuesFiles = []string{"values.yaml", "values-prod.yaml"}
+	release.Spec.Chart.Spec.Version = "3.5.1"
+	body := manifesttest.YAML(release)
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		b.Fatal(err)
 	}
@@ -208,73 +202,85 @@ func synthLargeRepo(b *testing.B, root string) {
 		nHR  = 100
 		nSrc = 50
 	)
-	var topResources strings.Builder
+	topResources := make([]string, 0, nKS)
 	for i := range nKS {
-		fmt.Fprintf(&topResources, "  - ./apps/app-%d\n", i)
+		topResources = append(topResources, fmt.Sprintf("./apps/app-%d", i))
 	}
-	testutil.WriteFile(b, root, "kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n"+topResources.String())
+	testutil.WriteFile(
+		b,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  topResources,
+			},
+		),
+	)
 
 	for i := range nKS {
 		base := fmt.Sprintf("apps/app-%d", i)
-		var resources strings.Builder
-		resources.WriteString("  - ./ks.yaml\n")
+		var resources []string
+		resources = append(resources, "./ks.yaml")
 		if i < nHR {
-			resources.WriteString("  - ./hr.yaml\n")
+			resources = append(resources, "./hr.yaml")
 		}
 		if i < nSrc {
-			resources.WriteString("  - ./source.yaml\n")
+			resources = append(resources, "./source.yaml")
 		}
-		testutil.WriteFile(b, root, base+"/kustomization.yaml",
-			"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n"+resources.String())
 		testutil.WriteFile(
 			b,
 			root,
-			base+"/ks.yaml",
-			testutil.KustomizationYAML(
-				"app-"+strconv.Itoa(i),
-				"flux-system",
-				"  interval: 10m\n  path: ./apps/app-"+strconv.Itoa(
-					i,
-				)+"\n  prune: true\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+			base+"/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					APIVersion: types.KustomizationVersion,
+					Kind:       types.KustomizationKind,
+					Resources:  resources,
+				},
 			),
 		)
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"app-"+strconv.Itoa(i),
+			"./apps/app-"+strconv.Itoa(i),
+			manifesttest.GitSource("flux-system", "flux-system"),
+		)
+		owner.Spec.Interval.Duration = 10 * time.Minute
+		owner.Spec.Prune = true
+		testutil.WriteManifests(b, root, base+"/ks.yaml", owner)
 		if i < nHR {
-			testutil.WriteFile(b, root, base+"/hr.yaml", fmt.Sprintf(
-				`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: app-%d
-  namespace: default
-spec:
-  interval: 15m
-  chart:
-    spec:
-      chart: app-template
-      version: "3.5.1"
-      sourceRef:
-        kind: HelmRepository
-        name: bjw-s
-        namespace: flux-system
-  values:
-    image:
-      repository: nginx
-      tag: latest
-`, i))
+			release := testutil.HelmRelease(
+				"app-"+strconv.Itoa(i),
+				"default",
+				"app-template",
+				manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "bjw-s", Namespace: "flux-system"},
+			)
+			release.Spec.Interval.Duration = 15 * time.Minute
+			release.Spec.Values = manifesttest.JSON(
+				map[string]any{"image": map[string]any{"repository": "nginx", "tag": "latest"}},
+			)
+			release.Spec.Chart.Spec.Version = "3.5.1"
+			testutil.WriteManifests(b, root, base+"/hr.yaml", release)
 		}
 		if i < nSrc {
-			testutil.WriteFile(b, root, base+"/source.yaml", fmt.Sprintf(
-				`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: src-%d
-  namespace: flux-system
-spec:
-  interval: 10m
-  url: https://example.com/repo-%d
-  ref:
-    branch: main
-`, i, i))
+			testutil.WriteFile(
+				b,
+				root,
+				base+"/source.yaml",
+				manifesttest.YAML(
+					&sourcev1.GitRepository{
+						Name:      "src-" + strconv.Itoa(i),
+						Namespace: "flux-system",
+						Spec: sourcev1.GitRepositorySpec{
+							Interval:  metav1.Duration{Duration: 10 * time.Minute},
+							URL:       "https://example.com/repo-" + strconv.Itoa(i),
+							Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+						},
+					},
+				),
+			)
 		}
 	}
 }
@@ -286,48 +292,90 @@ spec:
 func synthDeepComponents(b *testing.B, root string, depth int) {
 	b.Helper()
 	// Top-level kustomization references level 0 as a component.
-	testutil.WriteFile(b, root, "kustomization.yaml", fmt.Sprintf(
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ./cm.yaml\ncomponents:\n  - ./components/level-%d\n",
-		0,
-	))
-	testutil.WriteFile(b, root, "cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: root\n  namespace: flux-system\ndata:\n  k: v\n")
+	testutil.WriteFile(
+		b,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"./cm.yaml"},
+				Components: []string{"./components/level-" + "0"},
+			},
+		),
+	)
+	testutil.WriteManifests(
+		b,
+		root,
+		"cm.yaml",
+		manifesttest.ConfigMap("flux-system", "root", map[string]string{"k": "v"}),
+	)
 
 	for i := range depth {
 		base := fmt.Sprintf("components/level-%d", i)
 		// Each component refers to its child unless it's the leaf.
-		body := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources:\n  - ./cm.yaml\n"
+		body := manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./cm.yaml"},
+			},
+		)
 		if i < depth-1 {
-			body += fmt.Sprintf("components:\n  - ../level-%d\n", i+1)
+			body += manifesttest.YAML(types.Kustomization{Components: []string{"../level-" + strconv.Itoa(i+1)}})
 		}
 		testutil.WriteFile(b, root, base+"/kustomization.yaml", body)
-		testutil.WriteFile(b, root, base+"/cm.yaml", fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-%d\n  namespace: flux-system\ndata:\n  k: v\n", i))
+		testutil.WriteManifests(
+			b,
+			root,
+			base+"/cm.yaml",
+			manifesttest.ConfigMap("flux-system", "cm-"+strconv.Itoa(i), map[string]string{"k": "v"}),
+		)
 	}
 }
 
 func BenchmarkProjectIdentity(b *testing.B) {
 	cases := []identityBenchmarkCase{
-		{name: "untransformed", object: manifest.RawObject{APIVersion: "v1", Kind: "ConfigMap", Name: "values"}},
 		{
-			name:   "namespace",
-			view:   graphVisit{namespace: "apps"},
-			object: manifest.RawObject{APIVersion: "v1", Kind: "ConfigMap", Name: "values"},
+			name: "untransformed",
+			object: manifest.RawObject{
+				APIVersion: corev1.SchemeGroupVersion.String(),
+				Kind:       "ConfigMap",
+				Name:       "values",
+			},
 		},
 		{
-			name:   "warm transformed",
-			view:   graphVisit{namespace: "apps", namePrefix: "pre-", nameSuffix: "-post"},
-			object: manifest.RawObject{APIVersion: "v1", Kind: "ConfigMap", Name: "values"},
+			name: "namespace",
+			view: graphVisit{namespace: "apps"},
+			object: manifest.RawObject{
+				APIVersion: corev1.SchemeGroupVersion.String(),
+				Kind:       "ConfigMap",
+				Name:       "values",
+			},
+		},
+		{
+			name: "warm transformed",
+			view: graphVisit{namespace: "apps", namePrefix: "pre-", nameSuffix: "-post"},
+			object: manifest.RawObject{
+				APIVersion: corev1.SchemeGroupVersion.String(),
+				Kind:       "ConfigMap",
+				Name:       "values",
+			},
 		},
 		{
 			name:   "warm Namespace",
 			view:   graphVisit{namespace: "apps"},
-			object: manifest.RawObject{APIVersion: "v1", Kind: "Namespace", Name: "_"},
+			object: manifest.RawObject{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Namespace", Name: "_"},
 		},
 		{
-			name:     "distinct transformed",
-			view:     graphVisit{namespace: "apps", namePrefix: "pre-", nameSuffix: "-post"},
-			object:   manifest.RawObject{APIVersion: "v1", Kind: "ConfigMap", Name: "values"},
+			name: "distinct transformed",
+			view: graphVisit{namespace: "apps", namePrefix: "pre-", nameSuffix: "-post"},
+			object: manifest.RawObject{
+				APIVersion: corev1.SchemeGroupVersion.String(),
+				Kind:       "ConfigMap",
+				Name:       "values",
+			},
 			distinct: true,
 		},
 	}
@@ -350,28 +398,29 @@ func benchmarkRecordObjectCase(b *testing.B, kind string, count int) {
 		for i := range refs {
 			refs[i] = map[string]any{"kind": "ConfigMap", "name": fmt.Sprintf("vars-%d", i)}
 		}
-		api := "kustomize.toolkit.fluxcd.io/v1"
+		api := kustomizev1.GroupVersion.String()
 		spec := map[string]any{
-			"sourceRef": map[string]any{"kind": "GitRepository", "name": "repo"},
+			"sourceRef": map[string]any{"kind": sourcev1.GitRepositoryKind, "name": "repo"},
 			"postBuild": map[string]any{"substituteFrom": refs},
 		}
 		if kind == manifest.KindHelmRelease {
-			api = "helm.toolkit.fluxcd.io/v2"
+			api = helmv2.GroupVersion.String()
 			spec = map[string]any{
 				"chart": map[string]any{
 					"spec": map[string]any{
 						"chart":     "app",
-						"sourceRef": map[string]any{"kind": "HelmRepository", "name": "repo"},
+						"sourceRef": map[string]any{"kind": sourcev1.HelmRepositoryKind, "name": "repo"},
 					},
 				},
 				"valuesFrom": refs,
 			}
 		}
 		var err error
-		parsed, parsedErr := manifest.ParseDoc(map[string]any{
-			"apiVersion": api, "kind": kind,
-			"metadata": map[string]any{"name": "app", "namespace": "ns"}, "spec": spec,
-		}, manifest.ParseDocOptions{DefaultNamespace: ""})
+		declaration := manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: api, Kind: kind, Name: "app", Namespace: "ns"},
+		)
+		declaration["spec"] = spec
+		parsed, parsedErr := manifest.ParseDoc(declaration, manifest.ParseDocOptions{DefaultNamespace: ""})
 		obj, err = parsed.Object, parsedErr
 		if err != nil {
 			b.Fatal(err)

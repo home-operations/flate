@@ -1,6 +1,15 @@
 package manifest
 
-import "testing"
+import (
+	"testing"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+)
 
 func BenchmarkRenderDocument_Kustomization(b *testing.B) {
 	k := &Kustomization{Name: "app", Namespace: "flux-system"}
@@ -13,27 +22,16 @@ func BenchmarkRenderDocument_Kustomization(b *testing.B) {
 }
 
 func BenchmarkObjectDocument_DesiredSpec(b *testing.B) {
-	for _, tc := range []struct {
-		kind, version, spec string
-	}{
-		{KindKustomization, FluxKustomizeDomain + "/v1", "path: ./apps\npostBuild: {substitute: {releaseVersion: v1}}"},
-		{KindHelmRelease, HelmReleaseDomain + "/v2", "chartRef: {kind: OCIRepository, name: chart}\nvalues: {nested: {integer: 42, releaseVersion: v1}}"},
-	} {
-		b.Run(tc.kind, func(b *testing.B) {
-			docs, err := splitDocMaps(
-				[]byte(
-					"apiVersion: " + tc.version + "\nkind: " + tc.kind + "\nmetadata: {name: app, namespace: flux-system}\nspec: {}\n",
-				),
-			)
-			if err != nil {
-				b.Fatal(err)
-			}
-			specs, err := splitDocMaps([]byte(tc.spec))
-			if err != nil {
-				b.Fatal(err)
-			}
-			docs[0]["spec"] = specs[0]
-			parsed, err := ParseDoc(docs[0], ParseDocOptions{})
+	owner := manifesttest.Kustomization("flux-system", "app", "./apps")
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"releaseVersion": "v1"}}
+	release := &helmv2.HelmRelease{Name: "app", Namespace: "flux-system", Spec: helmv2.HelmReleaseSpec{
+		ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+		Values:   manifesttest.JSON(map[string]any{"nested": map[string]any{"integer": 42, "releaseVersion": "v1"}}),
+	}}
+	for _, object := range []runtime.Object{owner, release} {
+		doc := manifesttest.Document(object)
+		b.Run(DocKind(doc), func(b *testing.B) {
+			parsed, err := ParseDoc(doc, ParseDocOptions{})
 			obj := parsed.Object
 			if err != nil {
 				b.Fatal(err)

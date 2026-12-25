@@ -6,6 +6,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -17,27 +24,22 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestEntryQualification_NativePrerequisites(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	ownerOwner := manifesttest.Kustomization("apps", "owner", "./entry")
+	ownerOwner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "sibling", Namespace: "${TEAM}"}}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [owner.yaml, sibling.yaml]\n")},
-		"entry/owner.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"owner",
-					"apps",
-					"  path: ./entry\n  dependsOn: [{name: sibling, namespace: '${TEAM}'}]\n",
-				),
-			),
-		},
-		"entry/sibling.yaml": {
-			Data: []byte(testutil.KustomizationYAML("sibling", "${TEAM}", "  path: ./sibling\n")),
-		},
-		"sibling/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "sibling.yaml"))},
+		"entry/owner.yaml":         manifesttest.ManifestFile(ownerOwner),
+		"entry/sibling.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("${TEAM}", "sibling", "./sibling"),
+		),
+		"sibling/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	st := store.New()
 	d := newDiscoverer(new(testConfig(t, Config{Input: input, Path: filepath.Join(root, "entry"), Store: st})))
@@ -333,13 +335,13 @@ func TestEntryQualification_CoverageRequiresExactRead(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			input := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{
-				"entry/kustomization.yaml": {Data: []byte("resources: [member.yaml]\n")},
-				"entry/member.yaml": {
-					Data: []byte(testutil.KustomizationYAML("member", "apps", "  path: ./app\n")),
-				},
-				"sibling/member.yaml": {
-					Data: []byte(testutil.KustomizationYAML("member", "apps", "  path: ./other\n")),
-				},
+				"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("member.yaml"))},
+				"entry/member.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "member", "./app"),
+				),
+				"sibling/member.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "member", "./other"),
+				),
 			}}
 			st := store.New()
 			owner := &manifest.Kustomization{Name: "entry", Namespace: "apps", Path: "./entry"}
@@ -380,16 +382,26 @@ func TestEntryQualification_ChangedOnlyPreparesOrderedCandidates(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"hint/kustomization.yaml": {Data: []byte("resources: [producer.yaml]\n")},
-		"hint/producer.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: producer, namespace: apps}
-spec:
-  interval: 1m
-  chartRef: {kind: OCIRepository, name: bootstrap}
-  values: {instance: {apiVersion: fluxcd.controlplane.io/v1, kind: FluxInstance}}
-`)},
-		"later/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"hint/kustomization.yaml": {Data: []byte(manifesttest.Resources("producer.yaml"))},
+		"hint/producer.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "producer",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Minute},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "bootstrap",
+					},
+					Values: manifesttest.JSON(
+						map[string]any{
+							"instance": manifesttest.Document(&fluxopv1.FluxInstance{}),
+						},
+					),
+				},
+			},
+		),
+		"later/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	st := store.New()
 	bootstrap, _ := manifest.BootstrapSourceID.BindLocal(root)

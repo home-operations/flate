@@ -278,6 +278,9 @@ func assertFlagInventory(t *testing.T, flags *pflag.FlagSet, specs []flagSpec) {
 		)
 		assert.Equal(t, flag.Shorthand, spec.shorthand)
 		assert.Equal(t, flag.Usage, spec.usage+" [env: "+spec.env+"]")
+		assert.ErrorIf(t, flag.Hidden, "hidden --%s", spec.name)
+		assert.Equal(t, flag.Deprecated, "")
+		assert.Equal(t, flag.ShorthandDeprecated, "")
 		switch want := spec.value.(type) {
 		case string:
 			assert.Equal(t, flag.DefValue, want)
@@ -323,6 +326,16 @@ func TestNew_CommandInventory(t *testing.T) {
 			assert.Equal(t, cmd.Use, spec.Use)
 			assert.Equal(t, cmd.Short, spec.Short)
 			assert.Diff(t, cmd.Aliases, spec.Aliases)
+			assert.ErrorIf(t, !cmd.IsAvailableCommand(), "unavailable command %q", path)
+			assert.Equal(t, cmd.GroupID, "")
+			assert.Equal(t, len(cmd.Groups()), 0)
+			assert.Equal(t, cmd.DisableFlagsInUseLine, false)
+			assert.Equal(t, cmd.Long, "")
+			assert.Equal(t, cmd.Example, "")
+			defaults := new(cobra.Command)
+			assert.Equal(t, cmd.HelpTemplate(), defaults.HelpTemplate())
+			assert.Equal(t, cmd.UsageTemplate(), defaults.UsageTemplate())
+			assert.Equal(t, cmd.VersionTemplate(), defaults.VersionTemplate())
 		})
 	}
 }

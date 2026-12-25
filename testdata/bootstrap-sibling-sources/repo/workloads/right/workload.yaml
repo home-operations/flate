@@ -1,4 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: right-workload, namespace: flux-system}
-data: {value: before}

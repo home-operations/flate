@@ -1,3 +1,0 @@
-apiVersion: invalid[value,kind:synthetic]
-kind: invalid[value,kind:synthetic]
-metadata: {name: app}

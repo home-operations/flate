@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -69,17 +72,22 @@ func TestTemplateCache_SubchartPersistence(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	st, hr, dir := ociRenderFixture(t)
-	testutil.WriteFile(t, dir, "Chart.yaml", `apiVersion: v2
-name: podinfo
-version: 6.15.0
-dependencies:
-  - name: child
-    version: 1.2.3+child
-    condition: child.enabled
-  - name: sibling
-    version: 1.0.0
-    condition: sibling.enabled
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"Chart.yaml",
+		manifesttest.YAML(
+			chart.Metadata{
+				APIVersion: chart.APIVersionV2,
+				Name:       "podinfo",
+				Version:    "6.15.0",
+				Dependencies: []*chart.Dependency{
+					{Name: "child", Version: "1.2.3+child", Condition: "child.enabled"},
+					{Name: "sibling", Version: "1.0.0", Condition: "sibling.enabled"},
+				},
+			},
+		),
+	)
 	for _, name := range []string{"child", "sibling"} {
 		version := "1.0.0"
 		if name == "child" {
@@ -89,16 +97,22 @@ dependencies:
 			t,
 			dir,
 			"charts/"+name+"/Chart.yaml",
-			"apiVersion: v2\nname: "+name+"\nversion: "+version+"\n",
+			manifesttest.ChartMetadata(name, version),
 		)
-		testutil.WriteFile(t, dir, "charts/"+name+"/values.yaml", "enabled: true\nmarker: original\n")
-		testutil.WriteFile(t, dir, "charts/"+name+"/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Chart.Name }}
-data:
-  marker: {{ .Values.marker | quote }}
-`)
+		testutil.WriteFile(
+			t,
+			dir,
+			"charts/"+name+"/values.yaml",
+			manifesttest.YAML(chartcommon.Values{"enabled": true, "marker": "original"}),
+		)
+		testutil.WriteFile(
+			t,
+			dir,
+			"charts/"+name+"/templates/cm.yaml",
+			manifesttest.YAML(
+				manifesttest.ConfigMap("", "{{ .Chart.Name }}", map[string]string{"marker": "{{ .Values.marker }}"}),
+			),
+		)
 	}
 	input := acquireChartFS(t, cachetest.New(t, t.TempDir(), cache.New), chartFixtureFS(hr, os.DirFS(dir)))
 	const digest = "sha256:ff3d3e14728f75476ed4d43c14f80d52d81d36bc16906843463d464c6146f0d8"
@@ -533,13 +547,13 @@ func testTemplateCacheOCIIdentityCase(t *testing.T, testCaseInput *testTemplateC
 
 		dir = t.TempDir()
 		writeChartFiles(t, dir, "podinfo", "6.15.0")
-		testutil.WriteFile(t, dir, "values.yaml", "marker: default\n")
-		testutil.WriteFile(t, dir, "prod.yaml", "marker: "+testCaseInput.tc.marker+"\n")
+		testutil.WriteFile(t, dir, "values.yaml", manifesttest.YAML(map[string]string{"marker": "default"}))
+		testutil.WriteFile(t, dir, "prod.yaml", manifesttest.YAML(map[string]string{"marker": testCaseInput.tc.marker}))
 		testutil.WriteFile(
 			t,
 			dir,
 			"charts/child/Chart.yaml",
-			"apiVersion: v2\nname: child\nversion: 1.2.3+child\n",
+			manifesttest.ChartMetadata("child", "1.2.3+child"),
 		)
 		testutil.WriteFile(t, dir, "templates/cm.yaml", string(template))
 		t.Run(

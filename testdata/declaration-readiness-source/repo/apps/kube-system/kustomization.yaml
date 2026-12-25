@@ -1,3 +1,0 @@
-namespace: kube-system
-resources: [coredns/ks.yaml]
-transformers: [transformer.yaml]

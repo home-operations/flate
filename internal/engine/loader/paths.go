@@ -648,7 +648,8 @@ func (p *substitutionResolution) resolveRecord(
 
 	record := *recordValue
 	kind := id.KindInfo()
-	if kind.TypedLabels && !kind.Tracked {
+	// Non-runnable inputs can participate in a selector before their owner publishes them.
+	if kind.TypedLabels && !kind.Runnable {
 		if occurrence, ok := l.catalogOccurrence(id); ok && occurrence.facts.labeled {
 			p.retainProjection(id, inputprojection.Projection{Selector: occurrence.facts.catalog})
 		}

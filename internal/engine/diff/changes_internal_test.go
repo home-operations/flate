@@ -1,8 +1,17 @@
 package diff
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"maps"
+	"slices"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -10,22 +19,11 @@ import (
 )
 
 func cmDoc(parentValue *Parent, id manifest.NamedResource, dataVal, chart string) Doc {
-	parent := *parentValue
-	meta := map[string]any{"name": id.Name}
-	if id.Namespace != "" {
-		meta["namespace"] = id.Namespace
-	}
+	config := manifesttest.ConfigMap(id.Namespace, id.Name, map[string]string{"k": dataVal})
 	if chart != "" {
-		meta["labels"] = map[string]any{"helm.sh/chart": chart}
+		config.Labels = map[string]string{"helm.sh/chart": chart}
 	}
-	return Doc{
-		Parent: parent,
-		Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": meta,
-			"data":     map[string]any{"k": dataVal},
-		},
-	}
+	return Doc{Parent: *parentValue, Manifest: manifesttest.Document(config)}
 }
 
 func jsonChanges(t *testing.T, left, right []Doc, optsValue *Options) []fixtureChange {
@@ -94,6 +92,26 @@ func TestPreparedChanges_Classification(t *testing.T) {
 			"fresh-normalized": ChangeStatus("added"),
 		},
 	)
+}
+
+func TestRenderJSON_ReportedFields(t *testing.T) {
+	t.Parallel()
+	change := Change{Parent: Parent{Path: "."}, Status: ChangeStatus("changed")}
+	note := Suppression{Side: sideCurrent, Count: 1}
+	body, err := renderJSON(
+		[]Change{change},
+		[]Suppression{note},
+		[2]map[manifest.NamedResource]manifest.DiagnosticIdentity{},
+	)
+	assert.NoError(t, err)
+	var result map[string][]map[string]any
+	assert.NoError(t, json.Unmarshal(body, &result))
+	assert.Equal(t, len(result["changes"]), 1)
+	assert.Equal(t, len(result["suppressed"]), 1)
+	assert.Diff(t, slices.Sorted(maps.Keys(result["changes"][0])),
+		[]string{"apiVersion", "kind", "name", "namespace", "new", "newChart", "old", "oldChart", "parent", "status"})
+	assert.Diff(t, result["changes"][0]["parent"], any(map[string]any{"kind": "", "name": "", "path": "."}))
+	assert.Diff(t, slices.Sorted(maps.Keys(result["suppressed"][0])), []string{"count", "parent", "reason", "side"})
 }
 
 func TestRenderJSON_SubjectSides(t *testing.T) {
@@ -199,13 +217,13 @@ func TestPreparedChanges_NormalizeHookSuppressesChange(t *testing.T) {
 	t.Parallel()
 	p := Parent{NamedResource: testutil.KustomizationID("ns", "apps")}
 	secret := func(val string) Doc {
+		token, err := base64.StdEncoding.DecodeString(val)
+		assert.NoError(t, err)
 		return Doc{
 			Parent: p,
-			Manifest: map[string]any{
-				"apiVersion": "v1", "kind": "Secret",
-				"metadata": map[string]any{"name": "s", "namespace": "ns"},
-				"data":     map[string]any{"token": val},
-			},
+			Manifest: manifesttest.Document(
+				&corev1.Secret{Name: "s", Namespace: "ns", Data: map[string][]byte{"token": token}},
+			),
 		}
 	}
 	left := []Doc{secret("AAAA")}
@@ -401,11 +419,17 @@ func testPreparedChangesReturnedManifestsIndependentCase(
 
 	p := Parent{NamedResource: testutil.KustomizationID("ns", "apps")}
 	doc := func(name, value string, binary bool) Doc {
-		d := cmDoc(new(p), manifest.NamedResource{Name: name, Namespace: "ns"}, value, "")
-		d.Manifest["metadata"].(map[string]any)["ownerReferences"] = []any{
-			map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "first", "uid": "first"},
-			map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "second", "uid": "second"},
+		config := manifesttest.ConfigMap("ns", name, map[string]string{"k": value})
+		config.OwnerReferences = []metav1.OwnerReference{
+			{APIVersion: corev1.SchemeGroupVersion.String(), Kind: manifest.KindConfigMap, Name: "first", UID: "first"},
+			{
+				APIVersion: corev1.SchemeGroupVersion.String(),
+				Kind:       manifest.KindConfigMap,
+				Name:       "second",
+				UID:        "second",
+			},
 		}
+		d := Doc{Parent: p, Manifest: manifesttest.Document(config)}
 		if binary {
 			d.Manifest["binaryData"] = map[string]any{}
 		}
@@ -428,7 +452,7 @@ func testPreparedChangesReturnedManifestsIndependentCase(
 	left, right := inputs()
 	wantLeft, wantRight := inputs()
 	want := []fixtureChange{{
-		Parent: p, APIVersion: "v1", Kind: "ConfigMap",
+		Parent: p, APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap",
 		Namespace: "ns", Name: "edit", Status: testCaseInput.status,
 	}}
 	if testCaseInput.generated {

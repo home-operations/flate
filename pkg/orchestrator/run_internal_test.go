@@ -18,8 +18,14 @@ import (
 	"testing"
 	"time"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	enginesource "github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -27,7 +33,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -49,15 +55,15 @@ func TestRun_RestrictEgress(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		fmt.Fprint(w,
-			"apiVersion: v1\nkind: ConfigMap\n"+
-				"metadata: {name: output, namespace: apps}\ndata: {value: "+value+"}\n",
+		fmt.Fprint(
+			w,
+			manifesttest.YAML(manifesttest.ConfigMap("apps", "output", map[string]string{"value": "remote-sdk-value"})),
 		)
 	}))
 	t.Cleanup(server.Close)
 	root := t.TempDir()
 	writeRunCluster(t, root, "", "local")
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: ["+server.URL+"/remote.yaml]\n")
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources(server.URL+"/remote.yaml"))
 	tree := Tree{ID: manifest.TreeID{Cluster: "a", Side: manifest.TreeHead}, RepoRoot: root}
 
 	blocked, err := RenderTrees(t.Context(), []Tree{tree}, Config{
@@ -157,7 +163,7 @@ func TestRun_LazySelectionLifetime(t *testing.T) {
 			path := ""
 			switch stage {
 			case "partial_failure":
-				testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [missing.yaml]\n")
+				testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 			case "discovery_failure":
 				path = filepath.Join(root, "missing")
 			}
@@ -222,10 +228,63 @@ func TestRun_LazySelectionLifetime(t *testing.T) {
 	}
 }
 
+func pairedSelectionTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	const namespace = "flux-system"
+	owners := []*kustomizev1.Kustomization{
+		manifesttest.Kustomization(namespace, "publisher", "./publisher"),
+		manifesttest.Kustomization(namespace, "consumer", "./consumer"),
+	}
+	testutil.WriteFile(t, root, "owners.yaml", manifesttest.Manifests(owners[0], owners[1]))
+	set := &fluxopv1.ResourceSet{Name: owners[1].Name, Namespace: corev1.NamespaceDefault}
+	source := &sourcev1.OCIRepository{Name: set.Name, Namespace: "apps"}
+	source.Spec.Suspend, source.Spec.URL = true, "oci://example.invalid/"+set.Name
+	id := manifest.NamedResource{
+		Group:     sourcev1.GroupVersion.Group,
+		Kind:      sourcev1.OCIRepositoryKind,
+		Namespace: source.Namespace,
+		Name:      source.Name,
+	}
+	release := testutil.HelmRelease(set.Name, source.Namespace, "", id)
+	release.Spec.Suspend = true
+	for _, kind := range []struct{ version, kind string }{
+		{"cert-manager.io/v1", "Certificate"},
+		{"gateway.networking.k8s.io/v1", "HTTPRoute"},
+		{"gateway.networking.k8s.io/v1alpha1", "ListenerSet"},
+	} {
+		member := &unstructured.Unstructured{}
+		member.SetAPIVersion(kind.version)
+		member.SetKind(kind.kind)
+		member.SetName(set.Name)
+		member.SetNamespace(source.Namespace)
+		if kind.kind == "Certificate" {
+			assert.NoError(t, unstructured.SetNestedField(member.Object, set.Name+"-tls", "spec", "secretName"))
+		}
+		set.Spec.Resources = append(set.Spec.Resources, manifesttest.JSON(member))
+	}
+	set.Spec.Resources = append(set.Spec.Resources, manifesttest.JSON(source), manifesttest.JSON(release))
+	for i, owner := range owners {
+		objects := []runtime.Object{
+			manifesttest.ConfigMap(namespace, owner.Name, map[string]string{"value": owner.Name}),
+		}
+		if i == 0 {
+			objects = append(objects, set)
+		}
+		testutil.WriteFile(
+			t,
+			root,
+			filepath.Join(owner.Name, "kustomization.yaml"),
+			manifesttest.Resources("objects.yaml"),
+		)
+		testutil.WriteFile(t, root, filepath.Join(owner.Name, "objects.yaml"), manifesttest.Manifests(objects...))
+	}
+	return root
+}
+
 //nolint:paralleltest // RenderTrees sets the process-wide egress policy.
 func TestRun_PairedSelectionMatchesHeadOnly(t *testing.T) {
-	root, err := filepath.Abs("../../testdata/producer-moves/pr91")
-	assert.NoError(t, err)
+	root := pairedSelectionTree(t)
 	head := manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}
 	base := manifest.TreeID{Cluster: ".", Side: manifest.TreeBase}
 	roots := []manifest.NamedResource{
@@ -268,8 +327,7 @@ func TestRun_PairedSelectionMatchesHeadOnly(t *testing.T) {
 
 //nolint:paralleltest // RenderTrees sets the process-wide egress policy.
 func TestRun_HeadSelectionKeepsRequiredBaseFailure(t *testing.T) {
-	fixture := testfixture.Materialize(t, "readiness-parity", "helmrelease-required-base-failure")
-	baseRoot := filepath.Join(fixture.Repo, "..", "helmrelease-rename")
+	baseRoot := testutil.ReleaseOrderingHistory(t, true)
 	headRoot := t.TempDir()
 	testutil.CopyTree(t, baseRoot, headRoot)
 
@@ -381,11 +439,10 @@ func testRunRestrictedEntryStatusSnapshots(t *testing.T, id manifest.NamedResour
 	for _, treeID := range []manifest.TreeID{head, base} {
 		root := t.TempDir()
 		writeRunCluster(t, root, "", "retained")
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, unselected.yaml]\n")
-		testutil.WriteFile(t, root, "unselected.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
-			"metadata: {name: unselected, namespace: apps}\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "unselected.yaml"))
+		testutil.WriteManifests(t, root, "unselected.yaml", manifesttest.ConfigMap("apps", "unselected", nil))
 		if treeID == base {
-			testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [missing.yaml]\n")
+			testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 		}
 		trees = append(trees, Tree{ID: treeID, RepoRoot: root, Path: root})
 	}
@@ -431,12 +488,9 @@ func testRunSuppliedDocuments(t *testing.T, scenario string) {
 	root := t.TempDir()
 	writeRunCluster(t, root, "settings", "${VALUE}-${OLD:-gone}")
 	doc := func(data map[string]any) map[string]any {
-		return map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "settings", "namespace": "apps"},
-			"data":       data,
-		}
+		configMap := manifesttest.Document(&corev1.ConfigMap{Name: "settings", Namespace: "apps"})
+		configMap["data"] = data
+		return configMap
 	}
 	first := doc(map[string]any{"VALUE": "first", "OLD": "old"})
 	last := doc(map[string]any{"VALUE": "last"})
@@ -445,11 +499,11 @@ func testRunSuppliedDocuments(t *testing.T, scenario string) {
 		last["sops"] = map[string]any{"mac": "ENC[AES256_GCM,data:encrypted]"}
 	}
 	if scenario == "repository_precedence" {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"settings.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: repository}\n",
+			manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "repository"}),
 		)
 	}
 	if scenario == "malformed_data" {
@@ -522,17 +576,19 @@ func testRunSuppliedDocuments(t *testing.T, scenario string) {
 
 func writeRunCluster(t *testing.T, root, reference, value string) {
 	t.Helper()
-	postBuild := ""
+	owner := manifesttest.Kustomization("apps", "owner", "./app")
 	if reference != "" {
-		postBuild = "  postBuild: {substituteFrom: [{kind: ConfigMap, name: " + reference + "}]}\n"
+		owner.Spec.PostBuild = &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: reference}},
+		}
 	}
-	testutil.WriteFile(t, root, "flux.yaml", testutil.KustomizationYAML("owner", "apps", "  path: ./app\n"+postBuild))
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "flux.yaml", manifesttest.YAML(owner))
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: '"+value+"'}\n",
+		manifesttest.ConfigMap("apps", "output", map[string]string{"value": value}),
 	)
 }
 
@@ -560,7 +616,7 @@ func TestRun_LazySourceReads(t *testing.T) {
 			writeRunCluster(t, repositoryRoot, "", "remote")
 			testutil.WriteFile(t, repositoryRoot, "lazy.txt", "lazy git content")
 			if stage == "partial_failure" {
-				testutil.WriteFile(t, repositoryRoot, "app/kustomization.yaml", "resources: [absent.yaml]\n")
+				testutil.WriteFile(t, repositoryRoot, "app/kustomization.yaml", manifesttest.Resources("absent.yaml"))
 			}
 			testutil.GitCommitAll(
 				t,
@@ -581,17 +637,13 @@ func TestRun_LazySourceReads(t *testing.T) {
 				t,
 				root,
 				"source.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: remote, namespace: apps}\nspec: {url: file://"+repositoryRoot+"}\n",
+				manifesttest.YAML(manifesttest.GitRepository("apps", "remote", "file://"+repositoryRoot)),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"flux.yaml",
-				testutil.KustomizationYAML(
-					"owner",
-					"apps",
-					"  path: ./app\n  sourceRef: {kind: GitRepository, name: remote}\n",
-				),
+				manifesttest.KustomizationFrom("apps", "owner", "./app", manifesttest.GitSource("", "remote")),
 			)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -673,13 +725,10 @@ func TestSweepCache_RetiresStaleEntries(t *testing.T) {
 func TestRun_StatusDependencySnapshots(t *testing.T) {
 	root := t.TempDir()
 	writeRunCluster(t, root, "", "unused")
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [missing.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"blocked.yaml",
-		testutil.KustomizationYAML("blocked", "apps", "  path: ./app\n  dependsOn: [{name: owner}]\n"),
-	)
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("missing.yaml"))
+	owner := manifesttest.Kustomization("apps", "blocked", "./app")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "owner"}}
+	testutil.WriteManifests(t, root, "blocked.yaml", owner)
 	var mu sync.Mutex
 	callbacks := map[manifest.NamedResource]StatusInfo{}
 	run, err := RenderTrees(
@@ -715,9 +764,12 @@ func TestRun_StatusDependencySnapshots(t *testing.T) {
 func TestRun_SourceRoots(t *testing.T) {
 	root := t.TempDir()
 	writeRunCluster(t, filepath.Join(root, "nested"), "", "selected")
-	testutil.WriteFile(t, root, "scan/flux.yaml", testutil.KustomizationYAML(
-		"owner", "flux-system", "  path: ./app\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-	))
+	testutil.WriteManifests(
+		t,
+		root,
+		"scan/flux.yaml",
+		manifesttest.KustomizationFrom("flux-system", "owner", "./app", manifesttest.GitSource("", "flux-system")),
+	)
 	run, err := RenderTrees(t.Context(), []Tree{{
 		ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, RepoRoot: root, Path: filepath.Join(root, "scan"),
 	}}, Config{Concurrency: 2, CacheDir: t.TempDir(), SourceRoots: []string{"flux-system=nested"}})
@@ -732,11 +784,10 @@ func TestRun_ReferenceRoots(t *testing.T) {
 	entry := filepath.Join(workspace, "project", "manifests")
 	trees := []Tree{{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, Path: entry}}
 	shared := filepath.Join(workspace, "shared")
-	testutil.WriteFile(t, entry, "kustomization.yaml", "resources: [../../shared]\n")
-	testutil.WriteFile(t, shared, "kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, shared, "other/flux.yaml",
-		testutil.KustomizationYAML("unrelated", "apps", "  path: ./missing\n"))
-	testutil.WriteFile(t, workspace, "sibling/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling}\n")
+	testutil.WriteFile(t, entry, "kustomization.yaml", manifesttest.Resources("../../shared"))
+	testutil.WriteFile(t, shared, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, shared, "other/flux.yaml", manifesttest.Kustomization("apps", "unrelated", "./missing"))
+	testutil.WriteManifests(t, workspace, "sibling/cm.yaml", manifesttest.ConfigMap("", "sibling", nil))
 	for _, tc := range []struct {
 		name, value string
 		roots       []string
@@ -749,9 +800,12 @@ func TestRun_ReferenceRoots(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.value != "" {
-				testutil.WriteFile(t, shared, "cm.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\n"+
-						"data: {value: "+tc.value+"}\n")
+				testutil.WriteManifests(
+					t,
+					shared,
+					"cm.yaml",
+					manifesttest.ConfigMap("apps", "output", map[string]string{"value": tc.value}),
+				)
 			}
 			run, err := RenderTrees(t.Context(), trees, Config{Concurrency: 2, CacheDir: cache, SourceRoots: tc.roots})
 			if run != nil {

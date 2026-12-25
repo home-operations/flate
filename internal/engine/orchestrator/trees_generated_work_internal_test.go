@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"compress/gzip"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,12 +11,18 @@ import (
 	"testing"
 	"time"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/opencontainers/go-digest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -27,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -91,18 +97,16 @@ func newGeneratedChartFixture(t *testing.T) generatedChartFixture {
 	chart := testutil.TarGz(
 		t,
 		map[string]string{
-			"demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+			"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
 
-			"demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: chosen-output, namespac" +
-				"e: apps}\ndata: {payload: {{ .Values.payload | quote }}}\n",
+			"demo/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("apps", "chosen-output", map[string]string{"payload": "{{ .Values.payload }}"}),
+			),
 		},
 		0o644,
 		gzip.DefaultCompression,
 	)
-	index := fmt.Sprintf(
-		"apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 1.0.0"+"\n      digest: %s\n      urls: [demo.tgz]\n",
-		digest.FromBytes(chart).Encoded(),
-	)
+	index := testutil.HelmIndex(testutil.IndexedChart("demo", "1.0.0", "demo.tgz", digest.FromBytes(chart).Encoded()))
 	f := generatedChartFixture{chart: chart, index: index}
 	serverResult := f.server(t)
 	server := serverResult.server
@@ -187,8 +191,8 @@ func assertGeneratedSourcePhases(
 		}
 	case manifest.KindExternalArtifact:
 		generator := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Namespace: "apps",
 			Name:      "generator",
 		}
@@ -217,7 +221,7 @@ func (fr *generatedChartFixture) server(t *testing.T) generatedChartServer {
 	var indexHits, chartHits atomic.Uint64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/index.yaml":
+		case testutil.HelmIndexPath():
 			indexHits.Add(1)
 			_, _ = io.WriteString(w, f.index)
 		case "/demo.tgz":
@@ -362,8 +366,8 @@ func TestRenderTrees_GeneratedSourceSelectionWork(t *testing.T) {
 					o.controllers.ArtifactGenerator = &orderedPublisherController{
 						reconcileController: o.agc,
 						publisher: manifest.NamedResource{
-							Group:     "source.extensions.fluxcd.io",
-							Kind:      "ArtifactGenerator",
+							Group:     watcherv1.GroupVersion.Group,
+							Kind:      watcherv1.ArtifactGeneratorKind,
 							Namespace: "apps",
 							Name:      "generator",
 						},
@@ -496,8 +500,8 @@ func assertGeneratedSourcePreparation(t *testing.T, run Rendered, treeValue *Tre
 	switch kind {
 	case manifest.KindExternalArtifact:
 		generator := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Namespace: "apps",
 			Name:      "generator",
 		}
@@ -602,31 +606,11 @@ func generatedSourceWorkTree(t *testing.T, kind string) (Tree, manifest.NamedRes
 		}
 	case manifest.KindOCIRepository:
 		registry := testutil.NewChartRegistry(t, []map[string]string{inlineChartFiles(t)}, false)
-		inlineChartRepositoryResult := inlineChartRepository(t, registry.URL, nil)
-		root, release := inlineChartRepositoryResult.root, inlineChartRepositoryResult.document
-		spec := release["spec"].(map[string]any)
-		sourceSpec := manifest.DeepCopyMap(spec["chart"].(map[string]any)["spec"].(map[string]any))
-		sourceSpec["layerSelector"] = map[string]any{
-			"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip",
-			"operation": "copy",
-		}
+		root, release := inlineChartRepository(t, registry.URL)
 		sourceID = manifest.NamedResource{Group: manifest.SourceDomain, Kind: kind, Namespace: "apps", Name: "charts"}
-		body, err := yaml.Marshal(
-			map[string]any{
-				"apiVersion": "source.toolkit.fluxcd.io/v1",
-				"kind":       kind,
-				"metadata":   map[string]any{"name": sourceID.Name, "namespace": sourceID.Namespace},
-				"spec":       sourceSpec,
-			},
-		)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "apps/source.yaml", string(body))
-		delete(spec, "chart")
-		spec["chartRef"] = map[string]any{"kind": kind, "name": sourceID.Name}
-		body, err = yaml.Marshal(release)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "apps/release.yaml", string(body))
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [release.yaml, source.yaml]\n")
+		writeInlineChartReference(t, root, sourceID.Name, release)
+		testutil.WriteFile(t, root, "apps/release.yaml", manifesttest.YAML(release))
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("release.yaml", "source.yaml"))
 		tree = Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
 			RepoRoot: root,
@@ -639,45 +623,84 @@ func generatedSourceWorkTree(t *testing.T, kind string) (Tree, manifest.NamedRes
 func generatedChartTree(t *testing.T, url, value string, side manifest.TreeSide) Tree {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [release.yaml, supplier.yaml, unrelated.yaml]\n")
-	testutil.WriteFile(t, root, "flux/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: selected, namespace: apps}
-spec:
-  interval: 1h
-  releaseName: chosen
-  chart:
-    spec:
-      chart: demo
-      version: 1.0.0
-      sourceRef: {kind: HelmRepository, name: generated-charts}
-  valuesFrom: [{kind: ConfigMap, name: generated-values}]
-`)
-	testutil.WriteFile(t, root, "flux/supplier.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: supplier, namespace: apps}
-spec:
-  inputs: [{value: %s}]
-  resources:
-    - apiVersion: source.toolkit.fluxcd.io/v1
-      kind: HelmRepository
-      metadata: {name: generated-charts, namespace: apps}
-      spec: {url: %s, interval: 1h}
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: generated-values, namespace: apps}
-      data:
-        values.yaml: |
-          payload: << inputs.value >>
-`, value, url))
-	testutil.WriteFile(t, root, "flux/unrelated.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: unrelated, namespace: apps}
-spec:
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: unrelated-output, namespace: apps}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/kustomization.yaml",
+		manifesttest.Resources("release.yaml", "supplier.yaml", "unrelated.yaml"),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/release.yaml",
+		manifesttest.YAML(
+			&helmv2.HelmRelease{
+				Name:      "selected",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval:    metav1.Duration{Duration: time.Hour},
+					ReleaseName: "chosen",
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart:   "demo",
+							Version: "1.0.0",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind: sourcev1.HelmRepositoryKind,
+								Name: "generated-charts",
+							},
+						},
+					},
+					ValuesFrom: []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "generated-values"}},
+				},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/supplier.yaml",
+		manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "supplier",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{{"value": manifesttest.JSON(value)}},
+					Resources: []*apix.JSON{
+						manifesttest.JSON(
+							&sourcev1.HelmRepository{
+								Name:      "generated-charts",
+								Namespace: "apps",
+								Spec: sourcev1.HelmRepositorySpec{
+									URL:      url,
+									Interval: metav1.Duration{Duration: time.Hour},
+								},
+							},
+						),
+						manifesttest.JSON(
+							manifesttest.ConfigMap(
+								"apps",
+								"generated-values",
+								map[string]string{"values.yaml": "payload: << inputs.value >>\n"},
+							),
+						),
+					},
+				},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/unrelated.yaml",
+		manifesttest.YAML(
+			&fluxopv1.ResourceSet{
+				Name:      "unrelated",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					Resources: []*apix.JSON{manifesttest.JSON(manifesttest.ConfigMap("apps", "unrelated-output", nil))},
+				},
+			},
+		),
+	)
 	return Tree{ID: manifest.TreeID{Cluster: "cluster", Side: side}, Path: filepath.Join(root, "flux"), RepoRoot: root}
 }

@@ -10,10 +10,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -33,13 +36,23 @@ func TestSourceRoots_SettledDiscovery(t *testing.T) {
 			}
 			testutil.WriteFile(t, root, "scan/placeholder.txt", "")
 			if !projected {
-				testutil.WriteFile(t, root, "scan/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: app, namespace: apps}
-spec:
-  url: oci://fixture.invalid/app
-  ref: {digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-`)
+				testutil.WriteFile(
+					t,
+					root,
+					"scan/source.yaml",
+					manifesttest.YAML(
+						&sourcev1.OCIRepository{
+							Name:      "app",
+							Namespace: "apps",
+							Spec: sourcev1.OCIRepositorySpec{
+								URL: "oci://fixture.invalid/app",
+								Reference: &sourcev1.OCIRepositoryRef{
+									Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+								},
+							},
+						},
+					),
+				)
 			}
 			scan := filepath.Join(root, "scan")
 			d, err := Begin(t.Context(), Config{

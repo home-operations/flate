@@ -15,6 +15,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -55,9 +56,9 @@ func testRecordRenderCapturedEmission(t *testing.T, branch, capture string) {
 	c.Cache = cachetest.New(t, t.TempDir(), sourcecache.New)
 	c.Helm = helm.NewClient(c.Cache, nil)
 	root := testutil.WriteTree(t, map[string]string{
-		"chart/Chart.yaml": "apiVersion: v2\nname: fixture\nversion: 1.0.0\n",
-		"chart/templates/child.yaml": testutil.KustomizationYAML(
-			"output", "apps", "  path: .\n  sourceRef: {kind: GitRepository, name: charts, namespace: apps}\n",
+		"chart/Chart.yaml": manifesttest.ChartMetadata("fixture", "1.0.0"),
+		"chart/templates/child.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("apps", "output", ".", manifesttest.GitSource("apps", "charts")),
 		),
 	})
 	source := &manifest.GitRepository{Name: "charts", Namespace: "apps"}

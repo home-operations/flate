@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/pkg/manifest"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 type remoteIsolationResult struct {
@@ -52,8 +55,22 @@ func TestRender_RemoteCacheIsolation(t *testing.T) {
 	for i := range requests {
 		name := fmt.Sprintf("local-%d", i)
 		root := testutil.WriteTree(t, map[string]string{
-			"kustomization.yaml": "resources: [" + name + ".yaml]\nconfigMapGenerator: [{name: generated, files: ['first=" + srv.URL + "/shared', 'second=" + srv.URL + "/shared', 'distinct=" + srv.URL + "/" + name + "']}]\n",
-			name + ".yaml":       cmYAML(name),
+			"kustomization.yaml": manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{name + ".yaml"},
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{
+							Name: "generated",
+							FileSources: []string{
+								"first=" + srv.URL + "/shared",
+								"second=" + srv.URL + "/shared",
+								"distinct=" + srv.URL + "/" + name,
+							},
+						},
+					},
+				},
+			),
+			name + ".yaml": cmYAML(name),
 		})
 		requests[i] = RenderRequest{Source: localSource(t, root), Label: root, SubPath: ".", Spec: spec}
 	}

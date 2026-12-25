@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -40,8 +43,8 @@ func TestReferences_ReadsSourceTree(t *testing.T) {
 	}{
 		{"chart", &HelmRelease{Namespace: "apps", ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: KindOCIRepository, Name: "input"}}, false},
 		{"chart backing source", &HelmChartSource{Namespace: "apps", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: KindGitRepository, Name: "input"}}, false},
-		{"generator input", &RawObject{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Namespace: "apps", Spec: map[string]any{"sources": []any{map[string]any{"kind": KindOCIRepository, "name": "input"}}}}, true},
-		{"operator input", &RawObject{APIVersion: FluxOperatorDomain + "/v1", Kind: "FluxInstance", Namespace: "apps", Spec: map[string]any{"sync": map[string]any{"kind": KindOCIRepository, "url": "oci://fixture.invalid/cluster", "ref": "latest", "path": "./apps"}}}, false},
+		{"generator input", &RawObject{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Namespace: "apps", Spec: map[string]any{"sources": []any{map[string]any{"kind": KindOCIRepository, "name": "input"}}}}, true},
+		{"operator input", &RawObject{APIVersion: FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind, Namespace: "apps", Spec: map[string]any{"sync": map[string]any{"kind": KindOCIRepository, "url": "oci://fixture.invalid/cluster", "ref": "latest", "path": "./apps"}}}, false},
 		{"ordering", &Kustomization{Namespace: "apps", DependsOn: []kustomizev1.DependencyReference{{Name: "input"}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -6,9 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -33,31 +39,38 @@ func testFinalizeIndexMixedKustomizationDataFileCase(
 	t.Helper()
 
 	root := t.TempDir()
+	testutil.WriteManifests(t, root, "flux/ks.yaml", manifesttest.Kustomization("flux-system", "owner", "./apps"))
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/ks.yaml",
-		testutil.KustomizationYAML("owner", "flux-system", "  {path: ./apps}\n"),
+		"apps/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"bundle.yaml"}}),
 	)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "namespace: apps\nresources: [bundle.yaml]\n")
-	bundle := testutil.KustomizationYAML("child", "apps", "  {path: ./child}\n")
+	bundle := manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./child"))
 	if (*testCaseInput) == "mixed_producer" {
-		bundle += "---\napiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: producer}\nspec: {target: {name: values}}\n"
+		externalSecret := &unstructured.Unstructured{
+			Object: manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: "external-secrets.io/v1",
+					Kind:       "ExternalSecret",
+					Name:       "producer",
+				},
+			),
+		}
+		externalSecret.Object["spec"] = map[string]any{"target": map[string]any{"name": "values"}}
+		bundle += "---\n" + manifesttest.YAML(externalSecret)
 	} else {
-		bundle += `---
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: values, namespace: apps}
-data: {value: fixture}
-`
+		bundle += "---\n" + manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "values", map[string]string{"value": "fixture"}),
+		)
 	}
 	testutil.WriteFile(t, root, "apps/bundle.yaml", bundle)
 	if strings.HasPrefix((*testCaseInput), "duplicate") {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/shadow.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: values, namespace: apps}\ndata: {value: shadow}\n",
+			manifesttest.ConfigMap("apps", "values", map[string]string{"value": "shadow"}),
 		)
 	}
 	l := loaderFixture(store.New(), nil)

@@ -4,6 +4,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	corev1 "k8s.io/api/core/v1"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
 
@@ -25,10 +31,10 @@ func TestCatalogCodec_RoundTrip(t *testing.T) {
 		&ResourceSetInputProvider{Name: "provider", Namespace: "apps"},
 		&ConfigMap{Name: "cm", Namespace: "apps"},
 		&Secret{Name: "secret", Namespace: "apps"},
-		&RawObject{Kind: namespaceKind, APIVersion: "v1", Name: "apps", labels: map[string]string{"env": "prod"}},
+		&RawObject{Kind: namespaceKind, APIVersion: corev1.SchemeGroupVersion.String(), Name: "apps", labels: map[string]string{"env": "prod"}},
 		&RawObject{Kind: "Widget", APIVersion: "example.org/v1", Name: "widget", Namespace: "apps"},
 		&RawObject{
-			Kind: "FluxInstance", APIVersion: FluxOperatorDomain + "/v1", Name: "instance", Namespace: "apps",
+			Kind: fluxopv1.FluxInstanceKind, APIVersion: FluxOperatorDomain + "/v1", Name: "instance", Namespace: "apps",
 			Spec: map[string]any{
 				"sync": map[string]any{
 					"kind": KindOCIRepository, "url": "oci://example.invalid/instance",
@@ -103,13 +109,27 @@ func TestCatalogCodec_AnnotationStorage(t *testing.T) {
 
 func TestCatalogCodec_NonemptyHelmChart(t *testing.T) {
 	t.Parallel()
-	parsed, err := ParseDoc(map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-		"metadata": map[string]any{"name": "app", "namespace": "apps"},
-		"spec": map[string]any{"chart": map[string]any{"spec": map[string]any{
-			"chart": "app", "version": "1.2.3", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts"},
-		}}},
-	}, ParseDocOptions{})
+	parsed, err := ParseDoc(
+		manifesttest.Document(
+			&helmv2.HelmRelease{
+				Name:      "app",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart: "app",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind: sourcev1.HelmRepositoryKind,
+								Name: "charts",
+							},
+							Version: "1.2.3",
+						},
+					},
+				},
+			},
+		),
+		ParseDocOptions{},
+	)
 	assert.NoError(t, err)
 	catalog := CatalogObject(parsed.Object, parsed.Object.Named())
 	encoded, err := EncodeCatalog(catalog)
@@ -125,23 +145,19 @@ func TestCatalogCodec_ChartForms(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		spec map[string]any
+		spec helmv2.HelmReleaseSpec
 	}{
-		{"inline-repository", map[string]any{"chart": map[string]any{"spec": map[string]any{
-			"chart": "app", "version": "1.2.3", "sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts"},
-		}}}},
-		{"inline-git", map[string]any{"chart": map[string]any{"spec": map[string]any{
-			"chart": "./charts/app", "version": "1.2.3", "sourceRef": map[string]any{"kind": "GitRepository", "name": "charts"},
-		}}}},
-		{"referenced-chart", map[string]any{"chartRef": map[string]any{"kind": "HelmChart", "name": "chart", "namespace": "sources"}}},
-		{"referenced-oci", map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "chart"}}},
+		{"inline-repository", helmv2.HelmReleaseSpec{Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Chart: "app", Version: "1.2.3", SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "charts"}}}}},
+		{"inline-git", helmv2.HelmReleaseSpec{Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Chart: "./charts/app", Version: "1.2.3", SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.GitRepositoryKind, Name: "charts"}}}}},
+		{"referenced-chart", helmv2.HelmReleaseSpec{ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.HelmChartKind, Name: "chart", Namespace: "sources"}}},
+		{"referenced-oci", helmv2.HelmReleaseSpec{ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parsed, err := ParseDoc(map[string]any{
-				"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-				"metadata": map[string]any{"name": "app", "namespace": "apps"}, "spec": tc.spec,
-			}, ParseDocOptions{})
+			parsed, err := ParseDoc(
+				manifesttest.Document(&helmv2.HelmRelease{Name: "app", Namespace: "apps", Spec: tc.spec}),
+				ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			id := parsed.Object.Named()
 			id.Namespace = "projected"

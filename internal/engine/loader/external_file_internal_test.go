@@ -1,36 +1,54 @@
 package loader
 
 import (
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func externalFileHelmReleaseFiles(t *testing.T) fstest.MapFS {
-	t.Helper()
-	dir := os.DirFS(filepath.Join("..", "..", "..", "testdata", "external-file-helmrelease", "repo"))
-	files := fstest.MapFS{}
-	assert.NoError(t, fs.WalkDir(dir, ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		data, err := fs.ReadFile(dir, path)
-		if err != nil {
-			return err
-		}
-		files[path] = &fstest.MapFile{Data: data}
-		return nil
-	}))
-	return files
+func externalFileHelmReleaseFiles(child string) fstest.MapFS {
+	source := manifesttest.GitRepository("flux-system", "flux-system", "https://example.invalid/repo.git")
+	source.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: "main"}
+	source.Spec.Interval.Duration = time.Minute
+	interval := metav1.Duration{Duration: 10 * time.Minute}
+	owner := func(name, dir string) *kustomizev1.Kustomization {
+		k := manifesttest.KustomizationFrom(source.Namespace, name, dir, manifesttest.GitSource("", source.Name))
+		k.Spec.Interval, k.Spec.Prune = interval, true
+		return k
+	}
+	release := &helmv2.HelmRelease{Name: "demo", Namespace: "default", Spec: helmv2.HelmReleaseSpec{
+		Interval: interval, Values: manifesttest.JSON(map[string]string{"v": "2"}),
+		Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{
+			Chart: "./charts/demo", SourceRef: &helmv2.CrossNamespaceObjectReference{
+				Kind: sourcev1.GitRepositoryKind, Name: source.Name, Namespace: source.Namespace,
+			},
+		}},
+	}}
+	return fstest.MapFS{
+		"site-a/sync.yaml":                manifesttest.ManifestFile(source, owner(source.Name, "./site-a")),
+		"site-a/parent.yaml":              manifesttest.ManifestFile(owner("parent", "./layer/site-a")),
+		"layer/site-a/kustomization.yaml": {Data: []byte(manifesttest.Resources("../common/child.yaml"))},
+		"layer/common/child.yaml":         manifesttest.ManifestFile(owner(child, "./payload/one")),
+		"payload/one/hr.yaml":             manifesttest.ManifestFile(release),
+		"charts/demo/Chart.yaml":          {Data: []byte(manifesttest.ChartMetadata(release.Name, "0.1.0"))},
+		"charts/demo/templates/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", release.Name, map[string]string{"v": "{{ .Values.v }}"}),
+		),
+	}
 }
 
 func TestFinalizeIndex_ExternalFileStructuralClosure(t *testing.T) {
@@ -39,7 +57,11 @@ func TestFinalizeIndex_ExternalFileStructuralClosure(t *testing.T) {
 	st := store.New()
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: externalFileHelmReleaseFiles(t)},
+		&store.SourceArtifact{
+			Provider:  store.ProviderInput,
+			LocalPath: root,
+			FS:        externalFileHelmReleaseFiles("child"),
+		},
 	)
 	l := New(st)
 	defer l.Close()

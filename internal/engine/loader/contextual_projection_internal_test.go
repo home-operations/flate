@@ -4,6 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -133,17 +137,15 @@ func TestProjectOccurrence_StructuralIdentity(t *testing.T) {
 	t.Run("full declaration", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
+		childOwner := manifesttest.KustomizationFrom("authored", "child", "./work", manifesttest.GitSource("", "repo"))
+		childOwner.Spec.Interval.Duration = time.Minute
+		childOwner.Spec.Prune = true
 		input := &store.SourceArtifact{
-			Provider: store.ProviderInput, LocalPath: root,
-			FS: fstest.MapFS{"child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: authored}
-spec:
-  interval: 1m
-  path: ./work
-  prune: true
-  sourceRef: {kind: GitRepository, name: repo}
-`)}},
+			Provider:  store.ProviderInput,
+			LocalPath: root,
+			FS: fstest.MapFS{
+				"child.yaml": manifesttest.ManifestFile(childOwner),
+			},
 		}
 		l := New(store.New())
 		l.SourceRoot = root
@@ -357,7 +359,7 @@ func TestSubstitutionResolution_ProjectedSyncPath(t *testing.T) {
 			}
 			object := &manifest.RawObject{
 				APIVersion: manifest.FluxOperatorDomain + "/v1",
-				Kind:       "FluxInstance",
+				Kind:       fluxopv1.FluxInstanceKind,
 				Name:       "installer",
 				Spec:       map[string]any{"sync": fields},
 			}

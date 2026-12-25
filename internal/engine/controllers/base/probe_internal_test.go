@@ -8,6 +8,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -17,17 +18,7 @@ func TestExecution_ProbeProviderLifetime(t *testing.T) {
 		t.Parallel()
 		st := store.New()
 		controller := New(st, nil)
-		owner := &manifest.HelmRelease{Name: "consumer", Namespace: "apps", ValuesFrom: []manifest.ValuesReference{
-			{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "first"},
-			{Kind: manifest.KindSecret, Name: "absent", Optional: true},
-			{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "last"},
-		}}
-		input := &manifest.ConfigMap{Name: "input", Namespace: "apps", Data: map[string]any{
-			"first": "a: first", "last": "a: last",
-		}}
-		for _, object := range []manifest.BaseManifest{owner, input} {
-			st.AddObject(object)
-		}
+		owner, input := orderedInputs(st)
 		var previous, next Execution
 		assert.Equal(t, previous.data == nil, true)
 		first, _, err := previous.Probe(t.Context(), controller, owner, schedule.Result{})
@@ -43,20 +34,12 @@ func TestExecution_ProbeProviderLifetime(t *testing.T) {
 		assert.Equal(t, history.Complete, false)
 		assert.Equal(t, next.Data() == provider, false)
 		assert.Equal(t, next.Data(), next.data)
-		assert.Equal(t, len(results), 3)
-		for position := range results {
-			assert.Equal(t, results[position].Position(), position)
-		}
-		assert.Equal(t, results[0].Effect(), values.Used)
-		assert.Equal(t, results[0].Value(), "a: first")
-		assert.Equal(t, results[1].Effect(), values.Omitted)
-		assert.Equal(t, results[2].Effect(), values.Used)
-		assert.Equal(t, results[2].Value(), "a: last")
+		checkOrderedInputs(t, results)
 		previous.Retire()
 		assert.Equal(t, previous.data == nil, true)
 		assert.Equal(t, next.Reads.Valid(), true)
 		st.AddObject(&manifest.ConfigMap{Name: input.Name, Namespace: input.Namespace, Data: map[string]any{
-			"first": "a: changed", "last": "a: changed",
+			"first": probeValue("changed"), "last": probeValue("changed"),
 		}})
 		assert.Equal(t, next.Reads.Valid(), false)
 		_, statusExists := st.GetStatus(owner.Named())
@@ -112,4 +95,35 @@ func TestExecution_ProbeProviderLifetime(t *testing.T) {
 		assert.Equal(t, statusExists, false)
 		assert.Equal(t, len(st.Warnings()), 0)
 	})
+}
+
+func probeValue(value string) string { return manifesttest.YAML(map[string]string{"a": value}) }
+
+func orderedInputs(st *store.Store) (*manifest.HelmRelease, *manifest.ConfigMap) {
+	owner := &manifest.HelmRelease{Name: "consumer", Namespace: "apps", ValuesFrom: []manifest.ValuesReference{
+		{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "first"},
+		{Kind: manifest.KindSecret, Name: "absent", Optional: true},
+		{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "last"},
+	}}
+	input := &manifest.ConfigMap{Name: "input", Namespace: "apps", Data: map[string]any{
+		"first": probeValue("first"), "last": probeValue("last"),
+	}}
+	for _, object := range []manifest.BaseManifest{owner, input} {
+		st.AddObject(object)
+	}
+
+	return owner, input
+}
+
+func checkOrderedInputs(t *testing.T, results []values.Result) {
+	t.Helper()
+	assert.Equal(t, len(results), 3)
+	for position := range results {
+		assert.Equal(t, results[position].Position(), position)
+	}
+	assert.Equal(t, results[0].Effect(), values.Used)
+	assert.Equal(t, results[0].Value(), probeValue("first"))
+	assert.Equal(t, results[1].Effect(), values.Omitted)
+	assert.Equal(t, results[2].Effect(), values.Used)
+	assert.Equal(t, results[2].Value(), probeValue("last"))
 }

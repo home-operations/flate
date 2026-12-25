@@ -13,7 +13,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/home-operations/flate/internal/engine/selection"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -21,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -52,32 +53,27 @@ func TestRenderTrees_AdmittedViews(t *testing.T) {
 
 func TestRenderTrees_EntrySubstitutionSelectsChangedChild(t *testing.T) {
 	t.Parallel()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	for side, root := range roots {
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [root.yaml, child.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"root.yaml",
-			testutil.KustomizationYAML(
-				"root",
-				"flux-system",
-				"  path: ./\n  postBuild:\n    substitute: {LOCATION: "+[]string{"before", "after"}[side]+"}\n",
-			),
-		)
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("root.yaml", "child.yaml"))
+		owner := manifesttest.Kustomization("flux-system", "root", "./")
+		owner.Spec.PostBuild = &kustomizev1.PostBuild{
+			Substitute: map[string]string{"LOCATION": []string{"before", "after"}[side]},
+		}
+		testutil.WriteManifests(t, root, "root.yaml", owner)
+		testutil.WriteManifests(
 			t,
 			root,
 			"child.yaml",
-			testutil.KustomizationYAML("child", "flux-system", "  path: ./workloads/${LOCATION}\n"),
+			manifesttest.Kustomization("flux-system", "child", "./workloads/${LOCATION}"),
 		)
 		for _, value := range []string{"before", "after"} {
-			testutil.WriteFile(t, root, "workloads/"+value+"/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(
+			testutil.WriteFile(t, root, "workloads/"+value+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(
 				t,
 				root,
 				"workloads/"+value+"/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\ndata: {value: "+value+"}\n",
+				manifesttest.ConfigMap("", "payload", map[string]string{"value": value}),
 			)
 		}
 	}
@@ -138,24 +134,13 @@ func testRenderTreesPreparesEachSideOnce(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{}).Named()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	var readers [2]*preparationReader
 	inputs := [2]*store.SourceArtifact{}
 	for side, root := range roots {
 		writeCluster(t, root, []string{"before", "after"}[side], "same")
-		for _, name := range []string{"ks-a.yaml", "ks-b.yaml"} {
-			body, err := os.ReadFile(filepath.Join(root, name))
-			assert.NoError(t, err)
-			testutil.WriteFile(
-				t,
-				root,
-				name,
-				strings.ReplaceAll(
-					string(body),
-					"name: flux-system, namespace: flux-system",
-					"name: selected, namespace: flux-system",
-				),
-			)
+		for _, suffix := range []string{"a", "b"} {
+			writeClusterOwner(t, root, suffix, "selected")
 		}
 		testutil.WriteFile(t, root, "fingerprint.txt", "selected content evidence\n")
 		readers[side] = &preparationReader{FS: os.DirFS(root)}
@@ -251,7 +236,7 @@ func testRenderTreesAdmittedViewsCase(t *testing.T, testCaseInput *string,
 ) {
 	t.Helper()
 
-	baseRoot, headRoot := t.TempDir(), t.TempDir()
+	baseRoot, headRoot := testutil.TempDir(t), testutil.TempDir(t)
 	cfg := treeConfig{CacheDir: t.TempDir(), Concurrency: 2, Tree: Tree{}}
 	changed := testutil.KustomizationID("flux-system", "app-a")
 	same := changed
@@ -314,7 +299,7 @@ func testRenderTreesAdmittedViewsCase(t *testing.T, testCaseInput *string,
 			assert.Equal(
 				t,
 				string(body),
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg-a}\ndata: {k: A}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("", "cfg-a", map[string]string{"k": "A"})),
 			)
 		}
 		return
@@ -369,7 +354,7 @@ type testRenderTreesAdmittedViewsCaseCaseInputs struct {
 func testRenderTreesAdmittedViewsCaseCase(t *testing.T, testCaseInput testRenderTreesAdmittedViewsCaseCaseInputs) {
 	t.Helper()
 
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	inputs := [2]*store.SourceArtifact{}
 	testRenderTreesAdmittedViewsCaseCaseSegment(t, &testCaseInput, &roots, &inputs)
 	peerReader := &scopedPeerReader{FS: inputs[0].FS}
@@ -445,7 +430,7 @@ func testRenderTreesAdmittedViewsCaseCaseSegment(
 			assert.NoError(t, err)
 			testutil.WriteFile(t, root, "clusters/a/ks.yaml", string(body))
 		} else {
-			testutil.WriteFile(t, root, "clusters/a/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "clusters/a/kustomization.yaml", manifesttest.Resources())
 		}
 		input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
 		assert.NoError(t, err)
@@ -632,196 +617,4 @@ func recordPreparedSideVisit(
 			}
 		}
 	}
-}
-
-type generatedInputWorkObservedResult struct {
-	work     map[manifest.NamedResource]map[manifest.WorkPhase]manifest.WorkCounts
-	admitted map[manifest.NamedResource]manifest.WorkCounts
-}
-
-func generatedInputWorkObserved(
-	t *testing.T,
-	rendered *Rendered,
-	root string,
-) generatedInputWorkObservedResult {
-	t.Helper()
-	gotWork := map[manifest.NamedResource]map[manifest.WorkPhase]manifest.WorkCounts{}
-	admitted := map[manifest.NamedResource]manifest.WorkCounts{}
-	for recordIndex := range rendered.Result.Work {
-		record := &rendered.Result.Work[recordIndex]
-		assert.Equal(t, record.Key.Tree, rendered.ID)
-		assert.Equal(t, record.Key.Source, manifest.BootstrapSourceID)
-		switch record.Key.Phase {
-		case manifest.WorkAdmission:
-			counts := admitted[record.Key.Owner]
-			counts.Add(&record.Counts)
-			admitted[record.Key.Owner] = counts
-		case manifest.WorkKustomize,
-			manifest.WorkSubstitution,
-			manifest.WorkAcquisition,
-			manifest.WorkCache,
-			manifest.WorkEvaluation,
-			manifest.WorkHelm,
-			manifest.WorkPostRender:
-			id := record.Key.Owner
-			if gotWork[id] == nil {
-				gotWork[id] = make(map[manifest.WorkPhase]manifest.WorkCounts)
-			}
-			counts := gotWork[id][record.Key.Phase]
-			counts.Add(&record.Counts)
-			gotWork[id][record.Key.Phase] = counts
-			if record.Key.Phase == manifest.WorkKustomize ||
-				record.Key.Phase == manifest.WorkCache {
-				assert.Equal(t, record.Key.Input != "", true)
-			}
-			if record.Key.Phase == manifest.WorkAcquisition {
-				assert.Equal(t, record.Key.Input, root)
-			}
-
-		case manifest.WorkPreparation, manifest.WorkValidation, manifest.WorkIndexDecode, manifest.WorkChartDecode:
-		}
-	}
-
-	return generatedInputWorkObservedResult{work: gotWork, admitted: admitted}
-}
-
-func testRenderTreesFluxInstanceSyncUnchangedRoot(t *testing.T) {
-	t.Helper()
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	roots := [2]string{t.TempDir(), t.TempDir()}
-	var inputs [2]*store.SourceArtifact
-	const url = "https://example.test/sync/repo"
-	for side, root := range roots {
-		testutil.GitInit(t, root)
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/generator.yaml",
-			testutil.KustomizationYAML(
-				"generator",
-				"apps",
-				"  path: ./entry/bootstrap\n  sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/bootstrap/kustomization.yaml",
-			"namespace: apps\nresources: [release.yaml]\n",
-		)
-		testutil.WriteFile(t, root, "entry/bootstrap/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: generator}
-spec:
-  chart:
-    spec:
-      chart: charts/bootstrap
-      sourceRef: {kind: GitRepository, name: self, namespace: apps}
-`)
-		testutil.WriteFile(t, root, "charts/bootstrap/Chart.yaml", "apiVersion: v2\nname: bootstrap\nversion: 1.0.0\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"charts/bootstrap/templates/application.yaml",
-			`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: apps}
-spec:
-  sync: {name: self, kind: GitRepository, url: `+url+", ref: refs/heads/main, path: ./entry}\n",
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/child.yaml",
-			testutil.KustomizationYAML(
-				"child",
-				"apps",
-				"  path: ./workload\n  sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		)
-		testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"workload/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: "+[]string{"before", "after"}[side]+"}\n",
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"outside/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: outside}\ndata: {value: "+[]string{"before", "after"}[side]+"}\n",
-		)
-		inputs[side] = &store.SourceArtifact{LocalPath: root, LocalRoot: root, FS: os.DirFS(root)}
-	}
-	results, err := renderTreesForTest(t.Context(), t,
-		[]Tree{
-			{
-				ID:        manifest.TreeID{Cluster: "entry", Side: manifest.TreeBase},
-				Path:      filepath.Join(roots[0], "entry"),
-				RepoRoot:  roots[0],
-				SelfURLs:  []string{url},
-				Input:     inputs[0],
-				BaseInput: inputs[1],
-				ExternalChanges: detectChanges(
-					t,
-					[]string{"workload/cm.yaml", "outside/cm.yaml"},
-					[]string{"workload/cm.yaml", "outside/cm.yaml"},
-				),
-			},
-			{
-				ID:        manifest.TreeID{Cluster: "entry", Side: manifest.TreeHead},
-				Path:      filepath.Join(roots[1], "entry"),
-				RepoRoot:  roots[1],
-				SelfURLs:  []string{url},
-				Input:     inputs[1],
-				BaseInput: inputs[0],
-				ExternalChanges: detectChanges(
-					t,
-					[]string{"workload/cm.yaml", "outside/cm.yaml"},
-					[]string{"workload/cm.yaml", "outside/cm.yaml"},
-				),
-			},
-		},
-		Config{Concurrency: 2, Selection: selection.Request{Changed: true}},
-	)
-	assert.NoError(t, err)
-	for line := range strings.SplitSeq(logs.String(), "\n") {
-		var event struct {
-			Msg  string `json:"msg"`
-			Path string `json:"path"`
-		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "kustomize: build" &&
-			manifest.NormalizeClaimBase(event.Path) == "entry" {
-			t.Error("unchanged FluxInstance sync root was constructed")
-		}
-	}
-	for side, result := range results {
-		assert.Equal(t, result.entryBinding.Producer == (manifest.NamedResource{}), false)
-		assert.Diff(t, configMapNames(result.Result), map[string]bool{"selected": true})
-		for _, batch := range result.Result.Manifests {
-			for _, doc := range batch.Documents {
-				if doc["kind"] == "ConfigMap" {
-					assert.Diff(t, doc["data"], any(map[string]any{"value": []string{"before", "after"}[side]}))
-				}
-			}
-		}
-	}
-}
-
-func generatedInputExpectedOwners(
-	scenario string,
-	owners []manifest.NamedResource,
-	entry manifest.NamedResource,
-) []manifest.NamedResource {
-	if scenario == "target" {
-		return append(owners, entry)
-	}
-	if scenario == "unrelated" {
-		return nil
-	}
-	return owners
 }

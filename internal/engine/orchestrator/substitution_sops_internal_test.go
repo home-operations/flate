@@ -5,43 +5,67 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRender_RootSecretOverridesDeclaredOutput(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [secret.yaml, producer.yaml, consumer.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
+		"kustomization.yaml",
+		manifesttest.Resources("secret.yaml", "producer.yaml", "consumer.yaml"),
+	)
+	testutil.WriteManifests(
+		t,
+		root,
 		"secret.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: settings, namespace: apps}\nstringData: {VALUE: repository}\n",
+		&corev1.Secret{Name: "settings", Namespace: "apps", StringData: map[string]string{"VALUE": "repository"}},
+	)
+	producer2 := manifesttest.ExternalSecret("apps", "settings", "settings")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"secretKey": "VALUE", "remoteRef": map[string]any{"key": "fixture"}}},
+			"spec",
+			"data",
+		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"producer.yaml",
-		"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: settings, namespace: apps}\nspec:\n  target: {name: settings}\n  data: [{secretKey: VALUE, remoteRef: {key: fixture}}]\n",
+		manifesttest.YAML(producer2),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"consumer.yaml",
-		substitutionKS("consumer", "leaf", "  postBuild: {substituteFrom: [{kind: Secret, name: settings}]}\n"),
+		manifesttest.YAML(substitutionReader("consumer", "leaf", "Secret", "settings")),
 	)
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"leaf/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered, namespace: apps}\ndata: {value: '${VALUE}'}\n",
+		manifesttest.ConfigMap("apps", "rendered", map[string]string{"value": "${VALUE}"}),
 	)
 	input := &manifest.Secret{Name: "settings", Namespace: "apps", StringData: map[string]any{"VALUE": "private-value"}}
 	o := newSubstitutionOrchestrator(
@@ -103,13 +127,13 @@ func TestRender_SuppliedObjectsPreserveRequiredChartFailure(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name          string
-		references    string
+		references    []kustomizev1.SubstituteReference
 		sources       []store.Declaration
 		missingSecret string
 	}{
 		{
 			name:       "unrelated supplied Secret",
-			references: "[{kind: Secret, name: absent}]",
+			references: []kustomizev1.SubstituteReference{{Kind: manifest.KindSecret, Name: "absent"}},
 			sources: []store.Declaration{
 				{
 					Doc: testutil.ObjectDocument(&manifest.Secret{
@@ -128,7 +152,7 @@ func TestRender_SuppliedObjectsPreserveRequiredChartFailure(t *testing.T) {
 		},
 		{
 			name:       "same name in another namespace",
-			references: "[{kind: Secret, name: missing}]",
+			references: []kustomizev1.SubstituteReference{{Kind: manifest.KindSecret, Name: "missing"}},
 			sources: []store.Declaration{
 				{
 					Doc: testutil.ObjectDocument(&manifest.Secret{
@@ -146,8 +170,11 @@ func TestRender_SuppliedObjectsPreserveRequiredChartFailure(t *testing.T) {
 			missingSecret: "missing",
 		},
 		{
-			name:       "supplied and missing references",
-			references: "[{kind: Secret, name: given}, {kind: Secret, name: missing}]",
+			name: "supplied and missing references",
+			references: []kustomizev1.SubstituteReference{
+				{Kind: manifest.KindSecret, Name: "given"},
+				{Kind: manifest.KindSecret, Name: "missing"},
+			},
 			sources: []store.Declaration{
 				{
 					Doc: testutil.ObjectDocument(&manifest.Secret{
@@ -166,7 +193,7 @@ func TestRender_SuppliedObjectsPreserveRequiredChartFailure(t *testing.T) {
 		},
 		{
 			name:       "only supplied reference",
-			references: "[{kind: Secret, name: missing}]",
+			references: []kustomizev1.SubstituteReference{{Kind: manifest.KindSecret, Name: "missing"}},
 			sources: []store.Declaration{
 				{
 					Doc: testutil.ObjectDocument(&manifest.Secret{
@@ -187,38 +214,48 @@ func TestRender_SuppliedObjectsPreserveRequiredChartFailure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			testutil.WriteFile(t, dir, "flux/apps.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://example.test/cluster.git
-`+"---\n"+
-				testutil.KustomizationYAML("apps", "flux-system", `  path: ./apps
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  postBuild:
-    substitute: {KEEP: "ok"}
-    substituteFrom: `+tt.references+"\n"))
-			testutil.WriteFile(t, dir, "apps/kustomization.yaml",
-				"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ./hr.yaml\n")
-			testutil.WriteFile(t, dir, "apps/hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: demo, namespace: apps}
-spec:
-  interval: 10m
-  chart:
-    spec:
-      chart: charts/req
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  values:
-    greeting: "${MISSING}"
-`)
-			testutil.WriteFile(t, dir, "kustomization.yaml", "resources: [flux/apps.yaml]\n")
-			testutil.WriteFile(t, dir, "charts/req/Chart.yaml", "apiVersion: v2\nname: req\nversion: 0.1.0\n")
+			source := manifesttest.GitRepository("flux-system", "flux-system", "https://example.test/cluster.git")
+			ownerInput := manifesttest.KustomizationFrom(
+				source.Namespace,
+				"apps",
+				"./apps",
+				manifesttest.GitSource(source.Namespace, source.Name),
+			)
+			ownerInput.Spec.PostBuild = &kustomizev1.PostBuild{
+				Substitute:     map[string]string{"KEEP": "ok"},
+				SubstituteFrom: tt.references,
+			}
+			testutil.WriteManifests(t, dir, "flux/apps.yaml", source, ownerInput)
+
+			testutil.WriteFile(
+				t,
+				dir,
+				"apps/kustomization.yaml",
+				manifesttest.YAML(
+					types.Kustomization{
+						APIVersion: types.KustomizationVersion,
+						Kind:       types.KustomizationKind,
+						Resources:  []string{"./hr.yaml"},
+					},
+				),
+			)
+			release := testutil.HelmRelease("demo", "apps", "charts/req", manifest.BootstrapSourceID)
+			release.Spec.Interval.Duration = 10 * time.Minute
+			release.Spec.Values = manifesttest.JSON(map[string]string{"greeting": "${MISSING}"})
+			testutil.WriteManifests(t, dir, "apps/hr.yaml", release)
+			testutil.WriteFile(t, dir, "kustomization.yaml", manifesttest.Resources("flux/apps.yaml"))
+			testutil.WriteFile(t, dir, "charts/req/Chart.yaml", manifesttest.ChartMetadata("req", "0.1.0"))
 			testutil.WriteFile(
 				t,
 				dir,
 				"charts/req/templates/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  g: {{ required \"greeting is required\" .Values.greeting | quote }}\n",
+				manifesttest.YAML(
+					manifesttest.ConfigMap(
+						"",
+						"{{ .Release.Name }}-cm",
+						map[string]string{"g": "{{ required \"greeting is required\" .Values.greeting }}"},
+					),
+				),
 			)
 
 			renderedSingleton1, err := renderTreesForTest(t.Context(), t,

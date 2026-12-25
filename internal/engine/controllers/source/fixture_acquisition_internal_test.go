@@ -5,13 +5,17 @@ import (
 	"testing"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/home-operations/flate/internal/engine/discovery"
 	src "github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -49,26 +53,17 @@ func TestController_FixtureLocalSourcesNeverFetch(t *testing.T) {
 			assert.Equal(t, fetcher.calls, 0)
 		})
 	}
-	for _, variant := range []string{
-		"nonhead-renders-preserve-checkout-tag",
-		"nonhead-renders-preserve-checkout-commit",
-		"nonhead-renders-preserve-checkout-semver",
-		"nonhead-renders-preserve-checkout-head",
-		"nonhead-renders-preserve-checkout-no-ref",
-		"source-ref--pinned-followed-source-inherits-namespace-sub-omitted",
-		"source-ref--pinned-root-preserves-source",
-		"source-ref--pinned-source-discovered-after-consumer-apps-first-cluster",
-		"source-ref--pinned-source-discovered-after-consumer-sources-first-flux-system",
-	} {
+	for _, variant := range []string{"tag", "commit", "semver", "head", "no-ref", "inherited", "root", "late", "early"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(t, "source-pins", variant)
+			root := localSourceTree(t, variant)
 			st := store.New()
-			_, err := runDiscovery(t.Context(), discovery.Config{Path: filepath.Join(fixture.Repo, "flux"), Store: st})
+			result, err := runDiscovery(t.Context(), discovery.Config{Path: filepath.Join(root, "flux"), Store: st})
 			assert.NoError(t, err)
+			t.Cleanup(result.Close)
 			fetcher := &fakeFetcher{}
 			var admitted int
-			for _, source := range st.ListAs[*manifest.GitRepository]("source.toolkit.fluxcd.io", manifest.KindGitRepository) {
+			for _, source := range st.ListAs[*manifest.GitRepository](sourcev1.GroupVersion.Group, manifest.KindGitRepository) {
 				artifact, ok := st.GetArtifact(source.Named(), store.ArtifactContent).(*store.SourceArtifact)
 				if !ok || artifact.FS == nil {
 					continue
@@ -99,4 +94,74 @@ func TestController_FixtureLocalSourcesNeverFetch(t *testing.T) {
 			assert.Equal(t, fetcher.calls, 0)
 		})
 	}
+}
+
+func localSourceTree(t *testing.T, variant string) string {
+	t.Helper()
+	const tag, tip = "v1.0.0", "v2.0.0"
+	source := manifesttest.GitRepository("flux-system", "pinned", "git://source.invalid/cluster")
+	app := manifesttest.KustomizationFrom(
+		source.Namespace,
+		"apps",
+		"./apps",
+		manifesttest.GitSource("", source.Name),
+	)
+	cm := manifesttest.ConfigMap(app.Namespace, app.Name, nil)
+	files := map[string]string{
+		"apps/cm.yaml":            manifesttest.YAML(cm),
+		"apps/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+	}
+	if variant == "root" {
+		app.Spec.Path = "./"
+		files["kustomization.yaml"] = manifesttest.Resources("apps")
+	}
+	root, repo := testutil.TaggedTree(t, source.Spec.URL, tag, files)
+	base, err := repo.Head()
+	assert.NoError(t, err)
+	cm.Name = tip
+	testutil.WriteFile(t, root, "apps/cm.yaml", manifesttest.YAML(cm))
+	hash := testutil.GitCommitAll(
+		t,
+		repo,
+		tip,
+		&git.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.invalid"}},
+	)
+	_, err = repo.CreateTag(tip, hash, nil)
+	assert.NoError(t, err)
+	cm.Name = "dirty"
+	testutil.WriteFile(t, root, "apps/cm.yaml", manifesttest.YAML(cm))
+	source.Spec.Reference = &sourcev1.GitRepositoryRef{Tag: tag}
+	entry, declaration := "flux/a.yaml", "flux/z.yaml"
+	switch variant {
+	case "commit":
+		source.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: base.Hash().String()}
+	case "semver":
+		source.Spec.Reference = &sourcev1.GitRepositoryRef{SemVer: "<2.0.0"}
+	case "head":
+		source.Spec.Reference.Tag = tip
+	case "no-ref":
+		source.Spec.Reference = nil
+	case "early", "late", "inherited":
+		pub := manifesttest.KustomizationFrom(
+			source.Namespace,
+			"publisher",
+			"./sources",
+			manifesttest.GitSource("", source.Namespace),
+		)
+		if variant == "early" {
+			entry, declaration = declaration, entry
+		}
+		if variant == "late" {
+			pub.Spec.SourceRef.Name = "cluster"
+		}
+		if variant == "inherited" {
+			pub.Spec.TargetNamespace, source.Namespace = source.Namespace, ""
+		}
+		testutil.WriteFile(t, root, declaration, manifesttest.YAML(pub))
+		testutil.WriteFile(t, root, "sources/kustomization.yaml", manifesttest.Resources("source.yaml"))
+		declaration = "sources/source.yaml"
+	}
+	testutil.WriteFile(t, root, entry, manifesttest.YAML(app))
+	testutil.WriteFile(t, root, declaration, manifesttest.YAML(source))
+	return root
 }

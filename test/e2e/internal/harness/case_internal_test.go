@@ -2,23 +2,46 @@ package harness
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	git "github.com/go-git/go-git/v6"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	corev1 "k8s.io/api/core/v1"
+	"oras.land/oras-go/v2/registry/remote/errcode"
+	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/cli"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/fluxgen"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/pkg/manifest"
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 )
+
+func TestCase_IsolatesCLIEnvironment(t *testing.T) {
+	const key = "FLATE_SKIP_KINDS"
+	t.Setenv(key, "ConfigMap")
+	t.Run("isolated", func(t *testing.T) {
+		isolate(t, &testfixture.Fixture{Home: t.TempDir()})
+		_, present := os.LookupEnv(key)
+		assert.Equal(t, present, false)
+	})
+	assert.Equal(t, os.Getenv(key), "ConfigMap")
+}
 
 //nolint:paralleltest // Cobra command preparation changes process logging.
 func TestCase_ReplayArguments(t *testing.T) {
@@ -52,7 +75,7 @@ func TestCase_GeneratedDiffEvidence(t *testing.T) {
 	prepared := testfixture.PrepareGenerated(t, spec.Write(t))
 
 	t.Run("missing streams", func(t *testing.T) {
-		fixture := open(t, "seed-50", prepared.Materialize(t, fluxgen.CaseName))
+		fixture := open(t, "seed-50", prepared.Materialize(t))
 		plan := &fixture.fixture.Plan
 		plan.Steps = slices.DeleteFunc(slices.Clone(plan.Steps), func(step testfixture.Step) bool {
 			return step.ID != "prepare-head" && step.ID != "diff"
@@ -61,76 +84,75 @@ func TestCase_GeneratedDiffEvidence(t *testing.T) {
 		fixture.Check(t)
 	})
 
-	for _, mode := range []string{"authored", "generated"} {
-		t.Run(mode+" unresolved snapshots", func(t *testing.T) {
-			var fixture *Case
-			if mode == "authored" {
-				fixture = Open(t, "cli-flags", "parser-errors-4")
-			} else {
-				fixture = open(t, "seed-50", prepared.Materialize(t, fluxgen.CaseName))
-			}
-			stepID := "exclusive-baselines"
-			if fixture.fixture.Generated() {
-				stepID = "diff"
-			}
-			at := slices.IndexFunc(fixture.fixture.Plan.Steps, func(step testfixture.Step) bool {
-				return step.ID == stepID
-			})
-			assert.FatalIf(t, at < 0, "missing step %q", stepID)
-			step := fixture.fixture.Plan.Steps[at]
-			invoke := *step.Invoke
-			step.Invoke = &invoke
-			if fixture.fixture.Generated() {
-				failure := 1
-				step.Invoke.Expect.Code = &failure
-				step.Invoke.Argv = append(slices.Clone(step.Invoke.Argv), "--base=base", "--path-orig=.")
-			}
+	for _, test := range []struct {
+		seed              uint64
+		diagnostic, cause string
+	}{
+		{9, "--path-orig and --base", "conflicting baseline arguments"},
+		{10, "admit directory", "no such file or directory"},
+	} {
+		t.Run(test.diagnostic, func(t *testing.T) {
+			plan, want := fluxgen.GenerateCLI(t, test.seed)
+			fixture := OpenGenerated(t, plan, GeneratedCutoff(t))
+			index := slices.IndexFunc(
+				want,
+				func(p fluxgen.CLIProperty) bool { return strings.Contains(p.Stderr, test.diagnostic) },
+			)
+			assert.FatalIf(t, index < 0, "no rejection for %q", test.diagnostic)
+			p := want[index]
+			step := fixture.fixture.Plan.Steps[index]
+			assert.Equal(t, step.ID, p.Step)
+			prediction := Result{Code: p.Code, Stdout: *p.Stdout, Stderr: fixture.fixture.Resolve(t, p.Stderr, "")}
+			fixture.rejections = map[string]Result{p.Step: prediction}
 			inputs := fixture.invocationArgs(t, step.Invoke, nil)
 			args, comparison := fixture.prepareInvocation(t, &step, inputs, true)
-			expectComparison(t, comparison.inputErr, "conflicting baseline arguments")
+			expectComparison(t, comparison.inputErr, test.cause)
 			result := guardedCLI(t, args, cli.RunConfig{GitTransports: fixture.transport.git}, fixture.cutoff)
 			assert.Equal(t, result.Code, 1)
-			if fixture.fixture.Generated() {
-				expectComparison(t, comparison.compare(t, result), "diff input could not be prepared")
-				return
-			}
+			comparison.rejection = Result{}
+			const rejected = "diff input could not be prepared"
+			expectComparison(t, comparison.compare(t, result), rejected)
+			comparison.rejection = prediction
 			expectComparison(t, comparison.compare(t, result), "")
 			for _, tc := range []struct {
 				name string
-				edit func(*testfixture.Expectation, *Result)
+				edit func(*testfixture.Invocation, *Result)
 			}{
-				{name: "missing stdout path", edit: func(e *testfixture.Expectation, _ *Result) { e.Stdout = "" }},
-				{name: "expected exit zero", edit: func(e *testfixture.Expectation, _ *Result) { code := 0; e.Code = &code }},
-				{name: "actual exit zero", edit: func(_ *testfixture.Expectation, r *Result) { r.Code = 0 }},
-				{name: "stdout mismatch", edit: func(_ *testfixture.Expectation, r *Result) { r.Stdout += "unexpected output" }},
-				{name: "stderr mismatch", edit: func(_ *testfixture.Expectation, r *Result) { r.Stderr += "unexpected output" }},
+				{name: "expected exit zero", edit: func(e *testfixture.Invocation, _ *Result) { e.Code = new(0) }},
+				{name: "actual exit zero", edit: func(_ *testfixture.Invocation, r *Result) { r.Code = 0 }},
+				{name: "stdout mismatch", edit: func(_ *testfixture.Invocation, r *Result) { r.Stdout += "unexpected output" }},
+				{name: "stderr mismatch", edit: func(_ *testfixture.Invocation, r *Result) { r.Stderr += "unexpected output" }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					original := invoke.Expect
-					expect, got := original, result
-					tc.edit(&expect, &got)
-					step.Invoke.Expect = expect
-					t.Cleanup(func() { step.Invoke.Expect = original })
-					expectComparison(t, comparison.compare(t, got), "diff input could not be prepared")
+					original, got := step.Invoke.Code, result
+					t.Cleanup(func() { step.Invoke.Code = original })
+					tc.edit(step.Invoke, &got)
+					expectComparison(t, comparison.compare(t, got), rejected)
 				})
 			}
 		})
 	}
 }
 
+const literalEntrySeed = 20
+
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_PersistenceExpectations(t *testing.T) {
 	t.Logf("render persistence: backing=disk disabled reason=%q", sourcecache.RenderPersistenceDisabledReason())
-	for _, tc := range []struct{ scenario, name string }{
-		{"entry-root", "invalid-log-level"},
-		{"entry-root", "literal-app-cached"},
-		{"dependency-readiness", "ready-expr--emitted-indexed-false"},
-		{"chart-inputs", "helm-source-root-values-files-changed-only-template-strict-delete"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			Open(t, tc.scenario, tc.name).Check(t)
-		})
-	}
+	t.Run("cached-entry-and-invalid-level", func(t *testing.T) {
+		CheckAcquisition(t, literalEntrySeed, GeneratedCutoff(t), fluxgen.DeleteApplication.GenerateHistorySelection)
+	})
+	t.Run("suspended-target", func(t *testing.T) {
+		const suspended = 8
+		CheckAcquisition(t, suspended, GeneratedCutoff(t), fluxgen.GenerateDependencyInputs)
+	})
+	t.Run("required-values-file", func(t *testing.T) {
+		const strictDelete = 6
+		plan, want := fluxgen.GenerateChartInputs(t, strictDelete)
+		prepared := testfixture.PrepareGenerated(t, plan)
+		fixture := open(t, t.Name(), prepared.Materialize(t))
+		CheckModelDocuments(t, fixture.Check(t), want)
+	})
 }
 
 func TestResult_RenderPersistenceDisabled(t *testing.T) {
@@ -151,22 +173,6 @@ func TestResult_RenderPersistenceDisabled(t *testing.T) {
 			t.Parallel()
 			result := Result{Stderr: test.stderr}
 			assert.Equal(t, result.RenderPersistenceDisabled(), test.disabled)
-		})
-	}
-}
-
-func TestConcurrencyDefault_ExpectationToken(t *testing.T) {
-	t.Parallel()
-	for _, input := range []string{"<CONCURRENCY_DEFAULT>", "default <CONCURRENCY_DEFAULT>\n", "<CONCURRENCY_DEFAULT> <CONCURRENCY_DEFAULT>"} {
-		t.Run(input, func(t *testing.T) {
-			t.Parallel()
-			want := strings.ReplaceAll(input, "<CONCURRENCY_DEFAULT>", strconv.Itoa(cli.DefaultConcurrency()))
-			got, err := resolveDependencyTokens("help.stdout", input)
-			assert.NoError(t, err)
-			assert.Equal(t, got, want)
-			if got := testDuration([]string{"build", "--help"}, input); got != input {
-				t.Fatalf("actual help changed: %q", got)
-			}
 		})
 	}
 }
@@ -206,25 +212,22 @@ func TestCase_RestoresProcessState(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger, transport := slog.Default(), http.DefaultTransport
-	for _, tc := range []struct {
-		name string
-		open func(*testing.T, string) *Case
-	}{
-		{"open", func(t *testing.T, name string) *Case {
-			t.Helper()
-			return Open(t, "entry-root", name)
-		}},
-		{"prepare", Prepare(t, "entry-root")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := tc.open(t, "literal-app")
+	plan, want, _ := fluxgen.DeleteApplication.GenerateHistorySelection(t, literalEntrySeed)
+	prepared := testfixture.PrepareGenerated(t, plan)
+	for _, mode := range []string{"generated", "prepared"} {
+		t.Run(mode, func(t *testing.T) {
+			var fixture *Case
+			if mode == "generated" {
+				fixture = OpenGenerated(t, plan, GeneratedCutoff(t))
+			} else {
+				fixture = open(t, t.Name(), prepared.Materialize(t))
+			}
 			assert.Equal(t, os.Getenv("FLATE_PATH"), "")
 			assert.Equal(t, os.Getenv("AWS_ACCESS_KEY_ID"), "")
 			assert.Equal(t, os.Getenv("SSH_AUTH_SOCK"), "")
 			fixture.fixture.Plan.Directory = "@@repo@@"
-			want := fixture.expectations(t)
 			for range 2 {
-				assert.Diff(t, fixture.Run(t), want)
+				CheckModelDocuments(t, fixture.run(t, nil, firstReplay), want)
 				current, err := os.Getwd()
 				assert.NoError(t, err)
 				assert.Equal(t, current, directory)
@@ -240,25 +243,25 @@ func TestCase_RestoresProcessState(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ContinuesAfterFailure(t *testing.T) {
-	fixture := Open(t, "entry-root", "literal-app")
-	want := fixture.expectations(t)
+	plan, want, _ := fluxgen.DeleteApplication.GenerateHistorySelection(t, literalEntrySeed)
+	fixture := OpenGenerated(t, plan, GeneratedCutoff(t))
 	step := fixture.fixture.Plan.Steps[0]
 	failed := *step.Invoke
 	failed.Argv = []string{"unknown-fixture-command"}
 	first := step
 	first.ID, first.Invoke = "failed", &failed
 	fixture.fixture.Plan.Steps = append([]testfixture.Step{first}, step)
-	got := fixture.Run(t)
-	if len(got) != 2 || got[0].Step != "failed" || got[0].Code != 1 || got[1] != want[0] {
+	got := fixture.run(t, nil, firstReplay)
+	if len(got) != 2 || got[0].Step != "failed" || got[0].Code != 1 {
 		t.Fatalf("failed invocation suppressed or changed later results: %#v", got)
 	}
+	CheckModelDocuments(t, got[1:], want[:1])
 }
 
 const cachedReference = "cached reference"
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ReferenceReplay(t *testing.T) {
-	prepareCase := Prepare(t, "readiness-parity")
 	for _, tc := range []struct {
 		name       string
 		persistent bool
@@ -267,7 +270,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 		{name: "persistent", persistent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := prepareCase(t, "source-republication")
+			fixture, _ := registryReplay(t, false)
 			f := fixture.fixture
 			step := f.Plan.Steps[2]
 			invoke := *step.Invoke
@@ -325,12 +328,20 @@ func TestCase_ReferenceReplay(t *testing.T) {
 					responses := slices.Clone(*original)
 					const marker = "fixture reference response changed"
 					index := slices.IndexFunc(responses, func(r testfixture.Response) bool {
-						return r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/v2/demo/manifests/sha256:")
+						return r.Method == http.MethodGet &&
+							r.Headers["Content-Type"] == ocispec.MediaTypeImageManifest &&
+							path.Base(r.Path) == r.Headers["Docker-Content-Digest"]
 					})
 					assert.FatalIf(t, index < 0, "missing chart manifest response")
 					responses[index].Status = http.StatusBadRequest
 					responses[index].Headers = map[string]string{"Content-Type": "application/json"}
-					responses[index].Body = `{"errors":[{"code":"UNKNOWN","message":"` + marker + `"}]}`
+					responses[index].Body = string(
+						manifesttest.JSON(
+							map[string]errcode.Errors{
+								"errors": {{Code: errcode.ErrorCodeManifestInvalid, Message: marker}},
+							},
+						).Raw,
+					)
 					fixture.transport.responses.Store(&responses)
 					t.Cleanup(func() { fixture.transport.responses.Store(original) })
 					changed := render(t, false).full[1]
@@ -346,7 +357,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 			}
 
 			if tc.persistent {
-				marker := filepath.Join(f.CachePath("disabled"), "received")
+				marker := filepath.Join(f.Cache(t, step.Invoke), "received")
 				assert.NoError(t, os.WriteFile(marker, []byte("different starting cache"), 0o600))
 				changed := render(t, false)
 				assert.Equal(t, changed.full[1].Step, "")
@@ -354,11 +365,20 @@ func TestCase_ReferenceReplay(t *testing.T) {
 				assert.Equal(t, changed.full[1].Stdout, first.full[1].Stdout)
 			}
 
-			path := filepath.Join(filepath.Dir(f.Repo), "source-republication", "release", "release.yaml")
-			data, err := os.ReadFile(path)
+			repo, err := git.PlainOpen(f.Repo)
 			assert.NoError(t, err)
-			updated := strings.ReplaceAll(string(data), "replicas: 2", "replicas: 17")
-			assert.NoError(t, os.WriteFile(path, []byte(updated), 0o600))
+			tree, err := repo.Worktree()
+			assert.NoError(t, err)
+			status, err := tree.Status()
+			assert.NoError(t, err)
+			files := slices.Collect(maps.Keys(status))
+			assert.Equal(t, len(files), 1)
+			data, err := os.ReadFile(filepath.Join(f.Repo, files[0]))
+			assert.NoError(t, err)
+			var release helmv2.HelmRelease
+			assert.NoError(t, yaml.Unmarshal(data, &release))
+			release.Spec.Values = manifesttest.JSON(map[string]int{"replicas": 17})
+			testutil.WriteManifests(t, f.Repo, files[0], &release)
 			changed := render(t, false)
 			assert.Equal(t, changed.full[1].Step, "")
 			assert.Equal(t, changed.full[1].Code, 0)
@@ -377,21 +397,21 @@ func TestCase_ReferenceReplay(t *testing.T) {
 	t.Run("affected-owner", func(t *testing.T) {
 		spec.Edit.Owner = spec.Placements[0].Subject
 		prepared := testfixture.PrepareGenerated(t, spec.Write(t))
-		f := prepared.Materialize(t, fluxgen.CaseName)
+		f := prepared.Materialize(t)
 		steps := f.Plan.Steps
 		index := slices.IndexFunc(steps, func(step testfixture.Step) bool {
 			return step.ID == "scoped"
 		})
 		assert.FatalIf(t, index < 0, "missing scoped diff")
 		invoke := steps[index].Invoke
-		assert.FatalIf(t, invoke == nil || invoke.Expect.Code == nil, "missing scoped diff exit")
-		assert.Equal(t, *invoke.Expect.Code, 1)
+		assert.FatalIf(t, invoke == nil || invoke.Code == nil, "missing scoped diff exit")
+		assert.Equal(t, *invoke.Code, 1)
 		assert.Equal(t, invoke.ProbeExits, [2]int{0, 1})
 
 		f.Plan.Steps = slices.DeleteFunc(slices.Clone(steps), func(step testfixture.Step) bool {
 			return step.Invoke != nil && step.ID != "scoped"
 		})
-		results := open(t, "affected-owner", f).Run(t)
+		results := open(t, "affected-owner", f).run(t, nil, firstReplay)
 		assert.FatalIf(t, len(results) != 1, "expected scoped diff: %v", results)
 		assert.Equal(t, results[0].Step, "scoped")
 		assert.Equal(t, results[0].Code, 1)
@@ -408,7 +428,7 @@ func testGeneratedWorkReplay(t *testing.T, spec *fluxgen.Spec) {
 		}
 	}
 	prepared := testfixture.PrepareGenerated(t, spec.Write(t))
-	c := open(t, "generated-work", prepared.Materialize(t, fluxgen.CaseName))
+	c := open(t, "generated-work", prepared.Materialize(t))
 	normal := c.Check(t)
 	want := slices.DeleteFunc(slices.Clone(normal), func(result Result) bool {
 		return result.Step != "diff" && result.Step != "scoped" && result.Step != "noop"
@@ -429,7 +449,7 @@ func testGeneratedWorkReplay(t *testing.T, spec *fluxgen.Spec) {
 		assert.Equal(t, debug[i].Stdout, want[index].Stdout)
 
 		// Keep the cache across replays so only the measured step can clear the marker.
-		c.fixture.Plan.Cache.Repeat = "reuse"
+		c.fixture.Plan.ReuseCache = true
 		marker := filepath.Join(c.fixture.CachePath("default"), "before-"+debug[i].Step)
 		testutil.WriteFileAt(t, marker, "must clear before invoking the CLI")
 		c.run(t, debugFlags, measuredReplay, debug[i].Step)
@@ -441,29 +461,28 @@ func testGeneratedWorkReplay(t *testing.T, spec *fluxgen.Spec) {
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ReferenceReplayExclusions(t *testing.T) {
-	prepareCase := Prepare(t, "readiness-parity")
 	external := t.TempDir()
 	testutil.WriteFile(t, external, "auth.json", "{}")
-	testutil.WriteFile(t, external, "supply.yaml", `apiVersion: v1
-kind: Secret
-metadata:
-  name: unused
-  namespace: default
-`)
+	testutil.WriteFile(
+		t,
+		external,
+		"supply.yaml",
+		manifesttest.Manifests(&corev1.Secret{Name: "unused", Namespace: "default"}),
+	)
 
 	for _, tc := range []struct {
 		name, flag, probeRoot string
 		planEnv, stepEnv      map[string]string
 	}{
-		{name: "source-root", flag: "--source-root=flux-system/cluster=."},
+		{name: "source-root", flag: "--source-root=%s=."},
 		{name: "supply", flag: "--supply=" + filepath.Join(external, "supply.yaml")},
 		{name: "registry-config", flag: "--registry-config=" + filepath.Join(external, "auth.json")},
-		{name: "probe-source-root", probeRoot: "flux-system/cluster=.."},
+		{name: "probe-source-root", probeRoot: "%s=.."},
 		{name: "plan-env", planEnv: map[string]string{"FIXTURE_REFERENCE_TEST": "plan"}},
 		{name: "step-env", stepEnv: map[string]string{"FIXTURE_REFERENCE_TEST": "step"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := prepareCase(t, "source-republication")
+			fixture, source := registryReplay(t, false)
 			assert.Equal(t, fixture.references != nil, true)
 			step := fixture.fixture.Plan.Steps[2]
 			invoke := *step.Invoke
@@ -472,7 +491,12 @@ metadata:
 				fixture.fixture.Plan.Env = tc.planEnv
 			}
 			invoke.Env = tc.stepEnv
-			invoke.ProbeSourceRoot = tc.probeRoot
+			if tc.probeRoot != "" {
+				invoke.ProbeSourceRoot = fmt.Sprintf(tc.probeRoot, source.NamespacedName())
+			}
+			if tc.name == "source-root" {
+				tc.flag = fmt.Sprintf(tc.flag, source.NamespacedName())
+			}
 			if tc.flag != "" {
 				invoke.Argv = append(slices.Clone(invoke.Argv), tc.flag)
 			}
@@ -481,14 +505,13 @@ metadata:
 	}
 
 	t.Run("warm-replay", func(t *testing.T) {
-		f := testfixture.Materialize(t, "readiness-parity", "source-republication")
-		f.Plan.Cache.Repeat = "reuse"
-		fixture := open(t, "readiness-parity", f)
+		fixture, _ := registryReplay(t, true)
+		f := fixture.fixture
 		step := &f.Plan.Steps[2]
 		step.Invoke.Argv = append(slices.Clone(step.Invoke.Argv), "--cache-dir=@@cache@@")
 		f.StartReplay(t)
 		assertFreshReference(t, fixture, step)
-		cache := f.CachePath("disabled")
+		cache := f.Cache(t, step.Invoke)
 		testutil.WriteFile(t, cache, "marker", "warm cache")
 		f.StartReplay(t)
 		assertFreshReference(t, fixture, step)
@@ -497,18 +520,22 @@ metadata:
 		assert.Equal(t, string(data), "warm cache")
 	})
 
-	t.Run("live-registry", func(t *testing.T) {
-		fixture := Open(t, "helm-oci", "inline-oci-chart")
+	t.Run("inline-registry", func(t *testing.T) {
+		plan, _ := fluxgen.ReleaseInterval.GenerateRegistryRelease(t, 0)
+		prepared := testfixture.PrepareGenerated(t, plan)
+		fixture := open(t, t.Name(), prepared.Materialize(t))
 		assertFreshReferences(t, fixture, &fixture.fixture.Plan.Steps[2])
 	})
 
 	t.Run("cache-failure", func(t *testing.T) {
-		fixture := Open(t, "scope-orphans", "namespace-terminal-replay")
+		plan, _, _ := fluxgen.GenerateEntryPackages(t, fluxgen.TerminalChart)
+		fixture := OpenGenerated(t, plan, time.Now().Add(time.Minute))
 		f := fixture.fixture
 		step := f.Plan.Steps[0]
 		inv := *step.Invoke
 		inv.Argv = append([]string{"diff"}, inv.Argv[1:]...)
-		inv.Argv = append(inv.Argv, "--path-orig=@@repo@@/flux", "--cache-dir=")
+		entry := inv.Argv[slices.Index(inv.Argv, "--path")+1]
+		inv.Argv = append(inv.Argv, "--path-orig="+entry, "--cache-dir=")
 		step.Invoke = &inv
 		reference := func(t *testing.T) {
 			t.Helper()
@@ -545,7 +572,9 @@ func assertFreshReference(t *testing.T, fixture *Case, step *testfixture.Step) {
 
 //nolint:paralleltest // CLI invocations change process logging and environment.
 func TestCase_ReferenceReplaySparseGit(t *testing.T) {
-	fixture := Open(t, "discovery-sparse-git", "added")
+	plan, want, endpoint := fluxgen.GenerateSparseEntry(t, 0)
+	prepared := testfixture.PrepareGenerated(t, plan)
+	fixture := open(t, t.Name(), prepared.Materialize(t))
 	step := &fixture.fixture.Plan.Steps[0]
 	fixture.fixture.StartReplay(t)
 	inputs := fixture.invocationArgs(t, step.Invoke, nil)
@@ -553,12 +582,12 @@ func TestCase_ReferenceReplaySparseGit(t *testing.T) {
 	first := invocation.renderSnapshots(t)
 	assert.Equal(t, len(fixture.references), 2)
 	markSavedReferences(fixture)
-	fixture.UseSparseGit(t, "git://sparse.fixture.invalid/remote", nil)
+	fixture.UseSparseGit(t, endpoint, nil)
 	_, invocation = fixture.prepareInvocation(t, step, inputs, true)
 	replayed := invocation.renderSnapshots(t)
 	assert.Equal(t, replayed, first)
 	assert.Equal(t, len(fixture.references), 0)
-	CheckResults(t, fixture.expectations(t), fixture.Run(t))
+	CheckModelDocuments(t, fixture.run(t, nil, firstReplay), want)
 }
 
 func markSavedReferences(fixture *Case) {
@@ -566,4 +595,35 @@ func markSavedReferences(fixture *Case) {
 		result.Step = cachedReference
 		fixture.references[key] = result
 	}
+}
+
+func registryReplay(t *testing.T, reuse bool) (*Case, manifest.NamedResource) {
+	t.Helper()
+	const publication = 4
+	plan, _ := fluxgen.ReleaseInterval.GenerateRegistryRelease(t, publication)
+	c := &plan.Schema.Case
+	if reuse {
+		c.ReuseCache = true
+	}
+	// An explicit registry path excludes the external file from the reference cache.
+	diff := c.Steps[2].Invoke
+	index := slices.Index(diff.Argv, "--registry-config")
+	assert.FatalIf(t, index < 0, "registry config flag missing")
+	diff.Argv = slices.Delete(diff.Argv, index, index+2)
+	fixture := OpenGenerated(t, plan, GeneratedCutoff(t))
+	t.Setenv("DOCKER_CONFIG", fixture.fixture.Inputs)
+	for name, body := range plan.Files {
+		if !strings.HasPrefix(name, plan.Schema.Repositories[0].Directory+"/") || path.Ext(name) != ".yaml" {
+			continue
+		}
+		docs, err := testutil.SplitDocs([]byte(body))
+		assert.NoError(t, err)
+		for _, doc := range docs {
+			if id := manifest.DocIdentity(doc); id.Kind == manifest.KindGitRepository {
+				return fixture, id
+			}
+		}
+	}
+	t.Fatal("publication has no GitRepository")
+	return nil, manifest.NamedResource{}
 }

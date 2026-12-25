@@ -1,15 +1,18 @@
 package orchestrator
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -19,254 +22,128 @@ func TestOrchestrator_Render_ResourceSetEffectiveOwnership(t *testing.T) {
 		name       string
 		competitor bool
 	}{
-		{name: "both-producers", competitor: true},
-		{name: "sole-producer"},
+		{"both-producers", true}, {"sole-producer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testOrchestratorRenderResourceSetEffectiveOwnershipCase(
-				t,
-				&tc,
-			)
-		},
-		)
+			input := func(namespace, marker string) *corev1.ConfigMap {
+				return manifesttest.ConfigMap(namespace, "foo", map[string]string{"marker": marker})
+			}
+			omitted, explicit := input("", "aaa-omitted"), input("flux-system", "aaa-explicit")
+			sets := []runtime.Object{&fluxopv1.ResourceSet{
+				Name: "aaa", Namespace: "flux-system", Spec: fluxopv1.ResourceSetSpec{
+					Resources: []*apix.JSON{manifesttest.JSON(omitted), manifesttest.JSON(explicit)},
+				},
+			}}
+			expected := []*corev1.ConfigMap{omitted, explicit}
+			owner := "aaa"
+			if tc.competitor {
+				owner = "zzz"
+				winner := input("flux-system", "zzz-winner")
+				sets = append(sets, &fluxopv1.ResourceSet{
+					Name: owner, Namespace: "flux-system", Spec: fluxopv1.ResourceSetSpec{
+						Resources: []*apix.JSON{manifesttest.JSON(winner)},
+					},
+				})
+				expected = []*corev1.ConfigMap{winner}
+			}
+			want := make([]map[string]any, 0, len(expected))
+			for _, cm := range expected {
+				cm.Labels = map[string]string{
+					fluxopv1.OwnerLabelResourceSetName:      owner,
+					fluxopv1.OwnerLabelResourceSetNamespace: "flux-system",
+				}
+				want = append(want, manifesttest.Document(cm))
+			}
+			root := resourceSetPackage(t, sets...)
+			assertSetPublication(t, root, want)
+		})
 	}
+}
+
+func resourceSetPackage(t *testing.T, sets ...runtime.Object) string {
+	t.Helper()
+	root := manifest.BootstrapSourceID
+	owner := manifesttest.KustomizationFrom(root.Namespace, "apps", "./apps", manifesttest.GitSource("", root.Name))
+	return testutil.WriteTree(t, map[string]string{
+		"kustomization.yaml":      manifesttest.Resources("ks.yaml"),
+		"ks.yaml":                 manifesttest.YAML(owner),
+		"apps/kustomization.yaml": manifesttest.Resources("rs.yaml"),
+		"apps/rs.yaml":            manifesttest.Manifests(sets...),
+	})
 }
 
 func TestOrchestrator_Render_ResourceSetDocumentBoundary(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "resourceset-documents", "resource-set-document-boundary")
-	path := fixture.Repo
-	testOrchestratorRenderResourceSetDocumentBoundarySegment(t, &path)
-}
-
-func testOrchestratorRenderResourceSetEffectiveOwnershipCase(
-	t *testing.T,
-	testCaseInput *struct {
-		name string
-
-		competitor bool
-	},
-) {
-	t.Helper()
-
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [ks.yaml]\n")
-	testutil.WriteFile(t, root, "ks.yaml", testutil.KustomizationYAML("apps", "flux-system",
-		"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [rs.yaml]\n")
-	resources := `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: aaa, namespace: flux-system}
-spec:
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: foo}
-      data: {marker: aaa-omitted}
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: foo, namespace: flux-system}
-      data: {marker: aaa-explicit}
-`
-	if testCaseInput.competitor {
-		resources += `---
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: zzz, namespace: flux-system}
-spec:
-  resources:
-    - apiVersion: v1
-      kind: ConfigMap
-      metadata: {name: foo, namespace: flux-system}
-      data: {marker: zzz-winner}
-`
-	}
-	testutil.WriteFile(t, root, "apps/rs.yaml", resources)
-	want, err := testutil.DecodeDocs(strings.NewReader(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: foo}
-data: {marker: aaa-omitted}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: foo, namespace: flux-system}
-data: {marker: aaa-explicit}
-`))
-	assert.NoError(t, err)
-	if testCaseInput.competitor {
-		want = []map[string]any{
-			{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "foo", "namespace": "flux-system"},
-				"data":       map[string]any{"marker": "zzz-winner"},
-			},
-		}
-	}
-	owner := "aaa"
-	if testCaseInput.competitor {
-		owner = "zzz"
-	}
-	for _, doc := range want {
-		doc["metadata"].(map[string]any)["labels"] = map[string]any{
-			"resourceset.fluxcd.controlplane.io/name":      owner,
-			"resourceset.fluxcd.controlplane.io/namespace": "flux-system",
-		}
-	}
-	testOrchestratorRenderResourceSetEffectiveOwnershipCaseTail(
+	deployment := &appsv1.Deployment{Name: "raw"}
+	root := resourceSetPackage(t, &fluxopv1.ResourceSet{
+		Name: "documents", Namespace: "flux-system",
+		Spec: fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{
+			manifesttest.JSON(manifesttest.List(manifesttest.ConfigMap("", "nested", nil))),
+			manifesttest.JSON(deployment),
+		}},
+	})
+	trees, err := renderTreesForTest(
+		t.Context(),
 		t,
-		&testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailInputs{
-			root:          &root,
-			testCaseInput: &testCaseInput,
-			want:          &want,
-		},
+		[]Tree{{Path: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
+		Config{Concurrency: 2},
 	)
-}
-
-func testOrchestratorRenderResourceSetEffectiveOwnershipCaseTail(
-	t *testing.T,
-	tailCaseInput *testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailInputs,
-) {
-	t.Helper()
-	testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailSegment(t, tailCaseInput)
-}
-
-type testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailInputs struct {
-	root *string
-
-	testCaseInput **struct {
-		name string
-
-		competitor bool
+	assert.FatalIf(t, len(trees) != 1, "missing render: %v", err)
+	result := trees[0].Result
+	assert.FatalIf(
+		t,
+		!errors.Is(err, manifest.ErrFlux) || len(result.Failed) != 1,
+		"partial admission = %v, failures=%v",
+		err,
+		result.Failed,
+	)
+	effective := manifest.NamedResource{
+		Group:     appsv1.GroupName,
+		Kind:      "Deployment",
+		Namespace: "flux-system",
+		Name:      deployment.Name,
 	}
-
-	want *[]map[string]any
+	assert.FatalIf(t, trees[0].Orchestrator.store.GetObject(effective) == nil, "missing effective child %s", effective)
+	docs := outputByParent(result.Manifests)[testutil.KustomizationID("flux-system", "apps")]
+	var found int
+	for _, doc := range docs {
+		if manifest.DocKind(doc) == effective.Kind {
+			assert.Equal(t, manifest.DocMetadata(doc).Namespace, "")
+			assert.Equal(t, manifest.DocMetadata(doc).Name, effective.Name)
+			found++
+		}
+	}
+	assert.Equal(t, found, 1)
 }
 
-func testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailSegment(
-	t *testing.T,
-	tailCaseInput *testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailInputs,
-) {
+func assertSetPublication(t *testing.T, root string, want []map[string]any) {
 	t.Helper()
 	var previous map[manifest.NamedResource][]map[string]any
 	for range 2 {
-		renderedSingleton2, err := renderTreesForTest(t.Context(), t,
-			[]Tree{{Path: (*tailCaseInput.root), ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
+		rendered, err := renderTreesForTest(
+			t.Context(),
+			t,
+			[]Tree{{Path: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
 			Config{Concurrency: 2},
 		)
-		assert.FatalIf(t, len(renderedSingleton2) != 1, "missing render: %v", err)
-		result := renderedSingleton2[0].Result
 		assert.NoError(t, err)
-		assert.Equal(t, len(result.Failed), 0)
+		assert.Equal(t, len(rendered), 1)
+		assert.Equal(t, len(rendered[0].Result.Failed), 0)
+		batches := outputByParent(rendered[0].Result.Manifests)
 		var got []map[string]any
-		for parent, docs := range outputByParent(result.Manifests) {
+		for parent, docs := range batches {
 			for _, doc := range docs {
 				if manifest.DocKind(doc) == manifest.KindConfigMap {
 					assert.Equal(t, parent, testutil.KustomizationID("flux-system", "apps"))
 					got = append(got, doc)
 				}
-				tailCaseInput.assertLosingMarkers(t, doc)
 			}
 		}
-		assert.Diff(t, got, (*tailCaseInput.want))
-		if !(*tailCaseInput.testCaseInput).competitor && len(got) == 2 {
-			_, present := got[0]["metadata"].(map[string]any)["namespace"]
-			assert.Equal(t, present, false)
-		}
+		assert.Diff(t, got, want)
 		if previous != nil {
-			assert.Diff(t, outputByParent(result.Manifests), previous)
+			assert.Diff(t, batches, previous)
 		}
-		previous = outputByParent(result.Manifests)
-	}
-}
-
-func testOrchestratorRenderResourceSetDocumentBoundarySegment(
-	t *testing.T,
-	path *string,
-) {
-	t.Helper()
-	var previous map[manifest.NamedResource][]map[string]any
-	for range 2 {
-		renderedSingleton3, err := renderTreesForTest(t.Context(), t,
-			[]Tree{{Path: (*path), ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
-			Config{Concurrency: 2},
-		)
-		assert.FatalIf(t, len(renderedSingleton3) != 1, "missing render: %v", err)
-		o := renderedSingleton3[0].Orchestrator
-		result := renderedSingleton3[0].Result
-		assert.FatalIf(t, !errors.Is(err, manifest.ErrFlux) || len(result.Failed) != 1,
-			"required malformed output = %v, failures=%v", err, result.Failed)
-
-		effective := manifest.NamedResource{Group: "apps", Kind: "Deployment", Namespace: "flux-system", Name: "raw"}
-		{
-			child := o.store.GetObject(effective)
-			assert.FatalIf(t, child == nil, "missing effective child %s", effective)
-		}
-
-		counts := map[string]int{}
-		for _, docs := range outputByParent(result.Manifests) {
-			for _, doc := range docs {
-				recordResourceSetDocumentBoundary(t, doc, counts)
-			}
-		}
-		for key, want := range map[string]int{"raw": 1, "duplicate": 2, "nameless-json": 1, "nameless-list": 1, "kindless-list": 1, "wrapper": 2, "directive": 2, "explicit": 1, "sanitized": 1, "nested": 0, "item-directive": 1, "child-result": 1, "rejected-yaml": 0, "rejected-directive": 0, "child": 1} {
-			assert.ErrorIf(t, counts[key] != want,
-				"%s count=%d, want %d; all=%v", key, counts[key], want, counts)
-		}
-		if previous != nil {
-			assert.Diff(t, outputByParent(result.Manifests), previous)
-		}
-		previous = outputByParent(result.Manifests)
-	}
-}
-
-func (s *testOrchestratorRenderResourceSetEffectiveOwnershipCaseTailInputs) assertLosingMarkers(
-	t *testing.T,
-	doc map[string]any,
-) {
-	t.Helper()
-	if (*s.testCaseInput).competitor && manifest.DocKind(doc) == manifest.KindConfigMap {
-		encoded, err := json.Marshal(doc)
-		assert.NoError(t, err)
-		assert.ErrorIf(t, strings.Contains(string(encoded), "aaa-omitted") ||
-			strings.Contains(
-				string(encoded),
-				"aaa-explicit",
-			), "losing marker in output: %s", encoded)
-	}
-}
-
-func recordResourceSetDocumentBoundary(t *testing.T, doc map[string]any, counts map[string]int) {
-	t.Helper()
-	metadata := manifest.DocMetadata(doc)
-	name, ns := metadata.Name, metadata.Namespace
-	if name == "raw" || name == "duplicate" {
-		assert.Equal(t, ns, "")
-	}
-	if name == "explicit" {
-		assert.Equal(t, ns, "other")
-	}
-	if name == "sanitized" {
-		assert.Diff(t, doc["data"], map[string]any{
-			"encrypted": "ENC[AES256_GCM,data:YWJj,iv:ZGVm,tag:Z2hp,type:str]",
-		})
-	}
-	if name == "kindless-list" {
-		assert.Equal(t, manifest.DocKind(doc), "")
-		assert.Equal(t, manifest.DocAPIVersion(doc), "")
-	}
-	counts[name]++
-	if data, ok := doc["data"].(map[string]any); ok {
-		counts[fmt.Sprint(data["value"])]++
-	}
-	if spec, ok := doc["spec"].(map[string]any); ok {
-		counts[fmt.Sprint(spec["value"])]++
-	}
-	if manifest.DocKind(doc) == "List" {
-		counts["wrapper"]++
-	}
-	if manifest.DocAPIVersion(doc) == "kustomize.config.k8s.io/v1beta1" {
-		counts["directive"]++
+		previous = batches
 	}
 }

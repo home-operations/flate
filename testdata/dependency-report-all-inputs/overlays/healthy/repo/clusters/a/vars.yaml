@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: first-vars, namespace: flux-system}
-data: {A: first}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: second-vars, namespace: flux-system}
-data: {B: second}

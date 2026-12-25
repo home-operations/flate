@@ -4,6 +4,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 
@@ -209,12 +214,9 @@ func TestParseChildren_RetainsRendererFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			owner := &manifest.HelmRelease{Name: "owner", Namespace: "apps"}
-			invalid := map[string]any{"apiVersion": "v1", "kind": "List", "items": "invalid"}
-			sibling := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "healthy", "namespace": "apps"},
-			}
+			invalid := manifesttest.Document(manifesttest.List())
+			invalid["items"] = "invalid"
+			sibling := manifesttest.Document(manifesttest.ConfigMap("apps", "healthy", nil))
 			failure := manifest.NewError(manifest.ErrInput, nil, "normalize helm list")
 			c := Controller{SkipKinds: tc.skipKinds}
 			parseChildrenResult1 := (&Execution{Controller: &c}).ParseChildren(
@@ -281,11 +283,7 @@ func testFingerprintDedupAcceptedReceiptCase(
 	first := newExecution(controller, owner.Named())
 	defer first.Retire()
 	first.Reads.GetObject(dependency.Named())
-	doc := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "output", "namespace": "apps"},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap("apps", "output", nil))
 	parsed := (&Execution{Controller: controller}).ParseChildren(
 		owner,
 		testutil.DocumentOccurrences([]map[string]any{doc}),
@@ -306,11 +304,7 @@ func testFingerprintDedupAcceptedReceiptCase(
 	if (*testCaseInput.branch) == "borrowed" {
 		progress := newExecution(controller, owner.Named())
 		defer progress.Retire()
-		partialDoc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "progress", "namespace": "apps"},
-		}
+		partialDoc := manifesttest.Document(manifesttest.ConfigMap("apps", "progress", nil))
 		parseChildrenResult2 := (&Execution{Controller: controller}).ParseChildren(
 			owner,
 			testutil.DocumentOccurrences([]map[string]any{partialDoc}),
@@ -403,20 +397,14 @@ func testEmitFailedAuthorityReplacesSuccessCase(
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps"}
 	s.AddObject(owner)
 	c := New(s, task.NewBounded(2))
-	valid := map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2",
-		"kind":       "HelmRelease",
-		"metadata":   map[string]any{"name": "child", "namespace": "apps"},
-		"spec": map[string]any{
-			"interval": "10m",
-			"chart": map[string]any{
-				"spec": map[string]any{
-					"chart":     "demo",
-					"sourceRef": map[string]any{"kind": "HelmRepository", "name": "charts"},
-				},
-			},
-		},
-	}
+	child := testutil.HelmRelease(
+		"child",
+		"apps",
+		"demo",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "charts"},
+	)
+	child.Spec.Interval.Duration = 10 * time.Minute
+	valid := manifesttest.Document(child)
 	first := newExecution(c, owner.Named())
 	defer first.Close()
 	parseChildrenResult4 := (&Execution{Controller: c}).ParseChildren(
@@ -449,11 +437,7 @@ func testEmitFailedAuthorityReplacesSuccessCase(
 	}
 	invalid := manifest.DeepCopyMap(valid)
 	invalid["spec"].(map[string]any)["interval"] = []any{}
-	sibling := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "healthy", "namespace": "apps"},
-	}
+	sibling := manifesttest.Document(manifesttest.ConfigMap("apps", "healthy", nil))
 	var diagnostic string
 	closeRuns := make([]func(), 0, 2)
 	defer func() {

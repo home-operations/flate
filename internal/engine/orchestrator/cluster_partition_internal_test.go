@@ -8,20 +8,25 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func writePartitionClusters(t *testing.T, root string, clusters []string, changed bool) {
 	t.Helper()
-	const selfURL = "https://fixture.invalid/partition"
 	testutil.WriteFile(
 		t,
 		root,
 		".taskfiles/bootstrap/Taskfile.yaml",
-		"version: '3'\ntasks: {bootstrap: {cmds: [true]}}\n",
+		manifesttest.YAML(
+			map[string]any{"version": "3", "tasks": map[string]any{"bootstrap": map[string][]bool{"cmds": {true}}}},
+		),
 	)
 	for _, cluster := range clusters {
 		entry := "kubernetes/clusters/" + cluster
@@ -29,35 +34,61 @@ func writePartitionClusters(t *testing.T, root string, clusters []string, change
 			t,
 			root,
 			entry+"/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n"+
-				"metadata: {name: cluster, namespace: flux-system}\nspec: {url: "+selfURL+"}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("flux-system", "cluster", "https://fixture.invalid/partition"),
+			),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			entry+"/instance.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\n"+
-				"metadata: {name: flux, namespace: flux-system}\nspec:\n"+
-				"  sync: {kind: GitRepository, name: cluster, url: "+selfURL+", ref: refs/heads/main, path: ./"+entry+"}\n",
+			manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name:      "flux",
+					Namespace: "flux-system",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Kind: sourcev1.GitRepositoryKind,
+							Name: "cluster",
+							URL:  "https://fixture.invalid/partition",
+							Ref:  "refs/heads/main",
+							Path: "./" + entry,
+						},
+					},
+				},
+			),
 		)
-		testutil.WriteFile(t, root, entry+"/apps.yaml", testutil.KustomizationYAML("cluster-apps", "flux-system",
-			"  path: ./kubernetes/apps/"+cluster+"\n  sourceRef: {kind: GitRepository, name: cluster}\n"+
-				"  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n"))
-		testutil.WriteFile(t, root, entry+"/settings.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
-			"metadata: {name: settings, namespace: flux-system}\ndata: {CLUSTER: "+cluster+"}\n")
-		testutil.WriteFile(t, root, "kubernetes/apps/"+cluster+"/kustomization.yaml", "resources: [cm.yaml]\n")
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"cluster-apps",
+			"./kubernetes/apps/"+cluster,
+			manifesttest.GitSource("", "cluster"),
+		)
+		owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
+		testutil.WriteManifests(t, root, entry+"/apps.yaml", owner)
+		testutil.WriteManifests(
+			t,
+			root,
+			entry+"/settings.yaml",
+			manifesttest.ConfigMap("flux-system", "settings", map[string]string{"CLUSTER": cluster}),
+		)
+		testutil.WriteFile(t, root, "kubernetes/apps/"+cluster+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 		value := "before"
 		if changed && cluster == "main" {
 			value = "after"
 		}
-		testutil.WriteFile(t, root, "kubernetes/apps/"+cluster+"/cm.yaml", "apiVersion: v1\nkind: ConfigMap\n"+
-			"metadata: {name: workload}\ndata: {cluster: '${CLUSTER}', value: "+value+"}\n")
+		testutil.WriteManifests(
+			t,
+			root,
+			"kubernetes/apps/"+cluster+"/cm.yaml",
+			manifesttest.ConfigMap("", "workload", map[string]string{"cluster": "${CLUSTER}", "value": value}),
+		)
 	}
 }
 
 func TestRenderTrees_ClusterPartitionRoot(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	clusters := []string{"main", "test", "utility"}
 	writePartitionClusters(t, root, clusters, false)
 	tree := Tree{
@@ -149,7 +180,7 @@ func TestRenderTrees_ClusterPartitionUnion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			roots := [2]string{t.TempDir(), t.TempDir()}
+			roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 			trees := make([]Tree, 0, 2)
 			for side, clusters := range [][]string{tc.before, tc.after} {
 				if tc.bootstrapOnly {
@@ -182,10 +213,10 @@ func writePartitionBootstrap(t *testing.T, root string, clusters []string) {
 	t.Helper()
 	for _, cluster := range []string{"main", "test", "utility"} {
 		entry := "kubernetes/clusters/" + cluster
-		testutil.WriteFile(t, root, entry+"/kustomization.yaml", "resources: [objects.yaml]\n")
-		document := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload, namespace: apps}\ndata: {cluster: " + cluster + "}\n"
+		testutil.WriteFile(t, root, entry+"/kustomization.yaml", manifesttest.Resources("objects.yaml"))
+		document := manifesttest.YAML(manifesttest.ConfigMap("apps", "workload", map[string]string{"cluster": cluster}))
 		if slices.Contains(clusters, cluster) {
-			document += "---\n" + testutil.KustomizationYAML("bootstrap", "flux-system", "  path: ./"+entry+"\n")
+			document += "---\n" + manifesttest.YAML(manifesttest.Kustomization("flux-system", "bootstrap", "./"+entry))
 		}
 		testutil.WriteFile(t, root, entry+"/objects.yaml", document)
 	}
@@ -244,7 +275,7 @@ func assertBootstrapPartitionDiff(t *testing.T, roots [2]string, trees []Tree, r
 
 func TestRenderTrees_ExpandedDuplicateBeforeLaunch(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writePartitionClusters(t, root, []string{"main", "test", "utility"}, false)
 	trees := []Tree{
 		{ID: manifest.TreeID{Cluster: "first", Side: manifest.TreeHead}, RepoRoot: root},
@@ -275,7 +306,7 @@ func TestRenderTrees_ExpandedDuplicateBeforeLaunch(t *testing.T) {
 
 func TestRenderTrees_ClusterPartitionExplicitIdentity(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writePartitionClusters(t, root, []string{"main", "test", "utility"}, false)
 	id := manifest.TreeID{Cluster: "chosen", Side: manifest.TreeHead}
 	runs, err := renderTreesForTest(t.Context(), t, []Tree{

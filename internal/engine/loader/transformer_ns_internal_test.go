@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"testing/fstest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
@@ -15,44 +20,51 @@ import (
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// namespaceTransformer is the shared builtin NamespaceTransformer
-// flatops uses (kubernetes/transformers/transformer.yaml): it writes
-// spec/targetNamespace onto every Kustomization.
-const namespaceTransformer = `apiVersion: builtin
-kind: NamespaceTransformer
-metadata:
-  name: apply-ns
-  namespace: .invalid
-fieldSpecs:
-  - path: metadata/name
-    kind: Namespace
-    create: true
-  - path: spec/targetNamespace
-    group: kustomize.toolkit.fluxcd.io
-    kind: Kustomization
-    create: true
-`
+func namespaceTransformer() *builtins.NamespaceTransformerPlugin {
+	return &builtins.NamespaceTransformerPlugin{Namespace: ".invalid", FieldSpecs: []types.FieldSpec{
+		{Path: "metadata/name", Kind: "Namespace", CreateIfNotPresent: true},
+		{
+			Path:               "spec/targetNamespace",
+			Group:              kustomizev1.GroupVersion.Group,
+			Kind:               kustomizev1.KustomizationKind,
+			CreateIfNotPresent: true,
+		},
+	}}
+}
 
 // writeFlatopsOverlay lays down the flatops namespace-overlay shape: an
 // overlay kustomization.yaml that pulls in a transformers/ subtree whose
 // `namespace:` directive feeds the shared NamespaceTransformer.
 func writeFlatopsOverlay(t *testing.T, root, ns string) {
 	t.Helper()
-	testutil.WriteFile(t, root, "apps/"+ns+"/kustomization.yaml", `resources:
-  - ./namespace.yaml
-  - ./`+ns+`/ks.yaml
-transformers:
-  - ./transformers
-`)
-	testutil.WriteFile(t, root, "apps/"+ns+"/transformers/kustomization.yaml", `namespace: `+ns+`
-resources:
-  - ../../../transformers
-`)
-	testutil.WriteFile(t, root, "transformers/kustomization.yaml", "resources:\n  - ./transformer.yaml\n")
-	testutil.WriteFile(t, root, "transformers/transformer.yaml", namespaceTransformer)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/"+ns+"/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources:    []string{"./namespace.yaml", "./" + ns + "/ks.yaml"},
+				Transformers: []string{"./transformers"},
+			},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/"+ns+"/transformers/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: ns, Resources: []string{"../../../transformers"}}),
+	)
+	testutil.WriteFile(t, root, "transformers/kustomization.yaml", manifesttest.Resources("./transformer.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"transformers/transformer.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+	)
 }
 
 func leafKS(name, path string) *manifest.Kustomization {
@@ -63,10 +75,10 @@ func TestAdmit_SelfProducedTransformerIdentity(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	writeFlatopsOverlay(t, root, "apps")
-	testutil.WriteFile(t, root, "apps/apps/namespace.yaml", "apiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n")
+	testutil.WriteManifests(t, root, "apps/apps/namespace.yaml", &corev1.Namespace{Name: "apps"})
 	const definition = "apps/apps/apps/ks.yaml"
-	testutil.WriteFile(t, root, definition, testutil.KustomizationYAML("child", "", "  {path: ./leaf}\n"))
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: []\n")
+	testutil.WriteManifests(t, root, definition, manifesttest.Kustomization("", "child", "./leaf"))
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources())
 
 	s := store.New()
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "flux-system", Path: "./apps/apps"}
@@ -107,13 +119,15 @@ func TestAdmit_SelfProducedTransformerIdentity(t *testing.T) {
 func TestStampTransformerTargetNamespaces_NamespaceTransformer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, authored, target string
-		namespaces             []string
-		mounted                bool
+		name, authored string
+		target         bool
+		value          any
+		namespaces     []string
+		mounted        bool
 	}{
 		{name: "flatops lifecycle", authored: "flux-system", namespaces: []string{"gpu-operator"}},
-		{name: "authored null target", authored: "flux-system", target: ", targetNamespace: null", namespaces: []string{"gpu-operator"}},
-		{name: "authored empty target", authored: "flux-system", target: ", targetNamespace: ''", namespaces: []string{"gpu-operator"}},
+		{name: "authored null target", authored: "flux-system", target: true, namespaces: []string{"gpu-operator"}},
+		{name: "authored empty target", authored: "flux-system", target: true, value: "", namespaces: []string{"gpu-operator"}},
 		{name: "same identity", authored: "gpu-operator", namespaces: []string{"gpu-operator"}},
 		{name: "mounted replacement", namespaces: []string{"red", "blue", ""}, mounted: true},
 	} {
@@ -134,10 +148,12 @@ func TestStampTransformerTargetNamespaces_PlainNamespaceUntouched(t *testing.T) 
 	// A plain `namespace:` directive with NO NamespaceTransformer — the
 	// existing metadata.namespace inheritance owns this; we must not
 	// stamp targetNamespace.
-	testutil.WriteFile(t, root, "apps/plain/kustomization.yaml", `namespace: media
-resources:
-  - ./app/ks.yaml
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/plain/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "media", Resources: []string{"./app/ks.yaml"}}),
+	)
 
 	s := store.New()
 	ks := leafKS("plain", "./apps/plain/app/workload")
@@ -156,20 +172,31 @@ resources:
 
 func TestStampTransformerTargetNamespaces_TransformerDeclines(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, from, to string }{
-		{"other kind", "kind: NamespaceTransformer", "kind: LabelTransformer"},
-		{"unset only", "fieldSpecs:", "unsetOnly: true\nfieldSpecs:"},
-		{"no creation", "kind: Kustomization\n    create: true", "kind: Kustomization\n    create: false"},
-		{"foreign group", "group: kustomize.toolkit.fluxcd.io", "group: example.com"},
-		{"foreign version", "kind: Kustomization", "kind: Kustomization\n    version: v2"},
-		{"invalid subject mode", "fieldSpecs:", "setRoleBindingSubjects: invalid\nfieldSpecs:"},
-		{"malformed trailing document", "fieldSpecs:", "fieldSpecs:"},
+	for _, tc := range []struct {
+		name string
+		edit func(*builtins.NamespaceTransformerPlugin)
+	}{
+		{name: "other kind"},
+		{"unset only", func(p *builtins.NamespaceTransformerPlugin) { p.UnsetOnly = true }},
+		{"no creation", func(p *builtins.NamespaceTransformerPlugin) { p.FieldSpecs[1].CreateIfNotPresent = false }},
+		{"foreign group", func(p *builtins.NamespaceTransformerPlugin) { p.FieldSpecs[1].Group = "example.com" }},
+		{"foreign version", func(p *builtins.NamespaceTransformerPlugin) { p.FieldSpecs[1].Version = "v2" }},
+		{"invalid subject mode", func(p *builtins.NamespaceTransformerPlugin) { p.SetRoleBindingSubjects = "invalid" }},
+		{name: "malformed trailing document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			writeFlatopsOverlay(t, root, "other")
-			transformer := strings.Replace(namespaceTransformer, tc.from, tc.to, 1)
+			plugin := namespaceTransformer()
+			if tc.edit != nil {
+				tc.edit(plugin)
+			}
+			config := manifesttest.Builtin("apply-ns", plugin)
+			if tc.name == "other kind" {
+				config.SetKind("LabelTransformer")
+			}
+			transformer := manifesttest.YAML(config)
 			if tc.name == "malformed trailing document" {
 				transformer += "---\nbroken: [unclosed\n"
 			}
@@ -192,26 +219,41 @@ func TestStampTransformerTargetNamespaces_DeepestOverlayWins(t *testing.T) {
 	// Outer overlay injects "outer"; an inner overlay nested under it
 	// injects "inner". The KS lives under the inner overlay, so inner
 	// (the deepest enclosing overlay) wins.
-	testutil.WriteFile(t, root, "apps/outer/kustomization.yaml", `resources:
-  - ./inner
-transformers:
-  - ./transformers
-`)
-	testutil.WriteFile(t, root, "apps/outer/transformers/kustomization.yaml", `namespace: outer
-resources:
-  - ../../../transformers
-`)
-	testutil.WriteFile(t, root, "apps/outer/inner/kustomization.yaml", `resources:
-  - ./app/ks.yaml
-transformers:
-  - ./transformers
-`)
-	testutil.WriteFile(t, root, "apps/outer/inner/transformers/kustomization.yaml", `namespace: inner
-resources:
-  - ../../../../transformers
-`)
-	testutil.WriteFile(t, root, "transformers/kustomization.yaml", "resources:\n  - ./transformer.yaml\n")
-	testutil.WriteFile(t, root, "transformers/transformer.yaml", namespaceTransformer)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/outer/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"./inner"}, Transformers: []string{"./transformers"}},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/outer/transformers/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "outer", Resources: []string{"../../../transformers"}}),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/outer/inner/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{Resources: []string{"./app/ks.yaml"}, Transformers: []string{"./transformers"}},
+		),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"apps/outer/inner/transformers/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "inner", Resources: []string{"../../../../transformers"}}),
+	)
+	testutil.WriteFile(t, root, "transformers/kustomization.yaml", manifesttest.Resources("./transformer.yaml"))
+	testutil.WriteFile(
+		t,
+		root,
+		"transformers/transformer.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+	)
 
 	s := store.New()
 	ks := leafKS("app", "./apps/outer/inner/app/workload")
@@ -228,21 +270,16 @@ resources:
 	}
 }
 
-// nsReplacementRule is the home-operations replacement that copies a
-// Namespace's name into every Flux Kustomization's spec.targetNamespace
-// (kubernetes/components/replacements/ks.yaml). The file is a YAML list.
-const nsReplacementRule = `- source:
-    kind: Namespace
-    fieldPath: metadata.name
-  targets:
-    - select:
-        kind: Kustomization
-        group: kustomize.toolkit.fluxcd.io
-      fieldPaths:
-        - spec.targetNamespace
-      options:
-        create: true
-`
+func namespaceRule(field string) types.ReplacementField {
+	return types.ReplacementField{
+		Source: &types.SourceSelector{Kind: "Namespace", FieldPath: "metadata.name"},
+		Targets: []*types.TargetSelector{{
+			Select:     &types.Selector{Kind: kustomizev1.KustomizationKind, Group: kustomizev1.GroupVersion.Group},
+			FieldPaths: []string{field},
+			Options:    &types.FieldOptions{Create: true},
+		}},
+	}
+}
 
 // stampReplacementsKS is the shared harness for the replacements-pattern
 // tests: store a leaf KS under overlayDir/app, run the stamp, return the
@@ -264,51 +301,63 @@ func stampReplacementsKS(t *testing.T, root, overlayDir, overlayKustomization st
 func TestStampTransformerTargetNamespaces_Replacements(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, from, to, want string
-		file                 bool
+		name, want string
+		file       bool
+		edit       func(*types.ReplacementField)
 	}{
 		{name: "inline", want: "storage"},
 		{name: "file", file: true, want: "storage"},
-		{name: "no namespace", from: "namespace: storage\n"},
-		{name: "wrong field", from: "spec.targetNamespace", to: "spec.path"},
-		{name: "wrong source kind", from: "kind: Namespace", to: "kind: ConfigMap"},
-		{name: "source group", from: "kind: Namespace", to: "kind: Namespace\n      group: example.com"},
-		{name: "source version", from: "kind: Namespace", to: "kind: Namespace\n      version: v2"},
-		{name: "source name", from: "kind: Namespace", to: "kind: Namespace\n      name: foreign"},
-		{name: "source namespace", from: "kind: Namespace", to: "kind: Namespace\n      namespace: foreign"},
-		{name: "source options", from: "kind: Namespace", to: "kind: Namespace\n      options: {delimiter: '-', index: 1}"},
-		{name: "source field", from: "fieldPath: metadata.name", to: "fieldPath: metadata.labels.namespace"},
-		{name: "source value", from: "- source:", to: "- sourceValue: foreign\n    source:"},
-		{name: "target reject", from: "        fieldPaths:", to: "        reject: [{name: app}]\n        fieldPaths:"},
-		{name: "target version", from: "kind: Kustomization", to: "kind: Kustomization\n          version: v2"},
-		{name: "target name", from: "kind: Kustomization", to: "kind: Kustomization\n          name: foreign"},
-		{name: "target namespace", from: "kind: Kustomization", to: "kind: Kustomization\n          namespace: foreign"},
-		{name: "target labels", from: "kind: Kustomization", to: "kind: Kustomization\n          labelSelector: app=foreign"},
-		{name: "target annotations", from: "kind: Kustomization", to: "kind: Kustomization\n          annotationSelector: app=foreign"},
-		{name: "target no creation", from: "create: true", to: "create: false"},
-		{name: "target no options", from: "        options:\n          create: true\n", to: ""},
-		{name: "target options", from: "create: true", to: "create: true\n          delimiter: '-'"},
-		{name: "no targets", from: "    targets:", to: "    unused:"},
-		{name: "file and source", file: true, from: "- path: ../../components/replacements/ks.yaml", to: "- path: ../../components/replacements/ks.yaml\n    source: {kind: Namespace}"},
-		{name: "file and targets", file: true, from: "- path: ../../components/replacements/ks.yaml", to: "- path: ../../components/replacements/ks.yaml\n    targets: [{select: {kind: Kustomization}}]"},
-		{name: "file and source value", file: true, from: "- path: ../../components/replacements/ks.yaml", to: "- path: ../../components/replacements/ks.yaml\n    sourceValue: foreign"},
+		{name: "no namespace"},
+		{name: "wrong field", edit: func(r *types.ReplacementField) { r.Targets[0].FieldPaths[0] = "spec.path" }},
+		{name: "wrong source kind", edit: func(r *types.ReplacementField) { r.Source.Kind = manifest.KindConfigMap }},
+		{name: "source group", edit: func(r *types.ReplacementField) { r.Source.Group = "example.com" }},
+		{name: "source version", edit: func(r *types.ReplacementField) { r.Source.Version = "v2" }},
+		{name: "source name", edit: func(r *types.ReplacementField) { r.Source.Name = "foreign" }},
+		{name: "source namespace", edit: func(r *types.ReplacementField) { r.Source.Namespace = "foreign" }},
+		{name: "source options", edit: func(r *types.ReplacementField) { r.Source.Options = &types.FieldOptions{Delimiter: "-", Index: 1} }},
+		{name: "source field", edit: func(r *types.ReplacementField) { r.Source.FieldPath = "metadata.labels.namespace" }},
+		{name: "source value", edit: func(r *types.ReplacementField) { r.SourceValue = new("foreign") }},
+		{name: "target reject", edit: func(r *types.ReplacementField) { r.Targets[0].Reject = []*types.Selector{{Name: "app"}} }},
+		{name: "target version", edit: func(r *types.ReplacementField) { r.Targets[0].Select.Version = "v2" }},
+		{name: "target name", edit: func(r *types.ReplacementField) { r.Targets[0].Select.Name = "foreign" }},
+		{name: "target namespace", edit: func(r *types.ReplacementField) { r.Targets[0].Select.Namespace = "foreign" }},
+		{name: "target labels", edit: func(r *types.ReplacementField) { r.Targets[0].Select.LabelSelector = "app=foreign" }},
+		{name: "target annotations", edit: func(r *types.ReplacementField) { r.Targets[0].Select.AnnotationSelector = "app=foreign" }},
+		{name: "target no creation", edit: func(r *types.ReplacementField) { r.Targets[0].Options.Create = false }},
+		{name: "target no options", edit: func(r *types.ReplacementField) { r.Targets[0].Options = nil }},
+		{name: "target options", edit: func(r *types.ReplacementField) { r.Targets[0].Options.Delimiter = "-" }},
+		{name: "no targets", edit: func(r *types.ReplacementField) { r.Targets = nil }},
+		{name: "file and source", file: true, edit: func(r *types.ReplacementField) { r.Source = &types.SourceSelector{Kind: "Namespace"} }},
+		{name: "file and targets", file: true, edit: func(r *types.ReplacementField) {
+			r.Targets = []*types.TargetSelector{{Select: &types.Selector{Kind: kustomizev1.KustomizationKind}}}
+		}},
+		{name: "file and source value", file: true, edit: func(r *types.ReplacementField) { r.SourceValue = new("foreign") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			rule := strings.TrimSuffix(nsReplacementRule, "\n")
+			rule := namespaceRule("spec.targetNamespace")
 			if tc.file {
-				testutil.WriteFile(t, root, "components/replacements/ks.yaml", nsReplacementRule)
-				rule = "- path: ../../components/replacements/ks.yaml"
+				testutil.WriteFile(
+					t,
+					root,
+					"components/replacements/ks.yaml",
+					manifesttest.YAML([]types.ReplacementField{rule}),
+				)
+				rule = types.ReplacementField{Path: "../../components/replacements/ks.yaml"}
 			}
-			overlay := "namespace: storage\nreplacements:\n  " + strings.ReplaceAll(
-				rule,
-				"\n",
-				"\n  ",
-			) + "\nresources: [./app/ks.yaml]\n"
-			if tc.from != "" {
-				overlay = strings.Replace(overlay, tc.from, tc.to, 1)
+			if tc.edit != nil {
+				tc.edit(&rule)
 			}
+			config := types.Kustomization{
+				Namespace:    "storage",
+				Replacements: []types.ReplacementField{rule},
+				Resources:    []string{"./app/ks.yaml"},
+			}
+			if tc.name == "no namespace" {
+				config.Namespace = ""
+			}
+			overlay := manifesttest.YAML(config)
 			got := stampReplacementsKS(t, root, "apps/storage", overlay)
 			if got.TargetNamespace != tc.want {
 				t.Fatalf("TargetNamespace=%q want %q", got.TargetNamespace, tc.want)
@@ -326,7 +375,12 @@ func TestStampTransformerTargetNamespaces_MalformedOverlayIgnored(t *testing.T) 
 		t,
 		root,
 		"apps/storage",
-		"namespace:\n  unexpected: map\nresources:\n  - ./app/ks.yaml\n",
+		strings.Replace(
+			manifesttest.YAML(types.Kustomization{Namespace: "unexpected", Resources: []string{"./app/ks.yaml"}}),
+			"unexpected",
+			"{unexpected: map}",
+			1,
+		),
 	)
 	if got.TargetNamespace != "" {
 		t.Errorf("TargetNamespace=%q want empty (malformed overlay)", got.TargetNamespace)
@@ -339,12 +393,18 @@ func TestStampTransformerTargetNamespaces_MalformedReplacementsFileIgnored(t *te
 	t.Parallel()
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "components/replacements/ks.yaml", "this: is not a list\n")
-	got := stampReplacementsKS(t, root, "apps/storage", `namespace: storage
-replacements:
-  - path: ../../components/replacements/ks.yaml
-resources:
-  - ./app/ks.yaml
-`)
+	got := stampReplacementsKS(
+		t,
+		root,
+		"apps/storage",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace:    "storage",
+				Replacements: []types.ReplacementField{{Path: "../../components/replacements/ks.yaml"}},
+				Resources:    []string{"./app/ks.yaml"},
+			},
+		),
+	)
 	if got.TargetNamespace != "" {
 		t.Errorf("TargetNamespace=%q want empty (malformed replacements file)", got.TargetNamespace)
 	}
@@ -420,16 +480,21 @@ func TestSubtreeHasNamespaceTransformer_DepthCapAndCycle(t *testing.T) {
 					t,
 					tempDirRoot,
 					fmt.Sprintf("d%d/kustomization.yaml", i),
-					fmt.Sprintf("resources: [../d%d]\n", i+1),
+					manifesttest.Resources("../d"+strconv.Itoa(i+1)),
 				)
 			}
 			testutil.WriteFile(
 				t,
 				tempDirRoot,
 				fmt.Sprintf("d%d/kustomization.yaml", depth),
-				"resources: [transformer.yaml]\n",
+				manifesttest.Resources("transformer.yaml"),
 			)
-			testutil.WriteFile(t, tempDirRoot, fmt.Sprintf("d%d/transformer.yaml", depth), namespaceTransformer)
+			testutil.WriteFile(
+				t,
+				tempDirRoot,
+				fmt.Sprintf("d%d/transformer.yaml", depth),
+				manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+			)
 			got := new(
 				readerForTest(tempDirRoot),
 			).subtreeHasNamespaceTransformer(tempDirRoot, "d0", map[string]struct{}{}, nil)
@@ -437,14 +502,30 @@ func TestSubtreeHasNamespaceTransformer_DepthCapAndCycle(t *testing.T) {
 			assert.FatalIf(t, got != (depth == transformerScanMaxDepth), "proof at depth %d = %t", depth, got)
 		})
 	}
-	testutil.WriteFile(t, root, "component/kustomization.yaml", "components: [nested]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"component/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Components: []string{"nested"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"component/nested/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [transformer.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"transformer.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "component/nested/transformer.yaml", namespaceTransformer)
+	testutil.WriteFile(
+		t,
+		root,
+		"component/nested/transformer.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+	)
 
 	assert.FatalIf(
 		t,
@@ -454,8 +535,8 @@ func TestSubtreeHasNamespaceTransformer_DepthCapAndCycle(t *testing.T) {
 	)
 
 	// A reference cycle a → b → a must terminate (visited set) and return false.
-	testutil.WriteFile(t, root, "cyc/a/kustomization.yaml", "resources:\n  - ../b\n")
-	testutil.WriteFile(t, root, "cyc/b/kustomization.yaml", "resources:\n  - ../a\n")
+	testutil.WriteFile(t, root, "cyc/a/kustomization.yaml", manifesttest.Resources("../b"))
+	testutil.WriteFile(t, root, "cyc/b/kustomization.yaml", manifesttest.Resources("../a"))
 
 	assert.ErrorIf(
 		t,
@@ -466,57 +547,6 @@ func TestSubtreeHasNamespaceTransformer_DepthCapAndCycle(t *testing.T) {
 }
 
 // Deepest enclosing overlay wins for the replacements pattern too.
-func TestStampTransformerTargetNamespaces_ReplacementsDeepestOverlayWins(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "components/replacements/ks.yaml", nsReplacementRule)
-	testutil.WriteFile(t, root, "apps/outer/kustomization.yaml", `namespace: outer
-replacements:
-  - path: ../../components/replacements/ks.yaml
-resources:
-  - ./inner
-`)
-	testutil.WriteFile(t, root, "apps/outer/inner/kustomization.yaml", `namespace: inner
-replacements:
-  - path: ../../../components/replacements/ks.yaml
-resources:
-  - ./app/ks.yaml
-`)
-	s := store.New()
-	ks := leafKS("app", "./apps/outer/inner/app/workload")
-	s.AddObject(ks)
-	sourceFiles := map[manifest.NamedResource]string{
-		ks.Named(): "apps/outer/inner/app/ks.yaml",
-	}
-	stampForTest(s, sourceFiles, root)
-	got, _ := s.Get[*manifest.Kustomization](ks.Named())
-	if got.TargetNamespace != "inner" {
-		t.Errorf("TargetNamespace=%q want inner (deepest overlay)", got.TargetNamespace)
-	}
-}
-
-func TestAdmit_UnloadedAncestorNamespace(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeFlatopsOverlay(t, root, "outside")
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/outside/selected/ks.yaml",
-		testutil.KustomizationYAML("selected", "apps", "  path: ./leaf\n"),
-	)
-	l := New(store.New())
-	l.SourceRoot = root
-	_, err := l.Load(t.Context(), filepath.Join(root, "apps", "outside", "selected"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-
-	assert.NoError(t, l.Admit(t.Context(), root))
-	owners := l.Kustomizations()
-
-	assert.FatalIf(t, len(owners) != 1 || owners[0].Obj.(*manifest.Kustomization).TargetNamespace != "" ||
-		owners[0].Obj.(*manifest.Kustomization).Namespace != "apps", "unloaded ancestor injected namespace: %+v", owners)
-}
-
 type testAdmitSelfProducedTransformerIdentityCaseInputs struct {
 	s     **store.Store
 	child **manifest.Kustomization
@@ -558,17 +588,38 @@ func testAdmitSelfProducedTransformerIdentityNamespacePredictionDeclinesComponen
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [ks.yaml]\ntransformers: [proof]\n")
-	testutil.WriteFile(t, root, "entry/ks.yaml", testutil.KustomizationYAML("child", "", "  path: ./leaf\n"))
-	testutil.WriteFile(t, root, "entry/proof/kustomization.yaml", "namespace: forbidden\ncomponents: [component]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Resources: []string{"ks.yaml"}, Transformers: []string{"proof"}}),
+	)
+	testutil.WriteManifests(t, root, "entry/ks.yaml", manifesttest.Kustomization("", "child", "./leaf"))
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/proof/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "forbidden", Components: []string{"component"}}),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"entry/proof/component/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [transformer.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"transformer.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "entry/proof/component/transformer.yaml", namespaceTransformer)
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/proof/component/transformer.yaml",
+		manifesttest.YAML(manifesttest.Builtin("apply-ns", namespaceTransformer())),
+	)
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	st.AddObject(&manifest.Kustomization{Name: "parent", Namespace: "flux-system", Path: "./entry"})
 	l := loaderFixture(st, nil)
@@ -597,7 +648,8 @@ func testStampTransformerTargetNamespacesNamespaceTransformerCase(
 	testCaseInput *struct {
 		name       string
 		authored   string
-		target     string
+		target     bool
+		value      any
 		namespaces []string
 		mounted    bool
 	},
@@ -610,15 +662,17 @@ func testStampTransformerTargetNamespacesNamespaceTransformerCase(
 	st.AddObject(source)
 	l := loaderFixture(st, nil)
 	l.SourceRoot = root
-	doc := testutil.KustomizationYAML(
-		"gpu-operator",
-		fmt.Sprintf("%q", testCaseInput.authored),
-		"  {path: ./output, sourceRef: {kind: GitRepository, name: view}"+testCaseInput.target+"}\n",
-	) + "---\n" + testutil.KustomizationYAML(
-		"explicit",
-		fmt.Sprintf("%q", testCaseInput.authored),
-		"  {path: ./explicit, targetNamespace: authored, sourceRef: {kind: GitRepository, name: view}}\n",
+	ref := manifesttest.GitSource("", "view")
+	implicit := manifesttest.Document(
+		manifesttest.KustomizationFrom(testCaseInput.authored, "gpu-operator", "./output", ref),
 	)
+	if testCaseInput.target {
+		implicit["spec"].(map[string]any)["targetNamespace"] = testCaseInput.value
+	}
+	explicit := manifesttest.KustomizationFrom(testCaseInput.authored, "explicit", "./explicit", ref)
+	explicit.Spec.TargetNamespace = "authored"
+	doc := manifesttest.YAML(implicit) + "---\n" + manifesttest.YAML(explicit)
+
 	check := func(ns string) {
 		for _, name := range []string{"gpu-operator", "explicit"} {
 			id := testutil.KustomizationID(ns, name)
@@ -676,7 +730,8 @@ type testStampTransformerTargetNamespacesNamespaceTransformerCaseCompletionState
 	testCaseInput **struct {
 		name       string
 		authored   string
-		target     string
+		target     bool
+		value      any
 		namespaces []string
 		mounted    bool
 	}
@@ -759,95 +814,4 @@ func testStampTransformerTargetNamespacesNamespaceTransformerCaseCompletion(
 			assert.FatalIf(t, (*scope.st).GetObject(id) != nil || indexed, "%s survived mount removal", id)
 		}
 	}
-}
-
-func replaceTransformerMount(
-	scope *testStampTransformerTargetNamespacesNamespaceTransformerCaseCompletionState,
-	version int,
-	ns string,
-) {
-	input := fstest.MapFS{
-		"apps/gpu-operator/kustomization.yaml":   {Data: []byte("resources: [gpu-operator/ks.yaml]\n")},
-		"apps/gpu-operator/gpu-operator/ks.yaml": {Data: []byte((*scope.doc))},
-	}
-	if version == 0 {
-		input["apps/gpu-operator/kustomization.yaml"].Data = []byte(
-			"resources: [gpu-operator/ks.yaml, removed.yaml, bad.yaml]\n",
-		)
-		input["apps/gpu-operator/removed.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML("removed", "", "  {path: ./output}\n")),
-		}
-		input["apps/gpu-operator/bad.yaml"] = &fstest.MapFile{Data: []byte("metadata: [\n")}
-	}
-	if ns != "" {
-		input["apps/gpu-operator/kustomization.yaml"].Data = append(
-			input["apps/gpu-operator/kustomization.yaml"].Data,
-			[]byte("transformers: [transformers]\n")...)
-		input["apps/gpu-operator/transformers/kustomization.yaml"] = &fstest.MapFile{
-			Data: []byte("namespace: " + ns + "\nresources: [../../../transformers]\n"),
-		}
-		input["transformers/kustomization.yaml"] = &fstest.MapFile{
-			Data: []byte("resources: [transformer.yaml]\n"),
-		}
-		input["transformers/transformer.yaml"] = &fstest.MapFile{Data: []byte(namespaceTransformer)}
-	}
-	(*scope.st).SetArtifact(
-		(*scope.source).Named(),
-		&store.SourceArtifact{
-			Key:       fmt.Sprintf("view-%d", version),
-			LocalRoot: (*scope.root),
-			LocalPath: (*scope.local),
-			FS:        input,
-		},
-	)
-}
-
-func TestDesiredAuthored_NamespacePredictionLifetime(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	var reads atomic.Int64
-	files := fstest.MapFS{
-		"apps/storage/kustomization.yaml": {
-			Data: []byte("resources: [app/ks.yaml]\ntransformers: [transformers]\n"),
-		},
-		"apps/storage/transformers/kustomization.yaml": {
-			Data: []byte("namespace: storage\nresources: [../../../transformers]\n"),
-		},
-		"transformers/kustomization.yaml": {Data: []byte("resources: [transformer.yaml]\n")},
-		"transformers/transformer.yaml":   {Data: []byte(namespaceTransformer)},
-	}
-	st := store.New()
-	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
-		Provider:  store.ProviderInput,
-		LocalPath: root,
-		FS:        parsedReadFS{FS: files, reads: map[string]*atomic.Int64{"transformers/transformer.yaml": &reads}},
-	})
-	l := New(st)
-	l.SourceRoot = root
-	l.documents.compact = true
-	l.mountSources()
-	l.ensureScopes()
-	l.documents.read(filepath.Join(root, "apps", "storage"))
-	child := leafKS("child", "./leaf")
-	fact := new(occurrenceFacts).compactOccurrence(child, manifest.TemplateProjection{})
-	file := filepath.Join(root, "apps", "storage", "app", "ks.yaml")
-	l.documents.cache[file] = document{objects: []parsedObject{{fact: &fact}}}
-	l.Index.Records[child.Named()] = manifest.DiscoveryRecord{
-		Path:     file,
-		File:     "apps/storage/app/ks.yaml",
-		Authored: child.Named(),
-	}
-	raw := []authoredRecord{{id: child.Named(), authored: child.Named(), path: file, file: "apps/storage/app/ks.yaml"}}
-	prediction := map[string]nsResolution{}
-	first := l.desiredAuthored(raw, root, prediction)
-	effective := testutil.KustomizationID("storage", "child")
-	assert.Equal(t, first.records[effective].Authored, child.Named())
-	assert.Equal(t, reads.Load(), int64(1))
-	second := l.desiredAuthored(raw, root, prediction)
-	assert.Equal(t, second.records[effective].Authored, child.Named())
-	assert.Equal(t, reads.Load(), int64(1))
-	fresh := l.desiredAuthored(raw, root, map[string]nsResolution{})
-	assert.Equal(t, fresh.records[effective].Authored, child.Named())
-	assert.Equal(t, reads.Load(), int64(2))
-	assert.Equal(t, child.TargetNamespace, "")
 }

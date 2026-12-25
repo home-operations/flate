@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -12,8 +14,8 @@ import (
 
 func BenchmarkSelfProduceBuilder_ArtifactJoin(b *testing.B) {
 	obj := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 		Spec: map[string]any{

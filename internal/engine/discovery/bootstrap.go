@@ -359,6 +359,10 @@ func (d *Session) publishResolvedSource(candidate *entryResolution, projectedFro
 	object := d.cfg.Store.GetObject(id)
 	restricted := d.loader != nil && !d.loader.Options.Session.Snapshot().Output(manifest.NamedResource{})
 	replacing := restricted && object != nil && object != candidate.object
+	// Store publication retains equal declarations. Construction must recognize the retained object.
+	if replacing && candidate.projected && manifest.Equal(object, candidate.object) {
+		candidate.object = object
+	}
 	// Parent-owned projections MUST wait for the parent emission.
 	projecting := d.finalized && candidate.projected && !projectedFromParent && d.cfg.Store.GetDeclaration(id) == nil
 	d.resolvedSources.publish(candidate, candidate.synthetic || replacing || projecting)
@@ -375,10 +379,7 @@ func (d *Session) publishResolvedSource(candidate *entryResolution, projectedFro
 	}
 	published := !sameMaterial && candidate.provider != store.ProviderInput
 	d.hasPins = d.hasPins || candidate.provider == store.ProviderCommit
-	if sameMaterial || refresh {
-		return published
-	}
-	if candidate.viewKey.mount == "" {
+	if sameMaterial || refresh || candidate.viewKey.mount == "" {
 		return published
 	}
 	if d.aliasViews == nil {
@@ -634,8 +635,8 @@ func (a *Admission) resolve(
 		candidate.artifact != nil {
 		return candidate, err
 	}
-	view := a.fullCheckoutView(id, &candidate, request)
-	if view != nil && candidate.object.Composition().Ignore == "" {
+	view, reuse := a.fullCheckoutView(id, &candidate, request)
+	if reuse {
 		candidate.provider, candidate.artifact = store.ProviderInput, view
 		return candidate, ctx.Err()
 	}

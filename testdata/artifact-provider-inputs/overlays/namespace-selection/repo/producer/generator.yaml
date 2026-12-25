@@ -1,0 +1,10 @@
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata: {name: generator, namespace: flux-system}
+spec:
+  sources: [{alias: repo, kind: GitRepository, name: flux-system}]
+  pathPattern: "@repo/payload/{team}"
+  artifacts:
+    - name: app
+      namespace: "{team}"
+      copy: [{from: "@repo/payload/{team}/**", to: "@artifact/"}]

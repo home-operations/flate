@@ -1,0 +1,11 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: root-source
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: oci://registry.invalid/manifests
+  ref:
+    tag: stable
+  ignore: /apps/excluded.yaml

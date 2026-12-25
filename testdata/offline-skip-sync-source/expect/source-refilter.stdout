@@ -1,0 +1,8 @@
+
+  ‒  Kustomization  demo/demo  cannot render offline: unreadable inputs substituteFrom Secret demo/input key "NAME" (reference 1): document 1: ConfigMap missing metadata.name
+  ✓  Kustomization  flux-system/apps
+  ✓  Kustomization  flux-system/flux-system
+  ✓  Kustomization  flux-system/instance
+  ✓  HelmRelease    flux-system/flux-instance
+
+  ✓ 4 passed · 1 skipped   <DUR>

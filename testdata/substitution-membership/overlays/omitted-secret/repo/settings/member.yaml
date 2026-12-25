@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings-member, namespace: apps}
+data: {value: fixed}

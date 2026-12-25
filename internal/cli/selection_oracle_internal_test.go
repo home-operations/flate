@@ -6,15 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/go-git/go-git/v6"
-	gitconfig "github.com/go-git/go-git/v6/config"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/testfixture"
 )
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
@@ -28,9 +23,8 @@ func TestE2E_Selection_FullBuildOracle(t *testing.T) {
 		{name: "namespace", namespace: "apps", command: []string{"diff", "all", "--namespace=apps"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			before, after := t.TempDir(), t.TempDir()
-			selectionOracleFixture(t, before, "before")
-			selectionOracleFixture(t, after, "after")
+			before, fixture := oracleFixturePair(t, "selection-oracle", "annotation-edit")
+			after := fixture.Repo
 			old, current := membershipBuild(t, before), membershipBuild(t, after)
 			if old.code != 0 || current.code != 0 {
 				t.Fatalf("full builds exit=%d/%d, want 0/0", old.code, current.code)
@@ -70,9 +64,8 @@ func TestE2E_Selection_FullBuildOracle(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_Selection_WarmNamedOracle(t *testing.T) {
-	before, after, cache := t.TempDir(), t.TempDir(), t.TempDir()
-	selectionOracleFixture(t, before, "before")
-	selectionOracleFixture(t, after, "after")
+	before, fixture := oracleFixturePair(t, "selection-oracle", "annotation-edit")
+	after, cache := fixture.Repo, t.TempDir()
 	old, current := membershipBuild(t, before), membershipBuild(t, after)
 	if old.code != 0 || current.code != 0 {
 		t.Fatalf("full builds exit=%d/%d, want 0/0", old.code, current.code)
@@ -113,45 +106,11 @@ func TestE2E_Selection_WarmNamedOracle(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_Selection_ResolvedRevisionOracle(t *testing.T) {
-	before, after := t.TempDir(), t.TempDir()
-	for _, side := range []struct{ root, value string }{{before, "before"}, {after, "after"}} {
-		repo := testutil.GitInit(t, side.root)
-		if _, err := repo.CreateRemote(
-			&gitconfig.RemoteConfig{Name: "origin", URLs: []string{"git://oracle.invalid/repo"}},
-		); err != nil {
-			t.Fatal(err)
-		}
-		testutil.WriteFile(
-			t,
-			side.root,
-			"flux/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: pinned, namespace: apps}\nspec: {url: 'git://oracle.invalid/repo', ref: {tag: shared}, interval: 10m}\n",
-		)
-		testutil.WriteFile(
-			t,
-			side.root,
-			"flux/app.yaml",
-			testutil.KustomizationYAML(
-				"app",
-				"apps",
-				"  path: ./payload\n  sourceRef: {kind: GitRepository, name: pinned}\n",
-			),
-		)
-		testutil.WriteFile(t, side.root, "payload/kustomization.yaml", "namespace: apps\nresources: [output.yaml]\n")
-		selectionOracleValue(t, side.root, side.value)
-		hash := testutil.GitCommitAll(t, repo, "pinned", &git.CommitOptions{
-			Author: &object.Signature{Name: "fixture", Email: "fixture@example.test", When: time.Unix(0, 0)},
-		})
-		if err := repo.Storer.SetReference(plumbing.NewHashReference("refs/tags/shared", hash)); err != nil {
-			t.Fatal(err)
-		}
-		selectionOracleValue(t, side.root, "working-tree")
-		testutil.GitCommitAll(t, repo, "checkout", &git.CommitOptions{
-			Author: &object.Signature{Name: "fixture", Email: "fixture@example.test", When: time.Unix(1, 0)},
-		})
-	}
-	old := membershipBuild(t, filepath.Join(before, "flux"))
-	current := membershipBuild(t, filepath.Join(after, "flux"))
+	fixture := testfixture.Materialize(t, "selection-revision-oracle", "independent-tags")
+	applyOracleEdits(t, fixture)
+	before := filepath.Join(fixture.Resolve(t, "@@baseline@@", ""), "flux")
+	after := filepath.Join(fixture.Repo, "flux")
+	old, current := membershipBuild(t, before), membershipBuild(t, after)
 	if old.code != 0 || current.code != 0 {
 		t.Fatalf("independent pinned full builds exit=%d/%d, want 0/0", old.code, current.code)
 	}
@@ -159,8 +118,9 @@ func TestE2E_Selection_ResolvedRevisionOracle(t *testing.T) {
 		t.Fatalf("independent pinned full output counts=%d/%d, want 1/1", len(old.documents), len(current.documents))
 	}
 	want := membershipDelta(old.documents, current.documents)
-	if len(want) != 2 || !strings.Contains(old.documents[0].Body, `"value":"before"`) ||
-		!strings.Contains(current.documents[0].Body, `"value":"after"`) {
+	membershipConsumerValue(t, old.documents, "app", "before")
+	membershipConsumerValue(t, current.documents, "app", "after")
+	if len(want) != 2 {
 		t.Fatalf(
 			"separate object stores did not produce distinct full values: old=%+v current=%+v",
 			old.documents,
@@ -169,34 +129,14 @@ func TestE2E_Selection_ResolvedRevisionOracle(t *testing.T) {
 	}
 	result := selectionOracleDiff(
 		t,
-		filepath.Join(after, "flux"),
-		filepath.Join(before, "flux"),
+		after,
+		before,
 		[]string{"diff", "all", "--cache-dir", t.TempDir()},
 	)
 	if result.Code != 0 || len(result.Suppressed) != 0 {
 		t.Errorf("resolved revision diff exit=%d suppressions=%+v", result.Code, result.Suppressed)
 	}
 	membershipCompare(t, want, result.Changes)
-}
-
-func selectionOracleFixture(t *testing.T, root, value string) {
-	t.Helper()
-	for _, producer := range []struct{ name, namespace string }{{"app", "apps"}, {"unrelated", "other"}} {
-		testutil.WriteFile(t, root, "flux/"+producer.name+".yaml", testutil.KustomizationYAML(
-			producer.name, producer.namespace, "  path: ./"+producer.name+"\n"))
-		testutil.WriteFile(
-			t,
-			root,
-			producer.name+"/kustomization.yaml",
-			"namespace: "+producer.namespace+"\nresources: [output.yaml]\n",
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			producer.name+"/output.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared, uid: retained, annotations: {'checksum/oracle': "+value+"}}\ndata: {value: unchanged}\n",
-		)
-	}
 }
 
 func selectionOracleAttribution(t *testing.T, documents []membershipDocument) {
@@ -240,14 +180,4 @@ func selectionOracleDiff(t *testing.T, current, before string, command []string)
 	}
 	output.Code = result.code
 	return output
-}
-
-func selectionOracleValue(t *testing.T, root, value string) {
-	t.Helper()
-	testutil.WriteFile(
-		t,
-		root,
-		"payload/output.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: "+value+"}\n",
-	)
 }

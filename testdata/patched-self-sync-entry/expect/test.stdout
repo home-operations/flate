@@ -1,0 +1,8 @@
+
+  ✓  Kustomization  flux-system/app
+  ✓  Kustomization  flux-system/fluxcd
+  ✓  Kustomization  flux-system/fluxcd-sync
+  ✓  HelmRelease    flux-system/flux
+  ✓  GitRepository  flux-system/fluxcd-sync
+
+  ✓ 5 passed   <DUR>

@@ -1,0 +1,4 @@
+
+  ‒  Kustomization  apps/consumer  cannot render offline: unreadable inputs substituteFrom Secret apps/input key "TOKEN" (reference 1): document 1: ConfigMap missing metadata.name
+
+  ✓ 0 passed · 1 skipped   <DUR>

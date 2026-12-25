@@ -1,0 +1,2 @@
+namespace: default
+resources: [./demo/ks.yaml, ./direct.yaml]

@@ -31,6 +31,18 @@ type fixtureTransport struct {
 	responses atomic.Pointer[[]testfixture.Response]
 }
 
+// ForbidGit requires the scenario to resolve its sources without a Git connection.
+func (c *Case) ForbidGit(t *testing.T) {
+	t.Helper()
+	reject := func(_ context.Context, req sourcegit.TransportRequest) (sourcegit.Connection, error) {
+		t.Errorf("unexpected fixture Git connection to %s", req.URL)
+		return nil, gittransport.ErrRepositoryNotFound
+	}
+	for scheme := range c.transport.git {
+		c.transport.git[scheme], c.transport.probeGit[scheme] = reject, reject
+	}
+}
+
 func (f *fixtureTransport) update(t *testing.T, changes []testfixture.Response) {
 	t.Helper()
 	var responses []testfixture.Response

@@ -1,0 +1,124 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/generated_artifact_scope_internal_test.go"
+    ],
+    "reductions": "Keep both releases, the source generator, and the artifact-scoped package."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [],
+  "cases": [
+    {
+      "name": "generated-and-direct",
+      "description": "List the HelmReleases in a generated ExternalArtifact and in the requested directory.",
+      "setup": [],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "get",
+          "invoke": {
+            "argv": [
+              "get",
+              "hr",
+              "--path",
+              "@@repo@@/kubernetes/apps",
+              "--no-progress",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              ""
+            ],
+            "expect": {
+              "stdout": "expect/generated-and-direct.stdout",
+              "stderr": "expect/generated-and-direct.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/generated-and-direct.stderr",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Expect no diagnostics while listing the releases."
+    },
+    {
+      "path": "expect/generated-and-direct.stdout",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "List both HelmRelease identities and their shared chart source."
+    },
+    {
+      "path": "repo/charts/local/Chart.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Supply the chart for both releases."
+    },
+    {
+      "path": "repo/charts/local/templates/map.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Render a ConfigMap for each release."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/demo/app/release.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Declare a release in the artifact payload."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/demo/ks.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Apply the workload through the generated artifact."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/direct.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Declare a release directly in the input package."
+    },
+    {
+      "path": "repo/kubernetes/apps/default/kustomization.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Include the artifact consumer and direct release in the requested scope."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/generator.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Generate the artifact that carries the nested HelmRelease."
+    },
+    {
+      "path": "repo/kubernetes/apps/flux-system/kustomization.yaml",
+      "cases": [
+        "generated-and-direct"
+      ],
+      "purpose": "Include the ArtifactGenerator in the requested scope."
+    }
+  ]
+}

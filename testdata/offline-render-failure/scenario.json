@@ -1,0 +1,385 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/offline_failure_external_test.go"
+    ],
+    "reductions": "Keep both consumer types, the unreadable and readable input states, and two runs for each state with a shared cache."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [
+    {
+      "name": "substitution",
+      "directory": "overlays/substitution"
+    },
+    {
+      "name": "substitution-readable",
+      "directory": "overlays/substitution-readable"
+    },
+    {
+      "name": "helm",
+      "directory": "overlays/helm"
+    },
+    {
+      "name": "helm-readable",
+      "directory": "overlays/helm-readable"
+    }
+  ],
+  "cases": [
+    {
+      "name": "substitution",
+      "description": "Test substituteFrom twice with ciphertext, then twice with a readable empty value.",
+      "setup": [
+        {
+          "overlay": "substitution"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "encrypted",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/substitution-encrypted.stdout",
+              "stderr": "expect/substitution-encrypted.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "encrypted-repeat",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/substitution-encrypted.stdout",
+              "stderr": "expect/substitution-encrypted.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "readable-input",
+          "edit": {
+            "overlay": "substitution-readable"
+          }
+        },
+        {
+          "id": "readable",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/substitution-readable.stdout",
+              "stderr": "expect/readable.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "readable-repeat",
+          "invoke": {
+            "argv": [
+              "test",
+              "ks",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/substitution-readable.stdout",
+              "stderr": "expect/readable.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "helm",
+      "description": "Test valuesFrom twice with ciphertext, then twice with a readable empty value.",
+      "setup": [
+        {
+          "overlay": "helm"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "encrypted",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/helm-encrypted.stdout",
+              "stderr": "expect/helm-encrypted.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "encrypted-repeat",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/helm-encrypted.stdout",
+              "stderr": "expect/helm-encrypted.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "readable-input",
+          "edit": {
+            "overlay": "helm-readable"
+          }
+        },
+        {
+          "id": "readable",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/helm-readable.stdout",
+              "stderr": "expect/readable.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "readable-repeat",
+          "invoke": {
+            "argv": [
+              "test",
+              "hr",
+              "consumer",
+              "--path",
+              "@@repo@@",
+              "--concurrency=2",
+              "--cache-dir",
+              "@@cache@@",
+              "--no-progress",
+              "--log-level=error"
+            ],
+            "expect": {
+              "stdout": "expect/helm-readable.stdout",
+              "stderr": "expect/readable.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/helm-encrypted.stderr",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Report the unreadable input warning and the persistence notice when needed."
+    },
+    {
+      "path": "expect/helm-encrypted.stdout",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Report that an unreadable input skips offline rendering."
+    },
+    {
+      "path": "expect/helm-readable.stdout",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Report the underlying failure when the input is readable."
+    },
+    {
+      "path": "expect/readable.stderr",
+      "cases": [
+        "substitution",
+        "helm"
+      ],
+      "purpose": "Report the persistence notice when needed."
+    },
+    {
+      "path": "expect/substitution-encrypted.stderr",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Report the unreadable input warning and the persistence notice when needed."
+    },
+    {
+      "path": "expect/substitution-encrypted.stdout",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Report that an unreadable input skips offline rendering."
+    },
+    {
+      "path": "expect/substitution-readable.stdout",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Report the underlying failure when the input is readable."
+    },
+    {
+      "path": "overlays/helm-readable/repo/input.yaml",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Replace the ciphertext with a readable empty input."
+    },
+    {
+      "path": "overlays/helm/repo/chart/Chart.yaml",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Declare the local Helm chart."
+    },
+    {
+      "path": "overlays/helm/repo/chart/templates/object.yaml",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Fail templating when the Secret cannot supply a token."
+    },
+    {
+      "path": "overlays/helm/repo/consumer.yaml",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Read the required chart value from the Secret."
+    },
+    {
+      "path": "overlays/helm/repo/input.yaml",
+      "cases": [
+        "helm"
+      ],
+      "purpose": "Supply synthetic ciphertext that cannot be read offline."
+    },
+    {
+      "path": "overlays/substitution-readable/repo/input.yaml",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Replace the ciphertext with a readable empty input."
+    },
+    {
+      "path": "overlays/substitution/repo/app/kustomization.yaml",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Apply the substituted object."
+    },
+    {
+      "path": "overlays/substitution/repo/app/object.yaml",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Require a nonempty substituted object name."
+    },
+    {
+      "path": "overlays/substitution/repo/consumer.yaml",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Read the value from the Secret after building the package."
+    },
+    {
+      "path": "overlays/substitution/repo/input.yaml",
+      "cases": [
+        "substitution"
+      ],
+      "purpose": "Supply synthetic ciphertext that cannot be read offline."
+    },
+    {
+      "path": "repo/kustomization.yaml",
+      "cases": [
+        "substitution",
+        "helm"
+      ],
+      "purpose": "Apply the selected consumer and its Secret."
+    }
+  ]
+}

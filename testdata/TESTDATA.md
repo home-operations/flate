@@ -417,6 +417,18 @@ It covers full test, full build, changed-only build, and forward diff without an
 Each invocation starts with an empty isolated cache and two workers.
 Two runs use fresh caches and two workers.
 
+| Case | Behavior |
+| --- | --- |
+| `declared-entry-source/matching-origin` | Render the edited ConfigMap from the checkout whose origin matches the GitRepository. No Git connection occurs. |
+| `declared-entry-source/nested-declaration` | Render the edited ConfigMap from a nested source package. The checkout has a different origin, and no Git connection occurs. |
+| `ready-entry-source/ancestor` | Test the generated GitRepository and its consumer from the ancestor path. Then apply an overlay that adds a ResourceSet and report its blocked status. |
+| `produced-entry-source/direct` | Resolve the OCI source from a direct FluxInstance and report the missing workload paths. |
+| `produced-entry-source/template` | Block the source consumers while the ResourceSet that wraps the FluxInstance waits for its prerequisite. |
+| `produced-entry-source/chart` | Report the OCI source and missing workload paths while the ResourceSet with a HelmRelease template waits for its prerequisite. |
+| `oci-bootstrap-ignore/spec-ignore` | Apply the OCI source's `spec.ignore` policy to the checkout and render only the kept ConfigMap. |
+| `reference-roots/relative-grants` | Build the external package and its transitive reference through two relative directory grants. Discovery omits the unused Flux declaration. |
+| `reference-roots-git-baseline/annotation-edit` | Compare the sibling resource's annotation using an explicit Git revision and automatic baseline selection. The test uses the same checkout path so both sides can resolve the granted sibling. |
+
 
 `gitignored-working-tree/ignored-working-tree` keeps ignored untracked desktop files and Flux declarations out of local Git inputs.
 Two replays compare complete full-selection, changed-only, and diff output with fresh caches and two workers.
@@ -957,6 +969,7 @@ Both sequence replays start with empty caches.
 | `helm-values/stale-values-warning` | stale values warning. | Reuse within sequence; reset on replay. |
 | `helm-values/targetpath-inline-list-schema` | `build hr`: a local ConfigMap supplies the second inline bucket through `targetPath`. The chart schema requires both buckets. Complete output retains both entries and their surrounding fields. | Two cold replays at concurrency 2 reset all caches and the isolated home. |
 | `helm-dependencies/changed-onlyhr-depends-on-unchanged-dep` | changed onlyhr depends on unchanged dep. | Reuse within sequence; reset on replay. |
+| `helm-ordering-prerequisite/transformed-dependency` | Diff a HelmRelease value edit against its commit. The unchanged HelmRelease prerequisite has a name that comes from a ConfigMap substitution. | Disk cache disabled. |
 | `helm-dependencies/changed-only-emitted-kustomization-path-templated` | changed only emitted kustomization path templated. | Reuse within sequence; reset on replay. |
 | `helm-dependencies/changed-only-emitted-kustomization-path-templated-root` | changed only emitted kustomization path templated root. | Reuse within sequence; reset on replay. |
 | `helm-dependencies/changed-only-emitted-kustomization-path-literal` | changed only emitted kustomization path literal. | Reuse within sequence; reset on replay. |
@@ -970,6 +983,7 @@ Both sequence replays start with empty caches.
 | `helm-dependencies/ready-expr--helm-release` | ready expr  helm release. | Reuse within sequence; reset on replay. |
 | `helm-oci/helm-missingoci-source` | helm missingoci source. | Reuse within sequence; reset on replay. |
 | `helm-oci/inline-oci-chart` | Render an inline chart from a loopback OCI registry. Both diff modes report different binary values of the same length. | Disabled. |
+| `generated-artifact-helm-scope/generated-and-direct` | List both the HelmRelease in a generated ExternalArtifact and the release in the requested directory. | Disk cache disabled. |
 
 ### U6 ArtifactGenerator catalog
 
@@ -1046,6 +1060,14 @@ Its declared commands are `build ks app`.
 Its declared commands are `build ks app`.
 `resourceset/resource-set-generated-data-encrypted` covers resource set generated data encrypted.
 Its declared commands are `build ks app`.
+
+The artifact-provider CLI tests use these fixtures for repository state and edits. The Go tests compare selected output from full and changed-only runs.
+
+| Case | Behavior |
+| --- | --- |
+| `artifact-provider-inputs/generated-artifact-values` | Edit the generated artifact's greeting and compare the ResourceSet ConfigMap, child Kustomization output, and diff. |
+| `artifact-provider-inputs/namespace-label-removed` | Remove the namespace label used by the selector and compare full and changed-only build output. |
+| `artifact-provider-inputs/namespace-label-added` | Add the namespace label used by the selector and compare full and changed-only build output. |
 
 `resourceset-copyfrom/copy-and-checksum` copies one `flux-system` ConfigMap into two namespaces.
 The build omits the missing copy data and warns once for the missing source.
@@ -1168,6 +1190,13 @@ Its declared command is `build ks cluster-tenants`.
 ## Substitution and dependency corpus
 
 The U5 cases preserve substitution, supplied inputs, and dependencies. Expected documents follow Flux rendering and ownership rules. Selection and unreadable-data behavior follow flate policy. Each case compares complete streams and exit codes on two replays.
+
+| Case | Behavior |
+| --- | --- |
+| `substitution-cache-inputs/strict-warm` | Run a default build, a strict build, and another default build against one cache. The strict build reports the unset variable, and the two default builds return identical bytes. |
+| `substitution-cache-inputs/configmap-warm` | Edit and restore the supplied ConfigMap at the same path using one cache. Repeated values produce identical output. |
+| `substitution-cache-inputs/secret-warm` | Edit and restore the supplied Secret at the same path using one cache. Repeated values produce identical output. |
+| `substitution-cache-inputs/missing-chart-value` | Test both input failures with separate cold caches. A missing Secret blocks the Kustomization. A partial Secret lets the Kustomization pass and exposes the required chart value error. |
 
 The `substitute-values/empty-postbuild*` fixtures cover the two empty forms of `spec.postBuild`.
 Each runs `build all --path <entry> --concurrency 2 --no-progress --cache-dir=` with caching disabled.
@@ -1803,6 +1832,17 @@ Match the shared values and the workload from a chart that emits its own HelmRel
 `scope-malformed-transitions/valid-to-malformed`: valid to malformed
 
 
+### Offline render failures
+
+| Case | Behavior |
+| --- | --- |
+| `offline-render-failure/substitution` | Test the Kustomization twice with an unreadable Secret and twice with a readable empty value. Reuse the same cache within each replay. |
+| `offline-render-failure/helm` | Test the HelmRelease twice with an unreadable Secret and twice with a readable empty value. Reuse the same cache within each replay. |
+| `offline-instance-generation/private-probe` | Render the narrower package despite an invalid patch on the generated sync. |
+| `offline-instance-generation/requested-producer` | Report the invalid sync patch when the input path selects the producer. |
+| `offline-skip-sync-source/source-refilter` | Keep the workload skipped after the Helm-installed FluxInstance replaces the source view. |
+
+
 ### scope-unowned
 
 `scope-unowned/malformed`: malformed
@@ -2055,6 +2095,43 @@ The build-all expectation adds these three authored FluxInstance manifests.
 Every existing manifest, cluster boundary, label, removal, and named-selection expectation remains unchanged.
 These expected manifests come from the fixture definitions, not renderer output.
 
+
+### CLI membership and selection oracles
+
+The CLI membership tests compare changed-only results with independent full builds. The fixture catalog supplies repository trees, edits, and Git histories. The Go tests compare producer identities, rendered documents, suppression counts, and cold or warm results.
+
+| Case | Coverage |
+| --- | --- |
+| `substitution-membership/indexed-winner` | Edit the winning ConfigMap when two files declare the same resource. |
+| `substitution-membership/indexed-loser` | Edit the losing ConfigMap when two files declare the same resource. |
+| `substitution-membership/indexed-document` | Edit the generator source alias alongside an unchanged substitution input. |
+| `substitution-membership/namespace-siblings` | Edit the selected ConfigMap beside sibling objects. |
+| `substitution-membership/standalone-secret` | Edit a Secret outside a Kustomize package. |
+| `substitution-membership/secret-siblings` | Edit two Secret inputs in one YAML file. |
+| `substitution-membership/graph-owned-secret` | Edit the Secret that an application owns. |
+| `substitution-membership/bare-encrypted-input` | Edit ciphertext with a supplied value for the bare Secret. |
+| `substitution-membership/omitted-encrypted-input` | Change an encrypted Secret that its package omits. |
+| `substitution-membership/graph-directory` | Edit the payload of a child imported by directory. |
+| `substitution-membership/graph-direct-file` | Edit the payload of a child imported directly. |
+| `substitution-membership/graph-explicit-namespace` | Edit the payload of a child with an explicit namespace. |
+| `substitution-membership/omitted-mixed-file` | Edit a child and a HelmRelease in a file its package omits. |
+| `substitution-membership/addition` | Add the optional ConfigMap. |
+| `substitution-membership/deletion` | Remove the optional ConfigMap. |
+| `substitution-membership/file-move` | Rename a file without changing its ConfigMap. |
+| `substitution-membership/namespace-move` | Move the optional input to another namespace. |
+| `substitution-membership/same-identity-different-producers` | Edit the input that both producers read for the same output identity. |
+| `substitution-membership/preexisting-producer` | Edit a loose Secret that a producer already claims. |
+| `substitution-membership/unavailable-orig` | Remove the required Secret from the original snapshot. |
+| `substitution-membership/unavailable-current` | Remove the required Secret from the current snapshot. |
+| `substitution-membership/required-input-across-scope` | Edit a cross-namespace input and then make it invalid. |
+| `substitution-membership/addition-git` | Compare the addition against the committed baseline. |
+| `substitution-membership/deletion-git` | Compare the deletion against the committed baseline. |
+| `substitution-membership/file-move-git` | Compare the file-move against the committed baseline. |
+| `substitution-membership/namespace-move-git` | Compare the namespace-move against the committed baseline. |
+| `selection-oracle/annotation-edit` | Edit the output annotation for two different producers. |
+| `selection-revision-oracle/independent-tags` | Resolve the same tag to distinct payloads in two separate Git stores. |
+
+The unreadable-input control reuses the bare encrypted Secret case without supplied data. The omitted Secret and mixed YAML packages each include one unchanged ConfigMap so the membership checks still exercise exclusion without empty packages.
 
 ## Source-backed scope layout companions
 
@@ -2518,6 +2595,13 @@ The `self-synced-flux-instance/` fixture covers issues #1712 and #1806. It follo
 | `self-synced-flux-instance/unlisted-declaration` | Test the authored package after the workload package stops listing its own declaration. The entry does not wait for the installer it declares. |
 | `self-synced-flux-instance/nested-installer` | Move the instance declaration into an installer package outside the sync folder. The authored package lists only the installer. Test from the sync folder and build from the repository root. Both finish, because the entry does not wait for the instance that its installer applies. The installer and the workload each get one `ConflictingProducers` warning. |
 | `self-synced-flux-instance/shared-component` | Edit a Component outside the generated sync path, shared by the network namespace package and the echo application. Diff the sync folder and repository root. Named selections keep only the requested workload. Based on phycoforce’s reproduction in #1804. |
+
+The `patched-self-sync-entry/` fixture tests and diffs a ConfigMap value edit after a root package transforms a self-synced installation (#1862).
+
+| Case | Behavior |
+| --- | --- |
+| `patched-self-sync-entry/source-reference` | Supply the installer and workload source references through a root patch. |
+| `patched-self-sync-entry/application-label` | Add a label to the app Kustomization through a root patch and supply both source references inline. |
 
 The generated chart fixture and its two output pairs come from hatemosphere's PR #1640 at `561b07b52e995f1b76200921c88b20aafbfb93bd`.
 The related CLI tests also edit only the library, edit a source-root values file, and compare charts that read generated artifacts.

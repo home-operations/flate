@@ -1,0 +1,4 @@
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata: {name: generator, namespace: apps, uid: authored, annotations: {source.extensions.fluxcd.io/reconcile: disabled}}
+spec: {sources: [{alias: after, kind: GitRepository, name: flux-system, namespace: flux-system}]}

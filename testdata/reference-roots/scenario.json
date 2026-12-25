@@ -1,0 +1,113 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/reference_roots_internal_test.go"
+    ],
+    "reductions": "Move the build that uses relative grants for two directories outside the checkout."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [],
+  "cases": [
+    {
+      "name": "relative-grants",
+      "description": "Use two directory grants relative to the invocation directory.",
+      "setup": [
+        {
+          "noGit": "repo"
+        }
+      ],
+      "directory": "@@repo@@",
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "--path",
+              "@@repo@@/project",
+              "--source-root",
+              "flux-system=.",
+              "--source-root",
+              "shared",
+              "--source-root",
+              "common",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Render the resource through the two grants with Flux ownership labels."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Require the build to finish without diagnostics."
+    },
+    {
+      "path": "repo/common/cm.yaml",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Provide the resource reached through both relative references."
+    },
+    {
+      "path": "repo/project/flux.yaml",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Apply a project package through an inferred local source."
+    },
+    {
+      "path": "repo/project/manifests/kustomization.yaml",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Read a native package outside the checkout."
+    },
+    {
+      "path": "repo/shared/kustomization.yaml",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Follow another relative reference outside the shared directory."
+    },
+    {
+      "path": "repo/shared/unused/flux.yaml",
+      "cases": [
+        "relative-grants"
+      ],
+      "purpose": "Prove that a grant permits reads without discovering a sibling Flux declaration."
+    }
+  ]
+}

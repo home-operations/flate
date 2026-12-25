@@ -1,0 +1,105 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/bootstrap_source_ignore_internal_test.go"
+    ],
+    "reductions": "Move the OCI bootstrap ignore regression to a self-applying entry and two sibling ConfigMaps."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    }
+  ],
+  "commits": [],
+  "overlays": [],
+  "cases": [
+    {
+      "name": "spec-ignore",
+      "description": "Apply the OCI source ignore rule to its checkout artifact.",
+      "setup": [],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "build",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@/entry",
+              "--only-kinds",
+              "ConfigMap",
+              "--cache-dir",
+              "",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/build.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/build.stdout",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Render only the kept ConfigMap with Flux ownership labels."
+    },
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Require the build to finish without diagnostics."
+    },
+    {
+      "path": "repo/apps/excluded.yaml",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Provide a ConfigMap excluded by the OCI source."
+    },
+    {
+      "path": "repo/apps/kept.yaml",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Provide a ConfigMap that the OCI source keeps."
+    },
+    {
+      "path": "repo/entry/apps.yaml",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Read the filtered workload directory."
+    },
+    {
+      "path": "repo/entry/cluster.yaml",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Make the entry self-applying through its local OCI source."
+    },
+    {
+      "path": "repo/entry/source.yaml",
+      "cases": [
+        "spec-ignore"
+      ],
+      "purpose": "Declare the local bootstrap artifact with an ignore rule."
+    }
+  ]
+}

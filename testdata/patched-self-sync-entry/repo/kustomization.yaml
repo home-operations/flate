@@ -1,0 +1,9 @@
+resources: [fluxcd/ks.yaml, app/ks.yaml]
+patches:
+  - target: {group: kustomize.toolkit.fluxcd.io, version: v1, kind: Kustomization}
+    patch: |
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata: {name: _}
+      spec:
+        sourceRef: {kind: GitRepository, name: fluxcd-sync}

@@ -1,0 +1,171 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/selection_oracle_internal_test.go"
+    ],
+    "reductions": "Preserve independent Git histories with one shared tag name and divergent pinned values."
+  },
+  "repositories": [
+    {
+      "name": "baseline",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://oracle.invalid/repo"
+        }
+      ]
+    },
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "git://oracle.invalid/repo"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "baseline",
+      "name": "baseline-pinned",
+      "overlay": "baseline-pinned",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/tags/shared"
+      ]
+    },
+    {
+      "repository": "baseline",
+      "name": "baseline-checkout",
+      "overlay": "baseline-checkout",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:01Z",
+      "parents": [
+        "baseline-pinned"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "repo-pinned",
+      "overlay": "repo-pinned",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:00Z",
+      "parents": [],
+      "refs": [
+        "refs/tags/shared"
+      ]
+    },
+    {
+      "repository": "repo",
+      "name": "repo-checkout",
+      "overlay": "repo-checkout",
+      "author": "fixture",
+      "email": "fixture@example.test",
+      "time": "1970-01-01T00:00:01Z",
+      "parents": [
+        "repo-pinned"
+      ]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "baseline-pinned",
+      "directory": "overlays/baseline-pinned"
+    },
+    {
+      "name": "baseline-checkout",
+      "directory": "overlays/baseline-checkout"
+    },
+    {
+      "name": "repo-pinned",
+      "directory": "overlays/repo-pinned"
+    },
+    {
+      "name": "repo-checkout",
+      "directory": "overlays/repo-checkout"
+    }
+  ],
+  "cases": [
+    {
+      "name": "independent-tags",
+      "description": "Resolve the same tag to distinct payloads in two separate Git stores.",
+      "setup": [
+        {
+          "commit": "baseline-checkout"
+        }
+      ],
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "checkout",
+          "edit": {
+            "commit": "repo-checkout"
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "overlays/baseline-checkout/baseline/payload/output.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Set the baseline checkout payload value."
+    },
+    {
+      "path": "overlays/baseline-pinned/baseline/payload/output.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Set the baseline pinned payload value."
+    },
+    {
+      "path": "overlays/repo-checkout/repo/payload/output.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Set the repo checkout payload value."
+    },
+    {
+      "path": "overlays/repo-pinned/repo/payload/output.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Set the repo pinned payload value."
+    },
+    {
+      "path": "repo/flux/app.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Render the payload from the pinned source."
+    },
+    {
+      "path": "repo/flux/source.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Resolve the same tag from each local Git store."
+    },
+    {
+      "path": "repo/payload/kustomization.yaml",
+      "cases": [
+        "independent-tags"
+      ],
+      "purpose": "Include the pinned payload."
+    }
+  ]
+}

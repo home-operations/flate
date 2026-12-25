@@ -1,0 +1,5 @@
+
+  ✓  Kustomization  flux-system/apps
+  ✗  HelmRelease    apps/demo  helm template: execution error at (mychart/templates/cm.yaml:4:20): greeting needed
+
+  ✗ 1 passed · 1 failed   <DUR>

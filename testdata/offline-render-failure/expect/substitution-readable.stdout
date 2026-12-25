@@ -1,0 +1,4 @@
+
+  ✗  Kustomization  apps/consumer  document 1: ConfigMap missing metadata.name
+
+  ✗ 0 passed · 1 failed   <DUR>

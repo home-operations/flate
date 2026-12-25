@@ -1,0 +1,7 @@
+resources: [fluxcd/ks.yaml, app/ks.yaml]
+patches:
+  - target: {kind: Kustomization, name: app}
+    patch: |
+      - op: add
+        path: /metadata/labels
+        value: {app: demo}

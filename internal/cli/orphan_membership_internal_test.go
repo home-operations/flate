@@ -2,18 +2,15 @@ package cli
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/testfixture"
 )
 
 type membershipParent struct {
@@ -60,10 +57,10 @@ type membershipResult struct {
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_OrphanMembership_FullBuildDelta(t *testing.T) {
 	for _, scenario := range []string{
-		"indexed winner", "indexed loser", "indexed document", "namespace siblings", "standalone Secret", "Secret siblings",
-		"graph-owned Secret", "bare encrypted input", "omitted encrypted input",
-		"graph directory", "graph direct file", "graph explicit namespace", "omitted mixed file",
-		"addition", "deletion", "file move", "namespace move", "same identity different producers",
+		"indexed-winner", "indexed-loser", "indexed-document", "namespace-siblings", "standalone-secret", "secret-siblings",
+		"graph-owned-secret", "bare-encrypted-input", "omitted-encrypted-input",
+		"graph-directory", "graph-direct-file", "graph-explicit-namespace", "omitted-mixed-file",
+		"addition", "deletion", "file-move", "namespace-move", "same-identity-different-producers",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			testMembershipFullBuildDelta(t, scenario)
@@ -73,9 +70,8 @@ func TestE2E_OrphanMembership_FullBuildDelta(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_OrphanMembership_SecretProducerPrecedence(t *testing.T) {
-	before, after := t.TempDir(), t.TempDir()
-	membershipFixture(t, before, "preexisting producer", false)
-	membershipFixture(t, after, "preexisting producer", true)
+	before, fixture := oracleFixturePair(t, "substitution-membership", "preexisting-producer")
+	after := fixture.Repo
 	oldDocsSnapshot := membershipBuild(t, before)
 	oldDocs, oldCode := oldDocsSnapshot.documents, oldDocsSnapshot.code
 	newDocsSnapshot := membershipBuild(t, after)
@@ -83,8 +79,8 @@ func TestE2E_OrphanMembership_SecretProducerPrecedence(t *testing.T) {
 	if oldCode != 0 || newCode != 0 {
 		t.Fatalf("full builds: orig=%d current=%d", oldCode, newCode)
 	}
-	membershipConsumerValue(t, oldDocs, "fallback")
-	membershipConsumerValue(t, newDocs, "fallback")
+	membershipConsumerValue(t, oldDocs, "consumer", "fallback")
+	membershipConsumerValue(t, newDocs, "consumer", "fallback")
 	result := membershipDiff(t, after, []string{"--path-orig", before})
 	code := result.Code
 	if code != 0 || len(result.Suppressed) != 0 {
@@ -95,9 +91,8 @@ func TestE2E_OrphanMembership_SecretProducerPrecedence(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_OrphanMembership_UnreadableInput(t *testing.T) {
-	before, after := t.TempDir(), t.TempDir()
-	membershipFixture(t, before, "bare encrypted input", false)
-	membershipFixture(t, after, "bare encrypted input", true)
+	before, fixture := oracleFixturePair(t, "substitution-membership", "bare-encrypted-input")
+	after := fixture.Repo
 	oldDocsSnapshot := membershipBuild(t, before)
 	oldDocs, oldCode := oldDocsSnapshot.documents, oldDocsSnapshot.code
 	newDocsSnapshot := membershipBuild(t, after)
@@ -105,8 +100,8 @@ func TestE2E_OrphanMembership_UnreadableInput(t *testing.T) {
 	if oldCode != 0 || newCode != 0 {
 		t.Fatalf("full builds: orig=%d current=%d", oldCode, newCode)
 	}
-	membershipConsumerValue(t, oldDocs, "fallback")
-	membershipConsumerValue(t, newDocs, "fallback")
+	membershipConsumerValue(t, oldDocs, "consumer", "fallback")
+	membershipConsumerValue(t, newDocs, "consumer", "fallback")
 	result := membershipDiff(t, after, []string{"--path-orig", before})
 	code := result.Code
 	if code != 1 || len(result.Suppressed) != 1 ||
@@ -127,39 +122,13 @@ func TestE2E_OrphanMembership_UnavailableProducer(t *testing.T) {
 
 //nolint:paralleltest // CLI invocations call setLogLevel, which replaces slog.Default and log output.
 func TestE2E_OrphanMembership_RequiredInputAcrossScope(t *testing.T) {
-	before, after, invalid := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, side := range []struct{ root, value string }{{before, "before"}, {after, "after"}, {invalid, "after, bad-key: invalid"}} {
-		testutil.WriteFile(
-			t,
-			side.root,
-			"flux/producer.yaml",
-			testutil.KustomizationYAML(
-				"producer",
-				"infra",
-				"  path: ./release\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-			),
-		)
-		testutil.WriteFile(
-			t,
-			side.root,
-			"settings.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: infra}\ndata: {VALUE: "+side.value+"}\n",
-		)
-		testutil.WriteFile(t, side.root, "release/kustomization.yaml", "resources: [release.yaml]\n")
-		testutil.WriteFile(
-			t,
-			side.root,
-			"release/release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: consumer, namespace: apps}\nspec:\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n  values: {value: '${VALUE}'}\n",
-		)
-		testutil.WriteFile(t, side.root, "charts/demo/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 1.0.0\n")
-		testutil.WriteFile(
-			t,
-			side.root,
-			"charts/demo/templates/output.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output, namespace: apps}\ndata: {value: {{ .Values.value | quote }}}\n",
-		)
-	}
+	fixture := testfixture.Materialize(t, "substitution-membership", "required-input-across-scope")
+	before, after := t.TempDir(), t.TempDir()
+	testutil.CopyTree(t, fixture.Repo, before)
+	fixture.Edit(t, fixture.Plan.Steps[0])
+	testutil.CopyTree(t, fixture.Repo, after)
+	fixture.Edit(t, fixture.Plan.Steps[1])
+	invalid := fixture.Repo
 	oldDocsSnapshot := membershipBuild(t, before, "--namespace=apps")
 	oldDocs, oldCode := oldDocsSnapshot.documents, oldDocsSnapshot.code
 	newDocsSnapshot := membershipBuild(t, after, "--namespace=apps")
@@ -211,11 +180,11 @@ func TestE2E_OrphanMembership_RequiredInputAcrossScope(t *testing.T) {
 	}
 }
 
-func membershipConsumerValue(t *testing.T, docs []membershipDocument, want string) {
+func membershipConsumerValue(t *testing.T, docs []membershipDocument, producer, want string) {
 	t.Helper()
 	found := 0
 	for _, doc := range docs {
-		if doc.Parent.Name != "consumer" {
+		if doc.Parent.Name != producer {
 			continue
 		}
 		var value struct {
@@ -350,18 +319,11 @@ func membershipCompare(t *testing.T, want map[membershipDocument]int, changes []
 
 func testMembershipFullBuildDelta(t *testing.T, scenario string) {
 	t.Helper()
-	before, after := t.TempDir(), t.TempDir()
-	membershipFixture(t, before, scenario, false)
-	membershipFixture(t, after, scenario, true)
+	before, fixture := oracleFixturePair(t, "substitution-membership", scenario)
+	after := fixture.Repo
 	flags := make([]string, 0, 2)
-	if scenario == "bare encrypted input" {
-		flags = []string{
-			"--supply",
-			substitutionInput(
-				t,
-				"apiVersion: v1\nkind: Secret\nmetadata: {name: settings, namespace: apps}\nstringData: {VALUE: supplied}\n",
-			),
-		}
+	if scenario == "bare-encrypted-input" {
+		flags = append(flags, "--supply", filepath.Join(fixture.Inputs, "settings.yaml"))
 	}
 	oldDocsSnapshot := membershipBuild(t, before, flags...)
 	oldDocs := oldDocsSnapshot.documents
@@ -369,7 +331,7 @@ func testMembershipFullBuildDelta(t *testing.T, scenario string) {
 	newDocs := newDocsSnapshot.documents
 	membershipFullBuildValues(t, scenario, oldDocsSnapshot, newDocsSnapshot)
 	want := membershipDelta(oldDocs, newDocs)
-	if scenario == "same identity different producers" {
+	if scenario == "same-identity-different-producers" {
 		if len(want) != 4 {
 			t.Fatalf("full-build delta must contain both producers: %+v", want)
 		}
@@ -391,37 +353,40 @@ func testMembershipFullBuildDelta(t *testing.T, scenario string) {
 		t.Errorf("unexpected suppression: %+v", result.Suppressed)
 	}
 	membershipCompare(t, want, result.Changes)
-	if scenario == "indexed winner" || scenario == "standalone Secret" {
+	if scenario == "indexed-winner" || scenario == "standalone-secret" {
 		again := membershipDiff(t, after, []string{"--path-orig", before})
 		status := again.Code
 		if status != code || cmp.Diff(result, again) != "" {
 			t.Errorf("independent cold runs differ (-want +got): %s", cmp.Diff(result, again))
 		}
 	}
-	if !slices.Contains([]string{"addition", "deletion", "file move", "namespace move"}, scenario) {
+	if !slices.Contains([]string{"addition", "deletion", "file-move", "namespace-move"}, scenario) {
 		return
 	}
-	testMembershipGitDelta(t, before, after, want)
+	testMembershipGitDelta(t, scenario, want)
 }
 
-func testMembershipGitDelta(t *testing.T, before, after string, want map[membershipDocument]int) {
+func oracleFixturePair(t *testing.T, name, variant string) (string, *testfixture.Fixture) {
 	t.Helper()
-	cold := t.TempDir()
-	repo := testutil.GitInit(t, cold)
-	testutil.CopyTree(t, before, cold)
-	testutil.GitCommitAll(
-		t,
-		repo,
-		"before",
-		&git.CommitOptions{
-			Author: &object.Signature{Name: "test", Email: "test@example.test", When: time.Unix(0, 0)},
-		},
-	)
-	if err := os.RemoveAll(filepath.Join(cold, "settings")); err != nil {
-		t.Fatal(err)
+	fixture := testfixture.Materialize(t, name, variant)
+	before := t.TempDir()
+	testutil.CopyTree(t, fixture.Repo, before)
+	applyOracleEdits(t, fixture)
+	return before, fixture
+}
+
+func applyOracleEdits(t *testing.T, fixture *testfixture.Fixture) {
+	t.Helper()
+	for _, step := range fixture.Plan.Steps {
+		fixture.Edit(t, step)
 	}
-	testutil.CopyTree(t, after, cold)
-	result := membershipDiff(t, cold, []string{"--base", "HEAD"})
+}
+
+func testMembershipGitDelta(t *testing.T, scenario string, want map[membershipDocument]int) {
+	t.Helper()
+	fixture := testfixture.Materialize(t, "substitution-membership", scenario+"-git")
+	applyOracleEdits(t, fixture)
+	result := membershipDiff(t, fixture.Repo, []string{"--base", "HEAD"})
 	code := result.Code
 	if code != 0 {
 		t.Errorf("cold Git diff exit=%d, want 0", code)
@@ -436,7 +401,7 @@ func membershipFullBuildValues(t *testing.T, scenario string, old, current membe
 	t.Helper()
 	oldDocs, newDocs, oldCode, newCode := old.documents, current.documents, old.code, current.code
 	fullStatus := 0
-	if scenario == "omitted encrypted input" {
+	if scenario == "omitted-encrypted-input" {
 		fullStatus = 1
 	}
 	if oldCode != fullStatus || newCode != fullStatus {
@@ -444,27 +409,27 @@ func membershipFullBuildValues(t *testing.T, scenario string, old, current membe
 	}
 	wantValues := [2]string{"before", "after"}
 	switch scenario {
-	case "indexed loser":
+	case "indexed-loser":
 		wantValues = [2]string{"winner", "winner"}
-	case "file move",
-		"graph directory",
-		"graph direct file",
-		"graph explicit namespace",
-		"omitted mixed file",
-		"indexed document":
+	case "file-move",
+		"graph-directory",
+		"graph-direct-file",
+		"graph-explicit-namespace",
+		"omitted-mixed-file",
+		"indexed-document":
 		wantValues = [2]string{"stable", "stable"}
 	case "addition":
 		wantValues[0] = "fallback"
-	case "deletion", "namespace move":
+	case "deletion", "namespace-move":
 		wantValues[1] = "fallback"
-	case "bare encrypted input":
+	case "bare-encrypted-input":
 		wantValues = [2]string{"supplied", "supplied"}
 	}
 	if fullStatus == 0 {
-		membershipConsumerValue(t, oldDocs, wantValues[0])
-		membershipConsumerValue(t, newDocs, wantValues[1])
+		membershipConsumerValue(t, oldDocs, "consumer", wantValues[0])
+		membershipConsumerValue(t, newDocs, "consumer", wantValues[1])
 	}
-	if scenario == "omitted mixed file" {
+	if scenario == "omitted-mixed-file" {
 		for _, doc := range append(oldDocs, newDocs...) {
 			if strings.Contains(doc.Body, "child-output") || strings.Contains(doc.Body, "excluded") {
 				t.Errorf("omitted sibling entered full output: %s", doc.Body)
@@ -475,16 +440,8 @@ func membershipFullBuildValues(t *testing.T, scenario string, old, current membe
 
 func testMembershipUnavailableProducer(t *testing.T, side string) {
 	t.Helper()
-	before, after := t.TempDir(), t.TempDir()
-	membershipFixture(t, before, "standalone Secret", false)
-	membershipFixture(t, after, "standalone Secret", true)
-	failed := before
-	if side == "current" {
-		failed = after
-	}
-	if err := os.Remove(filepath.Join(failed, "settings", "input.yaml")); err != nil {
-		t.Fatal(err)
-	}
+	before, fixture := oracleFixturePair(t, "substitution-membership", "unavailable-"+side)
+	after := fixture.Repo
 	oldDocsSnapshot := membershipBuild(t, before)
 	oldDocs, oldCode := oldDocsSnapshot.documents, oldDocsSnapshot.code
 	newDocsSnapshot := membershipBuild(t, after)

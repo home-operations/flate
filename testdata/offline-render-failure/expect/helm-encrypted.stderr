@@ -1,0 +1,4 @@
+
+  ⚠ warnings (<PERSISTENCE:1|2>)
+<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
+>    [OmittedValues] HelmRelease apps/consumer: valuesFrom Secret/apps/input omitted from offline render: key "values.yaml" is SOPS-encrypted and unreadable; supply a readable document

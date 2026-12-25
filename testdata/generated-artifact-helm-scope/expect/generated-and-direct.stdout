@@ -1,0 +1,3 @@
+NAMESPACE    NAME      CHART                                   VERSION    SOURCE
+default      demo      flux-system-flux-system/charts/local    *          flux-system
+default      direct    flux-system-flux-system/charts/local    *          flux-system

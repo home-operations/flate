@@ -1,0 +1,6 @@
+
+data.v  (v1/ConfigMap/default/demo)
+  ± value change
+    - 1
+    + 2
+

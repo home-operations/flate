@@ -1,0 +1,13 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata: {name: flux, namespace: flux-system}
+spec:
+  distribution: {version: "2.x", registry: ghcr.io/fluxcd}
+  sync: {kind: GitRepository, name: fluxcd-sync, url: https://example.invalid/fleet.git, ref: refs/heads/main, path: ./}
+  kustomize:
+    patches:
+      - target: {kind: Kustomization, name: fluxcd-sync}
+        patch: |
+          - op: add
+            path: /spec/retryInterval
+            value: 1m

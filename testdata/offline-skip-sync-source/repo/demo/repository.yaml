@@ -1,0 +1,4 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: demo}
+spec: {url: oci://registry.invalid/demo, ref: {tag: 1.0.0}}

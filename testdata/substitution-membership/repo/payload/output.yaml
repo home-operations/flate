@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: output, uid: retained, annotations: {flate.test/preserved: exact}}
+data: {value: '${VALUE:-fallback}', other: '${OTHER:-unused}', sentinel: '${SENTINEL}'}

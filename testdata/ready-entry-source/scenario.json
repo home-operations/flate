@@ -1,0 +1,170 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/entry_source_external_test.go"
+    ],
+    "reductions": "Move the ancestor entry-source test. Add a marker ConfigMap so the workload package is nonempty."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo",
+      "remotes": [
+        {
+          "name": "origin",
+          "url": "https://declared.invalid/cluster.git"
+        }
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "repository": "repo",
+      "name": "entry",
+      "author": "Fixture",
+      "email": "fixture@example.test",
+      "time": "2000-01-01T00:00:00Z",
+      "parents": []
+    }
+  ],
+  "overlays": [
+    {
+      "name": "unavailable-producer",
+      "directory": "overlays/unavailable-producer"
+    }
+  ],
+  "cases": [
+    {
+      "name": "ancestor",
+      "description": "Test the generated source from an ancestor before and after wrapping its producer.",
+      "setup": [
+        {
+          "commit": "entry"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-ready",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/clusters/prod",
+              "--log-level=error",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/ready.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "wrap-producer",
+          "edit": {
+            "overlay": "unavailable-producer"
+          }
+        },
+        {
+          "id": "test-unavailable",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@/clusters/prod",
+              "--log-level=error",
+              "--concurrency",
+              "2",
+              "--cache-dir",
+              "",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/unavailable.stdout",
+              "stderr": "expect/empty.stderr",
+              "code": 1
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/empty.stderr",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Keep all reported statuses on stdout."
+    },
+    {
+      "path": "expect/ready.stdout",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Report the ready consumer and source exactly once."
+    },
+    {
+      "path": "expect/unavailable.stdout",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Report the blocked producer once alongside the consumer and source."
+    },
+    {
+      "path": "overlays/unavailable-producer/repo/clusters/prod/config/flux.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Wrap the same FluxInstance in an unavailable ResourceSet."
+    },
+    {
+      "path": "repo/apps/hello.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Render one marker from the generated checkout source."
+    },
+    {
+      "path": "repo/apps/kustomization.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Give the consumer a nonempty workload package."
+    },
+    {
+      "path": "repo/clusters/prod/config/apps.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Consume the generated source."
+    },
+    {
+      "path": "repo/clusters/prod/config/flux.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Declare a FluxInstance that generates a named Git sync source."
+    },
+    {
+      "path": "repo/clusters/prod/config/kustomization.yaml",
+      "cases": [
+        "ancestor"
+      ],
+      "purpose": "Group the producer and its consumer below the requested ancestor."
+    }
+  ]
+}

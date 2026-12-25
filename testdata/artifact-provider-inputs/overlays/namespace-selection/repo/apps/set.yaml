@@ -1,0 +1,17 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata: {name: apps, namespace: flux-system}
+spec:
+  type: ExternalArtifact
+  selectors:
+    - namespaceSelector: {matchLabels: {env: prod}}
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata: {name: apps, namespace: flux-system}
+spec:
+  inputsFrom: [{kind: ResourceSetInputProvider, name: apps}]
+  resources:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: 'cfg-<< inputs.name >>-<< inputs.namespace >>'}

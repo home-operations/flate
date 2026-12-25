@@ -1,0 +1,4 @@
+
+  ‒  HelmRelease  apps/consumer  cannot render offline: unreadable inputs valuesFrom Secret apps/input key "values.yaml" (reference 1): helm template: execution error at (chart/templates/object.yaml:1:3): token required
+
+  ✓ 0 passed · 1 skipped   <DUR>

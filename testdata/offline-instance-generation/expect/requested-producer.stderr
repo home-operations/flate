@@ -1,0 +1,1 @@
+flate error: kustomize build: transform patch: add operation does not apply: doc is missing path: "/missing/path": missing value

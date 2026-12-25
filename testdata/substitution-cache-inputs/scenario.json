@@ -1,0 +1,655 @@
+{
+  "source": {
+    "repository": "home-operations/flate",
+    "revision": "e3c60b4005672dc87ec19191f7da1533f5452a30",
+    "paths": [
+      "internal/cli/substitution_cache_inputs_internal_test.go",
+      "internal/cli/substitution_internal_test.go"
+    ],
+    "reductions": "Keep the cache across strictness and input edits, and use separate cold caches for the two chart failures."
+  },
+  "repositories": [
+    {
+      "name": "repo",
+      "directory": "repo"
+    },
+    {
+      "name": "supply"
+    }
+  ],
+  "inputs": "inputs",
+  "commits": [],
+  "overlays": [
+    {
+      "name": "strict",
+      "directory": "overlays/strict"
+    },
+    {
+      "name": "configmap",
+      "directory": "overlays/configmap"
+    },
+    {
+      "name": "configmap-first",
+      "directory": "overlays/configmap-first"
+    },
+    {
+      "name": "configmap-second",
+      "directory": "overlays/configmap-second"
+    },
+    {
+      "name": "secret",
+      "directory": "overlays/secret"
+    },
+    {
+      "name": "secret-first",
+      "directory": "overlays/secret-first"
+    },
+    {
+      "name": "secret-second",
+      "directory": "overlays/secret-second"
+    },
+    {
+      "name": "chart",
+      "directory": "overlays/chart"
+    }
+  ],
+  "cases": [
+    {
+      "name": "strict-warm",
+      "description": "Run default, strict, and default builds using the same cache.",
+      "setup": [
+        {
+          "overlay": "strict"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "default",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/strict-warm-default.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "strict",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions"
+            ],
+            "expect": {
+              "stdout": "expect/strict-warm-failure.stdout",
+              "stderr": "expect/strict-warm-failure.stderr",
+              "code": 1
+            }
+          }
+        },
+        {
+          "id": "default-repeat",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/strict-warm-default.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "configmap-warm",
+      "description": "Change the supplied ConfigMap and restore its original value using the same file path and cache.",
+      "setup": [
+        {
+          "overlay": "configmap"
+        },
+        {
+          "overlay": "configmap-first"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "first",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/configmap-first.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "second-input",
+          "edit": {
+            "overlay": "configmap-second"
+          }
+        },
+        {
+          "id": "second",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/configmap-second.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "second-repeat",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/configmap-second.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "restore-input",
+          "edit": {
+            "overlay": "configmap-first"
+          }
+        },
+        {
+          "id": "first-repeat",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/configmap-first.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "secret-warm",
+      "description": "Change the supplied Secret and restore its original value using the same file path and cache.",
+      "setup": [
+        {
+          "overlay": "secret"
+        },
+        {
+          "overlay": "secret-first"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "first",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/secret-first.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "second-input",
+          "edit": {
+            "overlay": "secret-second"
+          }
+        },
+        {
+          "id": "second",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/secret-second.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "second-repeat",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/secret-second.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        },
+        {
+          "id": "restore-input",
+          "edit": {
+            "overlay": "secret-first"
+          }
+        },
+        {
+          "id": "first-repeat",
+          "invoke": {
+            "argv": [
+              "build",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--strict-substitutions",
+              "--supply",
+              "@@repo@@/../supply/values.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/secret-first.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing-chart-value",
+      "description": "Test the missing Secret and the partial Secret with separate cold caches.",
+      "setup": [
+        {
+          "overlay": "chart"
+        }
+      ],
+      "env": {},
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "missing-secret",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress"
+            ],
+            "expect": {
+              "stdout": "expect/missing-chart-secret.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 1
+            },
+            "cache": {
+              "reset": true
+            }
+          }
+        },
+        {
+          "id": "partial-secret",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "@@repo@@",
+              "--cache-dir",
+              "@@cache@@",
+              "--concurrency",
+              "2",
+              "--no-progress",
+              "--supply",
+              "@@inputs@@/partial.yaml"
+            ],
+            "expect": {
+              "stdout": "expect/missing-chart-greeting.stdout",
+              "stderr": "expect/persistence.stderr",
+              "code": 1
+            },
+            "cache": {
+              "reset": true
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "expect/configmap-first.stdout",
+      "cases": [
+        "configmap-warm"
+      ],
+      "purpose": "Render the first input and the applied consumer."
+    },
+    {
+      "path": "expect/configmap-second.stdout",
+      "cases": [
+        "configmap-warm"
+      ],
+      "purpose": "Render the second input and the applied consumer."
+    },
+    {
+      "path": "expect/missing-chart-greeting.stdout",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Report the chart failure after the partial Secret lets the Kustomization run."
+    },
+    {
+      "path": "expect/missing-chart-secret.stdout",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Report the missing Secret that blocks the Kustomization."
+    },
+    {
+      "path": "expect/persistence.stderr",
+      "cases": [
+        "strict-warm",
+        "configmap-warm",
+        "secret-warm",
+        "missing-chart-value"
+      ],
+      "purpose": "Report the cache notice when persistence is disabled."
+    },
+    {
+      "path": "expect/secret-first.stdout",
+      "cases": [
+        "secret-warm"
+      ],
+      "purpose": "Render the first input and the applied consumer."
+    },
+    {
+      "path": "expect/secret-second.stdout",
+      "cases": [
+        "secret-warm"
+      ],
+      "purpose": "Render the second input and the applied consumer."
+    },
+    {
+      "path": "expect/strict-warm-default.stdout",
+      "cases": [
+        "strict-warm"
+      ],
+      "purpose": "Render the unset variable as a YAML null in the default mode."
+    },
+    {
+      "path": "expect/strict-warm-failure.stderr",
+      "cases": [
+        "strict-warm"
+      ],
+      "purpose": "Reject the unset variable even when the render cache is warm."
+    },
+    {
+      "path": "expect/strict-warm-failure.stdout",
+      "cases": [
+        "strict-warm"
+      ],
+      "purpose": "Retain the applied declaration when strict rendering fails."
+    },
+    {
+      "path": "inputs/partial.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Supply the named Secret without the required greeting key."
+    },
+    {
+      "path": "overlays/chart/repo/app/cm.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Give the package a ConfigMap that does not need substitution."
+    },
+    {
+      "path": "overlays/chart/repo/app/hr.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Pass the substituted greeting to the local chart."
+    },
+    {
+      "path": "overlays/chart/repo/app/kustomization.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Include the HelmRelease beside the unrelated ConfigMap."
+    },
+    {
+      "path": "overlays/chart/repo/charts/mychart/Chart.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Declare the chart that needs a greeting."
+    },
+    {
+      "path": "overlays/chart/repo/charts/mychart/templates/cm.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Fail when the released greeting is empty."
+    },
+    {
+      "path": "overlays/chart/repo/flux.yaml",
+      "cases": [
+        "missing-chart-value"
+      ],
+      "purpose": "Require the Secret before rendering the chart values."
+    },
+    {
+      "path": "overlays/configmap-first/supply/values.yaml",
+      "cases": [
+        "configmap-warm"
+      ],
+      "purpose": "Supply a value outside the rendered repository at the same path on every run."
+    },
+    {
+      "path": "overlays/configmap-second/supply/values.yaml",
+      "cases": [
+        "configmap-warm"
+      ],
+      "purpose": "Supply a value outside the rendered repository at the same path on every run."
+    },
+    {
+      "path": "overlays/configmap/repo/flux.yaml",
+      "cases": [
+        "configmap-warm"
+      ],
+      "purpose": "Require the value from the external supplied input."
+    },
+    {
+      "path": "overlays/secret-first/supply/values.yaml",
+      "cases": [
+        "secret-warm"
+      ],
+      "purpose": "Supply a value outside the rendered repository at the same path on every run."
+    },
+    {
+      "path": "overlays/secret-second/supply/values.yaml",
+      "cases": [
+        "secret-warm"
+      ],
+      "purpose": "Supply a value outside the rendered repository at the same path on every run."
+    },
+    {
+      "path": "overlays/secret/repo/flux.yaml",
+      "cases": [
+        "secret-warm"
+      ],
+      "purpose": "Require the value from the external supplied input."
+    },
+    {
+      "path": "overlays/strict/repo/flux.yaml",
+      "cases": [
+        "strict-warm"
+      ],
+      "purpose": "Always evaluate substitutions in the workload."
+    },
+    {
+      "path": "repo/app/cm.yaml",
+      "cases": [
+        "strict-warm",
+        "configmap-warm",
+        "secret-warm"
+      ],
+      "purpose": "Render the substituted value into the ConfigMap."
+    },
+    {
+      "path": "repo/app/kustomization.yaml",
+      "cases": [
+        "strict-warm",
+        "configmap-warm",
+        "secret-warm"
+      ],
+      "purpose": "Apply the workload with a substituted value."
+    },
+    {
+      "path": "repo/kustomization.yaml",
+      "cases": [
+        "strict-warm",
+        "configmap-warm",
+        "secret-warm",
+        "missing-chart-value"
+      ],
+      "purpose": "Apply the selected consumer."
+    }
+  ]
+}

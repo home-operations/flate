@@ -1,0 +1,1 @@
+resources: [generator.yaml, provider.yaml, set.yaml]

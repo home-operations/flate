@@ -29,8 +29,9 @@ func (a *Admission) fullCheckoutView(
 	if !view.Available() || candidate.object.Composition().Composed() {
 		return nil
 	}
+	// Only a projection MUST hold every input file to reuse the admitted view.
 	if gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey ||
-		view != candidate.input && gittree.PreservesFiles(candidate.input, view) {
+		view != candidate.input && (!request.projected || gittree.PreservesFiles(candidate.input, view)) {
 		return view
 	}
 	return nil

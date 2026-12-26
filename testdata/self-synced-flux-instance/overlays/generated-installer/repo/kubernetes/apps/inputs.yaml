@@ -1,0 +1,7 @@
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata:
+  name: main
+  namespace: flux-system
+spec:
+  type: Static

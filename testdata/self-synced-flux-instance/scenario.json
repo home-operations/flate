@@ -98,6 +98,17 @@
         "alerts"
       ],
       "overlay": "alerts-edit"
+    },
+    {
+      "repository": "repo",
+      "name": "generated-installer",
+      "author": "Fixture",
+      "email": "fixture@example.invalid",
+      "time": "2000-01-01T00:07:00Z",
+      "parents": [
+        "base"
+      ],
+      "overlay": "generated-installer"
     }
   ],
   "overlays": [
@@ -132,6 +143,21 @@
     {
       "name": "alerts-edit",
       "directory": "overlays/alerts-edit"
+    },
+    {
+      "name": "generated-installer",
+      "directory": "overlays/generated-installer",
+      "operations": [
+        {
+          "delete": "repo/kubernetes/apps/flux-system/kustomization.yaml"
+        },
+        {
+          "delete": "repo/kubernetes/apps/flux-system/flux-instance/ks.yaml"
+        },
+        {
+          "delete": "repo/kubernetes/apps/network"
+        }
+      ]
     }
   ],
   "cases": [
@@ -501,6 +527,42 @@
           }
         }
       ]
+    },
+    {
+      "name": "generated-installer",
+      "description": "Test from the sync folder when a ResourceSet generates the installer and the root .sourceignore excludes a file.",
+      "setup": [
+        {
+          "commit": "generated-installer"
+        }
+      ],
+      "directory": "@@repo@@",
+      "cache": {
+        "repeat": "reset"
+      },
+      "steps": [
+        {
+          "id": "test-all",
+          "invoke": {
+            "argv": [
+              "test",
+              "all",
+              "--path",
+              "kubernetes/apps",
+              "--cache-dir",
+              "",
+              "--no-progress",
+              "--concurrency",
+              "2"
+            ],
+            "expect": {
+              "stdout": "expect/generated-installer.stdout",
+              "stderr": "expect/generated-installer.stderr",
+              "code": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "files": [
@@ -546,6 +608,20 @@
         "shared-component"
       ],
       "purpose": "The selected workload does not read the edited Component."
+    },
+    {
+      "path": "expect/generated-installer.stderr",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "Independently derived complete result."
+    },
+    {
+      "path": "expect/generated-installer.stdout",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "Independently derived complete result."
     },
     {
       "path": "expect/nested-installer-build.stdout",
@@ -641,6 +717,41 @@
       "purpose": "Authored sync folder package from issue #1806."
     },
     {
+      "path": "overlays/generated-installer/repo/.sourceignore",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "Source filter that excludes the README, from issue #1870."
+    },
+    {
+      "path": "overlays/generated-installer/repo/README.md",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "File that the source filter excludes from the checkout."
+    },
+    {
+      "path": "overlays/generated-installer/repo/kubernetes/apps/inputs.yaml",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "Input provider that names the generated installer."
+    },
+    {
+      "path": "overlays/generated-installer/repo/kubernetes/apps/installers.yaml",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "ResourceSet that generates the installer Kustomization from the provider."
+    },
+    {
+      "path": "overlays/generated-installer/repo/kubernetes/apps/kustomization.yaml",
+      "cases": [
+        "generated-installer"
+      ],
+      "purpose": "Authored package at the sync folder that lists the provider and the ResourceSet."
+    },
+    {
       "path": "overlays/interval/repo/kubernetes/apps/network/sample/ks.yaml",
       "cases": [
         "authored-entry-diff"
@@ -684,7 +795,8 @@
         "authored-entry-diff",
         "unlisted-declaration",
         "nested-installer",
-        "shared-component"
+        "shared-component",
+        "generated-installer"
       ],
       "purpose": "Reduced authored package input."
     },
@@ -710,7 +822,8 @@
         "authored-entry-diff",
         "unlisted-declaration",
         "nested-installer",
-        "shared-component"
+        "shared-component",
+        "generated-installer"
       ],
       "purpose": "Reduced authored package input."
     },

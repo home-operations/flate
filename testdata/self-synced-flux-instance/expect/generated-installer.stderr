@@ -1,0 +1,6 @@
+
+  ⚠ warnings (2)
+    [ConflictingProducers] ResourceSet flux-system/installers: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      entry path "kubernetes/apps", Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+    [ConflictingProducers] ResourceSetInputProvider flux-system/main: conflicting producers; using Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system
+      entry path "kubernetes/apps", Kustomization.kustomize.toolkit.fluxcd.io/flux-system/flux-system

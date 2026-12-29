@@ -13,7 +13,7 @@ require (
 	github.com/alecthomas/chroma/v3 v3.1.1
 	github.com/bmatcuk/doublestar/v4 v4.10.9
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/x/ansi v0.12.2
+	github.com/charmbracelet/x/ansi v0.12.4
 	github.com/controlplaneio-fluxcd/flux-operator v0.65.0
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/distribution/reference v0.6.0

@@ -42,10 +42,18 @@ func GenerateHelmChildren(tb testing.TB, seed uint64) (*testfixture.Generated, [
 	child.Namespace = id.Namespace
 	emitted := fluxKustomization(&child, r.source)
 	template := emitted.DeepCopy()
-	r.release.Spec.Values = nil
-	if mode&templatePath != 0 {
+	var stderr string
+	switch {
+	case mode == dependentReader:
+		r.release.Spec.Values = nil
+	case mode&templatePath != 0:
 		template.Spec.Path = valueExpression
 		r.release.Spec.Values = manifesttest.JSON(map[string]string{providerValue: emitted.Spec.Path})
+	default:
+		stderr = persistenceNotice(
+			staleValueWarning(origSnapshot, id, providerValue),
+			staleValueWarning(currentSnapshot, id, providerValue),
+		)
 	}
 	r.chart.Templates[0].Data = []byte(manifesttest.YAML(template))
 	files := r.files()
@@ -72,7 +80,7 @@ func GenerateHelmChildren(tb testing.TB, seed uint64) (*testfixture.Generated, [
 		for range 2 {
 			r.invoke(
 				r.command.diff(comparisonInput{flag: baseFlag + "=" + plumbing.HEAD.String()}, diffVerb),
-				&CLIProperty{Stdout: &delta},
+				&CLIProperty{Stdout: &delta, Stderr: stderr},
 			)
 		}
 	}
@@ -157,17 +165,13 @@ func (r *releaseRun) releaseReadiness(seed uint64) {
 				map[string]string{providerValue: r.value, chartVersionKey: r.chart.Metadata.Version},
 			),
 		)
-		warnings = append(
-			warnings,
-			fmt.Sprintf(
-				"[%s] %s %s: values not used by the chart\n      %s",
-				manifest.WarnStaleValues,
-				owner.Kind,
-				owner.NamespacedName(),
-				field,
-			),
-		)
+		warnings = append(warnings, staleValueWarning("", owner, field))
 	}
 	r.command.Target = allTarget
 	r.build(nil, "", &CLIProperty{Documents: docs, Stderr: persistenceNotice(warnings...)})
+}
+
+func staleValueWarning(prefix string, owner manifest.NamedResource, field string) string {
+	return fmt.Sprintf("[%s] %s%s %s: values not used by the chart\n      %s",
+		manifest.WarnStaleValues, prefix, owner.Kind, owner.NamespacedName(), field)
 }

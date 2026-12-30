@@ -1,18 +1,28 @@
 package fluxgen
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6/plumbing"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -51,6 +61,59 @@ func GenerateSourceSupply(tb testing.TB, seed uint64) (*testfixture.Generated, [
 	return r.plan, r.want, true
 }
 
+// GenerateSourceCredential fetches a repository that publishes its own supplied SSH Secret.
+func GenerateSourceCredential(tb testing.TB, seed uint64) (*testfixture.Generated, []CLIProperty, bool) {
+	tb.Helper()
+	r := newSourceRun(seed, sourcev1.GitRepositoryKind)
+	r.command.cache = repository
+	git := r.git
+	git.Spec.URL = sshAddress(tb, git.Spec.URL)
+	git.Spec.SecretRef = &meta.LocalObjectReference{Name: r.peer.Name}
+	publishGit(r.plan, git, plumbing.NewBranchReferenceName(r.app.Name), nil)
+
+	// SSH inputs must parse before the file-backed transport can load the fixture.
+	endpoint, err := url.Parse(git.Spec.URL)
+	assert.NoError(tb, err)
+	keySeed := sha256.Sum256([]byte(git.Spec.URL))
+	key := ed25519.NewKeyFromSeed(keySeed[:])
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	assert.NoError(tb, err)
+	public, err := ssh.NewPublicKey(key.Public())
+	assert.NoError(tb, err)
+	auth := &corev1.Secret{
+		Name: git.Spec.SecretRef.Name, Namespace: git.Namespace,
+		StringData: map[string]string{
+			"identity":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+			"known_hosts": knownhosts.Line([]string{endpoint.Host}, public),
+		},
+	}
+	file := auth.Name + ".yaml"
+	entry := path.Join(repository, r.pinnedEntry(r.app.Name))
+	s := &r.plan.Schema
+	s.Inputs = inputsDir
+	s.Commits = append(s.Commits, syncCommit(baseCommit, "", "", 0))
+	r.plan.Files[entry] = manifesttest.Manifests(
+		localGitRepository(r.source), git, fluxKustomization(&r.peer, r.remote), fluxKustomization(&r.app, r.remote),
+	)
+	secret := manifesttest.YAML(auth)
+	r.plan.Files[path.Join(inputsDir, file)] = secret
+	workload := manifesttest.ConfigMap(r.app.Namespace, r.app.Name, map[string]string{providerValue: r.value})
+	copyFiles(r.plan.Files, git.Name, map[string]string{
+		path.Join(r.peer.Path, kustFile): manifesttest.Resources(file),
+		path.Join(r.peer.Path, file):     secret,
+		path.Join(r.app.Path, kustFile):  manifesttest.Resources(file),
+		path.Join(r.app.Path, file):      manifesttest.YAML(workload),
+	})
+	input := path.Join(inputsToken, file)
+	overrides := slices.Sorted(maps.Keys(auth.StringData))
+	for i, field := range overrides {
+		overrides[i] = fmt.Sprintf("%s/%s/%s: %s (%s)", manifest.KindSecret, auth.Namespace, auth.Name, field, input)
+	}
+	stdout := cliModelYAML(tb, r.app.ownedDocuments(tb, workload))
+	r.invokeSupplied(r.command.step(buildVerb, cliScope{}), stdout, input, overrides...)
+	return r.plan, r.want, true
+}
+
 func (r *sourceRun) suppliedRevision(tb testing.TB) {
 	tb.Helper()
 	publishGit(r.plan, r.git, plumbing.NewBranchReferenceName(r.app.Name), nil)
@@ -84,10 +147,7 @@ func (r *sourceRun) suppliedRevision(tb testing.TB) {
 		if side == Head {
 			revision = r.peer.Name
 		}
-		hash := "@@commit:" + revision + "@@"
-		r.git.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: hash}
-		entry := path.Join(r.command.Entry, revision+".yaml")
-		s.Tokens = append(s.Tokens, testfixture.Token{File: path.Join(repository, entry), Sentinel: hash, Value: hash})
+		entry := r.pinnedEntry(revision)
 		return map[string]string{entry: manifesttest.Manifests(localGitRepository(r.source), r.git, reader, config)}
 	})
 	s.Case.Setup = []testfixture.Operation{*route.prepare}
@@ -100,10 +160,21 @@ func (r *sourceRun) suppliedRevision(tb testing.TB) {
 		substitutionKey,
 		input,
 	)
-	inv := r.invoke(
-		r.command.diff(route, diffVerb),
-		&CLIProperty{Stdout: &delta, Stderr: persistenceNotice(precedenceWarning([]string{collision}))},
-	)
+	r.invokeSupplied(r.command.diff(route, diffVerb), delta, input, collision)
+}
+
+func (r *sourceRun) pinnedEntry(revision string) string {
+	hash := "@@commit:" + revision + "@@"
+	r.git.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: hash}
+	entry := path.Join(r.command.Entry, revision+".yaml")
+	token := testfixture.Token{File: path.Join(repository, entry), Sentinel: hash, Value: hash}
+	r.plan.Schema.Tokens = append(r.plan.Schema.Tokens, token)
+	return entry
+}
+
+func (r *sourceRun) invokeSupplied(step testfixture.Step, stdout, input string, collisions ...string) {
+	want := &CLIProperty{Stdout: &stdout, Stderr: persistenceNotice(precedenceWarning(collisions))}
+	inv := r.invoke(step, want)
 	inv.Argv = append(inv.Argv, supplyFlag, input, "--git-depth", "0")
 }
 

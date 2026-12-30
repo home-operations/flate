@@ -28,6 +28,15 @@ func TestE2E_Generated(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // CLI fixtures change process-wide state.
+func TestE2E_UnchangedNamedChild(t *testing.T) {
+	const seed = 16109348839140446731
+	spec := fluxgen.GenerateConstrained(seed, fluxgen.Pair, fluxgen.Choice{
+		Feature: fluxgen.Substitute, Edit: fluxgen.NoOp, Mode: fluxgen.Dirty,
+	})
+	harness.CheckGenerated(t, &spec, harness.GeneratedCutoff(t))
+}
+
 type generatedCaseParent interface {
 	Run(string, func(*testing.T)) bool
 	FailNow()

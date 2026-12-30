@@ -206,10 +206,9 @@ func (r *entryScope) rootEdit(tb testing.TB) {
 	docs := []map[string]any{modeledObject(newDoc)}
 	r.build(nil, "", &CLIProperty{Stdout: jsonOutput(tb, docs), Stderr: persistenceNotice(emptyScanMessage())})
 	route := comparisonInput{flag: baseFlag + "=" + plumbing.HEAD.String()}
-	r.invoke(
-		cmd.diff(route, jsonFormat),
-		&CLIProperty{Before: []map[string]any{modeledObject(oldDoc)}, Documents: docs},
-	)
+	change := documentChange(&diff.Parent{Path: cmd.Entry}, modeledObject(oldDoc), docs[0])
+	report := diffReport{Changes: []diff.Change{change}, Suppressed: []diff.Suppression{}}
+	r.invoke(cmd.diff(route, jsonFormat), &CLIProperty{Stdout: jsonOutput(tb, report)})
 }
 
 func (r *entryScope) missingEnvironment(tb testing.TB) {

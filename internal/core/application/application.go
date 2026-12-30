@@ -1,13 +1,20 @@
 // Package application screens content for possible entry applications.
 package application
 
-import "bytes"
+import (
+	"bytes"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+)
+
+//nolint:gochecknoglobals // The operator group is a variable upstream. Convert it once to avoid a copy per scan.
+var operatorGroup = []byte(fluxopv1.GroupVersion.Group)
 
 // Contains MUST retain producer kinds when templates construct their API groups.
 func Contains(content []byte) bool {
-	if bytes.Contains(content, []byte("kustomize.toolkit.fluxcd.io")) ||
-		bytes.Contains(content, []byte("fluxcd.controlplane.io")) ||
-		bytes.Contains(content, []byte("helm.toolkit.fluxcd.io")) {
+	if bytes.Contains(content, []byte(fluxopv1.FluxKustomizeGroup)) ||
+		bytes.Contains(content, operatorGroup) ||
+		bytes.Contains(content, []byte(fluxopv1.FluxHelmGroup)) {
 		return true
 	}
 	for {
@@ -45,14 +52,14 @@ func producerValue(value []byte) bool {
 	switch {
 	case bytes.HasPrefix(value, []byte("{{")), bytes.HasPrefix(value, []byte("<<")):
 		return true
-	case bytes.HasPrefix(value, []byte("Kustomization")):
-		suffix = value[len("Kustomization"):]
-	case bytes.HasPrefix(value, []byte("FluxInstance")):
-		suffix = value[len("FluxInstance"):]
-	case bytes.HasPrefix(value, []byte("HelmRelease")):
-		suffix = value[len("HelmRelease"):]
-	case bytes.HasPrefix(value, []byte("ResourceSet")):
-		suffix = value[len("ResourceSet"):]
+	case bytes.HasPrefix(value, []byte(fluxopv1.FluxKustomizationKind)):
+		suffix = value[len(fluxopv1.FluxKustomizationKind):]
+	case bytes.HasPrefix(value, []byte(fluxopv1.FluxInstanceKind)):
+		suffix = value[len(fluxopv1.FluxInstanceKind):]
+	case bytes.HasPrefix(value, []byte(fluxopv1.FluxHelmReleaseKind)):
+		suffix = value[len(fluxopv1.FluxHelmReleaseKind):]
+	case bytes.HasPrefix(value, []byte(fluxopv1.ResourceSetKind)):
+		suffix = value[len(fluxopv1.ResourceSetKind):]
 	default:
 		return false
 	}

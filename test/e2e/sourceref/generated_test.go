@@ -164,6 +164,9 @@ func TestE2E_CheckoutMembership(t *testing.T) {
 //nolint:paralleltest // The CLI harness changes process-global state.
 func TestE2E_SourceSupply(t *testing.T) {
 	harness.RunAcquisitions(t, fluxgen.SourceSupplyLayouts, fluxgen.GenerateSourceSupply)
+	t.Run("credential", func(t *testing.T) {
+		harness.RunAcquisitions(t, 1, fluxgen.GenerateSourceCredential)
+	})
 }
 
 //nolint:paralleltest // CLI fixtures change process-wide state.

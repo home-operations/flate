@@ -822,6 +822,8 @@ env TMPDIR=/private/tmp FLATE_TEST_SEED=0 go test -race -count=1 -v ./test/e2e/g
 env TMPDIR=/private/tmp FLATE_TEST_SEED=1 go test -race -count=1 -v ./test/e2e/generated -run '^TestE2E_SourceBindings$/^1$'
 ```
 
+Five more race checks at `e3551e60` used isolated Go overlays. Removing the supplied-data precedence warning broke `VariableReads/2` and `SourceSupply/0`. Omitting the current side of a suppressed diff broke `SourceEntry/2`. Bypassing the kind filter made `GeneratedCLIFilters/329` emit 639 bytes instead of empty stdout. Skipping Helm owner labels broke both builds in `HelmChildren/4`. All five passed without the overlays. Their respective controls (`3`, `1`, `0`, `689`, `0`) passed both ways.
+
 ### Recipe version 4 verification
 
 The full local race run with coverage included the [#1886 regression](#current-github-regressions) and passed all 85 packages, including 11 under `test/e2e`. Go reported 34 skipped tests or subtests outside those 11 packages. Both CLI runs also passed on the exact #1886 replay at seed `10876222919930564606`.
@@ -831,6 +833,17 @@ All 168 corpus cases across 14 native Go fuzz targets passed under the race dete
 Two E2E campaigns preceded the #1886 test addition. The expanded catalog drew seed `7187067968079029010` and passed all 37 Single and 25 Pair rows. Across 125 fresh `TestE2E_InstallerChain` sweeps, 1,000 repositories used 1,000 distinct seeds, 125 per ignore policy. No failures or races were reported.
 
 The build, lint, deadcode, module tidy, Go fix and diff checks passed. `govulncheck ./...` reported no vulnerabilities. All 2,070 Go files, `go.mod` and `go.sum` were unchanged throughout final verification.
+
+### Unchanged named child in a scoped diff
+
+At `e3551e60`, expanded `Generated/Pair/11` seed `16109348839140446731` reproduced a selection defect on both replays. With no edits in the dirty Git comparison, `diff ks a83y-07 --namespace apps-83y` exited 1 because selection skipped the owner of a child whose identity needed no transformation. Named diffs now request the owner's publication before resolving the child. The pinned regression expects exit 0 and no changes. `Selection/58` and `Selection/59` still reject the child when the parent is suspended or blocked by a missing prerequisite, respectively.
+
+```fish
+go test -race -count=1 ./test/e2e/generated -run '^TestE2E_UnchangedNamedChild$'
+for seed in 58 59
+    env FLATE_TEST_SEED=$seed go test -race -count=1 ./test/e2e/scope -run "^TestE2E_Selection\$/^$seed\$"
+end
+```
 
 ### Performance verification
 

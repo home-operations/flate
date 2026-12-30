@@ -87,7 +87,7 @@ func GenerateVariableReads(tb testing.TB, seed uint64) (*testfixture.Generated, 
 		r.plan.Schema.Case.ReuseCache = true
 		m.missingVariable(tb, &r)
 	case repositoryWins, stringDataWins, producedConfig:
-		m.suppliedVariable(&r, mode == producedConfig)
+		m.suppliedVariable(tb, &r, mode == producedConfig)
 	case strictExpressions:
 		m.expressionDefaults(tb, &r)
 	case optionalInput, orderedInputs:
@@ -196,7 +196,8 @@ func (m *substitution) missingVariable(tb testing.TB, r *cliRun) {
 	}
 }
 
-func (m *substitution) suppliedVariable(r *cliRun, produced bool) {
+func (m *substitution) suppliedVariable(tb testing.TB, r *cliRun, produced bool) {
+	tb.Helper()
 	ns, name := m.Reader.Namespace, m.Ref.Name
 	reader := fluxKustomization(&m.Reader, manifest.BootstrapSourceID)
 	reader.Spec.PostBuild = manifesttest.SubstituteFrom(m.Ref.Kind, name)
@@ -213,6 +214,7 @@ func (m *substitution) suppliedVariable(r *cliRun, produced bool) {
 	owners := []manifest.NamedResource{id}
 	var docs []map[string]any
 	var notices []string
+	var secret *corev1.Secret
 	if m.Ref.Kind == manifest.KindConfigMap {
 		value := map[string]string{substitutionKey: m.Value}
 		input := manifesttest.YAML(manifesttest.ConfigMap(ns, name, value))
@@ -237,13 +239,13 @@ func (m *substitution) suppliedVariable(r *cliRun, produced bool) {
 	} else {
 		values[m.Child.Name] = "${" + providerValue + ":=" + m.Reader.Name + "}"
 		answer[m.Child.Name] = m.Reader.Name
-		data := &corev1.Secret{
+		secret = &corev1.Secret{
 			Name:       name,
 			Namespace:  ns,
 			Data:       map[string][]byte{substitutionKey: []byte(m.Reader.Name), providerValue: []byte(m.Child.Name)},
 			StringData: map[string]string{substitutionKey: m.Value, providerValue: ""},
 		}
-		r.plan.Files[path.Join(inputsDir, file)] = manifesttest.YAML(data)
+		r.plan.Files[path.Join(inputsDir, file)] = manifesttest.YAML(secret)
 	}
 	files[path.Join(m.Reader.Path, file)] = manifesttest.YAML(manifesttest.ConfigMap(ns, m.Output, values))
 	copyFiles(r.plan.Files, repository, files)
@@ -257,6 +259,12 @@ func (m *substitution) suppliedVariable(r *cliRun, produced bool) {
 		if produced {
 			inv.Argv = append(inv.Argv, "--log-level", "warn")
 		}
+	}
+	if secret != nil {
+		doc := manifesttest.Document(secret)
+		assert.NoError(tb, unstructured.SetNestedField(doc, "!", "data", providerValue))
+		r.edit(path.Join(m.Entry, m.Output+".yaml"), manifesttest.YAML(doc))
+		r.build(&m.Reader, "", &CLIProperty{Documents: docs})
 	}
 }
 
@@ -485,9 +493,6 @@ func (m *substitution) variableBuilds(r *cliRun, mode uint64, docs []map[string]
 	if mode == absentPostBuild || mode >= suppliedVariable {
 		warning = persistenceNotice()
 	}
-	if mode == alwaysVariable {
-		flags = append(flags, strictSubstitutions)
-	}
 	build := func(skip string, visible []map[string]any) *testfixture.Invocation {
 		r.command.Skip.Argument = &skip
 		inv := r.build(nil, "", &CLIProperty{Documents: visible, Stderr: warning})
@@ -496,6 +501,11 @@ func (m *substitution) variableBuilds(r *cliRun, mode uint64, docs []map[string]
 	}
 	build("", docs)
 	if mode >= sealedVariable && mode <= alwaysVariable {
+		allowSecret(build("", docs))
+	}
+	if mode == inlineVariable || mode == alwaysVariable {
+		flags = append(flags, strictSubstitutions)
+		build("", docs)
 		allowSecret(build("", docs))
 	}
 	if mode == sealedVariable {

@@ -70,6 +70,8 @@ func GenerateProducer(tb testing.TB, seed uint64) (*testfixture.Generated, []CLI
 	}
 	if role != inheritedInput {
 		run.concurrentReads(&now.build)
+		permitted := run.build(nil, "", &now.build)
+		permitted.Argv = append(permitted.Argv, "--allow-missing-kinds", m.Ref.Kind)
 	}
 	count := 1
 	if role == inheritedInput {

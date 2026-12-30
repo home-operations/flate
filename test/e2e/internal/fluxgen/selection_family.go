@@ -8,6 +8,7 @@ import (
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/home-operations/flate/internal/engine/diff"
@@ -165,8 +166,8 @@ func (r *entryScope) selectedPrerequisite(
 		all = append(all, selected[0], modeledObject(root))
 	}
 	files[path.Join(parent.Path, file)] = manifesttest.YAML(declared)
-	copyFiles(r.plan.Files, repository, files)
 	r.invoke(cmd.build(), want)
+	named := *cmd
 	if mode != failedParent {
 		r.invoke(cmd.step(testVerb, cmd.Scope), &CLIProperty{Stdout: passedTests(target.identity())})
 		cmd.Target, cmd.Scope = allTarget, cliScope{}
@@ -175,4 +176,23 @@ func (r *entryScope) selectedPrerequisite(
 		issue := "\n" + missingInputRow("", missing, actor.NamespacedName()) + persistenceNotice() + blockedSummary
 		r.invoke(cmd.build(), &CLIProperty{Code: 1, Stdout: jsonOutput(tb, all), Stderr: issue})
 	}
+	miss := selectionMiss(target.identity().Kind, target.Name, true)
+	root.Spec.Suspend = mode == failedParent
+	if !root.Spec.Suspend {
+		gate := testutil.KustomizationID(parent.Namespace, r.value)
+		root.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: gate.Name}}
+		failure := dependencyFailure{
+			inputs:  []manifest.NamedResource{gate},
+			blocked: []string{parent.identity().NamespacedName()},
+		}
+		const sides = 2
+		issues := failure.diagnostic(origSnapshot) + failure.diagnostic(currentSnapshot)
+		miss.Stderr = issues + miss.Stderr + failure.summary(sides)
+	}
+	disabled := maps.Clone(files)
+	disabled[file] = manifesttest.YAML(root)
+	disabled[path.Join(parent.Path, kustFile)] = manifesttest.Resources(file)
+	route := directoryComparison(r.plan, named.Entry, disabled, files)
+	r.editFiles(files, disabled)
+	r.invoke(named.diff(route, diffVerb), miss)
 }

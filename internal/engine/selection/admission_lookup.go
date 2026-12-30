@@ -110,10 +110,15 @@ func (c *admissionClosure) qualifyPendingSelection(
 	id manifest.NamedResource, record *manifest.DiscoveryRecord, restricted bool,
 ) {
 	facts, known := c.catalogOccurrence(id)
-	if !known || !facts.RequiresBuild {
+	if !known {
 		return
 	}
 	request := c.session.request
+	// A named diff needs the owner's publication even when the child's identity needs no transformation.
+	needsOwner := facts.RequiresBuild || restricted && request.Changed && c.session.RequestsNamedRoot(id)
+	if !needsOwner {
+		return
+	}
 	changed := request.Changed && request.MatchesScope(id)
 	for owner, production := range PendingPackageProductions(id, record) {
 		lookup := false

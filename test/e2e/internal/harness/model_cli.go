@@ -14,6 +14,7 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/home-operations/flate/internal/cli"
+	"github.com/home-operations/flate/internal/cli/output"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
@@ -116,6 +117,14 @@ func CheckModelDocuments(t *testing.T, results []Result, want []fluxgen.CLIPrope
 			assertStream(t, result.Step+" stdout", *property.Stdout, result.Stdout)
 			continue
 		}
+		if len(property.Documents) == 0 {
+			var empty string
+			if property.Format == string(output.FormatJSON) {
+				empty = "[]\n"
+			}
+			assertStream(t, result.Step+" stdout", empty, result.Stdout)
+			continue
+		}
 		documents, err := modelDocuments(property.Format, result.Stdout)
 		assert.NoError(t, err)
 		assert.Diff(t, canonicalDocuments(t, documents), canonicalDocuments(t, property.Documents))
@@ -124,7 +133,7 @@ func CheckModelDocuments(t *testing.T, results []Result, want []fluxgen.CLIPrope
 
 func modelDocuments(format, input string) ([]document, error) {
 	var docs []document
-	if format == "json" {
+	if format == string(output.FormatJSON) {
 		err := decodeArray(input, &docs)
 		return docs, err
 	}

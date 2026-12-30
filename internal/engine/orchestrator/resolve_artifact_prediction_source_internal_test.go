@@ -7,6 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -14,6 +20,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -23,36 +30,46 @@ func TestResolve_ArtifactPredictionSource(t *testing.T) {
 		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"producer.yaml",
-				testutil.KustomizationYAML(
-					"producer",
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./producer\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+					"producer",
+					"./producer",
+					manifesttest.GitSource("flux-system", "flux-system"),
 				),
 			)
 			testutil.WriteFile(
 				t,
 				root,
 				"producer/kustomization.yaml",
-				"namespace: apps\nresources: [generator.yaml, reader.yaml]\n",
+				manifesttest.YAML(
+					types.Kustomization{Namespace: "apps", Resources: []string{"generator.yaml", "reader.yaml"}},
+				),
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"producer/generator.yaml",
-				"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator}\nspec:\n  pathPattern: '@repo/{app}'\n  artifacts: [{name: 'app-{app}'}]\n",
+				&watcherv1.ArtifactGenerator{
+					Name: "generator",
+					Spec: watcherv1.ArtifactGeneratorSpec{
+						PathPattern:     "@repo/{app}",
+						OutputArtifacts: []watcherv1.OutputArtifact{{Name: "app-{app}"}},
+					},
+				},
 			)
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"producer/reader.yaml",
-				testutil.KustomizationYAML(
-					"reader",
+				manifesttest.KustomizationFrom(
 					"apps",
-					"  path: ./workload\n  sourceRef: {kind: ExternalArtifact, name: app-api}\n",
+					"reader",
+					"./workload",
+					kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "app-api"},
 				),
 			)
 			cfg := treeConfig{CacheDir: t.TempDir(), Concurrency: 2, Path: root, RepoRoot: root}
@@ -255,7 +272,7 @@ func testResolveOptionalForceCutInvalidationCase(
 		}
 		data := map[string]any{"GREETING": "exact"}
 		if (*testCaseInput.kind) == manifest.KindHelmRelease {
-			data = map[string]any{"values.yaml": "greeting: exact"}
+			data = map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"greeting": "exact"})}
 		}
 		controllertest.Emit(
 			t.Context(),

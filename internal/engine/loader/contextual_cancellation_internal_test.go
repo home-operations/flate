@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -36,8 +38,8 @@ func TestResolveAuthored_CancellationDuringRound(t *testing.T) {
 	defer cancel()
 	input := &contextualCancellationFS{
 		FS: fstest.MapFS{
-			"kustomization.yaml":       {Data: []byte("resources: []\n")},
-			"round/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"kustomization.yaml":       {Data: []byte(manifesttest.Resources())},
+			"round/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}, cancel: cancel, target: "round/kustomization.yaml",
 	}
 	st := store.New()

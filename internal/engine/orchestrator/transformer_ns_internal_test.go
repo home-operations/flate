@@ -3,11 +3,22 @@ package orchestrator
 import (
 	"slices"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,64 +29,65 @@ func TestOrchestrator_TransformerTargetNamespace(t *testing.T) {
 	assert.Diff(t, hrIDs(&Orchestrator{store: store.New()}), []string(nil))
 	dir := t.TempDir()
 
-	testutil.WriteFile(t, dir, "transformers/kustomization.yaml", "resources:\n  - ./transformer.yaml\n")
-	testutil.WriteFile(t, dir, "transformers/transformer.yaml", `apiVersion: builtin
-kind: NamespaceTransformer
-metadata:
-  name: apply-ns
-  namespace: .invalid
-fieldSpecs:
-  - path: metadata/name
-    kind: Namespace
-    create: true
-  - path: spec/targetNamespace
-    group: kustomize.toolkit.fluxcd.io
-    kind: Kustomization
-    create: true
-`)
+	testutil.WriteFile(t, dir, "transformers/kustomization.yaml", manifesttest.Resources("./transformer.yaml"))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"transformers/transformer.yaml",
+		manifesttest.Builtin(
+			"apply-ns",
+			&builtins.NamespaceTransformerPlugin{
+				FieldSpecs: []types.FieldSpec{
+					{Path: "metadata/name", Kind: "Namespace", CreateIfNotPresent: true},
+					{
+						Path:               "spec/targetNamespace",
+						Group:              "kustomize.toolkit.fluxcd.io",
+						Kind:               kustomizev1.KustomizationKind,
+						CreateIfNotPresent: true,
+					},
+				},
+				Namespace: ".invalid",
+			},
+		),
+	)
 
-	testutil.WriteFile(t, dir, "apps/myapp/kustomization.yaml", `resources:
-  - ./namespace.yaml
-  - ./myapp/ks.yaml
-transformers:
-  - ./transformers
-`)
-	testutil.WriteFile(t, dir, "apps/myapp/namespace.yaml", `apiVersion: v1
-kind: Namespace
-metadata:
-  name: .invalid
-`)
-	testutil.WriteFile(t, dir, "apps/myapp/transformers/kustomization.yaml", `namespace: myns
-resources:
-  - ../../../transformers
-`)
-
-	// Namespace prediction MUST qualify a leaf with no structural parent before its first render.
 	testutil.WriteFile(
 		t,
 		dir,
-		"apps/myapp/myapp/ks.yaml",
-		testutil.KustomizationYAML(
-			"myapp",
-			"flux-system",
-			"  path: ./apps/myapp/myapp/app\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n    namespace: flux-system\n",
+		"apps/myapp/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Resources:    []string{"./namespace.yaml", "./myapp/ks.yaml"},
+				Transformers: []string{"./transformers"},
+			},
 		),
 	)
-	testutil.WriteFile(t, dir, "apps/myapp/myapp/app/kustomization.yaml", "resources:\n  - ./helmrelease.yaml\n")
-	testutil.WriteFile(t, dir, "apps/myapp/myapp/app/helmrelease.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: myapp
-spec:
-  interval: 1h
-  chart:
-    spec:
-      chart: ./charts/myapp
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-`)
-	testutil.WriteFile(t, dir, "charts/myapp/Chart.yaml", "apiVersion: v2\nname: myapp\nversion: 1.0.0\n")
-	testutil.WriteFile(t, dir, "charts/myapp/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: chart-output}\n")
+	testutil.WriteManifests(t, dir, "apps/myapp/namespace.yaml", &corev1.Namespace{Name: ".invalid"})
+	testutil.WriteFile(
+		t,
+		dir,
+		"apps/myapp/transformers/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "myns", Resources: []string{"../../../transformers"}}),
+	)
+
+	// Namespace prediction MUST qualify a leaf with no structural parent before its first render.
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/myapp/myapp/ks.yaml",
+		manifesttest.KustomizationFrom(
+			"flux-system",
+			"myapp",
+			"./apps/myapp/myapp/app",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		),
+	)
+	testutil.WriteFile(t, dir, "apps/myapp/myapp/app/kustomization.yaml", manifesttest.Resources("./helmrelease.yaml"))
+	myapp := testutil.HelmRelease("myapp", "", "./charts/myapp", manifest.BootstrapSourceID)
+	myapp.Spec.Interval.Duration = time.Hour
+	testutil.WriteManifests(t, dir, "apps/myapp/myapp/app/helmrelease.yaml", myapp)
+	testutil.WriteFile(t, dir, "charts/myapp/Chart.yaml", manifesttest.ChartMetadata("myapp", "1.0.0"))
+	testutil.WriteManifests(t, dir, "charts/myapp/templates/cm.yaml", manifesttest.ConfigMap("", "chart-output", nil))
 
 	renderedSingleton1, err := renderTreesForTest(t.Context(), t,
 		[]Tree{{Path: dir, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}}},
@@ -121,21 +133,25 @@ spec:
 		t,
 		dir,
 		"apps/shared/kustomization.yaml",
-		"namespace: other\nresources: [../myapp/myapp/ks.yaml]\npatches:\n- target: {kind: Kustomization}\n  patch: |-\n    - op: add\n      path: /spec/targetNamespace\n      value: other\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: "other",
+				Resources: []string{"../myapp/myapp/ks.yaml"},
+				Patches: []types.Patch{
+					{
+						Target: &types.Selector{Kind: kustomizev1.KustomizationKind},
+						Patch:  manifesttest.JSONPatch("add", "/spec/targetNamespace", "other"),
+					},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"cluster/ks.yaml",
-		testutil.KustomizationYAML(
-			"cluster-a",
-			"flux-system",
-			"  {path: ./apps/myapp}\n",
-		)+"---\n"+testutil.KustomizationYAML(
-			"cluster-b",
-			"flux-system",
-			"  {path: ./apps/shared}\n",
-		),
+		manifesttest.Kustomization("flux-system", "cluster-a", "./apps/myapp"),
+		manifesttest.Kustomization("flux-system", "cluster-b", "./apps/shared"),
 	)
 	path := dir + "/cluster"
 	renderedSingleton2, err := renderTreesForTest(t.Context(), t,
@@ -194,12 +210,15 @@ func testOrchestratorTransformerTargetNamespaceChangedOnlySecondSource(
 ) {
 	t.Helper()
 
-	testutil.WriteFile(
-		t, (*testCaseInput.dir), "apps/myapp/myapp/ks.yaml",
-		testutil.KustomizationYAML(
-			"myapp",
+	testutil.WriteManifests(
+		t,
+		(*testCaseInput.dir),
+		"apps/myapp/myapp/ks.yaml",
+		manifesttest.KustomizationFrom(
 			"flux-system",
-			"  path: ./apps/myapp/myapp/app\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n",
+			"myapp",
+			"./apps/myapp/myapp/app",
+			manifesttest.GitSource("", "flux-system"),
 		),
 	)
 	for _, ns := range []string{"myns", "other"} {
@@ -207,12 +226,7 @@ func testOrchestratorTransformerTargetNamespaceChangedOnlySecondSource(
 			t,
 			(*testCaseInput.dir),
 			"cluster/source-"+ns+".yaml",
-			`apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: `+ns+`}
-spec:
-  url: https://fixture.invalid/cluster
-`,
+			manifesttest.YAML(manifesttest.GitRepository(ns, "flux-system", "https://fixture.invalid/cluster")),
 		)
 	}
 	const dirty = "cluster/source-other.yaml"
@@ -229,7 +243,7 @@ spec:
 	}
 	for _, ns := range []string{"myns", "other"} {
 		source := manifest.NamedResource{
-			Group:     "source.toolkit.fluxcd.io",
+			Group:     sourcev1.GroupVersion.Group,
 			Kind:      manifest.KindGitRepository,
 			Namespace: ns,
 			Name:      "flux-system",

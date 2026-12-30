@@ -3,6 +3,8 @@ package resourceset_test
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -83,7 +85,7 @@ func testStoreResolverSelectorInputsDistinctSelectorsAndLiveProviders(
 	}
 	fresh := *(*testCaseInput.db)
 	fresh.Labels = map[string]string{"role": "web"}
-	fresh.DefaultValues = fluxopv1.ResourceSetInput{"value": jsonTmpl(t, `"updated"`)}
+	fresh.DefaultValues = fluxopv1.ResourceSetInput{"value": manifesttest.JSON("updated")}
 	st.AddObject(&fresh)
 	got, err := resolve(fluxopv1.InputProviderReference{Selector: (*testCaseInput.selected)}, (*testCaseInput.scope))
 	assert.NoError(t, err)
@@ -132,7 +134,7 @@ func TestStoreResolver_CollectionAssessmentTotal(t *testing.T) {
 				Name:              "reader",
 				Namespace:         "apps",
 				InputsFrom:        []fluxopv1.InputProviderReference{{Selector: tc.selector}},
-				ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n",
+				ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", nil)),
 			}
 			var reads store.ReadSet
 			reads.Init(st, rs.Named(), nil)
@@ -155,7 +157,7 @@ func TestStoreResolver_SelectorInputs(t *testing.T) {
 		Name:          "db",
 		Namespace:     "apps",
 		Labels:        map[string]string{"role": "db"},
-		DefaultValues: fluxopv1.ResourceSetInput{"value": jsonTmpl(t, `"first"`)},
+		DefaultValues: fluxopv1.ResourceSetInput{"value": manifesttest.JSON("first")},
 	}
 	web := *db
 	web.Name, web.Labels = "web", map[string]string{"role": "web"}

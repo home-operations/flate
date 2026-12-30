@@ -5,8 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -14,19 +20,33 @@ func testSuppliedSourceCycle(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t,
+	testutil.WriteManifests(
+		t,
 		root,
 		"consumer.yaml",
-		testutil.KustomizationYAML("consumer",
+		manifesttest.KustomizationFrom(
 			"apps",
-			"  path: ./app\n  sourceRef: {kind: ExternalArtifact, name: a}\n"))
+			"consumer",
+			"./app",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "a"},
+		),
+	)
 	var stream strings.Builder
 	for _, pair := range [][2]string{{"a", "b"}, {"b", "a"}} {
-		stream.WriteString("---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: ExternalArtifact\nmetadata: {name: " +
-			pair[0] +
-			", namespace: apps}\nspec: {sourceRef: {kind: ExternalArtifact, name: " +
-			pair[1] +
-			"}}\n")
+		stream.WriteString(
+			"---\n" + manifesttest.Manifests(
+				&sourcev1.ExternalArtifact{
+					Name:      pair[0],
+					Namespace: "apps",
+					Spec: sourcev1.ExternalArtifactSpec{
+						SourceRef: &fluxmeta.NamespacedObjectKindReference{
+							Kind: sourcev1.ExternalArtifactKind,
+							Name: pair[1],
+						},
+					},
+				},
+			),
+		)
 	}
 	inputs, err := loader.LoadDocuments(t.Context(), strings.NewReader(stream.String()), "supply.yaml")
 	if err != nil {

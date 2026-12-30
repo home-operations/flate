@@ -3,13 +3,15 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -24,8 +26,16 @@ func TestRenderTrees_DiscoveryCancellationWork(t *testing.T) {
 	}))
 	defer server.Close()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml",
-		fmt.Sprintf("configMapGenerator: [{name: remote, envs: [%s]}]\n", server.URL))
+	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "remote", EnvSources: []string{server.URL}}},
+			},
+		),
+	)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)

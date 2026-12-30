@@ -13,6 +13,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/source"
@@ -22,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -35,23 +39,24 @@ func TestRun_RemoteInputFailure(t *testing.T) {
 	)
 	defer server.Close()
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"flux.yaml",
-		testutil.KustomizationYAML("owner", "apps", "  path: ./apps\n  interval: 5m\n"),
-	)
-	testutil.WriteFile(
+	owner := manifesttest.Kustomization("apps", "owner", "./apps")
+	owner.Spec.Interval.Duration = 5 * time.Minute
+	testutil.WriteManifests(t, root, "flux.yaml", owner)
+	testutil.WriteManifests(
 		t,
 		root,
 		"orphan.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: orphan, namespace: apps}\ndata: {VALUE: orphan}\n",
+		manifesttest.ConfigMap("apps", "orphan", map[string]string{"VALUE": "orphan"}),
 	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		fmt.Sprintf("configMapGenerator:\n- name: remote\n  envs: [%s]\n", server.URL),
+		manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "remote", EnvSources: []string{server.URL}}},
+			},
+		),
 	)
 	st := store.New()
 	result, err := discovery.Run(t.Context(), discovery.Config{Path: root, RepoRoot: root, Store: st})
@@ -88,7 +93,15 @@ func TestRun_BuiltRemoteGenerator(t *testing.T) {
 	const root = "/virtual/remote-generator"
 	input := fstest.MapFS{
 		"kustomization.yaml": {
-			Data: []byte(fmt.Sprintf("configMapGenerator: [{name: generated, files: [chosen=%s]}]\n", server.URL)),
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "generated", FileSources: []string{"chosen=" + server.URL}},
+						},
+					},
+				),
+			),
 		},
 	}
 	st := store.New()
@@ -157,52 +170,55 @@ func TestRun_MarkerlessRemoteOwnership(t *testing.T) {
 				Content:  "remote-ownership-generation",
 				Revision: "fixed",
 				FS: fstest.MapFS{
-					"base/kustomization.yaml": {Data: []byte("resources: [bundle.yaml]\n")},
-					"base/bundle.yaml": {
-						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: admitted, namespace: apps}\ndata: {value: remote}\n",
-						),
-					},
+					"base/kustomization.yaml": {Data: []byte(manifesttest.Resources("bundle.yaml"))},
+					"base/bundle.yaml": manifesttest.ManifestFile(
+						manifesttest.ConfigMap("apps", "admitted", map[string]string{"value": "remote"}),
+					),
 				},
 			}, nil
 		},
 	)
 	root := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"flux/owner.yaml",
-		testutil.KustomizationYAML(
-			"owner",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "owner", "./apps", manifesttest.GitSource("", "flux-system")),
 	)
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [owner.yaml, "+server.URL+"/org/repo/base]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/kustomization.yaml",
+		manifesttest.Resources("owner.yaml", server.URL+"/org/repo/base"),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/kustomization.yaml",
-		"namespace: apps\nresources: [release.yaml, repository.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{Namespace: "apps", Resources: []string{"release.yaml", "repository.yaml"}},
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/release.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: remote}\nspec: {chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: remote}}}}\n",
+	remote := testutil.HelmRelease(
+		"remote",
+		"",
+		"demo",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "remote"},
 	)
+	remote.Spec.Interval.Duration = 0
+	testutil.WriteManifests(t, root, "apps/release.yaml", remote)
 	testutil.WriteFile(
 		t,
 		root,
 		"apps/repository.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: {name: remote}\nspec: {url: https://fixture.invalid/charts}\n",
+		manifesttest.YAML(
+			&sourcev1.HelmRepository{
+				Name: "remote",
+				Spec: sourcev1.HelmRepositorySpec{URL: "https://fixture.invalid/charts"},
+			},
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"unowned/sibling.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unowned, namespace: apps}\n",
-	)
+	testutil.WriteManifests(t, root, "unowned/sibling.yaml", manifesttest.ConfigMap("apps", "unowned", nil))
 	st := store.New()
 	result, err := discovery.Run(
 		t.Context(),

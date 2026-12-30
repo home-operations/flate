@@ -3,9 +3,11 @@ package helm
 import (
 	"bytes"
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/pkg/manifest"
@@ -13,32 +15,9 @@ import (
 
 const valuesToken = ".Values"
 
-// StaleValuePaths returns the top-level release-value keys a HelmRelease supplies
-// that NO chart template references — the #744 signal that an override has gone
-// stale (a key renamed/removed when the chart was upgraded silently does
-// nothing) or was never consumed.
-//
-// It measures actual consumption, not schema shape: it scans every template in
-// the chart and its (sub)charts for a `.Values.<key>` reference (dotted, or a
-// quoted "<key>" for index/pluck/hasKey/dig forms). A key referenced nowhere is
-// reported. This is what a values.schema.json can't tell us — real charts ship
-// incomplete, open schemas that permit (but never consume) extra keys, so a
-// dead key like a renamed override passes schema validation untouched.
-//
-// Top-level only, and deliberately conservative to avoid false positives:
-//   - Keys addressed to a subchart (a dependency name/alias) or Helm's shared
-//     "global" are always treated as used — the subchart consumes them.
-//   - Keys gating a dependency are always treated as used: the top-level
-//     segment of the root chart's dependencies[].condition paths, and "tags"
-//     when any dependency in the tree declares tags — Helm's dependency
-//     evaluation consumes them without any template naming them (#930).
-//   - If the chart accesses `.Values` opaquely — ranges/dumps the whole map
-//     (toYaml .Values), binds it to a variable, or indexes it with a non-literal
-//     key — we can't statically prove any key unused, so we report NOTHING.
-//
-// Schema-independent and advisory only: fail-open (nil) on a load error or a
-// chart with no templates. The controller surfaces the result as a
-// manifest.Warning; this function never logs or fails a render.
+// StaleValuePaths must remain advisory. Open schemas can accept unused keys,
+// and Helm consumes dependency names, conditions and tags outside templates.
+// Opaque access to the values map precludes proving any key unused.
 func (c *Client) StaleValuePaths(
 	ctx context.Context,
 	hr *manifest.HelmRelease,
@@ -73,6 +52,39 @@ func requiresChartLoader(ch *chart.Chart) bool {
 	return slices.ContainsFunc(ch.Dependencies(), requiresChartLoader)
 }
 
+var tplValuePath = regexp.MustCompile(`\btpl\s+(?:\(\s*)?\$?\.Values\.(\w+(?:\.\w+)*)`)
+
+var tplAction = regexp.MustCompile(`(?s){{.*?}}`)
+
+// Chart analysis is shared across releases. Keep only the default actions
+// and retain the path even when only a release override supplies a template.
+func tplActions(value any) string {
+	text, _ := value.(string)
+	return strings.Join(tplAction.FindAllString(text, -1), "\n")
+}
+
+// Subchart tpl paths resolve against their own values.
+func tplDefaults(ch *chart.Chart) map[string]string {
+	var defaults map[string]string
+	for _, file := range ch.Templates {
+		if file == nil || !bytes.Contains(file.Data, []byte("tpl")) {
+			continue
+		}
+		for _, match := range tplValuePath.FindAllSubmatch(file.Data, -1) {
+			path := string(match[1])
+			if _, ok := defaults[path]; ok {
+				continue
+			}
+			if defaults == nil {
+				defaults = make(map[string]string)
+			}
+			value, _ := common.Values(ch.Values).PathValue(path)
+			defaults[path] = tplActions(value)
+		}
+	}
+	return defaults
+}
+
 func (a *chartAnalysis) unreferencedValuePaths(values map[string]any) []string {
 	if a.Templates == "" {
 		return nil
@@ -84,6 +96,26 @@ func (a *chartAnalysis) unreferencedValuePaths(values map[string]any) []string {
 		}
 		if !valuesKeyReferenced(a.Templates, k) {
 			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	for path, text := range a.TplDefaults {
+		if override, err := common.Values(values).PathValue(path); err == nil {
+			text = tplActions(override)
+		}
+		if text == "" {
+			continue
+		}
+		if opaqueValuesAccess([]byte(text)) {
+			return nil
+		}
+		out = slices.DeleteFunc(out, func(key string) bool {
+			return valuesKeyReferenced(text, key)
+		})
+		if len(out) == 0 {
+			return nil
 		}
 	}
 	slices.Sort(out)

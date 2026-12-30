@@ -8,12 +8,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"oras.land/oras-go/v2/errdef"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,8 +25,8 @@ func TestRender_OversizedFrameMetadata(t *testing.T) {
 	renderer := newTestTreeCache(t, "")
 	name := strings.Repeat("<", (16<<20)/6+1) + ".yaml"
 	source := &store.SourceArtifact{LocalPath: "/source", FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [" + name + "]\n")},
-		name:                 {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: valid}\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources(name))},
+		name:                 manifesttest.ManifestFile(manifesttest.ConfigMap("", "valid", nil)),
 	}}
 	input := RenderRequest{Source: source, SubPath: "."}
 	request, err := renderer.prepareRender(t.Context(), &input)
@@ -52,7 +55,7 @@ func TestRender_OversizedFrameMetadata(t *testing.T) {
 	assert.Diff(
 		t,
 		result.docs[0].Document,
-		map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "valid"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "valid", nil)),
 	)
 	_, _, _, err = renderer.owner.Blob(
 		t.Context(),
@@ -73,8 +76,8 @@ func TestRecordRender_OversizedFrameMetadata(t *testing.T) {
 	root := testutil.WriteTree(
 		t,
 		map[string]string{
-			"kustomization.yaml": "resources: [cm.yaml]\n",
-			"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: valid}\n",
+			"kustomization.yaml": manifesttest.Resources("cm.yaml"),
+			"cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "valid", nil)),
 		},
 	)
 	input := RenderRequest{Source: localSource(t, root), SubPath: "."}
@@ -153,12 +156,15 @@ func TestApplicationReceipt_OversizedFrameMetadata(t *testing.T) {
 		Producer:    owner,
 		Root:        owner,
 		Records:     emptyRenderInventory,
-		Application: map[string]any{"kind": "Kustomization"},
+		Application: map[string]any{"kind": kustomizev1.KustomizationKind},
 	}
 	prior, err := renderer.ApplicationReceipt(t.Context(), input, evidence, []string{"producer.yaml"})
 	assert.NoError(t, err)
 	assert.NoError(t, renderer.RecordEntry(t.Context(), prior.Receipt, nil))
-	evidence.Application = map[string]any{"kind": "Kustomization", "description": strings.Repeat("x", 16<<20)}
+	evidence.Application = map[string]any{
+		"kind":        kustomizev1.KustomizationKind,
+		"description": strings.Repeat("x", 16<<20),
+	}
 	unavailable, err := renderer.ApplicationReceipt(t.Context(), input, evidence, []string{"producer.yaml"})
 	assert.NoError(t, err)
 	assert.Equal(t, unavailable.Receipt == nil, true)

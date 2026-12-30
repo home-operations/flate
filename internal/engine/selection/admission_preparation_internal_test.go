@@ -7,6 +7,14 @@ import (
 	"testing"
 	"testing/fstest"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -61,18 +69,34 @@ func TestAdmission_ConsumedSourceReplacementInvalidatesPreparation(t *testing.T)
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: consumer, namespace: apps}\n" +
-				"spec:\n" +
-				"  path: ./app\n" +
-				"  postBuild:\n" +
-				"    substituteFrom: [{kind: ConfigMap, name: absent, optional: true}]\n")},
-			"open.yaml": {Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSet\n" +
-				"metadata: {name: open, namespace: apps}\n" +
-				"spec: {resources: []}\n")},
-			"index.yaml": {Data: []byte("apiVersion: source.toolkit.fluxcd.io/v1\n" + "kind: HelmRepository\n" +
-				"metadata: {name: index, namespace: apps}\n" +
-				"spec: {url: https://fixture.invalid/charts}\n")},
+			"consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./app",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{
+								{Kind: "ConfigMap", Name: "absent", Optional: true},
+							},
+						},
+					},
+				},
+			),
+			"open.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "open",
+					Namespace: "apps",
+					Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+				},
+			),
+			"index.yaml": manifesttest.ManifestFile(
+				&sourcev1.HelmRepository{
+					Name:      "index",
+					Namespace: "apps",
+					Spec:      sourcev1.HelmRepositorySpec{URL: "https://fixture.invalid/charts"},
+				},
+			),
 		}},
 	)
 	consumer := manifest.NamedResource{
@@ -161,8 +185,8 @@ func TestAdmission_ConsumedSourceReplacementInvalidatesPreparation(t *testing.T)
 	)
 	assert.NoError(t, err)
 	producer := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
-		Kind:      "ResourceSet",
+		Group:     fluxopv1.GroupVersion.Group,
+		Kind:      fluxopv1.ResourceSetKind,
 		Namespace: "apps",
 		Name:      "open",
 	}
@@ -371,11 +395,7 @@ func TestAdmission_NewGenerationUsesCurrentProducer(t *testing.T) {
 			previous := &manifest.Kustomization{Name: "previous", Namespace: "apps"}
 			selected := &manifest.Kustomization{Name: "selected", Namespace: "apps"}
 			child := &manifest.Kustomization{Name: "child", Namespace: "apps", Path: "app"}
-			document := map[string]any{
-				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-				"metadata": map[string]any{"name": child.Name, "namespace": child.Namespace},
-				"spec":     map[string]any{"path": child.Path},
-			}
+			document := manifesttest.Document(manifesttest.Kustomization(child.Namespace, child.Name, child.Path))
 			for _, object := range []manifest.BaseManifest{previous, selected} {
 				st.AddObject(object)
 			}
@@ -425,18 +445,34 @@ func TestAdmission_UnrelatedSourcePublicationPreservesProof(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\n" + "kind: Kustomization\n" +
-				"metadata: {name: consumer, namespace: apps}\n" +
-				"spec:\n" +
-				"  path: ./app\n" +
-				"  postBuild:\n" +
-				"    substituteFrom: [{kind: ConfigMap, name: absent, optional: true}]\n")},
-			"open.yaml": {Data: []byte("apiVersion: fluxcd.controlplane.io/v1\n" + "kind: ResourceSet\n" +
-				"metadata: {name: open, namespace: apps}\n" +
-				"spec: {resources: []}\n")},
-			"index.yaml": {Data: []byte("apiVersion: source.toolkit.fluxcd.io/v1\n" + "kind: HelmRepository\n" +
-				"metadata: {name: index, namespace: apps}\n" +
-				"spec: {url: https://fixture.invalid/charts}\n")},
+			"consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./app",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{
+								{Kind: "ConfigMap", Name: "absent", Optional: true},
+							},
+						},
+					},
+				},
+			),
+			"open.yaml": manifesttest.ManifestFile(
+				&fluxopv1.ResourceSet{
+					Name:      "open",
+					Namespace: "apps",
+					Spec:      fluxopv1.ResourceSetSpec{Resources: []*apix.JSON{}},
+				},
+			),
+			"index.yaml": manifesttest.ManifestFile(
+				&sourcev1.HelmRepository{
+					Name:      "index",
+					Namespace: "apps",
+					Spec:      sourcev1.HelmRepositorySpec{URL: "https://fixture.invalid/charts"},
+				},
+			),
 		}},
 	)
 	consumer := manifest.NamedResource{
@@ -484,8 +520,8 @@ func TestAdmission_UnrelatedSourcePublicationPreservesProof(t *testing.T) {
 	)
 	assert.NoError(t, err)
 	producer := manifest.NamedResource{
-		Group:     "fluxcd.controlplane.io",
-		Kind:      "ResourceSet",
+		Group:     fluxopv1.GroupVersion.Group,
+		Kind:      fluxopv1.ResourceSetKind,
 		Namespace: "apps",
 		Name:      "open",
 	}

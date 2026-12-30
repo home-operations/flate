@@ -17,6 +17,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/google/go-cmp/cmp"
@@ -189,9 +193,9 @@ func TestReadSet_HitAndInvalidation(t *testing.T) {
 	const root = "/src/app"
 	base := func() fstest.MapFS {
 		return fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: [a.yaml]\n")},
-			"a.yaml":             {Data: []byte("kind: ConfigMap\n")},
-			"b.yaml":             {Data: []byte("kind: Secret\n")},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("a.yaml"))},
+			"a.yaml":             manifesttest.ManifestFile(manifesttest.ConfigMap("", "a", nil)),
+			"b.yaml":             manifesttest.ManifestFile(&corev1.Secret{Name: "b"}),
 		}
 	}
 	// A build that read the kustomization + a.yaml, listed the dir, and probed a
@@ -481,7 +485,7 @@ func testReadSetHitAndInvalidationEditingARecordedFileMisses(
 	t.Helper()
 
 	d := (*testCaseInput.base)()
-	d["a.yaml"] = &fstest.MapFile{Data: []byte("kind: ConfigMap\ndata: {x: y}\n")}
+	d["a.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "a", map[string]string{"x": "y"}))
 	assert.ErrorIf(
 		t,
 		validReadSet(t, testCaseInput.snap, d),
@@ -502,7 +506,7 @@ func testReadSetHitAndInvalidationEditingAnUNREADFileStaysAHitGranularity(
 	t.Helper()
 
 	d := (*testCaseInput.base)()
-	d["b.yaml"] = &fstest.MapFile{Data: []byte("kind: Secret\nstringData: {k: v}\n")}
+	d["b.yaml"] = manifesttest.ManifestFile(&corev1.Secret{Name: "b", StringData: map[string]string{"k": "v"}})
 	assert.ErrorIf(
 		t,
 		!validReadSet(t, testCaseInput.snap, d),
@@ -523,7 +527,7 @@ func testReadSetHitAndInvalidationAddingAFileToTheListedDirMisses(
 	t.Helper()
 
 	d := (*testCaseInput.base)()
-	d["c.yaml"] = &fstest.MapFile{Data: []byte("kind: Service\n")}
+	d["c.yaml"] = manifesttest.ManifestFile(&corev1.Service{Name: "c"})
 	assert.ErrorIf(
 		t,
 		validReadSet(t, testCaseInput.snap, d),

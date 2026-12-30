@@ -8,12 +8,19 @@ import (
 	"testing"
 	"testing/fstest"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/tree"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,8 +29,8 @@ func TestClaims_RefreshDoesNotPublish(t *testing.T) {
 	root := t.TempDir()
 	st := store.New()
 	admitForTest(st, root)
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [owner.yaml]\n")
-	testutil.WriteFile(t, root, "owner.yaml", testutil.KustomizationYAML("owner", "apps", "  path: ./leaf\n"))
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("owner.yaml"))
+	testutil.WriteManifests(t, root, "owner.yaml", manifesttest.Kustomization("apps", "owner", "./leaf"))
 	l := New(st)
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
@@ -40,7 +47,7 @@ func TestClaims_RefreshDoesNotPublish(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: []\n")},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}},
 	)
 	l.claims(root)
@@ -58,7 +65,7 @@ func TestClaims_ReadinessViews(t *testing.T) {
 	st := store.New()
 	var reads atomic.Int64
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: parsedReadFS{FS: fstest.MapFS{
-		"apps/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}, reads: map[string]*atomic.Int64{"apps/kustomization.yaml": &reads}}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	ks := &manifest.Kustomization{
@@ -281,7 +288,7 @@ func TestClaims_DropsExternalSourced(t *testing.T) {
 	s.AddObject(&manifest.GitRepository{Name: "side-repo", Namespace: "flux-system"})
 	s.SetArtifact(
 		manifest.NamedResource{
-			Group:     "source.toolkit.fluxcd.io",
+			Group:     sourcev1.GroupVersion.Group,
 			Kind:      manifest.KindGitRepository,
 			Namespace: "flux-system",
 			Name:      "home-kubernetes",
@@ -674,20 +681,18 @@ func testFinalizeIndexParentSegmentsCase(t *testing.T, testCaseInput *struct {
 		t,
 		root,
 		prefix+"kustomization.yaml",
-		"namespace: apps\nresources: [hr.yaml, cm.yaml]\nconfigMapGenerator:\n- name: generated\n  literals: [VALUE=fixture]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: "apps",
+				Resources: []string{"hr.yaml", "cm.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated", LiteralSources: []string{"VALUE=fixture"}},
+				},
+			},
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		prefix+"hr.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: child, namespace: apps}\n",
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		prefix+"cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: data, namespace: apps}\n",
-	)
+	testutil.WriteManifests(t, root, prefix+"hr.yaml", &helmv2.HelmRelease{Name: "child", Namespace: "apps"})
+	testutil.WriteManifests(t, root, prefix+"cm.yaml", manifesttest.ConfigMap("apps", "data", nil))
 	st := store.New()
 	if !testCaseInput.mounted || testCaseInput.pinned {
 		admitForTest(st, root)

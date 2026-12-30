@@ -7,6 +7,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	"k8s.io/apimachinery/pkg/runtime"
+
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/home-operations/flate/internal/engine/loader"
@@ -294,13 +297,16 @@ func (f *metadataFixture) assertMetadata(t *testing.T, tc *metadataCase) *store.
 	}
 	sourceRef := emission.Children[0].Doc["spec"].(map[string]any)["sourceRef"]
 	{
-		diff := cmp.Diff(
-			map[string]any{
-				"apiVersion": obj.APIVersion,
-				"kind":       obj.Kind,
-				"name":       obj.Name,
-				"namespace":  obj.Namespace,
+		expected, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
+			&fluxmeta.NamespacedObjectKindReference{
+				APIVersion: obj.APIVersion,
+				Kind:       obj.Kind,
+				Name:       obj.Name,
+				Namespace:  obj.Namespace,
 			},
+		)
+		assert.NoError(t, err)
+		diff := cmp.Diff(expected,
 			sourceRef,
 		)
 		assert.FatalIf(t, diff != "", "%v", diff)

@@ -1,2 +1,0 @@
-replicas: 2
-image: example/app:1.0.0

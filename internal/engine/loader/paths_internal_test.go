@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -16,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -98,28 +101,37 @@ func TestFinalizeIndex_ApplicationInputProducer(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	st := store.New()
+	producer2 := manifesttest.ExternalSecret("apps", "vars", "vars")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"extract": map[string]any{"key": "vars"}}},
+			"spec",
+			"dataFrom",
+		),
+	)
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"root/kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
-			"root/owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: owner, namespace: apps}
-spec:
-  path: ./children
-  postBuild: {substituteFrom: [{kind: Secret, name: vars}]}
-`)},
-			"children/kustomization.yaml": {Data: []byte("resources: [objects.yaml]\n")},
-			"children/objects.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec: {path: './${VALUE}'}
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: vars, namespace: apps}
-spec: {target: {name: vars}, dataFrom: [{extract: {key: vars}}]}
-`)},
+			"root/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
+			"root/owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "owner",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./children",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "vars"}},
+						},
+					},
+				},
+			),
+			"children/kustomization.yaml": {Data: []byte(manifesttest.Resources("objects.yaml"))},
+			"children/objects.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("apps", "child", "./${VALUE}"),
+				producer2,
+			),
 		}},
 	)
 	l := New(st)
@@ -150,11 +162,16 @@ func TestSubstitutionResolution_ApplicationBindings(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: owner, namespace: apps}
-spec: {path: ./work, postBuild: {substitute: {VALUE: known}}}
-`)},
+			"owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "owner",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path:      "./work",
+						PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VALUE": "known"}},
+					},
+				},
+			),
 		}},
 	)
 	l := New(st)
@@ -298,29 +315,38 @@ func TestSubstitutionResolution_ReusedCancellation(t *testing.T) {
 func TestSubstitutionResolution_PassLifetime(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	ownerOwner := manifesttest.Kustomization("apps", "ancestor-red", "./children")
+	ownerOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"UPSTREAM": "red"}}
 	files := fstest.MapFS{
-		"root/kustomization.yaml": {Data: []byte("resources: [red.yaml, blue.yaml]\n")},
-		"root/red.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: ancestor-red, namespace: apps}
-spec: {path: ./children, postBuild: {substitute: {UPSTREAM: red}}}
-`)},
-		"root/blue.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: ancestor-blue, namespace: apps}
-spec: {path: ./empty, postBuild: {substitute: {UPSTREAM: blue}}}
-`)},
-		"empty/kustomization.yaml": {Data: []byte("resources: []\n")},
-		"children/owner.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: owner, namespace: apps}
-spec:
-  path: ./work
-  postBuild:
-    substitute: {COLOR: '${UPSTREAM}'}
-    substituteFrom: [{kind: ConfigMap, name: vars, optional: true}]
-`)},
-		"work/cm.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: out}\n")},
+		"root/kustomization.yaml": {Data: []byte(manifesttest.Resources("red.yaml", "blue.yaml"))},
+		"root/red.yaml":           manifesttest.ManifestFile(ownerOwner),
+		"root/blue.yaml": manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      "ancestor-blue",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					Path:      "./empty",
+					PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"UPSTREAM": "blue"}},
+				},
+			},
+		),
+		"empty/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+		"children/owner.yaml": manifesttest.ManifestFile(
+			&kustomizev1.Kustomization{
+				Name:      "owner",
+				Namespace: "apps",
+				Spec: kustomizev1.KustomizationSpec{
+					Path: "./work",
+					PostBuild: &kustomizev1.PostBuild{
+						Substitute: map[string]string{"COLOR": "${UPSTREAM}"},
+						SubstituteFrom: []kustomizev1.SubstituteReference{
+							{Kind: "ConfigMap", Name: "vars", Optional: true},
+						},
+					},
+				},
+			},
+		),
+		"work/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "out", nil)),
 	}
 	st := store.New()
 	st.SetArtifact(
@@ -350,10 +376,12 @@ spec:
 	files["root/blue.yaml"] = &fstest.MapFile{
 		Data: []byte(strings.ReplaceAll(string(files["root/blue.yaml"].Data), "./empty", "./children")),
 	}
-	files["root/vars.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: apps}\ndata: {DIR: work}\n"),
+	files["root/vars.yaml"] = manifesttest.ManifestFile(
+		manifesttest.ConfigMap("apps", "vars", map[string]string{"DIR": "work"}),
+	)
+	files["root/kustomization.yaml"] = &fstest.MapFile{
+		Data: []byte(manifesttest.Resources("red.yaml", "blue.yaml", "vars.yaml")),
 	}
-	files["root/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [red.yaml, blue.yaml, vars.yaml]\n")}
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
@@ -378,38 +406,37 @@ spec:
 func TestFinalizeIndex_ProducedChildPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, postbuild string
-		known           bool
+		name      string
+		postbuild *kustomizev1.PostBuild
+		known     bool
 	}{
-		{name: "inline", postbuild: "  postBuild: {substitute: {ROOT: apps/red}}\n", known: true},
-		{name: "reference", postbuild: "  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n", known: true},
-		{name: "unknown", postbuild: "  postBuild: {substituteFrom: [{kind: ConfigMap, name: missing}]}\n"},
+		{name: "inline", postbuild: &kustomizev1.PostBuild{Substitute: map[string]string{"ROOT": "apps/red"}}, known: true},
+		{name: "reference", postbuild: manifesttest.SubstituteFrom(manifest.KindConfigMap, "settings"), known: true},
+		{name: "unknown", postbuild: manifesttest.SubstituteFrom(manifest.KindConfigMap, "missing")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			st := store.New()
+			declaration := manifesttest.Kustomization("apps", "owner", "./producers")
+			declaration.Spec.TargetNamespace = "apps"
+			declaration.Spec.PostBuild = tc.postbuild
 			st.SetArtifact(
 				manifest.BootstrapSourceID,
 				&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-					"flux/kustomization.yaml": {Data: []byte("resources: [owner.yaml,settings.yaml]\n")},
-					"flux/owner.yaml": {
-						Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-							"metadata: {name: owner, namespace: apps}\nspec:\n  path: ./producers\n  targetNamespace: apps\n" + tc.postbuild),
-					},
-					"flux/settings.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-						"metadata: {name: settings, namespace: apps}\ndata: {ROOT: apps/red}\n")},
-					"producers/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-					"producers/child.yaml": {
-						Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-							"metadata: {name: child, namespace: apps}\nspec: {path: './${ROOT}'}\n"),
-					},
-					"apps/red/kustomization.yaml": {Data: []byte("resources: [vars.yaml]\n")},
-					"apps/red/vars.yaml": {
-						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: apps}\ndata: {VALUE: selected}\n",
-						),
-					},
+					"flux/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml", "settings.yaml"))},
+					"flux/owner.yaml":         manifesttest.ManifestFile(declaration),
+					"flux/settings.yaml": manifesttest.ManifestFile(
+						manifesttest.ConfigMap("apps", "settings", map[string]string{"ROOT": "apps/red"}),
+					),
+					"producers/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+					"producers/child.yaml": manifesttest.ManifestFile(
+						manifesttest.Kustomization("apps", "child", "./${ROOT}"),
+					),
+					"apps/red/kustomization.yaml": {Data: []byte(manifesttest.Resources("vars.yaml"))},
+					"apps/red/vars.yaml": manifesttest.ManifestFile(
+						manifesttest.ConfigMap("apps", "vars", map[string]string{"VALUE": "selected"}),
+					),
 				}},
 			)
 			l := New(st)
@@ -466,9 +493,9 @@ func TestSubstitutionResolution_UnavailableProjectionInputs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &declarationReadFS{FS: fstest.MapFS{
-		"work/cm.yaml": {Data: []byte(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {VALUE: '${VALUE}'}\n",
-		)},
+		"work/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "output", map[string]string{"VALUE": "${VALUE}"}),
+		),
 	}}
 	st := store.New()
 	st.SetArtifact(
@@ -489,261 +516,4 @@ func TestSubstitutionResolution_UnavailableProjectionInputs(t *testing.T) {
 	assert.NoError(t, resolution.projectSubstitutions(t.Context(), owner.Named(), owner, &record))
 	assert.Equal(t, len(resolution.projections), 0)
 	assert.Equal(t, input.opens.Load(), 0)
-}
-
-func TestFinalizeIndex_EffectiveInputContent(t *testing.T) {
-	t.Parallel()
-	for _, tc := range effectiveInputCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var previous any
-			for side := range 2 {
-				root := t.TempDir()
-				files := new(tc).files(side)
-				st := store.New()
-				st.SetArtifact(
-					manifest.BootstrapSourceID,
-					&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-				)
-				l := New(st)
-				l.SourceRoot = root
-				configureSelection(t, l, selection.Request{Changed: true})
-				l.Options.Changes = detectChanges(t, []string{"flux/settings.yaml"}, []string{"flux/settings.yaml"})
-
-				_, err := l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
-				assert.NoError(t, err)
-				assert.NoError(t, l.FinalizeIndex(t.Context(), root, true))
-				id := manifest.NamedResource{
-					Group:     manifest.FluxKustomizeDomain,
-					Kind:      manifest.KindKustomization,
-					Namespace: "apps",
-					Name:      "reader",
-				}
-				got, known := l.InputContent[id]
-				assert.Equal(t, known, tc.known)
-				if side == 1 && tc.known {
-					assert.Equal(t, manifest.ValueEqual(previous, got.Content), tc.same)
-				}
-				if known {
-					previous = got.Content
-				}
-			}
-		})
-	}
-}
-
-type effectiveInputCase struct {
-	name, expression, postbuild, extraReference string
-	packageBody, operand, patch                 string
-	known, same, unreadable                     bool
-}
-
-func effectiveInputCases() []effectiveInputCase {
-	return []effectiveInputCase{
-		{name: "unused", expression: "${OTHER}", known: true, same: true},
-		{
-			name: "unsupported reference", expression: "${OTHER}", known: true, same: true,
-			extraReference: ", {kind: Deployment, name: ignored}",
-		},
-		{name: "used", expression: "${CHANGED}", known: true},
-		{name: "unreadable keys", expression: "${NAME:=fallback}", unreadable: true},
-		{
-			name: "Flux patch", expression: "${OTHER}", known: true,
-			patch: `[{"op":"replace","path":"/data/value","value":"${CHANGED}"}]`,
-		},
-		{
-			name: "escaped Flux patch", expression: "${OTHER}", known: true,
-			patch: `[{"op":"replace","path":"/data/value","value":"\u0024{CHANGED}"}]`,
-		},
-		{
-			name: "malformed inline patch", expression: "${OTHER}",
-			packageBody: "patches: [{patch: '[invalid'}]\n",
-		},
-		{
-			name: "malformed patch file", expression: "${OTHER}",
-			packageBody: "patches: [{path: x.txt}]\n", operand: "[invalid",
-		},
-		{
-			name: "escaped inline JSON patch", expression: "${OTHER}", known: true,
-			packageBody: `patches:
-- target: {kind: ConfigMap, name: payload}
-  patch: '[{"op":"replace","path":"/data/value","value":"\u0024{CHANGED}"}]'
-`,
-		},
-		{
-			name: "escaped JSON patch file", expression: "${OTHER}", known: true,
-			packageBody: "patches:\n- target: {kind: ConfigMap, name: payload}\n  path: x.txt\n",
-			operand:     `[{"op":"replace","path":"/data/value","value":"\u0024{CHANGED}"}]`,
-		},
-		{name: "unproved Flux transform", expression: "${OTHER}"},
-		{
-			name:       "inline precedence",
-			expression: "${CHANGED}",
-			postbuild:  ", substitute: {CHANGED: fixed}",
-			known:      true,
-			same:       true,
-		},
-		{name: "activation", expression: "${MISSING:=fallback}", known: true},
-		{
-			name: "Always activation", expression: "${MISSING:=fallback}",
-			postbuild: ", substituteStrategy: Always", known: true, same: true,
-		},
-		{name: "invalid syntax", expression: "${ARR[@]}"},
-		{name: "invalid names", expression: "${OTHER}"},
-		{name: "missing provider", expression: "${OTHER}"},
-		{name: "unproved transform", expression: "${OTHER}"},
-		{
-			name: "ConfigMap files", expression: "${OTHER}", operand: "${CHANGED}",
-			packageBody: "configMapGenerator: [{name: generated, files: [x.txt]}]\n",
-		},
-		{
-			name: "ConfigMap envs", expression: "${OTHER}", operand: "VALUE=${CHANGED}\n",
-			packageBody: "configMapGenerator: [{name: generated, envs: [x.txt]}]\n",
-		},
-		{
-			name: "Secret files", expression: "${OTHER}", operand: "${CHANGED}",
-			packageBody: "secretGenerator: [{name: generated, files: [x.txt]}]\n",
-		},
-		{
-			name: "Secret envs", expression: "${OTHER}", operand: "VALUE=${CHANGED}\n",
-			packageBody: "secretGenerator: [{name: generated, envs: [x.txt]}]\n",
-		},
-		{
-			name: "generator literal", expression: "${OTHER}", known: true,
-			packageBody: "configMapGenerator: [{name: generated, literals: ['value=${CHANGED}']}]\n",
-		},
-		{
-			name: "replacements", expression: "prefix{CHANGED}",
-			packageBody: "replacements:\n- source: {kind: ConfigMap, name: payload, fieldPath: data.prefix}\n" +
-				"  targets:\n  - select: {kind: ConfigMap, name: payload}\n" +
-				"    fieldPaths: [metadata.annotations.value]\n    options: {delimiter: '{', index: 0}\n",
-		},
-		{
-			name: "vars", expression: "$(DOLLAR){CHANGED}",
-			packageBody: "vars:\n- name: DOLLAR\n" +
-				"  objref: {apiVersion: v1, kind: ConfigMap, name: payload}\n  fieldref: {fieldpath: data.prefix}\n",
-		},
-	}
-}
-
-func (c *effectiveInputCase) files(side int) fstest.MapFS {
-	tc := *c
-	data := "{CHANGED: old, OTHER: same}"
-	if side == 1 {
-		data = "{CHANGED: new, OTHER: same}"
-	}
-	if (tc.name == "activation" || tc.name == "Always activation") && side == 0 {
-		data = "{}"
-	}
-	if tc.name == "invalid names" {
-		data = "{bad-name: invalid, OTHER: same}"
-	}
-	name := "payload"
-	if tc.unreadable {
-		data = []string{
-			"ENC[AES256_GCM,data:old,iv:x,tag:y,type:str]",
-			"ENC[AES256_GCM,data:new,iv:x,tag:y,type:str]",
-		}[side]
-		name = "'" + tc.expression + "'"
-	}
-	packageBody := "resources: [payload.yaml]\n" + tc.packageBody
-	if tc.name == "unproved transform" {
-		packageBody += "namePrefix: projected-\n"
-	}
-	declaration := "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-		"metadata: {name: reader, namespace: apps}\nspec:\n path: ./app\n" +
-		" postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}" + tc.extraReference + "]" + tc.postbuild + "}\n"
-	if tc.patch != "" {
-		declaration += " patches:\n - target: {kind: ConfigMap, name: payload}\n   patch: '" + tc.patch + "'\n"
-	}
-	if tc.name == "unproved Flux transform" {
-		declaration += " namePrefix: projected-\n"
-	}
-	files := fstest.MapFS{
-		"flux/reader.yaml": {Data: []byte(declaration)},
-		"flux/settings.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: settings, namespace: apps}\ndata: " + data + "\n")},
-		"app/kustomization.yaml": {Data: []byte(packageBody)},
-		"app/payload.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: " + name + ", namespace: apps, annotations: {value: '" + tc.expression + "'}}\n" +
-			"data: {value: '" + tc.expression + "', prefix: '$'}\n")},
-		"app/x.txt": {Data: []byte(tc.operand)},
-	}
-	if tc.name == "missing provider" {
-		delete(files, "flux/settings.yaml")
-	}
-	return files
-}
-
-func TestFinalizeIndex_InputProjectionLifetime(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	reader := manifest.NamedResource{
-		Group: manifest.FluxKustomizeDomain, Kind: manifest.KindKustomization, Namespace: "apps", Name: "reader",
-	}
-	provider := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "settings"}
-	files := fstest.MapFS{
-		"flux/reader.yaml": {Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-			"metadata: {name: reader, namespace: apps}\n" +
-			"spec: {path: ./app, postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}}\n")},
-		"flux/settings.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: settings, namespace: apps}\ndata: {VALUE: old}\n")},
-		"app/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"app/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '${VALUE}'}\n"),
-		},
-	}
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-	)
-	l := New(st)
-	l.SourceRoot = root
-	configureSelection(t, l, selection.Request{Changed: true})
-	_, err := l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
-	borrowed := l.InputContent
-	first, known := borrowed[reader]
-	assert.Equal(t, known, true)
-	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
-	assert.Equal(t, l.InputContent[reader].Inputs[provider], first.Inputs[provider])
-	files = maps.Clone(files)
-	files["flux/settings.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: v1\nkind: ConfigMap\n" +
-		"metadata: {name: settings, namespace: apps}\ndata: {VALUE: new}\n")}
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-	)
-	_, err = l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
-	second, known := l.InputContent[reader]
-	assert.Equal(t, known, true)
-	assert.Equal(t, manifest.ValueEqual(first.Content, second.Content), false)
-	valueResult, err := first.Inputs[provider].Value("VALUE")
-	value, present := valueResult.Value, valueResult.Found
-	assert.NoError(t, err)
-	assert.Equal(t, present, true)
-	assert.Equal(t, value, "old")
-	assert.Equal(t, borrowed[reader].Inputs[provider], first.Inputs[provider])
-	files = maps.Clone(files)
-	files["flux/reader.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-			"metadata: {name: reader, namespace: apps}\nspec: {path: ./app}\n"),
-	}
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
-	)
-	_, err = l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
-	_, known = l.InputContent[reader]
-	assert.Equal(t, known, false)
-	assert.Equal(t, len(borrowed), 1)
-	l.Retire()
-	assert.Equal(t, len(l.InputContent), 0)
-	assert.Equal(t, len(borrowed), 1)
 }

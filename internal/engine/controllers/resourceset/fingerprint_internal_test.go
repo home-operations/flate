@@ -17,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -29,7 +30,9 @@ func TestResourceSetFingerprint_SelectorInputs(t *testing.T) {
 			Kind:     manifest.KindResourceSetInputProvider,
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "db"}},
 		}},
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.provider.name >>'}\ndata: {value: '<< inputs.value >>'}\n",
+		ResourcesTemplate: manifesttest.YAML(
+			manifesttest.ConfigMap("", "<< inputs.provider.name >>", map[string]string{"value": "<< inputs.value >>"}),
+		),
 	}
 	a := staticRSIP("a", "apps", map[string]string{"role": "db"}, map[string]string{"id": "one", "value": "first"})
 	b := staticRSIP("b", "apps", map[string]string{"role": "db"}, map[string]string{"id": "two", "value": "second"})
@@ -149,11 +152,13 @@ func TestResourceSetFingerprint_CapturedInputs(t *testing.T) {
 	t.Parallel()
 	s := store.New()
 	rs := selectorFixture("reader", "blue")
-	rs.ResourcesTemplate = "<< $_ := set inputs.nested \"value\" \"template\" >>apiVersion: v1\nkind: ConfigMap\nmetadata: {name: captured}\ndata: {value: '<< inputs.value >>'}"
+	rs.ResourcesTemplate = `<< $_ := set inputs.nested "value" "template" >>` + manifesttest.YAML(
+		manifesttest.ConfigMap("", "captured", map[string]string{"value": "<< inputs.value >>"}),
+	)
 	s.AddObject(rs)
 	p := staticRSIP("provider", "ns", map[string]string{"color": "blue"}, map[string]string{"value": "spec"})
 	p.Status.ExportedInputs = []fluxopv1.ResourceSetInput{
-		{"value": {Raw: []byte(`"status-a"`)}, "nested": {Raw: []byte(`{"value":"stored"}`)}},
+		{"value": manifesttest.JSON("status-a"), "nested": manifesttest.JSON(map[string]string{"value": "stored"})},
 	}
 	s.AddObject(p)
 	resolve := resourceset.StoreResolver(s)
@@ -170,7 +175,7 @@ func TestResourceSetFingerprint_CapturedInputs(t *testing.T) {
 	assert.Equal(t, len(hit), 0)
 	fresh := *p
 	fresh.Status.ExportedInputs = []fluxopv1.ResourceSetInput{
-		{"value": {Raw: []byte(`"status-b"`)}, "nested": {Raw: []byte(`{"value":"stored"}`)}},
+		{"value": manifesttest.JSON("status-b"), "nested": manifesttest.JSON(map[string]string{"value": "stored"})},
 	}
 	s.AddObject(&fresh)
 	renderWithAdmissionResult5, renderWithAdmissionResult5Err := renderWithAdmission(rs, resolve, fingerprint)
@@ -316,8 +321,8 @@ func testResourceSetFingerprintSelectorInputsInlineOrder(t *testing.T) {
 	t.Helper()
 
 	candidate := &manifest.ResourceSet{Name: "inline", Namespace: "apps", Inputs: []fluxopv1.ResourceSetInput{
-		{"name": {Raw: []byte(`"first"`)}}, {"name": {Raw: []byte(`"second"`)}},
-	}, ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '<< inputs.name >>'}"}
+		{"name": manifesttest.JSON("first")}, {"name": manifesttest.JSON("second")},
+	}, ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "<< inputs.name >>", nil))}
 	renderWithAdmissionResult8, renderWithAdmissionResult8Err := renderWithAdmission(candidate, nil, "")
 	localDocs, key, err := renderWithAdmissionResult8.documents, renderWithAdmissionResult8.fingerprint, renderWithAdmissionResult8Err
 	assert.NoError(t, err)

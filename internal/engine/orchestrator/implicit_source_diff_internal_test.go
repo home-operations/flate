@@ -3,11 +3,18 @@ package orchestrator
 import (
 	"bytes"
 	"encoding/json"
-	stderrors "errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	stderrors "errors"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -16,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -25,32 +33,48 @@ func TestRenderTrees_ChangedOnlyAndDiff_ImplicitSource(t *testing.T) {
 	trees := make([]Tree, len(roots))
 	for side, root := range roots {
 		name, value := []string{"removed", "added"}[side], []string{"before", "after"}[side]
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux/producer.yaml, flux/sibling.yaml]\n")
+		testutil.WriteFile(
+			t,
+			root,
+			"kustomization.yaml",
+			manifesttest.Resources("flux/producer.yaml", "flux/sibling.yaml"),
+		)
 		for _, owner := range []string{"producer", "sibling"} {
-			testutil.WriteFile(t, root, "flux/"+owner+".yaml", testutil.KustomizationYAML(
-				owner, "flux-system", "  path: ./"+owner+"\n",
-			))
+			testutil.WriteManifests(
+				t,
+				root,
+				"flux/"+owner+".yaml",
+				manifesttest.Kustomization("flux-system", owner, "./"+owner),
+			)
 		}
-		testutil.WriteFile(t, root, "producer/kustomization.yaml", fmt.Sprintf(
-			"resources: [consumer.yaml, %s.yaml]\nnamespace: flux-system\ngeneratorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n- name: settings\n  literals: [VALUE=%s]\n",
-			name,
-			value,
-		))
-		testutil.WriteFile(t, root, "producer/consumer.yaml", testutil.KustomizationYAML(
-			"consumer", "flux-system",
-			"  path: ./consumer\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n",
-		))
-		testutil.WriteFile(t, root, "producer/"+name+".yaml", fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\n", name,
-		))
-		testutil.WriteFile(t, root, "consumer/kustomization.yaml", "resources: [result.yaml]\n")
-		testutil.WriteFile(t, root, "consumer/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\ndata: {value: '${VALUE}'}\n",
+		testutil.WriteFile(
+			t,
+			root,
+			"producer/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources:        []string{"consumer.yaml", name + ".yaml"},
+					Namespace:        "flux-system",
+					GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{Name: "settings", LiteralSources: []string{"VALUE=" + value}},
+					},
+				},
+			),
 		)
-		testutil.WriteFile(t, root, "sibling/kustomization.yaml", "resources: [result.yaml]\n")
-		testutil.WriteFile(t, root, "sibling/result.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: untouched}\n",
+		consumer := manifesttest.Kustomization("flux-system", "consumer", "./consumer")
+		consumer.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
+		testutil.WriteManifests(t, root, "producer/consumer.yaml", consumer)
+		testutil.WriteManifests(t, root, "producer/"+name+".yaml", manifesttest.ConfigMap("", name, nil))
+		testutil.WriteFile(t, root, "consumer/kustomization.yaml", manifesttest.Resources("result.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"consumer/result.yaml",
+			manifesttest.ConfigMap("", "result", map[string]string{"value": "${VALUE}"}),
 		)
+		testutil.WriteFile(t, root, "sibling/kustomization.yaml", manifesttest.Resources("result.yaml"))
+		testutil.WriteManifests(t, root, "sibling/result.yaml", manifesttest.ConfigMap("", "untouched", nil))
 		trees[side] = Tree{RepoRoot: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)}}
 	}
 
@@ -188,22 +212,26 @@ func TestRenderTrees_ChangedOnlyAndDiff_BootstrapAuthority(t *testing.T) {
 			t.Parallel()
 			roots := [2]string{t.TempDir(), t.TempDir()}
 			for side, root := range roots {
-				testutil.WriteFile(
-					t,
-					root,
-					"flux/entry.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: entry}\n",
-				)
-				testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: [hello.yaml]\n")
-				testutil.WriteFile(
+				testutil.WriteManifests(t, root, "flux/entry.yaml", manifesttest.ConfigMap("", "entry", nil))
+				testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+				testutil.WriteManifests(
 					t,
 					root,
 					"payload/hello.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: local}\n",
+					manifesttest.ConfigMap("", "hello", map[string]string{"value": "local"}),
 				)
 				if side == 0 || tc.transition != "application removed" {
-					testutil.WriteFile(t, root, "flux/consumer.yaml", testutil.KustomizationYAML("consumer", "apps",
-						"  path: ./payload\n  sourceRef: {kind: "+tc.kind+", name: shared}\n"))
+					testutil.WriteManifests(
+						t,
+						root,
+						"flux/consumer.yaml",
+						manifesttest.KustomizationFrom(
+							"apps",
+							"consumer",
+							"./payload",
+							kustomizev1.CrossNamespaceSourceReference{Kind: tc.kind, Name: "shared"},
+						),
+					)
 				}
 			}
 			if tc.transition == "source replaced" {
@@ -211,17 +239,26 @@ func TestRenderTrees_ChangedOnlyAndDiff_BootstrapAuthority(t *testing.T) {
 					t,
 					roots[0],
 					"flux/source.yaml",
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: shared, namespace: apps}\nspec: {url: https://fixture.invalid/self, interval: 1m}\n",
+					manifesttest.YAML(
+						&sourcev1.GitRepository{
+							Name:      "shared",
+							Namespace: "apps",
+							Spec: sourcev1.GitRepositorySpec{
+								URL:      "https://fixture.invalid/self",
+								Interval: metav1.Duration{Duration: time.Minute},
+							},
+						},
+					),
 				)
 			}
 			if tc.transition != "application removed" {
 				remote := t.TempDir()
-				testutil.WriteFile(t, remote, "payload/kustomization.yaml", "resources: [hello.yaml]\n")
-				testutil.WriteFile(
+				testutil.WriteFile(t, remote, "payload/kustomization.yaml", manifesttest.Resources("hello.yaml"))
+				testutil.WriteManifests(
 					t,
 					remote,
 					"payload/hello.yaml",
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {value: remote}\n",
+					manifesttest.ConfigMap("", "hello", map[string]string{"value": "remote"}),
 				)
 				repository := testutil.GitInit(t, remote)
 				testutil.GitCommitAll(
@@ -234,7 +271,16 @@ func TestRenderTrees_ChangedOnlyAndDiff_BootstrapAuthority(t *testing.T) {
 					t,
 					roots[1],
 					"flux/source.yaml",
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: shared, namespace: apps}\nspec: {url: 'file://"+remote+"', interval: 1m}\n",
+					manifesttest.YAML(
+						&sourcev1.GitRepository{
+							Name:      "shared",
+							Namespace: "apps",
+							Spec: sourcev1.GitRepositorySpec{
+								URL:      "file://" + remote,
+								Interval: metav1.Duration{Duration: time.Minute},
+							},
+						},
+					),
 				)
 			}
 			for _, reverse := range []bool{false, true} {

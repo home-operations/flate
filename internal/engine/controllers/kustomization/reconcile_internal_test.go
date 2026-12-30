@@ -3,14 +3,23 @@ package kustomization
 import (
 	"archive/tar"
 	"context"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	rbacv1 "k8s.io/api/rbac/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,19 +37,19 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func newControllerWithFixture(t *testing.T) (*Controller, *store.Store, string) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFileAt(t, filepath.Join(root, "apps", "kustomization.yaml"), "resources:\n- cm.yaml\n")
-	testutil.WriteFileAt(t, filepath.Join(root, "apps", "cm.yaml"), `---
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: hello, namespace: default}
-data: {greeting: hi}
-`)
+	testutil.WriteFileAt(t, filepath.Join(root, "apps", "kustomization.yaml"), manifesttest.Resources("cm.yaml"))
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(root, "apps", "cm.yaml"),
+		"---\n"+manifesttest.YAML(manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": "hi"})),
+	)
 
 	s := store.New()
 	bootstrap := &manifest.GitRepository{
@@ -96,39 +105,20 @@ func freezeSourceForTest(t *testing.T, st *store.Store) {
 	st.SetArtifact(manifest.BootstrapSourceID, &pinned)
 }
 
-const namespaceIdentityDocs = `apiVersion: v1
-kind: ConfigMap
-metadata: {name: hello}
-data: {greeting: hi}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: chart}
-spec: {url: oci://example.test/chart}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: app}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: role}
----
-apiVersion: foreign.example/v1
-kind: ClusterRole
-metadata: {name: foreign}
-`
+func namespaceIdentityDocs() []runtime.Object {
+	return []runtime.Object{
+		manifesttest.ConfigMap("", "hello", map[string]string{"greeting": "hi"}),
+		&sourcev1.OCIRepository{Name: "chart", Spec: sourcev1.OCIRepositorySpec{URL: "oci://example.test/chart"}},
+		&appsv1.Deployment{Name: "app"},
+		&rbacv1.ClusterRole{Name: "role"},
+		&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v1", Kind: "ClusterRole", Name: "foreign"},
+	}
+}
 
 func TestReconcile_HappyPath(t *testing.T) {
 	t.Parallel()
 	c, s, root := newControllerWithFixture(t)
-	list := "apiVersion: v1\nkind: List\nitems:\n"
-	var listSb134 strings.Builder
-	for doc := range strings.SplitSeq(namespaceIdentityDocs, "---\n") {
-		listSb134.WriteString("- " + strings.ReplaceAll(strings.TrimSpace(doc), "\n", "\n  ") + "\n")
-	}
-	list += listSb134.String()
-	testutil.WriteFile(t, root, "apps/cm.yaml", list)
+	testutil.WriteFile(t, root, "apps/cm.yaml", manifesttest.YAML(manifesttest.List(namespaceIdentityDocs()...)))
 	freezeSourceForTest(t, s)
 	ks := &manifest.Kustomization{
 		Name: "apps", Namespace: "flux-system",
@@ -160,7 +150,7 @@ func TestReconcile_HappyPath(t *testing.T) {
 		assert.Equal(t, labels["kustomize.toolkit.fluxcd.io/name"], any(ks.Name))
 		want := ks.TargetNamespace
 		if manifest.DocKind(doc.Document) == "ClusterRole" &&
-			manifest.DocAPIVersion(doc.Document) == "rbac.authorization.k8s.io/v1" {
+			manifest.DocAPIVersion(doc.Document) == rbacv1.SchemeGroupVersion.String() {
 			want = ""
 		}
 		assert.Equal(t, ns, want)
@@ -189,7 +179,7 @@ func TestReconcile_FreshRenderDropsBorrowedOriginal(t *testing.T) {
 	owner := &manifest.Kustomization{Name: "apps", Namespace: "flux-system", Path: "./apps"}
 	id := owner.Named()
 	s.AddObject(owner)
-	old := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "previous"}}
+	old := manifesttest.Document(manifesttest.ConfigMap("", "previous", nil))
 	original := map[string]any{"data": map[string]any{"value": "${VALUE}"}}
 	_, _, initial := s.GetEmission(id)
 	defer initial.Finish()
@@ -216,24 +206,30 @@ func TestReconcile_ArtifactGeneratorPersistedDocument(t *testing.T) {
 	t.Parallel()
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 	root := testutil.WriteTree(t, map[string]string{
-		"apps/kustomization.yaml": "resources: [generator.yaml]\n",
-		"apps/generator.yaml": `apiVersion: source.extensions.fluxcd.io/v1beta1
-kind: ArtifactGenerator
-metadata:
-  name: generated
-  namespace: apps
-  uid: constructed-document
-  labels: {purpose: retained}
-  annotations: {example.test/note: rendered}
-spec:
-  sources: [{alias: repo, kind: GitRepository, name: input}]
-  commonMetadata: {labels: {purpose: generated}}
-  artifacts:
-    - name: output
-      revision: "@repo"
-      originRevision: "@repo"
-      copy: [{from: "@repo/file", to: "@artifact/file"}]
-`,
+		"apps/kustomization.yaml": manifesttest.Resources("generator.yaml"),
+		"apps/generator.yaml": manifesttest.YAML(
+			&watcherv1.ArtifactGenerator{
+				Name:        "generated",
+				Namespace:   "apps",
+				UID:         "constructed-document",
+				Labels:      map[string]string{"purpose": "retained"},
+				Annotations: map[string]string{"example.test/note": "rendered"},
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					Sources: []watcherv1.SourceReference{
+						{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "input"},
+					},
+					CommonMetadata: &watcherv1.CommonMetadata{Labels: map[string]string{"purpose": "generated"}},
+					OutputArtifacts: []watcherv1.OutputArtifact{
+						{
+							Name:           "output",
+							Revision:       "@repo",
+							OriginRevision: "@repo",
+							Copy:           []watcherv1.CopyOperation{{From: "@repo/file", To: "@artifact/file"}},
+						},
+					},
+				},
+			},
+		),
 	})
 	storage := t.TempDir()
 	var fresh map[string]any
@@ -294,8 +290,8 @@ spec:
 		}
 		assert.FatalIf(t, info.Status != store.StatusReady, "persisted=%t render status=%+v", persisted, info)
 		id := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Namespace: "apps",
 			Name:      "generated",
 		}
@@ -374,100 +370,113 @@ func TestReconcile_EmptyPostBuildRespectsSubstituteStrategy(t *testing.T) {
 	cases := []struct {
 		name      string
 		strategy  kustomizev1.SubstituteStrategy
-		postBuild map[string]any
+		postBuild *kustomizev1.PostBuild
 		disabled  string
 		input     string
 		want      string
 		reference string
 	}{
 		{name: "no postBuild", want: "${VAR:=default}"},
-		{name: "unset", postBuild: map[string]any{}, want: "${VAR:=default}"},
+		{name: "unset", postBuild: &kustomizev1.PostBuild{}, want: "${VAR:=default}"},
 		{
 			name:      "WithVariables",
 			strategy:  kustomizev1.SubstituteStrategyWithVariables,
-			postBuild: map[string]any{},
+			postBuild: &kustomizev1.PostBuild{},
 			want:      "${VAR:=default}",
 		},
-		{name: "Always", strategy: kustomizev1.SubstituteStrategyAlways, postBuild: map[string]any{}, want: "default"},
-		{name: "empty substitute", postBuild: map[string]any{"substitute": map[string]any{}}, want: "${VAR:=default}"},
+		{
+			name:      "Always",
+			strategy:  kustomizev1.SubstituteStrategyAlways,
+			postBuild: &kustomizev1.PostBuild{},
+			want:      "default",
+		},
+		{
+			name:      "empty substitute",
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{}},
+			want:      "${VAR:=default}",
+		},
 		{
 			name: "missing optional ConfigMap",
-			postBuild: map[string]any{
-				"substituteFrom": []any{map[string]any{"kind": "ConfigMap", "name": "missing", "optional": true}},
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "missing", Optional: true}},
 			},
 			want: "${VAR:=default}",
 		},
 		{
 			name: "missing optional Secret",
-			postBuild: map[string]any{
-				"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "missing", "optional": true}},
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "missing", Optional: true}},
 			},
 			want: "${VAR:=default}",
 		},
 		{
 			name:      "inline substitute",
-			postBuild: map[string]any{"substitute": map[string]any{"VAR": "configured"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VAR": "configured"}},
 			want:      "configured",
 		},
 		{
 			name:      "supplied default",
 			input:     "${ENV:=prod}",
-			postBuild: map[string]any{"substitute": map[string]any{"ENV": "stage"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"ENV": "stage"}},
 			want:      "stage",
 		},
 		{
 			name:      "nested default",
 			input:     "${ENV:=${OTHER:=prod}}",
-			postBuild: map[string]any{"substitute": map[string]any{"OTHER": "stage"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"OTHER": "stage"}},
 			want:      "stage",
 		},
 		{
 			name:      "escaped default",
 			input:     "$${ENV:=prod}",
-			postBuild: map[string]any{"substitute": map[string]any{"ENV": "stage"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"ENV": "stage"}},
 			want:      "${ENV:=prod}",
 		},
 		{
 			name:      "ConfigMap producer",
 			reference: "ConfigMap",
-			postBuild: map[string]any{"substituteFrom": []any{map[string]any{"kind": "ConfigMap", "name": "settings"}}},
-			want:      "referenced",
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "settings"}},
+			},
+			want: "referenced",
 		},
 		{
 			name:      "Secret producer",
 			reference: "Secret",
-			postBuild: map[string]any{"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "settings"}}},
-			want:      "referenced",
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "Secret", Name: "settings"}},
+			},
+			want: "referenced",
 		},
 		{
 			name:      "inline over ConfigMap",
 			reference: "ConfigMap",
-			postBuild: map[string]any{
-				"substituteFrom": []any{map[string]any{"kind": "ConfigMap", "name": "settings"}},
-				"substitute":     map[string]any{"VAR": "configured"},
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "settings"}},
+				Substitute:     map[string]string{"VAR": "configured"},
 			},
 			want: "configured",
 		},
 		{
 			name:      "inline over Secret",
 			reference: "Secret",
-			postBuild: map[string]any{
-				"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "settings"}},
-				"substitute":     map[string]any{"VAR": "configured"},
+			postBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindSecret, Name: "settings"}},
+				Substitute:     map[string]string{"VAR": "configured"},
 			},
 			want: "configured",
 		},
 		{
 			name:      "disabled label",
 			strategy:  kustomizev1.SubstituteStrategyAlways,
-			postBuild: map[string]any{},
+			postBuild: &kustomizev1.PostBuild{},
 			disabled:  "labels",
 			want:      "${VAR:=default}",
 		},
 		{
 			name:      "disabled annotation",
 			strategy:  kustomizev1.SubstituteStrategyAlways,
-			postBuild: map[string]any{},
+			postBuild: &kustomizev1.PostBuild{},
 			disabled:  "annotations",
 			want:      "${VAR:=default}",
 		},
@@ -476,26 +485,26 @@ func TestReconcile_EmptyPostBuildRespectsSubstituteStrategy(t *testing.T) {
 			name:      "double dollar Always",
 			input:     "echo $$PID",
 			strategy:  kustomizev1.SubstituteStrategyAlways,
-			postBuild: map[string]any{},
+			postBuild: &kustomizev1.PostBuild{},
 			want:      "echo $PID",
 		},
 		{
 			name:      "double dollar with variables",
 			input:     "echo $$PID",
-			postBuild: map[string]any{"substitute": map[string]any{"VAR": "configured"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VAR": "configured"}},
 			want:      "echo $PID",
 		},
 		{
 			name:      "double dollar disabled label",
 			input:     "echo $$PID",
-			postBuild: map[string]any{"substitute": map[string]any{"VAR": "configured"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VAR": "configured"}},
 			disabled:  "labels",
 			want:      "echo $$PID",
 		},
 		{
 			name:      "double dollar disabled annotation",
 			input:     "echo $$PID",
-			postBuild: map[string]any{"substitute": map[string]any{"VAR": "configured"}},
+			postBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"VAR": "configured"}},
 			disabled:  "annotations",
 			want:      "echo $$PID",
 		},
@@ -519,7 +528,7 @@ func testReconcileEmptyPostBuildRespectsSubstituteStrategyCase(
 
 		strategy kustomizev1.
 				SubstituteStrategy
-		postBuild map[string]any
+		postBuild *kustomizev1.PostBuild
 		disabled  string
 		input     string
 
@@ -561,54 +570,48 @@ func testReconcileEmptyPostBuildRespectsSubstituteStrategyCase(
 	if input == "" {
 		input = "${VAR:=default}"
 	}
-	optOut := ""
-	if testCaseInput.disabled != "" {
-		optOut = fmt.Sprintf(", %s: {kustomize.toolkit.fluxcd.io/substitute: disabled}", testCaseInput.disabled)
-	}
-	testutil.WriteFileAt(t, filepath.Join(root, "apps", "cm.yaml"), fmt.Sprintf(`apiVersion: v1
-kind: List
-items:
-- apiVersion: v1
-  kind: ConfigMap
-  metadata: {name: hello, namespace: default%s}
-  data: {greeting: '%[2]s'}
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: flux-system%[1]s}
-spec:
-  path: '%[2]s'
-  sourceRef: {kind: GitRepository, name: '%[2]s', namespace: '%[2]s'}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: source, namespace: flux-system%[1]s}
-spec: {url: 'https://example.invalid/repo', ref: {branch: '%[2]s'}}
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: release, namespace: flux-system%[1]s}
-spec:
-  chart: {spec: {chart: example, sourceRef: {kind: HelmRepository, name: charts}}}
-  valuesFrom: [{kind: ConfigMap, name: '%[2]s', valuesKey: '%[2]s', optional: true}]
-`, optOut, input))
-
-	spec := map[string]any{
-		"path":      "./apps",
-		"sourceRef": map[string]any{"kind": "GitRepository", "name": "flux-system"},
-	}
-	if testCaseInput.postBuild != nil {
-		if testCaseInput.strategy != "" {
-			testCaseInput.postBuild["substituteStrategy"] = string(testCaseInput.strategy)
+	config := manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": input})
+	child := manifesttest.KustomizationFrom("flux-system", "child", input, manifesttest.GitSource(input, input))
+	repo := manifesttest.GitRepository("flux-system", "source", "https://example.invalid/repo")
+	repo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: input}
+	release := &helmv2.HelmRelease{Name: "release", Namespace: "flux-system", Spec: helmv2.HelmReleaseSpec{
+		Chart: &helmv2.HelmChartTemplate{
+			Spec: helmv2.HelmChartTemplateSpec{
+				Chart:     "example",
+				SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.HelmRepositoryKind, Name: "charts"},
+			},
+		},
+		ValuesFrom: []helmv2.ValuesReference{{Kind: "ConfigMap", Name: input, ValuesKey: input, Optional: true}},
+	}}
+	for _, resource := range []metav1.Object{config, child, repo, release} {
+		optOut := map[string]string{kustomizev1.GroupVersion.Group + "/substitute": "disabled"}
+		switch testCaseInput.disabled {
+		case "labels":
+			resource.SetLabels(optOut)
+		case "annotations":
+			resource.SetAnnotations(optOut)
 		}
-		spec["postBuild"] = testCaseInput.postBuild
 	}
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "apps", "namespace": "flux-system"},
-		"spec":       spec,
-	}, manifest.ParseDocOptions{DefaultNamespace: ""})
+	testutil.WriteFileAt(
+		t,
+		filepath.Join(root, "apps", "cm.yaml"),
+		manifesttest.Manifests(manifesttest.List(config), child, repo, release),
+	)
+	owner := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system"))
+	owner.Spec.PostBuild = testCaseInput.postBuild
+	if testCaseInput.postBuild != nil {
+		owner.Spec.PostBuild.SubstituteStrategy = testCaseInput.strategy
+	}
+	document := manifesttest.Document(owner)
+	if testCaseInput.postBuild != nil && testCaseInput.postBuild.Substitute != nil &&
+		len(testCaseInput.postBuild.Substitute) == 0 {
+		assert.NoError(
+			t,
+			unstructured.SetNestedStringMap(document, map[string]string{}, "spec", "postBuild", "substitute"),
+		)
+	}
+	spec := document["spec"].(map[string]any)
+	parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{DefaultNamespace: ""})
 	obj := parsed.Object
 	assert.FatalIf(t, err != nil, "ParseDoc: %v", err)
 	ks := obj.(*manifest.Kustomization)
@@ -674,7 +677,7 @@ type substitutionPublications struct {
 	testCaseInput **struct {
 		name      string
 		strategy  kustomizev1.SubstituteStrategy
-		postBuild map[string]any
+		postBuild *kustomizev1.PostBuild
 		disabled  string
 		input     string
 		want      string

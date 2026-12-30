@@ -7,32 +7,48 @@ import (
 	"testing"
 	"testing/synctest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestTemplateInputs_StaticReferences(t *testing.T) {
 	t.Parallel()
-	doc := `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child}
-spec:
-  path: ./apps/child
-  sourceRef: {kind: GitRepository, name: content}
-  postBuild:
-    substituteFrom: [{kind: ConfigMap, name: settings}]
-`
+	owner := &kustomizev1.Kustomization{
+		Name: "child",
+		Spec: kustomizev1.KustomizationSpec{
+			Path:      "./apps/child",
+			SourceRef: manifesttest.GitSource("", "content"),
+			PostBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "settings"}},
+			},
+		},
+	}
+	doc := manifesttest.YAML(owner)
+	foreign := owner.DeepCopy()
+	foreign.Namespace = "foreign"
+	list := manifesttest.YAML(manifesttest.List(owner))
 	for _, tc := range []struct {
 		name, content string
 		count         int
 	}{
 		{"concrete", doc, 2},
 		{"opaque payload", doc + "data: {value: {{ .Values.VALUE | quote }}}\n", 2},
-		{"list", "apiVersion: v1\nkind: List\nitems:\n  - " + strings.ReplaceAll(strings.TrimSuffix(doc, "\n"), "\n", "\n    ") + "\n", 2},
-		{"list alias", "apiVersion: v1\nx-kind: &list List\nkind: *list\nitems:\n  - " + strings.ReplaceAll(strings.TrimSuffix(doc, "\n"), "\n", "\n    ") + "\n", 2},
-		{"list merge", "defaults: &defaults {apiVersion: v1, kind: List}\n<<: *defaults\nitems:\n  - " + strings.ReplaceAll(strings.TrimSuffix(doc, "\n"), "\n", "\n    ") + "\n", 2},
-		{"alias", strings.ReplaceAll(strings.ReplaceAll(doc, "metadata: {name: child}", "metadata: {name: &identity child}"), "name: content", "name: *identity"), 2},
+		{"list", list, 2},
+		{"list alias", strings.Replace(list, "kind: List", "x-kind: &list List\nkind: *list", 1), 2},
+		{"list merge", strings.Replace(list, "kind: List", "defaults: &defaults {kind: List}\n<<: *defaults", 1), 2},
+		{"alias", strings.ReplaceAll(strings.ReplaceAll(doc, "name: child", "name: &identity child"), "name: content", "name: *identity"), 2},
 		{"constant template", "{{ print " + strconv.Quote(doc) + " }}", 2},
-		{"explicit namespace", strings.ReplaceAll(doc, "metadata: {name: child}", "metadata: {name: child, namespace: foreign}"), 2},
+		{"explicit namespace", manifesttest.YAML(foreign), 2},
 		{"dynamic source", strings.ReplaceAll(doc, "name: content", "name: '<< inputs.source >>'"), 2},
 		{"dynamic path", strings.ReplaceAll(doc, "./apps/child", "'{{ .Values.path }}'"), 2},
 		{"known before opaque", doc + "---\n{{ include \"unknown\" . }}\n", 2},
@@ -57,27 +73,27 @@ spec:
 	for _, tc := range []struct {
 		name     string
 		template string
-		inputs   []any
+		inputs   []fluxopv1.ResourceSetInput
 		reader   string
 		pending  bool
 	}{
 		{
 			name:     "resolved identity",
 			template: doc,
-			inputs:   []any{map[string]any{"enabled": true, "name": "selected", "path": "selected"}},
+			inputs:   []fluxopv1.ResourceSetInput{manifesttest.SetInput(map[string]any{"enabled": true, "name": "selected", "path": "selected"})},
 			reader:   "selected",
 		},
 		{
 			name:     "zero children",
 			template: "<< if inputs.enabled >>\n" + doc + "<< end >>\n",
-			inputs:   []any{map[string]any{"enabled": false}},
+			inputs:   []fluxopv1.ResourceSetInput{manifesttest.SetInput(map[string]any{"enabled": false})},
 		},
 		{
 			name:     "partially evaluated inputs",
 			template: doc,
-			inputs: []any{
-				map[string]any{"name": "selected", "path": "selected"},
-				map[string]any{"name": "pending"},
+			inputs: []fluxopv1.ResourceSetInput{
+				manifesttest.SetInput(map[string]any{"name": "selected", "path": "selected"}),
+				manifesttest.SetInput(map[string]any{"name": "pending"}),
 			},
 			reader:  "selected",
 			pending: true,
@@ -89,11 +105,16 @@ spec:
 				"name: child", "name: '<< inputs.name >>'",
 				"./apps/child", "'<< inputs.path >>'",
 			).Replace(tc.template)
-			parsed, err := ParseDoc(map[string]any{
-				"apiVersion": FluxOperatorDomain + "/v1", "kind": KindResourceSet,
-				"metadata": map[string]any{"name": "factory", "namespace": "apps"},
-				"spec":     map[string]any{"inputs": tc.inputs, "resourcesTemplate": template},
-			}, ParseDocOptions{})
+			parsed, err := ParseDoc(
+				manifesttest.Document(
+					&fluxopv1.ResourceSet{
+						Name:      "factory",
+						Namespace: "apps",
+						Spec:      fluxopv1.ResourceSetSpec{Inputs: tc.inputs, ResourcesTemplate: template},
+					},
+				),
+				ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			projection, _ := ProjectProducer(parsed.Object, nil)
 			if tc.reader == "" {
@@ -123,84 +144,71 @@ func testTemplateInputsProviderDrafts(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	const declaration = "<< $choice := inputs.choice >>\n"
-	const externalSecret = "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: secrets}\n"
-	const trackedPath = "metadata: {name: child}\nspec:\n  path: ./apps/child\n  sourceRef: {kind: GitRepository, name: content}\n"
-	const fluxInstance = "kind: FluxInstance\nmetadata: {name: child}\nspec: {sync: '<< $choice >>'}\n"
+	const choice = "<< $choice >>"
+	external := manifesttest.ExternalSecret("", "secrets", "")
+	secret := external.DeepCopy()
+	assert.NoError(
+		t,
+		unstructured.SetNestedField(secret.Object, "<< if $choice >>one<< else >>two<< end >>", "spec", "target"),
+	)
+	tracked := func(version, kind string) string {
+		owner := manifesttest.KustomizationFrom("", "child", "./apps/child", manifesttest.GitSource("", "content"))
+		owner.APIVersion, owner.Kind = version, kind
+		return manifesttest.YAML(owner)
+	}
+	instance := func(version string) string {
+		obj := &unstructured.Unstructured{Object: manifesttest.Document(&fluxopv1.FluxInstance{Name: "child"})}
+		obj.SetAPIVersion(version)
+		assert.NoError(t, unstructured.SetNestedField(obj.Object, choice, "spec", "sync"))
+		return manifesttest.YAML(obj)
+	}
+	conditional := func(a, b string) string { return "<< if $choice >>" + a + "<< else >>" + b + "<< end >>" }
+	list := &unstructured.Unstructured{Object: manifesttest.Document(manifesttest.List())}
+	list.Object["items"] = "<< $choice | toJson >>"
+	version := kustomizev1.GroupVersion.String()
 	for _, tc := range []struct {
 		name, template string
-		inline         []any
+		inline         []fluxopv1.ResourceSetInput
 		pending        bool
 	}{
 		{
-			name: "conditional identity",
-			template: declaration +
-				"apiVersion: << if $choice >>kustomize.toolkit.fluxcd.io/v1<< else >>v1<< end >>\n" +
-				"kind: << if $choice >>Kustomization<< else >>ConfigMap<< end >>\n" + trackedPath,
-			pending: true,
+			name:     "conditional identity",
+			template: declaration + tracked(conditional(version, corev1.SchemeGroupVersion.String()), conditional(KindKustomization, KindConfigMap)), pending: true,
 		},
-		{
-			name:     "literal kind with templated payload",
-			template: declaration + externalSecret + "spec: {target: '<< if $choice >>one<< else >>two<< end >>'}\n",
-		},
-		{
-			name: "conditional document after opaque payload",
-			template: declaration + externalSecret +
-				"spec: << if $choice >>{}\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n" +
-				trackedPath + "<< else >>{}<< end >>\n",
-			pending: true,
-		},
-		{
-			name:     "list",
-			template: declaration + "apiVersion: v1\nkind: List\nitems: << $choice | toJson >>\n",
-			pending:  true,
-		},
-		{
-			name:     "FluxInstance",
-			template: declaration + "apiVersion: fluxcd.controlplane.io/v1\n" + fluxInstance,
-			pending:  true,
-		},
-		{
-			name:     "FluxInstance in another group",
-			template: declaration + "apiVersion: example.invalid/v1\n" + fluxInstance,
-		},
-		{
-			name:     "dynamic API version in draft",
-			template: declaration + "apiVersion: '<< $choice >>'\nkind: Kustomization\n" + trackedPath,
-			pending:  true,
-		},
-		{
-			name:     "dynamic kind in draft",
-			template: declaration + "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: '<< $choice >>'\n" + trackedPath,
-			pending:  true,
-		},
-		{
-			name:     "dynamic API version in raw YAML",
-			template: "apiVersion: '<< inputs.choice >>'\nkind: Kustomization\n" + trackedPath,
-			pending:  true,
-		},
-		{
-			name:     "dynamic kind in raw YAML",
-			template: "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: '<< inputs.choice >>'\n" + trackedPath,
-			pending:  true,
-		},
+		{name: "literal kind with templated payload", template: declaration + manifesttest.YAML(secret)},
+		{name: "conditional document after opaque payload", template: declaration + manifesttest.YAML(external) + "spec: " + conditional("{}\n---\n"+tracked(version, KindKustomization), "{}") + "\n", pending: true},
+		{name: "list", template: declaration + manifesttest.YAML(list), pending: true},
+		{name: "FluxInstance", template: declaration + instance(fluxopv1.GroupVersion.String()), pending: true},
+		{name: "FluxInstance in another group", template: declaration + instance("example.invalid/v1")},
+		{name: "dynamic API version in draft", template: declaration + tracked(choice, KindKustomization), pending: true},
+		{name: "dynamic kind in draft", template: declaration + tracked(version, choice), pending: true},
+		{name: "dynamic API version in raw YAML", template: tracked("<< inputs.choice >>", KindKustomization), pending: true},
+		{name: "dynamic kind in raw YAML", template: tracked(version, "<< inputs.choice >>"), pending: true},
 		{
 			name:     "inline inputs with a provider",
-			template: "apiVersion: v1\nkind: '<< inputs.choice >>'\nmetadata: {name: child}\n",
-			inline:   []any{map[string]any{"choice": "ConfigMap"}},
+			template: manifesttest.YAML(&metav1.PartialObjectMetadata{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "<< inputs.choice >>", Name: "child"}),
+			inline:   []fluxopv1.ResourceSetInput{manifesttest.SetInput(map[string]any{"choice": "ConfigMap"})},
 			pending:  true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parsed, err := ParseDoc(map[string]any{
-				"apiVersion": FluxOperatorDomain + "/v1", "kind": KindResourceSet,
-				"metadata": map[string]any{"name": "factory", "namespace": "apps"},
-				"spec": map[string]any{
-					"inputs":            tc.inline,
-					"inputsFrom":        []any{map[string]any{"kind": "ResourceSetInputProvider", "name": "provider"}},
-					"resourcesTemplate": tc.template,
-				},
-			}, ParseDocOptions{})
+			parsed, err := ParseDoc(
+				manifesttest.Document(
+					&fluxopv1.ResourceSet{
+						Name:      "factory",
+						Namespace: "apps",
+						Spec: fluxopv1.ResourceSetSpec{
+							Inputs: tc.inline,
+							InputsFrom: []fluxopv1.InputProviderReference{
+								{Name: "provider", Kind: fluxopv1.ResourceSetInputProviderKind},
+							},
+							ResourcesTemplate: tc.template,
+						},
+					},
+				),
+				ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			projection, _ := ProjectProducer(parsed.Object, nil)
 			if tc.pending {
@@ -238,7 +246,7 @@ func TestProducerProjections_DifferentContentDoesNotWait(t *testing.T) {
 		projections := new(ProducerProjections)
 		defer projections.Clear()
 		first := &ResourceSet{Name: "first", Namespace: "apps"}
-		first.ResourcesTemplate = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n"
+		first.ResourcesTemplate = manifesttest.YAML(manifesttest.ConfigMap("", "first", nil))
 		second := *first
 		second.Name = "second"
 		second.ResourcesTemplate = strings.ReplaceAll(first.ResourcesTemplate, "first", "second")
@@ -324,21 +332,26 @@ func testTemplateInputsStaticReferencesFirstEvaluatedChildReplacesDraft(
 ) {
 	t.Helper()
 
-	parsed, err := ParseDoc(map[string]any{
-		"apiVersion": FluxOperatorDomain + "/v1", "kind": KindResourceSet,
-		"metadata": map[string]any{"name": "factory", "namespace": "apps"},
-		"spec": map[string]any{
-			"inputs": []any{
-				map[string]any{"path": "first", "settings": "accepted"},
-				map[string]any{"path": "second", "settings": "rejected"},
+	parsed, err := ParseDoc(
+		manifesttest.Document(
+			&fluxopv1.ResourceSet{
+				Name:      "factory",
+				Namespace: "apps",
+				Spec: fluxopv1.ResourceSetSpec{
+					Inputs: []fluxopv1.ResourceSetInput{
+						manifesttest.SetInput(map[string]any{"path": "first", "settings": "accepted"}),
+						manifesttest.SetInput(map[string]any{"path": "second", "settings": "rejected"}),
+					},
+					ResourcesTemplate: strings.ReplaceAll(
+						strings.ReplaceAll((*testCaseInput), "./apps/child", "'<< inputs.path >>'"),
+						"name: settings",
+						"name: '<< inputs.settings >>'",
+					),
+				},
 			},
-			"resourcesTemplate": strings.ReplaceAll(
-				strings.ReplaceAll((*testCaseInput), "./apps/child", "'<< inputs.path >>'"),
-				"name: settings",
-				"name: '<< inputs.settings >>'",
-			),
-		},
-	}, ParseDocOptions{})
+		),
+		ParseDocOptions{},
+	)
 	object := parsed.Object
 	assert.NoError(t, err)
 	projection, _ := ProjectProducer(object, nil)
@@ -364,7 +377,9 @@ func testProducerProjectionsConcurrentContentCase(
 	testCaseInput *string,
 ) {
 	t.Helper()
-	const content = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\ndata: {value: '{{ .Values.VALUE }}'}\n"
+	content := manifesttest.YAML(
+		manifesttest.ConfigMap("", "shared", map[string]string{"value": "{{ .Values.VALUE }}"}),
+	)
 
 	projections := new(ProducerProjections)
 	defer projections.Clear()

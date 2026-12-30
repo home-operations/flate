@@ -137,7 +137,9 @@ func TestEvaluate_ExtractIdentity(t *testing.T) {
 		{Alias: "repo", Input: store.ArtifactInput{Key: "family", Content: "generation", Digest: "generation"}},
 	}
 	recorder := &manifest.WorkRecorder{
-		Key: manifest.WorkKey{Owner: manifest.NamedResource{Kind: "ArtifactGenerator", Name: "generator"}},
+		Key: manifest.WorkKey{
+			Owner: manifest.NamedResource{Kind: sourcewatcherv1.ArtifactGeneratorKind, Name: "generator"},
+		},
 	}
 	scope := recorder.Scope()
 	e := evaluation{

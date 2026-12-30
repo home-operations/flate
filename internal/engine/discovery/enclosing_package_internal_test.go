@@ -10,6 +10,16 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
@@ -24,106 +34,74 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPlan_EnclosingPackageOperands(t *testing.T) {
 	t.Parallel()
-	const brokenRecipe = `patches:
-- target: {kind: FluxInstance}
-  patch: |-
-    - op: add
-      path: /spec/kustomize
-      value:
-        patches:
-        - target: {kind: Kustomization, name: flux-system}
-          patch: |
-            - op: add
-              path: /missing/path
-              value: invalid
-`
+	brokenRecipe := []types.Patch{{
+		Target: &types.Selector{Kind: fluxopv1.FluxInstanceKind},
+		Patch: manifesttest.JSONPatch("add", "/spec/kustomize", fluxopv1.Kustomize{Patches: []fluxpatch.Patch{{
+			Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind, Name: "flux-system"},
+			Patch:  manifesttest.JSONPatch("add", "/missing/path", "invalid"),
+		}}}),
+	}}
 	for _, tc := range []enclosingPackageOperandsCase{
-		{name: "reaching application", builder: "resources: [entry/plain.yaml, application.yaml]\n", want: true},
+		{name: "reaching application", builder: manifesttest.Resources("entry/plain.yaml", "application.yaml"), want: true},
 		{
-			name: "reaching application with decode failure",
-			builder: `resources: [entry/plain.yaml, application.yaml, release.yaml]
-patches:
-- target: {kind: HelmRelease, name: bad}
-  patch: |-
-    - op: replace
-      path: /spec
-      value: invalid
-`,
-			extra: map[string]string{"apps/release.yaml": `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: bad, namespace: apps}
-spec: {}
-`},
-			want: true,
+			name:    "reaching application with decode failure",
+			builder: manifesttest.YAML(types.Kustomization{Resources: []string{"entry/plain.yaml", "application.yaml", "release.yaml"}, Patches: []types.Patch{{Target: &types.Selector{Kind: helmv2.HelmReleaseKind, Name: "bad"}, Patch: manifesttest.JSONPatch("replace", "/spec", "invalid")}}}),
+			extra:   map[string]string{"apps/release.yaml": manifesttest.YAML(&helmv2.HelmRelease{Name: "bad", Namespace: "apps", Spec: helmv2.HelmReleaseSpec{}})},
+			want:    true,
 		},
 		{
 			name:    "same application from nested builders",
-			builder: "resources: [entry/plain.yaml, application.yaml]\n",
-			extra:   map[string]string{"kustomization.yaml": "resources: [apps]\n"},
+			builder: manifesttest.Resources("entry/plain.yaml", "application.yaml"),
+			extra:   map[string]string{"kustomization.yaml": manifesttest.Resources("apps")},
 			want:    true,
 		},
 		{
 			name:    "bad outer recipe leaves nested occurrence eligible",
-			builder: "resources: [entry/plain.yaml, application.yaml]\n",
-			extra:   map[string]string{"kustomization.yaml": "resources: [apps]\n" + brokenRecipe},
+			builder: manifesttest.Resources("entry/plain.yaml", "application.yaml"),
+			extra:   map[string]string{"kustomization.yaml": manifesttest.YAML(types.Kustomization{Resources: []string{"apps"}, Patches: brokenRecipe})},
 			want:    true, broken: true,
 		},
 		{
 			name:    "bad private recipe leaves no match",
-			builder: "resources: [entry/plain.yaml, application.yaml]\n" + brokenRecipe,
+			builder: manifesttest.YAML(types.Kustomization{Resources: []string{"entry/plain.yaml", "application.yaml"}, Patches: brokenRecipe}),
 			want:    true, broken: true,
 		},
 		{
-			name: "rejected private recipe shares an ordinary generated identity",
-			builder: `resources: [entry/plain.yaml, application.yaml]
-patches:
-- target: {kind: FluxInstance}
-  patch: |-
-    - op: replace
-      path: /spec/sync/path
-      value: apps/disjoint
-`,
+			name:    "rejected private recipe shares an ordinary generated identity",
+			builder: manifesttest.YAML(types.Kustomization{Resources: []string{"entry/plain.yaml", "application.yaml"}, Patches: []types.Patch{{Target: &types.Selector{Kind: fluxopv1.FluxInstanceKind}, Patch: manifesttest.JSONPatch("replace", "/spec/sync/path", "apps/disjoint")}}}),
 			extra: map[string]string{
-				"apps/disjoint/kustomization.yaml": "resources: []\nnamePrefix: unrelated-\n",
+				"apps/disjoint/kustomization.yaml": manifesttest.YAML(types.Kustomization{NamePrefix: "unrelated-"}),
 			},
 			want: true, rejected: true,
 		},
 		{
 			name:    "runnable application stays out of private evidence",
-			builder: "resources: [entry/plain.yaml, application.yaml, runnable.yaml]\n",
-			extra: map[string]string{"apps/runnable.yaml": `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: ordinary, namespace: flux-system}
-spec:
-  interval: 1m
-  path: elsewhere
-  sourceRef: {kind: GitRepository, name: elsewhere}
-`},
-			want: true,
+			builder: manifesttest.Resources("entry/plain.yaml", "application.yaml", "runnable.yaml"),
+			extra:   map[string]string{"apps/runnable.yaml": manifesttest.YAML(&kustomizev1.Kustomization{Name: "ordinary", Namespace: "flux-system", Spec: kustomizev1.KustomizationSpec{Interval: metav1.Duration{Duration: time.Minute}, Path: "elsewhere", SourceRef: manifesttest.GitSource("", "elsewhere")}})},
+			want:    true,
 		},
-		{name: "unlinked application", builder: "resources: [application.yaml]\n"},
-		{name: "ordinary resources", builder: "resources: [entry/plain.yaml]\n"},
+		{name: "unlinked application", builder: manifesttest.Resources("application.yaml")},
+		{name: "ordinary resources", builder: manifesttest.Resources("entry/plain.yaml")},
 		{
 			name:    "instance without sync",
-			builder: "resources: [entry/plain.yaml, application.yaml]\n",
-			extra: map[string]string{"apps/application.yaml": "apiVersion: fluxcd.controlplane.io/v1\n" +
-				"kind: FluxInstance\nmetadata: {name: instance, namespace: flux-system}\n"},
-			build: true,
+			builder: manifesttest.Resources("entry/plain.yaml", "application.yaml"),
+			extra:   map[string]string{"apps/application.yaml": manifesttest.YAML(&fluxopv1.FluxInstance{Name: "instance", Namespace: "flux-system"})},
+			build:   true,
 		},
 		{
 			name:    "foreign FluxInstance kind",
-			builder: "resources: [entry/plain.yaml, application.yaml]\n",
-			extra: map[string]string{"apps/application.yaml": "apiVersion: example.test/v1\n" +
-				"kind: FluxInstance\nmetadata: {name: instance, namespace: flux-system}\n"},
+			builder: manifesttest.Resources("entry/plain.yaml", "application.yaml"),
+			extra:   map[string]string{"apps/application.yaml": manifesttest.Manifests(&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "FluxInstance", Name: "instance", Namespace: "flux-system"})},
 		},
 		{
 			name:    "transform without an instance",
-			builder: "resources: [entry/plain.yaml]\nnamePrefix: private-\n",
+			builder: manifesttest.YAML(types.Kustomization{Resources: []string{"entry/plain.yaml"}, NamePrefix: "private-"}),
 			build:   true,
 		},
 		{name: "no authored builder"},
@@ -148,11 +126,10 @@ func testEnclosingCoveredRecipe(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for path, content := range map[string]string{
-		"entry/kustomization.yaml":   "resources: [application.yaml]\n",
-		"entry/application.yaml":     testutil.KustomizationYAML("application", "apps", "  path: ./covered\n"),
-		"covered/kustomization.yaml": "resources: [owner.yaml]\n",
-		"covered/owner.yaml": testutil.KustomizationYAML("owner", "apps",
-			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: invalid}\n"),
+		"entry/kustomization.yaml":   manifesttest.Resources("application.yaml"),
+		"entry/application.yaml":     manifesttest.YAML(manifesttest.Kustomization("apps", "application", "./covered")),
+		"covered/kustomization.yaml": manifesttest.Resources("owner.yaml"),
+		"covered/owner.yaml":         manifesttest.YAML(manifesttest.KustomizationFrom("apps", "owner", "./entry", manifesttest.GitSource("", "invalid"))),
 	} {
 		testutil.WriteFile(t, root, path, content)
 	}
@@ -180,8 +157,8 @@ func testEnclosingCoveredRecipe(t *testing.T) {
 func testEnclosingOrderingLookupFailure(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [missing.yaml]\n")
-	testutil.WriteFile(t, root, "apps/entry/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("missing.yaml"))
+	testutil.WriteFile(t, root, "apps/entry/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)}
 	session, err := Begin(t.Context(), testConfig(t, Config{
@@ -208,14 +185,6 @@ func testEnclosingOrderingLookupFailure(t *testing.T) {
 	assert.Equal(t, len(result.LookupEvidence), 0)
 }
 
-const enclosingSupportPatch = `patches:
-- target: {kind: Kustomization, name: literal}
-  patch: |-
-    - op: replace
-      path: /metadata/name
-      value: support
-`
-
 func testEnclosingPackageOrdering(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -234,23 +203,28 @@ func testEnclosingPackageOrdering(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			const entry = "apps/entry"
-			resources := "resources: [entry, support.yaml, sibling.yaml]\n"
+			builder := types.Kustomization{
+				Resources: []string{"entry", "support.yaml", "sibling.yaml"},
+				Patches: []types.Patch{{
+					Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "literal"},
+					Patch:  manifesttest.JSONPatch("replace", "/metadata/name", "support"),
+				}},
+			}
 			reader := testutil.KustomizationID("apps", "consumer")
 			request := selection.Request{Changed: tc.changed}
 			if tc.lookup {
-				resources = "resources: [entry/consumer.yaml, support.yaml, sibling.yaml]\nsortOptions: {order: fifo}\n"
+				builder.Resources[0] = "entry/consumer.yaml"
+				builder.SortOptions = &types.SortOptions{Order: "fifo"}
 				request.Roots = []manifest.NamedResource{reader}
 			}
 			for path, data := range map[string]string{
-				"apps/kustomization.yaml":     resources + enclosingSupportPatch,
-				entry + "/kustomization.yaml": "resources: [consumer.yaml]\n",
-				entry + "/consumer.yaml": testutil.KustomizationYAML("consumer", "apps",
-					"  path: ./workload\n  dependsOn: [{name: support}]\n"+
-						"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: optional, optional: true}]\n"),
-				"apps/support.yaml":               testutil.KustomizationYAML("literal", "apps", "  path: ./prerequisite\n"),
-				"apps/sibling.yaml":               testutil.KustomizationYAML("sibling", "apps", "  path: ./sibling\n"),
-				"workload/kustomization.yaml":     "resources: []\n",
-				"prerequisite/kustomization.yaml": "resources: []\n",
+				"apps/kustomization.yaml":         manifesttest.YAML(builder),
+				entry + "/kustomization.yaml":     manifesttest.Resources("consumer.yaml"),
+				entry + "/consumer.yaml":          manifesttest.YAML(&kustomizev1.Kustomization{Name: "consumer", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{Path: "./workload", DependsOn: []kustomizev1.DependencyReference{{Name: "support"}}, PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "optional", Optional: true}}}}}),
+				"apps/support.yaml":               manifesttest.YAML(manifesttest.Kustomization("apps", "literal", "./prerequisite")),
+				"apps/sibling.yaml":               manifesttest.YAML(manifesttest.Kustomization("apps", "sibling", "./sibling")),
+				"workload/kustomization.yaml":     manifesttest.Resources(),
+				"prerequisite/kustomization.yaml": manifesttest.Resources(),
 			} {
 				testutil.WriteFile(t, root, path, data)
 			}
@@ -430,21 +404,25 @@ type enclosingPackageOperandsCase struct {
 func testEnclosingPackageOperands(t *testing.T, tc enclosingPackageOperandsCase) {
 	t.Helper()
 	const application = "application.yaml"
-	const declaration = `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: flux-system}
-spec:
-  distribution: {version: "2.x", registry: ghcr.io/fluxcd}
-  sync:
-    kind: GitRepository
-    url: https://github.com/example/fleet.git
-    ref: refs/heads/main
-    path: apps
-`
+	declaration := manifesttest.YAML(
+		&fluxopv1.FluxInstance{
+			Name:      "instance",
+			Namespace: "flux-system",
+			Spec: fluxopv1.FluxInstanceSpec{
+				Distribution: fluxopv1.Distribution{Version: "2.x", Registry: "ghcr.io/fluxcd"},
+				Sync: &fluxopv1.Sync{
+					Kind: sourcev1.GitRepositoryKind,
+					URL:  "https://github.com/example/fleet.git",
+					Ref:  "refs/heads/main",
+					Path: "apps",
+				},
+			},
+		},
+	)
 	const direct = "entry/plain.yaml"
 	root := t.TempDir()
 	files := fstest.MapFS{
-		"apps/" + direct:      {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain}\n")},
+		"apps/" + direct:      manifesttest.ManifestFile(manifesttest.ConfigMap("", "plain", nil)),
 		"apps/" + application: {Data: []byte(declaration)},
 	}
 	if tc.builder != "" {
@@ -509,7 +487,7 @@ spec:
 	}
 	var want []manifest.NamedResource
 	id := manifest.NamedResource{
-		Group: "fluxcd.controlplane.io", Kind: "FluxInstance", Namespace: "flux-system", Name: "instance",
+		Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "instance",
 	}
 	if tc.want {
 		want = []manifest.NamedResource{id}
@@ -613,20 +591,29 @@ func testEnclosingPackageWindowsOrigins(t *testing.T) {
 		entry  = shared + "/entry"
 	)
 	release := func(name string) *fstest.MapFile {
-		return &fstest.MapFile{Data: []byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n" +
-			"metadata: {name: " + name + ", namespace: apps}\nspec: {}\n")}
+		return &fstest.MapFile{
+			Data: []byte(
+				manifesttest.YAML(&helmv2.HelmRelease{Name: name, Namespace: "apps", Spec: helmv2.HelmReleaseSpec{}}),
+			),
+		}
 	}
 	workload := release("workload")
-	builder := &fstest.MapFile{Data: []byte("resources: [entry/workload.yaml]\n")}
+	builder := &fstest.MapFile{Data: []byte(manifesttest.Resources("entry/workload.yaml"))}
 	root := t.TempDir()
+	applicationOwner := manifesttest.KustomizationFrom(
+		"apps",
+		"application",
+		"./apps/team",
+		manifesttest.GitSource("", "alias"),
+	)
+	applicationOwner.Spec.Interval.Duration = time.Minute
 	input := &store.SourceArtifact{
 		Provider:  store.ProviderInput,
 		LocalPath: filepath.Join(root, "input"),
 		LocalRoot: filepath.Join(root, "PhysIcal"),
 		FS: fstest.MapFS{
-			"application.yaml": {Data: []byte(testutil.KustomizationYAML("application", "apps",
-				"  interval: 1m\n  path: ./apps/team\n  sourceRef: {kind: GitRepository, name: alias}\n"))},
-			"apps/kustomization.yaml":      {Data: []byte("resources: [team/entry/control.yaml]\n")},
+			"application.yaml":             manifesttest.ManifestFile(applicationOwner),
+			"apps/kustomization.yaml":      {Data: []byte(manifesttest.Resources("team/entry/control.yaml"))},
 			shared + "/kustomization.yaml": builder,
 			entry + "/workload.yaml":       workload,
 			entry + "/control.yaml":        release("control"),
@@ -733,7 +720,7 @@ func testEnclosingPackageSourceIncludes(t *testing.T) {
 	assert.Equal(t, st.GetArtifact(id, store.ArtifactContent), store.Artifact(nil))
 
 	instance := &manifest.RawObject{
-		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind,
 		Name: "instance", Namespace: source.Namespace,
 		Spec: map[string]any{"sync": map[string]any{
 			"kind": manifest.KindGitRepository, "name": source.Name, "path": "apps",

@@ -8,6 +8,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -16,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -88,18 +95,19 @@ func indirectAnchorReplay(t *testing.T, provider store.SourceProvider) (*entryPl
 	const externalURL = "https://fixture.invalid/external"
 	content := &manifest.GitRepository{Name: "content", Namespace: "apps", URL: externalURL}
 	files := fstest.MapFS{
-		"outside/a.yaml": {Data: []byte(testutil.KustomizationYAML("a", "apps",
-			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: content}\n"))},
-		"entry/b.yaml":      {Data: []byte(testutil.KustomizationYAML("b", "apps", "  path: ./outside\n"))},
-		"entry/marker.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\n")},
-		"other/c.yaml":      {Data: []byte(testutil.KustomizationYAML("c", "apps", "  path: ./entry\n"))},
+		"outside/a.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "a", "./entry", manifesttest.GitSource("", "content")),
+		),
+		"entry/b.yaml":      manifesttest.ManifestFile(manifesttest.Kustomization("apps", "b", "./outside")),
+		"entry/marker.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "marker", nil)),
+		"other/c.yaml":      manifesttest.ManifestFile(manifesttest.Kustomization("apps", "c", "./entry")),
 	}
 	var declarations []store.Declaration
 	if provider == store.ProviderAlias {
-		const sourceYAML = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-			"metadata: {name: content, namespace: apps}\nspec: {url: "
-		files["catalog/source.yaml"] = &fstest.MapFile{Data: []byte(sourceYAML + localURL + "}\n")}
-		files["outside/source.yaml"] = &fstest.MapFile{Data: []byte(sourceYAML + externalURL + "}\n")}
+		source := manifesttest.GitRepository(content.Namespace, content.Name, localURL)
+		files["catalog/source.yaml"] = manifesttest.ManifestFile(source)
+		source.Spec.URL = externalURL
+		files["outside/source.yaml"] = manifesttest.ManifestFile(source)
 	} else {
 		declarations = []store.Declaration{{Obj: content}}
 	}
@@ -144,20 +152,31 @@ func indirectAnchorReplay(t *testing.T, provider store.SourceProvider) (*entryPl
 func TestPlan_PathlessChartSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	const sourceYAML = `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: charts, namespace: apps}
-spec: {url: oci://registry.invalid/`
 	files := fstest.MapFS{
-		"app/release.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: app, namespace: apps}
-spec:
-  interval: 1m
-  chartRef: {kind: OCIRepository, name: charts}
-`)},
-		"first/charts.yaml":  {Data: []byte(sourceYAML + "first}\n")},
-		"second/charts.yaml": {Data: []byte(sourceYAML + "second}\n")},
+		"app/release.yaml": manifesttest.ManifestFile(
+			&helmv2.HelmRelease{
+				Name:      "app",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Minute},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "charts"},
+				},
+			},
+		),
+		"first/charts.yaml": manifesttest.ManifestFile(
+			&sourcev1.OCIRepository{
+				Name:      "charts",
+				Namespace: "apps",
+				Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/first"},
+			},
+		),
+		"second/charts.yaml": manifesttest.ManifestFile(
+			&sourcev1.OCIRepository{
+				Name:      "charts",
+				Namespace: "apps",
+				Spec:      sourcev1.OCIRepositorySpec{URL: "oci://registry.invalid/second"},
+			},
+		),
 	}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 	st := store.New()
@@ -197,28 +216,26 @@ func TestPlan_IndirectAnchorScopedSource(t *testing.T) {
 	root := t.TempDir()
 	const localURL = "https://fixture.invalid/local"
 	files := fstest.MapFS{
-		"entry/bootstrap/seed.yaml": {Data: []byte(testutil.KustomizationYAML("seed", "apps",
-			"  path: ./fanout\n"))},
-		"entry/kustomization.yaml": {Data: []byte("resources: [bootstrap/seed.yaml, marker.yaml]\n")},
-		"entry/marker.yaml":        {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\n")},
-		"shared/return.yaml": {Data: []byte(testutil.KustomizationYAML("return", "apps",
-			"  path: ./entry\n  sourceRef: {kind: GitRepository, name: content}\n"))},
+		"entry/bootstrap/seed.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "seed", "./fanout")),
+		"entry/kustomization.yaml":  {Data: []byte(manifesttest.Resources("bootstrap/seed.yaml", "marker.yaml"))},
+		"entry/marker.yaml":         manifesttest.ManifestFile(manifesttest.ConfigMap("", "marker", nil)),
+		"shared/return.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "return", "./entry", manifesttest.GitSource("", "content")),
+		),
 	}
 	for _, branch := range []struct{ name, url string }{
 		{name: "first", url: "https://fixture.invalid/external"},
 		{name: "second", url: localURL},
 	} {
 		files["fanout/"+branch.name+".yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML(branch.name, "apps",
-				"  path: ./"+branch.name+"\n")),
+			Data: []byte(manifesttest.YAML(manifesttest.Kustomization("apps", branch.name, "./"+branch.name))),
 		}
 		files[branch.name+"/source.yaml"] = &fstest.MapFile{Data: []byte(
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: content, namespace: apps}\nspec: {url: " + branch.url + "}\n",
+			manifesttest.YAML(manifesttest.GitRepository("apps", "content", branch.url)),
 		)}
-		files[branch.name+"/gateway.yaml"] = &fstest.MapFile{
-			Data: []byte(testutil.KustomizationYAML(branch.name+"-gateway", "apps",
-				"  path: ./shared\n")),
-		}
+		files[branch.name+"/gateway.yaml"] = manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", branch.name+"-gateway", "./shared"),
+		)
 	}
 	d, err := Begin(t.Context(), Config{
 		Path: root, Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
@@ -261,17 +278,26 @@ func TestEntryPlanner_ScopedTagOwnsCheckout(t *testing.T) {
 	root := t.TempDir()
 	const namespace, sourceName = "apps", "fleet"
 	catalog := filepath.Join(root, "catalog")
-	testutil.WriteFile(t, root, "catalog/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: fleet, namespace: apps}
-spec:
-  url: oci://fixture.invalid/fleet
-  ref: {digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"catalog/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.OCIRepository{
+				Name:      "fleet",
+				Namespace: "apps",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL: "oci://fixture.invalid/fleet",
+					Reference: &sourcev1.OCIRepositoryRef{
+						Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					},
+				},
+			},
+		),
+	)
 	for directory, name := range map[string]string{"checkout": "tag-config", "fetched": "digest-config"} {
-		testutil.WriteFile(t, root, directory+"/payload/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t, root, directory+"/payload/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"}\n")
+		testutil.WriteFile(t, root, directory+"/payload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, directory+"/payload/cm.yaml", manifesttest.ConfigMap("", name, nil))
 	}
 	st := store.New()
 	cfg := testConfig(t, Config{
@@ -380,10 +406,8 @@ func TestEntryPlanner_SuppliedDigestOwnsRoute(t *testing.T) {
 	digest := *tag
 	digest.Reference = &sourcev1.OCIRepositoryRef{Digest: "sha256:" + strings.Repeat("a", 64)}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"clusters/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"clusters/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broad-config}\n"),
-		},
+		"clusters/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"clusters/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "broad-config", nil)),
 	}}
 	cfg := testConfig(t, Config{
 		Path: root, Input: input, Store: st, SelfURLs: []string{broad.URL},
@@ -412,8 +436,8 @@ func TestEntryPlanner_SuppliedDigestOwnsRoute(t *testing.T) {
 	assert.Equal(t, target, filepath.Join(root, "apps"))
 
 	digestInput := &store.SourceArtifact{Provider: store.ProviderFetch, LocalPath: t.TempDir(), FS: fstest.MapFS{
-		"apps/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"apps/cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: digest-config}\n")},
+		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"apps/cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "digest-config", nil)),
 	}}
 
 	var retained []manifest.NamedResource
@@ -546,11 +570,45 @@ func TestEntryPlanner_ComparePublishedCheckoutOrigin(t *testing.T) {
 
 func TestPlan_OverlappingAnchorsReachSameSeeds(t *testing.T) {
 	t.Parallel()
-	for _, fixture := range []string{"rendered-declaration-path", "rendered-declaration-site"} {
-		t.Run(fixture, func(t *testing.T) {
+	for _, nested := range []bool{true, false} {
+		name := "shared producer"
+		if nested {
+			name = "nested sync"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			root, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata", fixture, "repo"))
-			assert.NoError(t, err)
+			source := manifest.BootstrapSourceID
+			reader := func(name, dir string) *kustomizev1.Kustomization {
+				return manifesttest.KustomizationFrom(
+					source.Namespace,
+					name,
+					dir,
+					manifesttest.GitSource("", source.Name),
+				)
+			}
+			owner := reader("consumer", "")
+			files := map[string]string{
+				"layer/common/kustomization.yaml": manifesttest.Resources("child.yaml"),
+				"layer/common/child.yaml":         manifesttest.YAML(owner),
+			}
+			sites := []string{"site-east", "site-west"}
+			dir := "site-east"
+			if nested {
+				sites = sites[:1]
+				dir += "/entry"
+				files[dir+"/kustomization.yaml"] = manifesttest.Resources("sync.yaml")
+			}
+			git := manifesttest.GitRepository(source.Namespace, source.Name, "https://source.invalid/cluster")
+			files[dir+"/sync.yaml"] = manifesttest.Manifests(git, reader("sync", "./site-east"))
+			for _, site := range sites {
+				files[site+"/parent.yaml"] = manifesttest.YAML(reader(site, "./layer/"+site))
+				patch := manifesttest.Kustomization(owner.Namespace, owner.Name, "./targets/"+site)
+				files["layer/"+site+"/kustomization.yaml"] = manifesttest.YAML(types.Kustomization{
+					Resources: []string{"../common"}, Patches: []types.Patch{{Patch: manifesttest.MergePatch(patch)}},
+				})
+				files["targets/"+site+"/workload.yaml"] = manifesttest.YAML(manifesttest.ConfigMap("", site, nil))
+			}
+			root := testutil.WriteTree(t, files)
 			entries, err := Plan(t.Context(), Config{Path: root, Input: &store.SourceArtifact{
 				Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root),
 			}})
@@ -566,15 +624,27 @@ func TestPlan_PerClusterSourceIgnore(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"a", "b"} {
 		dir := "clusters/" + name
-		testutil.WriteFile(t, root, dir+"/flux/sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec:
-  url: https://example.invalid/repo
-  ignore: |
-    /*
-    !/`+dir+"\n---\n"+testutil.KustomizationYAML("flux-system", "flux-system",
-			"  path: ./"+dir+"/flux\n  sourceRef: {kind: GitRepository, name: flux-system}\n"))
+		testutil.WriteFile(
+			t,
+			root,
+			dir+"/flux/sync.yaml",
+			manifesttest.Manifests(
+				&sourcev1.GitRepository{
+					Name:      "flux-system",
+					Namespace: "flux-system",
+					Spec: sourcev1.GitRepositorySpec{
+						URL:    "https://example.invalid/repo",
+						Ignore: new("/*\n!/" + dir + "\n"),
+					},
+				},
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"flux-system",
+					"./"+dir+"/flux",
+					manifesttest.GitSource("", "flux-system"),
+				),
+			),
+		)
 	}
 	entries, err := Plan(t.Context(), Config{Path: root})
 	assert.NoError(t, err)

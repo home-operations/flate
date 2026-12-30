@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -25,8 +27,8 @@ func testFetcherRevalidationCase(t *testing.T, operation *string,
 ) {
 	t.Helper()
 
-	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
-	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v2\n"})
+	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})})
+	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v2"})})
 	registry := newMutableFakeRegistry(t, v1, v2)
 
 	var heads, manifests, layers atomic.Int32

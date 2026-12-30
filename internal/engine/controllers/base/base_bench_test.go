@@ -4,6 +4,13 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -60,22 +67,18 @@ func BenchmarkEmit_Children(b *testing.B) {
 			st := store.New()
 			c := base.New(st, nil)
 			parent := manifest.NamedResource{Group: kind.Group, Kind: kind.Kind, Namespace: "apps", Name: "parent"}
+			child := manifesttest.Document(manifesttest.KustomizationFrom(
+				"apps",
+				"child",
+				"./child",
+				kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "repo"},
+			))
+			delete(child, "status")
+			unstructured.RemoveNestedField(child, "spec", "interval")
+			unstructured.RemoveNestedField(child, "spec", "prune")
 			docs := []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ConfigMap",
-					"metadata":   map[string]any{"name": "config", "namespace": "apps"},
-					"data":       map[string]any{"key": "value"},
-				},
-				{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-					"kind":       "Kustomization",
-					"metadata":   map[string]any{"name": "child", "namespace": "apps"},
-					"spec": map[string]any{
-						"path":      "./child",
-						"sourceRef": map[string]any{"kind": "GitRepository", "name": "repo"},
-					},
-				},
+				manifesttest.Document(manifesttest.ConfigMap("apps", "config", map[string]string{"key": "value"})),
+				child,
 			}
 			outcomes := testutil.DocumentOccurrences(docs)
 			b.ReportAllocs()

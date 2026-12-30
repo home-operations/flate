@@ -6,6 +6,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -307,16 +311,18 @@ func testProjectRestrictedDeclarationPeer(t *testing.T) {
 
 func testProjectPeerIndexOutput(t *testing.T) {
 	t.Parallel()
-	moved := &manifest.RawObject{APIVersion: "v1", Kind: manifest.KindConfigMap, Name: "moved", Namespace: "apps"}
-	doc := DocumentFact{Document: map[string]any{
-		"apiVersion": "v1",
-		"kind":       manifest.KindConfigMap,
-		"metadata": map[string]any{
-			"name":      moved.Name,
-			"namespace": moved.Namespace,
-			"labels":    map[string]any{"slot": "keep"},
-		},
-	}, Identity: moved.Named()}
+	moved := &manifest.RawObject{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       manifest.KindConfigMap,
+		Name:       "moved",
+		Namespace:  "apps",
+	}
+	doc := DocumentFact{
+		Document: manifesttest.Document(
+			&corev1.ConfigMap{Labels: map[string]string{"slot": "keep"}, Name: moved.Name, Namespace: moved.Namespace},
+		),
+		Identity: moved.Named(),
+	}
 	left := &manifest.HelmRelease{Name: "left", Namespace: "apps", Labels: map[string]string{"slot": "keep"}}
 	request := Request{
 		Roots:  []manifest.NamedResource{testutil.HelmReleaseID("apps", ""), testutil.KustomizationID("apps", "")},
@@ -620,10 +626,7 @@ func testProjectPeerDocumentScope(t *testing.T, tc *peerDocumentScopeCase) {
 	if tc.name == "other namespace" || tc.name == "other namespace under unselected parent" {
 		namespace = "other"
 	}
-	doc := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "moved", "namespace": namespace},
-	}
+	doc := manifesttest.Document(manifesttest.ConfigMap(namespace, "moved", nil))
 	id := manifest.DocIdentity(doc)
 	request := Request{Roots: []manifest.NamedResource{root}}
 	if tc.name == "other label" {
@@ -748,8 +751,8 @@ func TestProject_BatchIdentityMembership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			documents := []map[string]any{
-				{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "kept"}},
-				{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "excluded"}},
+				manifesttest.Document(manifesttest.ConfigMap("", "kept", nil)),
+				manifesttest.Document(&corev1.Secret{Name: "excluded"}),
 			}
 			identities := []manifest.NamedResource{
 				{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "kept"},

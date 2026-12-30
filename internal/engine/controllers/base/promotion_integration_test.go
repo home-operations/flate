@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -17,32 +19,25 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoaderPromotion_PreservesSelectedContent(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "bundle.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: selected, namespace: authored}
-data: {values.yaml: "greeting: selected"}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: excluded, namespace: apps}
-data: {value: excluded}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: chart, namespace: apps}
-spec: {url: https://example.test/chart.git}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: excluded-source, namespace: apps}
-spec: {url: https://example.test/excluded.git}
-`)
+	dir := testutil.TempDir(t)
+	values := manifesttest.YAML(map[string]string{"greeting": "selected"})
+	testutil.WriteFile(
+		t,
+		dir,
+		"bundle.yaml",
+		manifesttest.Manifests(
+			manifesttest.ConfigMap("authored", "selected", map[string]string{"values.yaml": values}),
+			manifesttest.ConfigMap("apps", "excluded", map[string]string{"value": "excluded"}),
+			manifesttest.GitRepository("apps", "chart", "https://example.test/chart.git"),
+			manifesttest.GitRepository("apps", "excluded-source", "https://example.test/excluded.git"),
+		),
+	)
 	st := store.New()
 	hr := &manifest.HelmRelease{
 		Name:      "consumer",
@@ -73,13 +68,13 @@ spec: {url: https://example.test/excluded.git}
 	selected := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "selected"}
 	excluded := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "excluded"}
 	chart := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "apps",
 		Name:      "chart",
 	}
 	excludedSource := manifest.NamedResource{
-		Group:     "source.toolkit.fluxcd.io",
+		Group:     sourcev1.GroupVersion.Group,
 		Kind:      manifest.KindGitRepository,
 		Namespace: "apps",
 		Name:      "excluded-source",
@@ -150,7 +145,7 @@ spec: {url: https://example.test/excluded.git}
 	}
 	{
 		got := st.GetObject(selected).(*manifest.ConfigMap).Data["values.yaml"]
-		assert.ErrorIf(t, got != "greeting: selected", "selected values = %v", got)
+		assert.ErrorIf(t, got != values, "selected values = %v", got)
 	}
 	for _, id := range []manifest.NamedResource{excluded, excludedSource} {
 		{

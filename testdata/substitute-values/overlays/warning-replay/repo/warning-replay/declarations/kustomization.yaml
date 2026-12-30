@@ -1,3 +1,0 @@
-resources: [reader-a.yaml]
-commonAnnotations:
-  fixture.example/replayed: 'true'

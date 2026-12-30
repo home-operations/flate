@@ -4,7 +4,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	corev1 "k8s.io/api/core/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -29,6 +35,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -61,8 +68,10 @@ func renderChartDependencyContexts(t *testing.T, separate bool) [2][]byte {
 	archives := map[string][]byte{}
 	for _, name := range []string{"alpha", "omega"} {
 		archives[name] = testutil.TarGz(t, map[string]string{
-			"child/Chart.yaml":        "apiVersion: v2\nname: child\nversion: 1.0.0\n",
-			"child/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dependency}\ndata: {value: " + name + "}\n",
+			"child/Chart.yaml": manifesttest.ChartMetadata("child", "1.0.0"),
+			"child/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("", "dependency", map[string]string{"value": name}),
+			),
 		}, 0o644, gzip.BestSpeed)
 	}
 	entered, release := make(chan string, 2), make(chan struct{})
@@ -136,36 +145,50 @@ func renderChartDependencyContexts(t *testing.T, separate bool) [2][]byte {
 func chartDependencyTree(t *testing.T, url, username, lateFile string) Tree {
 	t.Helper()
 	const selfURL = "https://fixture.invalid/cluster.git"
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: flux-system, namespace: flux-system}\nspec: {url: "+selfURL+"}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://fixture.invalid/cluster.git"),
+		),
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/release.yaml",
-		"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: release, namespace: apps}\nspec:\n  chart:\n    spec:\n      chart: parent\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-	)
+	release := testutil.HelmRelease("release", "apps", "parent", manifest.BootstrapSourceID)
+	release.Spec.Interval.Duration = 0
+	testutil.WriteManifests(t, root, "flux/release.yaml", release)
 	testutil.WriteFile(
 		t,
 		root,
 		"parent/Chart.yaml",
-		"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n- name: child\n  version: 1.0.0\n  repository: "+url+"\n",
+		manifesttest.YAML(
+			chartv2.Metadata{
+				APIVersion:   chartv2.APIVersionV2,
+				Name:         "parent",
+				Version:      "1.0.0",
+				Dependencies: []*chartv2.Dependency{{Name: "child", Version: "1.0.0", Repository: url}},
+			},
+		),
 	)
 	for name, body := range map[string]string{
-		"repository.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata: {name: declared, namespace: flux-system}\nspec: {url: " + url + ", secretRef: {name: auth}}\n",
-		"secret.yaml":     "apiVersion: v1\nkind: Secret\nmetadata: {name: auth, namespace: flux-system}\nstringData: {username: " + username + ", password: password}\n",
+		"repository.yaml": manifesttest.YAML(&sourcev1.HelmRepository{Name: "declared", Namespace: "flux-system", Spec: sourcev1.HelmRepositorySpec{URL: url, SecretRef: &fluxmeta.LocalObjectReference{Name: "auth"}}}),
+		"secret.yaml":     manifesttest.YAML(&corev1.Secret{Name: "auth", Namespace: "flux-system", StringData: map[string]string{"username": username, "password": "password"}}),
 	} {
 		directory := "flux"
 		if name == lateFile {
 			directory = "inputs"
-			testutil.WriteFile(t, root, "inputs/kustomization.yaml", "resources: ["+name+"]\n")
-			testutil.WriteFile(t, root, "flux/producer.yaml", testutil.KustomizationYAML("publish", "flux-system",
-				"  path: ./inputs\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
-			))
+			testutil.WriteFile(t, root, "inputs/kustomization.yaml", manifesttest.Resources(name))
+			testutil.WriteManifests(
+				t,
+				root,
+				"flux/producer.yaml",
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"publish",
+					"./inputs",
+					manifesttest.GitSource("", "flux-system"),
+				),
+			)
 		}
 		testutil.WriteFile(t, root, directory+"/"+name, body)
 	}
@@ -181,8 +204,10 @@ func testChartDependencyPublication(t *testing.T, lateFile string) {
 	t.Helper()
 	const username = "publisher"
 	archive := testutil.TarGz(t, map[string]string{
-		"child/Chart.yaml":        "apiVersion: v2\nname: child\nversion: 1.0.0\n",
-		"child/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dependency}\ndata: {value: published}\n",
+		"child/Chart.yaml": manifesttest.ChartMetadata("child", "1.0.0"),
+		"child/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "dependency", map[string]string{"value": "published"}),
+		),
 	}, 0o644, gzip.BestSpeed)
 	requests := new(atomic.Int32)
 	downloaded, serve := make(chan string, 1), make(chan struct{})
@@ -298,10 +323,10 @@ func dependencyContextRepository(
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path == "/index.yaml" {
+		if r.URL.Path == testutil.HelmIndexPath() {
 			_, _ = io.WriteString(
 				w,
-				"apiVersion: v1\nentries:\n  child:\n  - name: child\n    version: 1.0.0\n    urls: [child.tgz]\n",
+				testutil.HelmIndex(testutil.IndexedChart("child", "1.0.0", "child.tgz", "")),
 			)
 			return
 		}
@@ -321,45 +346,45 @@ func dependencyContextRepository(
 
 func TestRenderTrees_SharedHelmContext(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	const selfURL = "https://fixture.invalid/cluster.git"
 	testutil.WriteFile(
 		t,
 		root,
 		"shared/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: flux-system, namespace: flux-system}\nspec: {url: "+selfURL+"}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "flux-system", "https://fixture.invalid/cluster.git"),
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"shared/app.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared-app, namespace: apps}\ndata: {shared: content}\n",
+		manifesttest.ConfigMap("apps", "shared-app", map[string]string{"shared": "content"}),
 	)
-	testutil.WriteFile(t, root, "charts/shared/Chart.yaml", "apiVersion: v2\nname: shared\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "charts/shared/values.yaml", "value: default\n")
+	testutil.WriteFile(t, root, "charts/shared/Chart.yaml", manifesttest.ChartMetadata("shared", "1.0.0"))
+	testutil.WriteFile(t, root, "charts/shared/values.yaml", manifesttest.YAML(map[string]string{"value": "default"}))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/shared/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: chart-output, namespace: apps}\ndata: {value: {{ .Values.value | quote }}}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "chart-output", map[string]string{"value": "{{ .Values.value }}"}),
+		),
 	)
 	for i, entry := range []string{"alpha", "omega"} {
 		testutil.WriteFile(
 			t,
 			root,
 			entry+"/kustomization.yaml",
-			"resources: [release.yaml, ../shared/source.yaml, ../shared/app.yaml]\n",
+			manifesttest.Resources("release.yaml", "../shared/source.yaml", "../shared/app.yaml"),
 		)
-		testutil.WriteFile(t, root, entry+"/release.yaml", fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: workload, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: charts/shared
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  values: {value: %s, unused: stale}
-`, []string{"first", "second"}[i]))
+		workload := testutil.HelmRelease("workload", "apps", "charts/shared", manifest.BootstrapSourceID)
+		workload.Spec.Values = manifesttest.JSON(
+			map[string]string{"value": []string{"first", "second"}[i], "unused": "stale"},
+		)
+		workload.Spec.Interval.Duration = 0
+		testutil.WriteManifests(t, root, entry+"/release.yaml", workload)
 	}
 	owner := cachetest.New(t, "", sourcecache.New)
 	cfg := Config{
@@ -506,44 +531,44 @@ spec:
 
 func TestRenderTrees_ClusterSecretAndDependencyIsolation(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, entry := range []string{"alpha", "omega"} {
-		testutil.WriteFile(t, root, entry+"/kustomization.yaml", "resources: [objects.yaml]\n")
-		objects := testutil.KustomizationYAML("shared", "apps", "  path: ./shared/app\n") + "---\n" +
-			testutil.KustomizationYAML(
-				"read-secret",
-				"apps",
-				"  path: ./shared/secret\n  postBuild: {substituteFrom: [{kind: Secret, name: credentials}]}\n",
-			) + "---\n" +
-			testutil.KustomizationYAML(
-				"wait-ready",
-				"apps",
-				"  path: ./shared/dependent\n  dependsOn: [{name: ready}]\n",
-			)
+		testutil.WriteFile(t, root, entry+"/kustomization.yaml", manifesttest.Resources("objects.yaml"))
+		owner := manifesttest.Kustomization("apps", "read-secret", "./shared/secret")
+		owner.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "credentials")
+		ownerOwner := manifesttest.Kustomization("apps", "wait-ready", "./shared/dependent")
+		ownerOwner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "ready"}}
+		objects := manifesttest.Manifests(
+			manifesttest.Kustomization("apps", "shared", "./shared/app"),
+			owner,
+			ownerOwner,
+		)
 		if entry == "omega" {
-			objects += "---\napiVersion: v1\nkind: Secret\nmetadata: {name: credentials, namespace: apps}\nstringData: {TOKEN: omega-only}\n---\n" +
-				testutil.KustomizationYAML(
-					"ready",
-					"apps",
-					"  path: ./shared/ready\n",
-				)
+			objects += "---\n" + manifesttest.Manifests(
+				&corev1.Secret{
+					Name:       "credentials",
+					Namespace:  "apps",
+					StringData: map[string]string{"TOKEN": "omega-only"},
+				},
+				manifesttest.Kustomization("apps", "ready", "./shared/ready"),
+			)
 		}
 		testutil.WriteFile(t, root, entry+"/objects.yaml", objects)
 	}
 	for _, name := range []string{"app", "secret", "dependent"} {
-		testutil.WriteFile(t, root, "shared/"+name+"/kustomization.yaml", "resources: [cm.yaml]\n")
+		testutil.WriteFile(t, root, "shared/"+name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 		value := "stable"
 		if name == "secret" {
 			value = "${TOKEN}"
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"shared/"+name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"-output, namespace: apps}\ndata: {value: '"+value+"'}\n",
+			manifesttest.ConfigMap("apps", name+"-output", map[string]string{"value": value}),
 		)
 	}
-	testutil.WriteFile(t, root, "shared/ready/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "shared/ready/kustomization.yaml", manifesttest.Resources())
 	runs, err := renderTreesForTest(t.Context(), t,
 		[]Tree{
 			{

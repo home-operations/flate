@@ -12,12 +12,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,7 +28,7 @@ func TestRenderTrees_OwnCacheCloses(t *testing.T) {
 	for _, headOnly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("head_only_%t", headOnly), func(t *testing.T) {
 			t.Parallel()
-			baseDir, headDir, root := t.TempDir(), t.TempDir(), t.TempDir()
+			baseDir, headDir, root := testutil.TempDir(t), testutil.TempDir(t), testutil.TempDir(t)
 			writeCluster(t, baseDir, "v1", "same")
 			writeCluster(t, headDir, "v2", "same")
 			for _, inputFailure := range []bool{false, true} {
@@ -146,7 +148,7 @@ func testRenderTreesSameDirectoryKeepsFullRenderCase(
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	writeCluster(t, root, "same", "same")
 	alias := filepath.Join(t.TempDir(), "linked")
 	assert.NoError(t, os.Symlink(root, alias))
@@ -240,16 +242,12 @@ func testRenderTreesHeadOnlyCase(t *testing.T, testCaseInput *bool,
 
 	baseInput := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: filepath.Join(t.TempDir(), "base")}
 	headInput := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: filepath.Join(t.TempDir(), "head")}
+	demo := testutil.HelmRelease("demo", "apps", "charts/demo", manifest.BootstrapSourceID)
+	demo.Spec.Interval.Duration = 10 * time.Minute
 	before := fstest.MapFS{
-		"flux/hr.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: demo, namespace: apps}\nspec:\n  interval: 10m\n  chart:\n    spec:\n      chart: charts/demo\n      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-			),
-		},
-		"charts/demo/Chart.yaml": {Data: []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n")},
-		"charts/demo/templates/cm.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: surviving}\n"),
-		},
+		"flux/hr.yaml":                       manifesttest.ManifestFile(demo),
+		"charts/demo/Chart.yaml":             {Data: []byte(manifesttest.ChartMetadata("demo", "1.0.0"))},
+		"charts/demo/templates/cm.yaml":      manifesttest.ManifestFile(manifesttest.ConfigMap("", "surviving", nil)),
 		"charts/demo/templates/deleted.yaml": {Data: []byte("{{ fail \"baseline reconciliation ran\" }}\n")},
 	}
 	after := make(fstest.MapFS, len(before)-1)
@@ -321,25 +319,21 @@ func testRenderTreesSameDirectoryKeepsFullRenderScanPathsCase(
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, name := range []string{"a", "b"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"scans/"+name+"/ks.yaml",
-			testutil.KustomizationYAML(
-				"app-"+name,
+			manifesttest.KustomizationFrom(
 				"flux-system",
-				"  path: ./apps/"+name+"\n  sourceRef: {kind: GitRepository, name: flux-system}\n",
+				"app-"+name,
+				"./apps/"+name,
+				manifesttest.GitSource("", "flux-system"),
 			),
 		)
-		testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
-			t,
-			root,
-			"apps/"+name+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg-"+name+"}\n",
-		)
+		testutil.WriteFile(t, root, "apps/"+name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, "apps/"+name+"/cm.yaml", manifesttest.ConfigMap("", "cfg-"+name, nil))
 	}
 	cfg := treeConfig{
 		RecordWork:  true,

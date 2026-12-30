@@ -4,6 +4,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -24,7 +26,7 @@ func TestReconcile_SharedAdmission(t *testing.T) {
 	rs := &manifest.ResourceSet{
 		Name:              "app",
 		Namespace:         "apps",
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", nil)),
 	}
 	s.AddObject(rs)
 	{

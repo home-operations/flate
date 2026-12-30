@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,71 +78,6 @@ func TestReportFailures_NamedReportingPolicy(t *testing.T) {
 				&selectedPayload{},
 			)
 			assert.Equal(t, errors.Is(got, writeErr), true)
-		})
-	}
-}
-
-//nolint:paralleltest // preservePersistenceNoticeState changes FLATE_* variables and restores shared CLI logging and persistence state.
-func TestRun_GetNamed_UnrelatedFailureAndLabels(t *testing.T) {
-	preservePersistenceNoticeState(t)
-	renderPersistenceDisabledReason = persistenceReason
-	for _, tc := range []struct {
-		kind, name, label string
-		visible           bool
-	}{
-		{kind: "ks", name: "matching", label: "area=selected", visible: true},
-		{kind: "ks", name: "mismatching", label: "area=other"},
-		{kind: "ks", name: "missing", label: "absent="},
-		{kind: "ks", name: "empty", label: "empty=", visible: true},
-		{kind: "hr", name: "matching", label: "area=selected", visible: true},
-	} {
-		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
-			root := writeNamedScopeFixture(t)
-			file := "cluster/ks.yaml"
-			if tc.kind == "hr" {
-				file = "cluster/hr.yaml"
-			}
-			body, err := os.ReadFile(filepath.Join(root, file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			body = []byte(
-				strings.Replace(string(body), "namespace: ", "labels: {area: selected, empty: ''}, namespace: ", 1),
-			)
-			testutil.WriteFile(t, root, file, string(body))
-			args := []string{
-				"get",
-				tc.kind,
-				"selected",
-				"--path",
-				filepath.Join(root, "cluster"),
-				"--cache-dir",
-				t.TempDir(),
-				"--concurrency",
-				"2",
-				"-o",
-				"name",
-				"-l",
-				tc.label,
-			}
-			runCLIResult := runCLI(t, args...)
-			stdout, stderr, code := runCLIResult.stdout, runCLIResult.stderr, runCLIResult.code
-			if code != 0 || (stdout != "") != tc.visible || !strings.Contains(stderr, persistenceMessage) ||
-				strings.Contains(stderr, "unrelated") ||
-				strings.Contains(stderr, "outside") {
-				t.Fatalf("healthy named get: exit=%d stdout=%q stderr=%s", code, stdout, stderr)
-			}
-			want := ""
-			if tc.visible {
-				want = "selected\n"
-			}
-			assert.Equal(t, stdout, want)
-			appendScopeSpec(t, root, file, "  dependsOn: [{name: missing, namespace: other}]\n")
-			runCLIResult2 := runCLI(t, args...)
-			stderr, code = runCLIResult2.stderr, runCLIResult2.code
-			if code != 1 || !strings.Contains(stderr, "missing") {
-				t.Fatalf("label hid named failure: exit=%d stderr=%s", code, stderr)
-			}
 		})
 	}
 }

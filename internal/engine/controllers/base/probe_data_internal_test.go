@@ -307,20 +307,7 @@ func TestAwaitData_EncryptedSubstitutionProjection(t *testing.T) {
 func TestAwaitData_OrderedAssessments(t *testing.T) {
 	t.Parallel()
 	st := store.New()
-	owner := &manifest.HelmRelease{Name: "consumer", Namespace: "apps"}
-	owner.ValuesFrom = []manifest.ValuesReference{
-		{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "first"},
-		{Kind: manifest.KindSecret, Name: "absent", Optional: true},
-		{Kind: manifest.KindConfigMap, Name: "input", ValuesKey: "last"},
-	}
-	data := &manifest.ConfigMap{
-		Name:      "input",
-		Namespace: "apps",
-		Data:      map[string]any{"first": "a: first", "last": "a: last"},
-	}
-	for _, object := range []manifest.BaseManifest{owner, data} {
-		st.AddObject(object)
-	}
+	owner, _ := orderedInputs(st)
 	var e Execution
 	e.Init(New(st, task.NewBounded(2)), owner.Named())
 	defer e.Close()
@@ -331,15 +318,7 @@ func TestAwaitData_OrderedAssessments(t *testing.T) {
 		Inputs: inputs,
 		Resume: func(_ context.Context, _ manifest.DrainLevel, results []values.Result) error {
 			resumed = true
-			assert.Equal(t, len(results), 3)
-			for position := range results {
-				assert.Equal(t, results[position].Position(), position)
-			}
-			assert.Equal(t, results[0].Effect(), values.Used)
-			assert.Equal(t, results[0].Value(), "a: first")
-			assert.Equal(t, results[1].Effect(), values.Omitted)
-			assert.Equal(t, results[2].Effect(), values.Used)
-			assert.Equal(t, results[2].Value(), "a: last")
+			checkOrderedInputs(t, results)
 			return nil
 		},
 	}, manifest.DrainNone))

@@ -2,19 +2,28 @@ package discovery
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -242,41 +251,58 @@ func TestAdmission_ProjectedEntrySourceAuthority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "entry/config/kustomization.yaml", "resources: [flux.yaml, consumer.yaml]\n")
-			sourceName, syncName := "entry", "    name: entry\n"
+			testutil.WriteFile(
+				t,
+				root,
+				"entry/config/kustomization.yaml",
+				manifesttest.Resources("flux.yaml", "consumer.yaml"),
+			)
+			sourceName, syncName := "entry", "entry"
 			if tc.name == "OCI default name" {
 				sourceName, syncName = "apps", ""
 			}
-			instance := fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: apps}
-spec:
-  sync:
-%s    kind: %s
-    url: %s
-    ref: %s
-    path: %s
-`, syncName, tc.kind, tc.url, tc.ref, tc.path)
-			if tc.mismatched {
-				testutil.WriteFile(t, root, "other/flux.yaml", strings.ReplaceAll(instance, "entry/config", "other"))
-				instance += `  kustomize:
-    patches:
-      - target: {kind: Kustomization, name: entry}
-        patch: |
-          - op: replace
-            path: /spec/sourceRef/name
-            value: other
-`
+			instance := &fluxopv1.FluxInstance{
+				Name:      "flux",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{Name: syncName, Kind: tc.kind, URL: tc.url, Ref: tc.ref, Path: tc.path},
+				},
 			}
-			testutil.WriteFile(t, root, "entry/config/flux.yaml", instance)
+			if tc.mismatched {
+				other := instance.DeepCopy()
+				other.Spec.Sync.Path = "other"
+				testutil.WriteManifests(t, root, "other/flux.yaml", other)
+				instance.Spec.Kustomize = &fluxopv1.Kustomize{
+					Patches: []fluxpatch.Patch{
+						{
+							Target: &fluxpatch.Selector{Kind: kustomizev1.KustomizationKind, Name: "entry"},
+							Patch:  manifesttest.JSONPatch("replace", "/spec/sourceRef/name", "other"),
+						},
+					},
+				}
+			}
+			testutil.WriteManifests(t, root, "entry/config/flux.yaml", instance)
 			namespace, referenceNamespace := "apps", ""
 			if tc.crossNamespace {
-				namespace, referenceNamespace = "workloads", ", namespace: apps"
+				namespace, referenceNamespace = "workloads", "apps"
 			}
-			testutil.WriteFile(t, root, "entry/config/consumer.yaml", testutil.KustomizationYAML("consumer", namespace,
-				"  path: ./payload\n  sourceRef: {kind: "+tc.kind+", name: "+sourceName+referenceNamespace+"}\n"))
+			testutil.WriteManifests(
+				t,
+				root,
+				"entry/config/consumer.yaml",
+				manifesttest.KustomizationFrom(
+					namespace,
+					"consumer",
+					"./payload",
+					kustomizev1.CrossNamespaceSourceReference{
+						Kind:      tc.kind,
+						Name:      sourceName,
+						Namespace: referenceNamespace,
+					},
+				),
+			)
 
-			testutil.WriteFile(t, root, "payload/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "payload/kustomization.yaml", manifesttest.Resources())
 			testutil.WriteFile(t, root, "payload/file", "working tree")
 			st := store.New()
 			result, err := Run(t.Context(), testConfig(t, Config{
@@ -291,6 +317,8 @@ spec:
 				Namespace: "apps",
 				Name:      sourceName,
 			}
+			consumer := testutil.KustomizationID(namespace, "consumer")
+			assert.Diff(t, result.Index.Records[consumer].Refs, []manifest.NamedResource{id})
 			child, material, _, err := result.Admission.Resolve(t.Context(), id, nil, nil)
 			assert.NoError(t, err)
 			resolution := result.Admission.resolvedSources.snapshot()[id]
@@ -508,13 +536,17 @@ func testEmittedEntrySourceAuthority(t *testing.T, tc *emittedEntrySourceCase) {
 			Namespace: id.Namespace,
 			URL:       "oci://fixture.invalid/generated",
 		}
-		files[tc.ownerDir+"/release.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: generator, namespace: apps}
-spec:
-  interval: 1h
-  chartRef: {kind: OCIRepository, name: chart}
-`)}
+		files[tc.ownerDir+"/release.yaml"] = manifesttest.ManifestFile(&helmv2.HelmRelease{
+			Name:      "generator",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				Interval: metav1.Duration{Duration: time.Hour},
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind: sourcev1.OCIRepositoryKind,
+					Name: "chart",
+				},
+			},
+		})
 		l := loader.New(st)
 		l.SourceRoot = root
 		configureSelection(t, l, selection.Request{})

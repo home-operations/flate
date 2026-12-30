@@ -1,11 +1,14 @@
 package values
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -104,12 +107,16 @@ func TestExpandValueReferences_PreservesAuthoredDeclarations(t *testing.T) {
 			}
 			inline, inlineBefore := hr.Values, manifest.DeepCopyMap(hr.Values)
 			before, borrowed := hr.Clone(), slices.Clone(refs)
-			later := "value: later\n"
+			later := manifesttest.YAML(map[string]string{"value": "later"})
 			if tc.malformed {
 				later = "value: ["
 			}
 			provider := &sliceProvider{ConfigMaps: []*manifest.ConfigMap{
-				{Name: "first", Namespace: "apps", Data: map[string]any{"values.yaml": "value: first\n"}},
+				{
+					Name:      "first",
+					Namespace: "apps",
+					Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "first"})},
+				},
 				{Name: "later", Namespace: "apps", Data: map[string]any{"values.yaml": later}},
 				{Name: "inject", Namespace: "apps", Data: map[string]any{"v": "changed"}},
 			}}
@@ -167,8 +174,13 @@ func TestDeepMergeInto_MutatesDstPreservesSemantics(t *testing.T) {
 func TestExpandValueReferences_ConfigMap(t *testing.T) {
 	t.Parallel()
 	cm := &manifest.ConfigMap{
-		Name: "extra", Namespace: "default",
-		Data: map[string]any{"values.yaml": "replicaCount: 5\nimage:\n  tag: v2\n"},
+		Name:      "extra",
+		Namespace: "default",
+		Data: map[string]any{
+			"values.yaml": manifesttest.YAML(
+				map[string]any{"replicaCount": 5, "image": map[string]string{"tag": "v2"}},
+			),
+		},
 	}
 	st := store.New()
 	st.AddObject(cm)
@@ -201,8 +213,8 @@ func TestExpandValueReferences_ConfigMap(t *testing.T) {
 func TestExpandValueReferences_MalformedSiblingTolerated(t *testing.T) {
 	t.Parallel()
 	for _, obj := range []manifest.BaseManifest{
-		&manifest.ConfigMap{Name: "extra", Namespace: "default", Data: map[string]any{"values.yaml": "replicaCount: 3\n", "broken": map[string]any{"nested": true}}},
-		&manifest.Secret{Name: "extra", Namespace: "default", Data: map[string]any{"values.yaml": "cmVwbGljYUNvdW50OiAzCg==", "broken": "!"}},
+		&manifest.ConfigMap{Name: "extra", Namespace: "default", Data: map[string]any{"values.yaml": manifesttest.YAML(map[string]int{"replicaCount": 3}), "broken": map[string]any{"nested": true}}},
+		&manifest.Secret{Name: "extra", Namespace: "default", Data: map[string]any{"values.yaml": base64.StdEncoding.EncodeToString([]byte(manifesttest.YAML(map[string]int{"replicaCount": 3}))), "broken": "!"}},
 	} {
 		t.Run(obj.Named().Kind, func(t *testing.T) {
 			t.Parallel()
@@ -421,7 +433,7 @@ func TestExpandValueReferences_MissingOptionalKeySkipped(t *testing.T) {
 	t.Parallel()
 	cm := &manifest.ConfigMap{
 		Name: "extra", Namespace: "default",
-		Data: map[string]any{"other.yaml": "ignored: true\n"},
+		Data: map[string]any{"other.yaml": manifesttest.YAML(map[string]bool{"ignored": true})},
 	}
 	hr := &manifest.HelmRelease{
 		Name: "demo", Namespace: "default",
@@ -447,8 +459,13 @@ func TestExpandValueReferences_MissingOptionalKeySkipped(t *testing.T) {
 func TestExpandValueReferences_CacheHits(t *testing.T) {
 	t.Parallel()
 	cm := &manifest.ConfigMap{
-		Name: "platform", Namespace: "default",
-		Data: map[string]any{"values.yaml": "replicaCount: 5\nimage:\n  tag: v2\n"},
+		Name:      "platform",
+		Namespace: "default",
+		Data: map[string]any{
+			"values.yaml": manifesttest.YAML(
+				map[string]any{"replicaCount": 5, "image": map[string]string{"tag": "v2"}},
+			),
+		},
 	}
 	provider := &sliceProvider{ConfigMaps: []*manifest.ConfigMap{cm}}
 	cache := &Cache{}
@@ -503,7 +520,7 @@ func TestExpandValueReferences_CacheInvalidatesOnContentChange(t *testing.T) {
 	t.Parallel()
 	cm := &manifest.ConfigMap{
 		Name: "platform", Namespace: "default",
-		Data: map[string]any{"values.yaml": "replicaCount: 5\n"},
+		Data: map[string]any{"values.yaml": manifesttest.YAML(map[string]int{"replicaCount": 5})},
 	}
 	provider := &sliceProvider{ConfigMaps: []*manifest.ConfigMap{cm}}
 	cache := &Cache{}
@@ -522,7 +539,7 @@ func TestExpandValueReferences_CacheInvalidatesOnContentChange(t *testing.T) {
 	assert.FatalIf(t, a.Values["replicaCount"] != float64(5),
 		"first replicaCount=%v", a.Values["replicaCount"])
 
-	cm.Data["values.yaml"] = "replicaCount: 99\n"
+	cm.Data["values.yaml"] = manifesttest.YAML(map[string]int{"replicaCount": 99})
 
 	b := mk()
 	{
@@ -540,7 +557,7 @@ func TestExpandValueReferences_NilCache(t *testing.T) {
 	t.Parallel()
 	cm := &manifest.ConfigMap{
 		Name: "extra", Namespace: "default",
-		Data: map[string]any{"values.yaml": "replicaCount: 7\n"},
+		Data: map[string]any{"values.yaml": manifesttest.YAML(map[string]int{"replicaCount": 7})},
 	}
 	provider := &sliceProvider{ConfigMaps: []*manifest.ConfigMap{cm}}
 	hr := &manifest.HelmRelease{

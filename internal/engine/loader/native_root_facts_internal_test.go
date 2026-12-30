@@ -5,32 +5,55 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestNativeRootFacts_GraphMembershipAndBuildState(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "other/kustomization.yaml", "configMapGenerator: [{name: unimported}]\n")
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [../shared, ../shared-secret]\n")
-	testutil.WriteFile(t, root, "shared-secret/kustomization.yaml", "secretGenerator: [{name: imported-secret}]\n")
-	testutil.WriteFile(t, root, "shared/kustomization.yaml", `namespace: apps
-resources: [release.yaml]
-configMapGenerator: [{name: imported}]
-`)
-	testutil.WriteFile(t, root, "shared/release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: release}
-spec:
-  interval: 1h
-  chart:
-    spec: {chart: demo, sourceRef: {kind: HelmRepository, name: demo}}
-`)
+	testutil.WriteFile(
+		t,
+		root,
+		"other/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "unimported"}}}),
+	)
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("../shared", "../shared-secret"))
+	testutil.WriteFile(
+		t,
+		root,
+		"shared-secret/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{SecretGenerator: []types.SecretArgs{{Name: "imported-secret"}}}),
+	)
+	testutil.WriteFile(
+		t,
+		root,
+		"shared/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace:          "apps",
+				Resources:          []string{"release.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "imported"}},
+			},
+		),
+	)
+	release := testutil.HelmRelease(
+		"release",
+		"",
+		"demo",
+		manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "demo"},
+	)
+	release.Spec.Interval.Duration = time.Hour
+	testutil.WriteManifests(t, root, "shared/release.yaml", release)
 	st := store.New()
 	admitForTest(st, root)
 	owner := &manifest.Kustomization{Name: "other", Namespace: "apps", Path: "other"}

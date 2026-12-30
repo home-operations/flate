@@ -24,6 +24,7 @@ type chartFileContent struct {
 type chartAnalysis struct {
 	Version        string              `json:"Version"`
 	Templates      string              `json:"Templates"`
+	TplDefaults    map[string]string   `json:"TplDefaults,omitempty"`
 	Allowed        map[string]struct{} `json:"Allowed"`
 	RequiresLoader bool                `json:"RequiresLoader"`
 }

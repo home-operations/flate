@@ -86,7 +86,9 @@ func (r documentReader) parseFile(
 			if child.outcome.Err != nil && r.coordinate != nil {
 				return nil, manifest.DocumentFailure([]manifest.DocOccurrence{child.outcome})
 			}
-			if child.Obj != nil && child.outcome.Err == nil && manifest.KindOf(child.Obj).Tracked {
+			// Coordinate reads must also hydrate untracked declarations that generate an entry.
+			if child.Obj != nil && child.outcome.Err == nil &&
+				(r.coordinate != nil || manifest.KindOf(child.Obj).Tracked) {
 				tracked = append(tracked, child.Child)
 			}
 		}

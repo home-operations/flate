@@ -5,12 +5,15 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/core/resourcesetinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -383,13 +386,12 @@ func TestReferences_EarlyStop(t *testing.T) {
 func TestReferences_IncomingRetiresResourceSetData(t *testing.T) {
 	t.Parallel()
 	initial := &manifest.ResourceSet{Name: "reader", Namespace: "apps"}
-	initial.ResourcesTemplate = `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: copy
-  annotations:
-    fluxcd.controlplane.io/copyFrom: shared/before
-`
+	initial.ResourcesTemplate = manifesttest.YAML(
+		&corev1.ConfigMap{
+			Name:        "copy",
+			Annotations: map[string]string{"fluxcd.controlplane.io/copyFrom": "shared/before"},
+		},
+	)
 	incoming := *initial
 	incoming.ResourcesTemplate = strings.Replace(initial.ResourcesTemplate, "shared/before", "shared/after", 1)
 	id := initial.Named()

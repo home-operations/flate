@@ -3,9 +3,16 @@ package orchestrator
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -15,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -29,39 +37,38 @@ func TestCollectManifests_ResourceSetChildEligibility(t *testing.T) {
 			st.AddObject(&manifest.Kustomization{Name: parent.Name, Namespace: parent.Namespace})
 			rs := &manifest.ResourceSet{Name: "mixed", Namespace: "apps"}
 			st.AddObject(rs)
-			batch, err := testutil.DecodeDocs(strings.NewReader(`apiVersion: v1
-kind: ServiceAccount
-metadata: {name: raw, namespace: apps}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: values, namespace: apps}
-data: {key: value}
----
-apiVersion: v1
-kind: Secret
-metadata: {name: credentials, namespace: apps}
-stringData: {key: value}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: inputs, namespace: apps}
-spec: {type: Static, defaultValues: {name: one}}
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: nested, namespace: apps}
-spec: {interval: 1m, path: ./nested, sourceRef: {kind: GitRepository, name: flux-system}}
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: nested, namespace: apps}
-spec:
-  interval: 1m
-  chart:
-    spec: {chart: app, sourceRef: {kind: HelmRepository, name: charts}}
-`))
-			assert.NoError(t, err)
+			values := map[string]string{"key": "value"}
+			provider := &fluxopv1.ResourceSetInputProvider{
+				Name: "inputs", Namespace: rs.Namespace, Spec: fluxopv1.ResourceSetInputProviderSpec{
+					Type:          fluxopv1.InputProviderStatic,
+					DefaultValues: fluxopv1.ResourceSetInput{"name": manifesttest.JSON("one")},
+				},
+			}
+			nested := manifesttest.KustomizationFrom(
+				rs.Namespace,
+				"nested",
+				"./nested",
+				manifesttest.GitSource("", "flux-system"),
+			)
+			nested.Spec.Interval.Duration = time.Minute
+			release := &helmv2.HelmRelease{
+				Name: nested.Name, Namespace: rs.Namespace, Spec: helmv2.HelmReleaseSpec{
+					Interval: nested.Spec.Interval,
+					Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{
+						Chart: "app",
+						SourceRef: &helmv2.CrossNamespaceObjectReference{
+							Kind: sourcev1.HelmRepositoryKind,
+							Name: "charts",
+						},
+					}},
+				},
+			}
+			batch := []map[string]any{
+				manifesttest.Document(&corev1.ServiceAccount{Name: "raw", Namespace: rs.Namespace}),
+				manifesttest.Document(manifesttest.ConfigMap(rs.Namespace, "values", values)),
+				manifesttest.Document(&corev1.Secret{Name: "credentials", Namespace: rs.Namespace, StringData: values}),
+				manifesttest.Document(provider), manifesttest.Document(nested), manifesttest.Document(release),
+			}
 			parser := base.New(st, nil)
 			parser.Configure(base.Options{SkipKinds: skip})
 			parsedChildren1 := (&base.Execution{Controller: parser}).ParseChildren(
@@ -88,18 +95,10 @@ spec:
 			ks := testutil.KustomizationID("apps", "nested")
 			hr := testutil.HelmReleaseID("apps", "nested")
 			ksDocs := []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ServiceAccount",
-					"metadata":   map[string]any{"name": "from-ks", "namespace": "apps"},
-				},
+				manifesttest.Document(&corev1.ServiceAccount{Name: "from-ks", Namespace: rs.Namespace}),
 			}
 			hrDocs := []map[string]any{
-				{
-					"apiVersion": "v1",
-					"kind":       "ServiceAccount",
-					"metadata":   map[string]any{"name": "from-hr", "namespace": "apps"},
-				},
+				manifesttest.Document(&corev1.ServiceAccount{Name: "from-hr", Namespace: rs.Namespace}),
 			}
 			st.RecordEmitted(ks, &store.Emission{Manifests: testutil.DocumentOccurrences(ksDocs), Complete: true}, nil)
 			st.RecordEmitted(hr, &store.Emission{Manifests: testutil.DocumentOccurrences(hrDocs), Complete: true}, nil)
@@ -214,11 +213,7 @@ func TestCollectManifests_CoveredRetainedOutput(t *testing.T) {
 				captureEmission(st, parent.Named(), &store.Emission{Children: []store.Child{{Obj: accepted}}}),
 				nil,
 			)
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "accepted-output"},
-			}
+			doc := manifesttest.Document(manifesttest.ConfigMap("", "accepted-output", nil))
 			st.RecordEmitted(
 				raw.Named(),
 				captureEmission(
@@ -282,12 +277,9 @@ func testCollectManifestsArtifactGeneratorsCase(
 	var generatorDocs []map[string]any
 	generators := make([]manifest.NamedResource, 0, 2)
 	for _, name := range []string{"z", "a"} {
-		doc := map[string]any{
-			"apiVersion": "source.extensions.fluxcd.io/v1beta1",
-			"kind":       "ArtifactGenerator",
-			"metadata":   map[string]any{"name": name, "namespace": "apps"},
-			"spec":       map[string]any{},
-		}
+		doc := manifesttest.Document(
+			&watcherv1.ArtifactGenerator{Name: name, Namespace: "apps", Spec: watcherv1.ArtifactGeneratorSpec{}},
+		)
 		parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 		obj := parsed.Object
 		assert.NoError(t, err)
@@ -302,22 +294,13 @@ func testCollectManifestsArtifactGeneratorsCase(
 	}
 	nested := testutil.KustomizationID("apps", "nested")
 	nestedDocs := []map[string]any{
-		{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "nested-output", "namespace": "apps"},
-		},
+		manifesttest.Document(manifesttest.ConfigMap("apps", "nested-output", nil)),
 	}
 	if testCaseInput.emitted {
 		st.AddObject(parent)
 		generatorDocs = append(
 			generatorDocs,
-			map[string]any{
-				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-				"kind":       manifest.KindKustomization,
-				"metadata":   map[string]any{"name": nested.Name, "namespace": nested.Namespace},
-				"spec":       map[string]any{},
-			},
+			manifesttest.Document(manifesttest.Kustomization(nested.Namespace, nested.Name, "")),
 		)
 		parseChildrenForTestResult1 := parseChildrenForTest(parent.Named(), generatorDocs, manifest.ParseDocOptions{})
 		children, docs := parseChildrenForTestResult1.Children, parseChildrenForTestResult1.Documents
@@ -342,19 +325,10 @@ func testCollectManifestsArtifactGeneratorsCase(
 	var byteWinner *store.SourceArtifact
 	for _, generator := range generators {
 		docs := []map[string]any{
-			{
-				"apiVersion": "source.toolkit.fluxcd.io/v1",
-				"kind":       manifest.KindExternalArtifact,
-				"metadata": map[string]any{
-					"name":   "shared",
-					"labels": map[string]any{"writer": generator.Name},
-				},
-			},
-			{
-				"apiVersion": "source.toolkit.fluxcd.io/v1",
-				"kind":       manifest.KindExternalArtifact,
-				"metadata":   map[string]any{"name": "own-" + generator.Name},
-			},
+			manifesttest.Document(
+				&sourcev1.ExternalArtifact{Labels: map[string]string{"writer": generator.Name}, Name: "shared"},
+			),
+			manifesttest.Document(&sourcev1.ExternalArtifact{Name: "own-" + generator.Name}),
 		}
 		parsedChildren2 := (&base.Execution{Controller: parser}).ParseChildren(
 			st.GetObject(generator),
@@ -446,8 +420,8 @@ func testCollectManifestsArtifactGeneratorsCaseTail(
 	if !(*tailCaseInput.testCaseInput).skip {
 		for _, name := range []string{"a", "z"} {
 			id := manifest.NamedResource{
-				Group:     "source.extensions.fluxcd.io",
-				Kind:      "ArtifactGenerator",
+				Group:     watcherv1.GroupVersion.Group,
+				Kind:      watcherv1.ArtifactGeneratorKind,
 				Namespace: "apps",
 				Name:      name,
 			}
@@ -468,7 +442,7 @@ func testCollectManifestsArtifactGeneratorsCaseTail(
 	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, ".", manifest.NamedResource{})
 	(*tailCaseInput.st).
 		AddObject(entry)
-	bare := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "bare"}}
+	bare := manifesttest.Document(manifesttest.ConfigMap("", "bare", nil))
 	parseChildrenResult1 := (&base.Execution{Controller: base.New((*tailCaseInput.st), nil)}).ParseChildren(
 		entry,
 		testutil.DocumentOccurrences([]map[string]any{bare}),

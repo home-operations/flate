@@ -1,3 +1,0 @@
-resources: [cm.yaml, secret.yaml]
-namePrefix: live-
-namespace: apps

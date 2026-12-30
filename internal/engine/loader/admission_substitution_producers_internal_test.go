@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -13,6 +15,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -568,14 +571,23 @@ func testFilterSubstitutionGeneratorProducersQualifiedDeclarations(t *testing.T)
 				FS: fstest.MapFS{
 					"data/kustomization.yaml": {
 						Data: []byte(
-							"namespace: apps\nresources: [producer.yaml]\nconfigMapGenerator:\n- name: settings\n  literals: [value=" + []string{"before", "after"}[i] + "]\n",
+							manifesttest.YAML(
+								types.Kustomization{
+									Namespace: "apps",
+									Resources: []string{"producer.yaml"},
+									ConfigMapGenerator: []types.ConfigMapArgs{
+										{
+											Name:           "settings",
+											LiteralSources: []string{"value=" + []string{"before", "after"}[i]},
+										},
+									},
+								},
+							),
 						),
 					},
-					"data/producer.yaml": {
-						Data: []byte(
-							"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: generated}\nspec: {target: {name: secret}}\n",
-						),
-					},
+					"data/producer.yaml": manifesttest.ManifestFile(
+						manifesttest.ExternalSecret("", "generated", "secret"),
+					),
 				},
 			},
 		)

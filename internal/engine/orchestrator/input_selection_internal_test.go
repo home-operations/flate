@@ -11,6 +11,12 @@ import (
 	"testing"
 	"time"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 
@@ -28,6 +34,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -213,7 +220,11 @@ func TestRenderTrees_SelectedSelfNamedBranch(t *testing.T) {
 		assert.Equal(t, input.Provider, store.ProviderAlias)
 		output, err := fs.ReadFile(input.FS, "apps/cm.yaml")
 		assert.NoError(t, err)
-		if !strings.Contains(string(output), "data: {value: "+want+"}\n") {
+		if string(
+			output,
+		) != manifesttest.YAML(
+			manifesttest.ConfigMap("", "selected", map[string]string{"value": want}),
+		) {
 			t.Fatalf("side %d lost its preview: %s", side, output)
 		}
 		output, err = json.Marshal(runs[side].Result.Manifests)
@@ -229,36 +240,38 @@ func TestRenderTrees_LocalAliasSelfProducer(t *testing.T) {
 	root := t.TempDir()
 	repo := testutil.GitInit(t, root)
 	const url = "git://fixture.invalid/cluster"
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "resources: [source.yaml, root.yaml, apps.yaml]\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"flux/kustomization.yaml",
+		manifesttest.Resources("source.yaml", "root.yaml", "apps.yaml"),
+	)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n"+
-			"metadata: {name: cluster, namespace: flux-system}\nspec: {url: "+url+"}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("flux-system", "cluster", "git://fixture.invalid/cluster"),
+		),
 	)
 	for _, name := range []string{"root", "apps"} {
 		path := "./apps"
 		if name == "root" {
 			path = "./flux"
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/"+name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				"flux-system",
-				"  path: "+path+"\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-			),
+			manifesttest.KustomizationFrom("flux-system", name, path, manifesttest.GitSource("", "cluster")),
 		)
 	}
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: before}\n",
+		manifesttest.ConfigMap("", "selected", map[string]string{"value": "before"}),
 	)
 	testutil.GitCommitAll(
 		t,
@@ -266,11 +279,11 @@ func TestRenderTrees_LocalAliasSelfProducer(t *testing.T) {
 		"before",
 		&git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e", When: time.Unix(0, 0)}},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: after}\n",
+		manifesttest.ConfigMap("", "selected", map[string]string{"value": "after"}),
 	)
 	cache := cachetest.New(t, "", sourcecache.New)
 	selected, err := baseline.AutoResolve(
@@ -395,45 +408,37 @@ func newSelectedSelfFixture(t *testing.T, namedBranch bool) selectedSelfFixture 
 		source.String(),
 		(manifest.NamedResource{Kind: manifest.KindConfigMap, Name: "selected"}).String(),
 	)
-	var resources strings.Builder
-	resources.WriteString("resources:\n- source.yaml\n")
+	resources := make([]string, 0, applications+1)
+	resources = append(resources, "source.yaml")
 	ref := plumbing.NewTagReferenceName("selected")
-	refSpec := "tag: selected"
+	refSpec := &sourcev1.GitRepositoryRef{Tag: ref.Short()}
 	if namedBranch {
 		ref = plumbing.NewBranchReferenceName("selected")
-		refSpec = "name: " + ref.String()
+		refSpec = &sourcev1.GitRepositoryRef{Name: ref.String()}
 	}
-	testutil.WriteFile(
-		t,
-		root,
-		"source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n"+
-			"metadata: {name: cluster, namespace: flux-system}\nspec: {url: "+url+", ref: {"+refSpec+"}}\n",
-	)
+	gitSource := manifesttest.GitRepository("flux-system", "cluster", url)
+	gitSource.Spec.Reference = refSpec
+	testutil.WriteManifests(t, root, "source.yaml", gitSource)
 	for i := range applications {
 		name := fmt.Sprintf("app-%03d", i)
 		id := testutil.KustomizationID("flux-system", name)
 		want = append(want, id.String())
-		fmt.Fprintf(&resources, "- %s.yaml\n", name)
-		testutil.WriteFile(
+		resources = append(resources, name+".yaml")
+		testutil.WriteManifests(
 			t,
 			root,
 			name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				id.Namespace,
-				"  path: ./apps\n  sourceRef: {kind: GitRepository, name: cluster}\n",
-			),
+			manifesttest.KustomizationFrom(id.Namespace, name, "./apps", manifesttest.GitSource("", "cluster")),
 		)
 	}
-	testutil.WriteFile(t, root, "kustomization.yaml", resources.String())
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources(resources...))
 	slices.Sort(want)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: before}\n",
+		manifesttest.ConfigMap("", "selected", map[string]string{"value": "before"}),
 	)
 	baseHash := testutil.GitCommitAll(
 		t,
@@ -441,11 +446,11 @@ func newSelectedSelfFixture(t *testing.T, namedBranch bool) selectedSelfFixture 
 		"before",
 		&git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e", When: time.Unix(0, 0)}},
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected}\ndata: {value: after}\n",
+		manifesttest.ConfigMap("", "selected", map[string]string{"value": "after"}),
 	)
 	headHash := testutil.GitCommitAll(
 		t,
@@ -484,34 +489,53 @@ func unchangedNamedSelectionRoots(t *testing.T) [2]string {
 	roots := [2]string{t.TempDir(), t.TempDir()}
 	for _, root := range roots {
 		writeCluster(t, root, "same", "same")
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [ks-a.yaml, ks-b.yaml, hr.yaml]\n")
-		testutil.WriteFile(t, root, "ks-a.yaml", `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: app-a, namespace: flux-system, labels: {team: platform}}
-spec:
-  interval: 1h
-  path: ./apps/app-a
-  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  targetNamespace: workloads
-  prune: true
-  wait: true
-  suspend: true
-`)
-		testutil.WriteFile(t, root, "hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: release, namespace: flux-system, labels: {team: platform}}
-spec:
-  interval: 1h
-  releaseName: chosen-name
-  targetNamespace: workloads
-  suspend: true
-  chart:
-    spec:
-      chart: demo
-      version: 2.3.4
-      sourceRef: {kind: HelmRepository, name: charts}
-  values: {payload: must-not-be-retained}
-`)
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("ks-a.yaml", "ks-b.yaml", "hr.yaml"))
+		testutil.WriteManifests(
+			t,
+			root,
+			"ks-a.yaml",
+			&kustomizev1.Kustomization{
+				Name:      "app-a",
+				Namespace: "flux-system",
+				Labels:    map[string]string{"team": "platform"},
+				Spec: kustomizev1.KustomizationSpec{
+					Interval:        metav1.Duration{Duration: time.Hour},
+					Path:            "./apps/app-a",
+					SourceRef:       manifesttest.GitSource("flux-system", "flux-system"),
+					TargetNamespace: "workloads",
+					Prune:           true,
+					Wait:            true,
+					Suspend:         true,
+				},
+			},
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"hr.yaml",
+			&helmv2.HelmRelease{
+				Name:      "release",
+				Namespace: "flux-system",
+				Labels:    map[string]string{"team": "platform"},
+				Spec: helmv2.HelmReleaseSpec{
+					Interval:        metav1.Duration{Duration: time.Hour},
+					ReleaseName:     "chosen-name",
+					TargetNamespace: "workloads",
+					Suspend:         true,
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart:   "demo",
+							Version: "2.3.4",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind: sourcev1.HelmRepositoryKind,
+								Name: "charts",
+							},
+						},
+					},
+					Values: manifesttest.JSON(map[string]string{"payload": "must-not-be-retained"}),
+				},
+			},
+		)
 	}
 	return roots
 }

@@ -15,6 +15,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"sigs.k8s.io/kustomize/kyaml/filesys"
@@ -25,6 +29,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 // memFSWith uses the same private filesystem boundary as a render.
@@ -65,11 +70,11 @@ func remoteFiles(t *testing.T, fsys filesys.FileSystem, dir string) []string {
 func TestPreflightRemoteResources_RewritesSuccessfulFetch(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "remote", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
-	fsys := memFSWith(t, map[string]string{"kustomization.yaml": "resources:\n  - " + srv.URL + "/foo.yaml\n"})
+	fsys := memFSWith(t, map[string]string{"kustomization.yaml": manifesttest.Resources(srv.URL + "/foo.yaml")})
 	{
 		err := preflightRemoteResources(context.Background(), newTestTreeCache(t, ""), fsys, ".")
 		assert.FatalIf(t, err != nil, "preflight: %v", err)
@@ -103,9 +108,15 @@ func TestPreflightRemoteResources_PropagatesFailure(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			url := srv.URL + "/missing.yaml"
-			body := "resources: ['" + url + "']\n"
+			body := manifesttest.Resources(url)
 			if requiredFile {
-				body = "configMapGenerator: [{name: required, files: ['chosen=" + url + "']}]\n"
+				body = manifesttest.YAML(
+					types.Kustomization{
+						ConfigMapGenerator: []types.ConfigMapArgs{
+							{Name: "required", FileSources: []string{"chosen=" + url}},
+						},
+					},
+				)
 			}
 			fsys := memFSWith(t, map[string]string{"kustomization.yaml": body})
 			fsys.rec = newReadSet("/")
@@ -141,7 +152,7 @@ func TestPreflightRemoteResources_PropagatesFailure(t *testing.T) {
 // kustomization with only local resources must be untouched.
 func TestPreflightRemoteResources_IgnoresLocalEntries(t *testing.T) {
 	t.Parallel()
-	body := "resources:\n  - ./local.yaml\n  - ../shared/cm.yaml\n"
+	body := manifesttest.Resources("./local.yaml", "../shared/cm.yaml")
 	fsys := memFSWith(t, map[string]string{"kustomization.yaml": body})
 	{
 		err := preflightRemoteResources(context.Background(), newTestTreeCache(t, ""), fsys, ".")
@@ -154,14 +165,14 @@ func TestPreflightRemoteResources_IgnoresLocalEntries(t *testing.T) {
 func TestPreflightRemoteResources_WalksNestedKustomizations(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: nested}\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "nested", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
-	const parent = "resources:\n  - ./components/x\n"
+	parent := manifesttest.Resources("./components/x")
 	fsys := memFSWith(t, map[string]string{
 		"kustomization.yaml":              parent,
-		"components/x/kustomization.yaml": "resources:\n  - " + srv.URL + "/nested.yaml\n",
+		"components/x/kustomization.yaml": manifesttest.Resources(srv.URL + "/nested.yaml"),
 	})
 	err := preflightRemoteResources(context.Background(), newTestTreeCache(t, ""), fsys, ".")
 	assert.FatalIf(t, err != nil, "preflight: %v", err)
@@ -180,13 +191,13 @@ func TestPreflightRemoteResources_WalksNestedKustomizations(t *testing.T) {
 func TestRender_RemotePreflightDoesNotMutateSource(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "remote", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
-	child := "resources:\n  - " + srv.URL + "/remote.yaml\n"
+	child := manifesttest.Resources(srv.URL + "/remote.yaml")
 	src := testutil.WriteTree(t, map[string]string{
-		"kustomization.yaml":       "resources:\n  - ./child\n",
+		"kustomization.yaml":       manifesttest.Resources("./child"),
 		"child/kustomization.yaml": child,
 	})
 
@@ -199,12 +210,7 @@ func TestRender_RemotePreflightDoesNotMutateSource(t *testing.T) {
 				Label:  src,
 
 				SubPath: ".",
-				Spec: parsedKS(t, map[string]any{
-					"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-					"kind":       "Kustomization",
-					"metadata":   map[string]any{"name": "apps", "namespace": "flux-system"},
-					"spec":       map[string]any{"path": "."},
-				}),
+				Spec:    parsedKS(t, manifesttest.Document(manifesttest.Kustomization("flux-system", "apps", "."))),
 			},
 			sourcecache.RetryConfig{},
 		),
@@ -230,14 +236,14 @@ func TestRender_RemotePreflightDoesNotMutateSource(t *testing.T) {
 func TestPreflightRemoteResources_HonorsAlternateFilenames(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
 	for _, name := range []string{"kustomization.yml", "Kustomization"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fsys := memFSWith(t, map[string]string{name: "resources:\n  - " + srv.URL + "/x.yaml\n"})
+			fsys := memFSWith(t, map[string]string{name: manifesttest.Resources(srv.URL + "/x.yaml")})
 			{
 				err := preflightRemoteResources(context.Background(), newTestTreeCache(t, ""), fsys, ".")
 				assert.FatalIf(t, err != nil, "preflight: %v", err)
@@ -261,15 +267,15 @@ func TestPreflightRemoteResources_FetchesEachURLOnce(t *testing.T) {
 		mu.Lock()
 		hits++
 		mu.Unlock()
-		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "shared", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
 	fsys := memFSWith(t, map[string]string{
-		"kustomization.yaml":   "resources: [a, b, c]\n",
-		"a/kustomization.yaml": "resources:\n  - " + srv.URL + "/shared.yaml\n",
-		"b/kustomization.yaml": "resources:\n  - " + srv.URL + "/shared.yaml\n",
-		"c/kustomization.yaml": "resources:\n  - " + srv.URL + "/shared.yaml\n",
+		"kustomization.yaml":   manifesttest.Resources("a", "b", "c"),
+		"a/kustomization.yaml": manifesttest.Resources(srv.URL + "/shared.yaml"),
+		"b/kustomization.yaml": manifesttest.Resources(srv.URL + "/shared.yaml"),
+		"c/kustomization.yaml": manifesttest.Resources(srv.URL + "/shared.yaml"),
 	})
 
 	cache := newTestTreeCache(t, "")
@@ -285,7 +291,7 @@ func TestPreflightRemoteResources_FetchesEachURLOnce(t *testing.T) {
 
 	// A second preflight against the same cache (production runs one preflight
 	// per Render) must NOT re-fetch.
-	fsys2 := memFSWith(t, map[string]string{"kustomization.yaml": "resources:\n  - " + srv.URL + "/shared.yaml\n"})
+	fsys2 := memFSWith(t, map[string]string{"kustomization.yaml": manifesttest.Resources(srv.URL + "/shared.yaml")})
 	{
 		err := preflightRemoteResources(context.Background(), cache, fsys2, ".")
 		assert.FatalIf(t, err != nil, "second preflight: %v", err)
@@ -296,20 +302,23 @@ func TestPreflightRemoteResources_FetchesEachURLOnce(t *testing.T) {
 func TestPreflightRemoteResources_PreservesCommentsAndOrder(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("kind: ConfigMap\n"))
+		_, _ = w.Write([]byte(manifesttest.YAML(manifesttest.ConfigMap("", "remote", nil))))
 	}))
 	t.Cleanup(srv.Close)
 
-	original := `# Owner comment that MUST survive.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-# why we have this list
-resources:
-  # remote shared fragment
-  - ` + srv.URL + `/x.yaml
-  - ./local.yaml  # keep this comment
-namespace: my-app
-`
+	recipe := kyaml.MustParse(manifesttest.YAML(types.Kustomization{
+		APIVersion: types.KustomizationVersion,
+		Kind:       types.KustomizationKind,
+		Resources:  []string{srv.URL + "/x.yaml", "./local.yaml"},
+	}))
+	assert.NoError(t, recipe.SetMapField(kyaml.NewStringRNode("my-app"), "namespace"))
+	recipe.YNode().Content[0].HeadComment = "# Owner comment that MUST survive."
+	members := recipe.Field("resources")
+	members.Key.YNode().HeadComment = "# why we have this list"
+	paths := members.Value.YNode().Content
+	paths[0].HeadComment = "# remote shared fragment"
+	paths[1].LineComment = "# keep this comment"
+	original := recipe.MustString()
 	fsys := memFSWith(t, map[string]string{"kustomization.yaml": original})
 	{
 		err := preflightRemoteResources(t.Context(), newTestTreeCache(t, ""), fsys, ".")
@@ -418,17 +427,30 @@ func TestCaptureInputs_ExactOperandsAndDeclaredRoots(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			files := fstest.MapFS{
-				"app/kustomization.yaml": {Data: []byte(`apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: [../shared/package, ../link, ../escape, /outside/secret.yaml, ../../outside.yaml]
-patches:
-  - path: ../shared/patch.yaml
-    target: {kind: ConfigMap}
-configMapGenerator:
-  - name: values
-    envs: [../shared/values.env]
-`)},
-				"shared/package/kustomization.yaml": {Data: []byte("resources: [leaf.yaml]")},
+				"app/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								APIVersion: types.KustomizationVersion,
+								Kind:       types.KustomizationKind,
+								Resources: []string{
+									"../shared/package",
+									"../link",
+									"../escape",
+									"/outside/secret.yaml",
+									"../../outside.yaml",
+								},
+								Patches: []types.Patch{
+									{Path: "../shared/patch.yaml", Target: &types.Selector{Kind: "ConfigMap"}},
+								},
+								ConfigMapGenerator: []types.ConfigMapArgs{
+									{Name: "values", EnvSources: []string{"../shared/values.env"}},
+								},
+							},
+						),
+					),
+				},
+				"shared/package/kustomization.yaml": {Data: []byte(manifesttest.Resources("leaf.yaml"))},
 				"shared/package/leaf.yaml":          {},
 				"shared/package/unread.yaml":        {},
 				"shared/patch.yaml":                 {},
@@ -446,7 +468,9 @@ configMapGenerator:
 			}
 			wantRoots := []string{"app"}
 			if tc.optional {
-				files["optional/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [leaf.yaml]")}
+				files["optional/kustomization.yaml"] = &fstest.MapFile{
+					Data: []byte(manifesttest.Resources("leaf.yaml")),
+				}
 				files["optional/leaf.yaml"] = &fstest.MapFile{}
 				wantRoots = append(wantRoots, "optional")
 				wantFiles = append(wantFiles, "optional/kustomization.yaml", "optional/leaf.yaml")

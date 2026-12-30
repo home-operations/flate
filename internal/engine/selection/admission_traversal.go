@@ -351,9 +351,11 @@ func (c *admissionClosure) indexedOrderingDeclaration(
 	if prepared == nil {
 		return orderingDeclaration{}
 	}
+	// The checkout can supply the indexed declaration while its source publishes a filtered view.
+	view, _ := c.objects.GetArtifact(prepared.key.source, store.ArtifactContent).(*store.SourceArtifact)
 	return orderingDeclaration{
 		declarationIdentity: prepared.key.declarationIdentity,
-		object:              prepared.child.Obj, source: prepared.key.source, owner: owner,
+		object:              prepared.child.Obj, source: prepared.key.source, sourceView: view, owner: owner,
 	}
 }
 

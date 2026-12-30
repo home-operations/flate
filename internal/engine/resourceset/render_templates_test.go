@@ -5,6 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -13,23 +20,15 @@ import (
 
 func TestRender_ResourcesTemplate(t *testing.T) {
 	t.Parallel()
-	tmpl := `---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: << inputs.name >>
-  namespace: flux-system
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: << inputs.name >>
-`
+	tmpl := "---\n" + manifesttest.Manifests(
+		manifesttest.ConfigMap("flux-system", "<< inputs.name >>", nil),
+		&corev1.Namespace{Name: "<< inputs.name >>"},
+	)
 	rs := &manifest.ResourceSet{
 		Name: "test", Namespace: "flux-system",
 		Inputs: []fluxopv1.ResourceSetInput{
-			{"name": jsonTmpl(t, `"a"`)},
-			{"name": jsonTmpl(t, `"b"`)},
+			{"name": manifesttest.JSON("a")},
+			{"name": manifesttest.JSON("b")},
 		},
 		ResourcesTemplate: tmpl,
 	}
@@ -40,7 +39,7 @@ metadata:
 		t.Parallel()
 		candidate := &manifest.ResourceSet{
 			Name:              "stream",
-			ResourcesTemplate: "\n---oops: kept\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: rejected}",
+			ResourcesTemplate: "\n---oops: kept\n" + manifesttest.YAML(manifesttest.ConfigMap("", "rejected", nil)),
 		}
 		_, _, err := renderProviders(candidate, nil, nil)
 		assert.FatalIf(
@@ -52,14 +51,23 @@ metadata:
 	})
 	t.Run("duplicate mapping keys", func(t *testing.T) {
 		t.Parallel()
-		candidate := &manifest.ResourceSet{Name: "duplicate-keys", ResourcesTemplate: `--- # comment
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata: {name: db}
-spec:
-  postgresql: {value: first}
-  postgresql: {value: last}
-`}
+		object := manifesttest.Document(
+			&metav1.PartialObjectMetadata{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "db"},
+		)
+		object["spec"] = map[string]map[string]string{"postgresql": {"value": "first"}}
+		doc, err := kyaml.Parse(manifesttest.YAML(object))
+		assert.NoError(t, err)
+		spec, err := doc.Pipe(kyaml.Lookup("spec"))
+		assert.NoError(t, err)
+		fields := spec.YNode()
+		fields.Content = append(
+			fields.Content,
+			kyaml.NewScalarRNode("postgresql").YNode(),
+			kyaml.NewMapRNode(&map[string]string{"value": "last"}).YNode(),
+		)
+		text, err := doc.String()
+		assert.NoError(t, err)
+		candidate := &manifest.ResourceSet{Name: "duplicate-keys", ResourcesTemplate: "--- # comment\n" + text}
 		docs, _, err := renderProviders(candidate, nil, nil)
 		assert.NoError(t, err)
 		assert.FatalIf(t, len(docs) != 1, "documents = %d, want 1", len(docs))
@@ -77,10 +85,8 @@ func TestRender_SlugifyLength(t *testing.T) {
 			t.Parallel()
 			rs := &manifest.ResourceSet{
 				Name: "slug", Namespace: "apps",
-				Inputs: []fluxopv1.ResourceSetInput{{"name": jsonTmpl(t, `"`+tc.input+`"`)}},
-				ResourcesTemplate: `apiVersion: v1
-kind: ConfigMap
-metadata: {name: << inputs.name | slugify >>}`,
+				Inputs:            []fluxopv1.ResourceSetInput{{"name": manifesttest.JSON(tc.input)}},
+				ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "<< inputs.name | slugify >>", nil)),
 			}
 			docs, _, err := renderProviders(rs, nil, nil)
 			assert.NoError(t, err)

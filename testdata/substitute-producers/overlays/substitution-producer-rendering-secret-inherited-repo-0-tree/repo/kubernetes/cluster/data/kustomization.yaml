@@ -1,5 +1,0 @@
-namespace: flux-system
-generatorOptions: {disableNameSuffixHash: true}
-secretGenerator:
-- name: settings
-  envs: [version.env]

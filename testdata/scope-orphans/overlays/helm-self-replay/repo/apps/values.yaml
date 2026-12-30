@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: shared-values, namespace: flux-system}
-data:
-  values.yaml: |
-    greeting: hello

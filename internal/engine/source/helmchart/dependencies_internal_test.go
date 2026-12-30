@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/home-operations/flate/internal/testutil"
+
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 
 	"github.com/home-operations/flate/internal/engine/source"
@@ -86,10 +88,10 @@ func TestFetchDependency_AdmissionCancellation(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path == "/index.yaml" {
+		if r.URL.Path == testutil.HelmIndexPath() {
 			_, _ = io.WriteString(
 				w,
-				"apiVersion: v1\nentries:\n  child:\n  - name: child\n    version: 1.0.0\n    urls: [child.tgz]\n",
+				testutil.HelmIndex(testutil.IndexedChart("child", "1.0.0", "child.tgz", "")),
 			)
 			return
 		}
@@ -153,10 +155,10 @@ func TestFetchDependency_HTTPAdmissionAndSnapshotRotation(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path == "/index.yaml" {
+		if r.URL.Path == testutil.HelmIndexPath() {
 			_, _ = io.WriteString(
 				w,
-				"apiVersion: v1\nentries:\n  child:\n  - name: child\n    version: 1.0.0\n    urls: [child.tgz]\n",
+				testutil.HelmIndex(testutil.IndexedChart("child", "1.0.0", "child.tgz", "")),
 			)
 			return
 		}

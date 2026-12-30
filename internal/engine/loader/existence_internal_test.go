@@ -7,59 +7,81 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	sourcev1beta2 "github.com/fluxcd/source-controller/api/v1beta2"
+
+	corev1 "k8s.io/api/core/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDiscovery_SkipsNonDiscoveryKinds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	meta := metav1.ObjectMeta{Name: "fixture", Namespace: "flux-system"}
+	owner := manifesttest.KustomizationFrom(meta.Namespace, meta.Name, "./apps", manifesttest.GitSource("", meta.Name))
+	owner.Spec.Interval.Duration = 10 * time.Minute
 	cases := []struct {
-		kind, api, spec string
-		admitted        bool
+		kind, group string
+		object      runtime.Object
+		admitted    bool
 	}{
-		{
-			manifest.KindKustomization,
-			manifest.FluxKustomizeDomain + "/v1",
-			"spec: {interval: 10m, path: ./apps, sourceRef: {kind: GitRepository, name: fixture}}",
-			true,
-		},
-		{manifest.KindResourceSet, manifest.FluxOperatorDomain + "/v1", "spec: {resources: []}", true},
+		{manifest.KindKustomization, kustomizev1.GroupVersion.Group, owner, true},
+		{manifest.KindResourceSet, fluxopv1.GroupVersion.Group, &fluxopv1.ResourceSet{ObjectMeta: meta}, true},
 		{
 			manifest.KindResourceSetInputProvider,
-			manifest.FluxOperatorDomain + "/v1",
-			"spec: {type: Static, defaultValues: {key: value}}",
+			fluxopv1.GroupVersion.Group,
+			&fluxopv1.ResourceSetInputProvider{
+				ObjectMeta: meta,
+				Spec: fluxopv1.ResourceSetInputProviderSpec{
+					Type:          fluxopv1.InputProviderStatic,
+					DefaultValues: manifesttest.SetInput(map[string]any{"key": "value"}),
+				},
+			},
 			true,
 		},
-		{manifest.KindGitRepository, manifest.SourceDomain + "/v1", "spec: {url: https://example.test/repo.git}", true},
+		{
+			manifest.KindGitRepository,
+			sourcev1.GroupVersion.Group,
+			manifesttest.GitRepository(meta.Namespace, meta.Name, "https://example.test/repo.git"),
+			true,
+		},
 		{
 			manifest.KindHelmRelease,
-			manifest.HelmReleaseDomain + "/v2",
-			"spec: {chart: {spec: {chart: podinfo, sourceRef: {kind: HelmRepository, name: podinfo}}}}",
+			helmv2.GroupVersion.Group,
+			testutil.HelmRelease(
+				meta.Name,
+				meta.Namespace,
+				"podinfo",
+				manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "podinfo"},
+			),
 			false,
 		},
-		{manifest.KindConfigMap, "v1", "data: {FOO: bar}", false},
+		{
+			manifest.KindConfigMap,
+			"",
+			manifesttest.ConfigMap(meta.Namespace, meta.Name, map[string]string{"FOO": "bar"}),
+			false,
+		},
 	}
 	for _, tc := range cases {
-		testutil.WriteFile(
-			t,
-			dir,
-			tc.kind+"-fixture.yaml",
-			fmt.Sprintf(
-				"apiVersion: %s\nkind: %s\nmetadata: {name: fixture, namespace: flux-system}\n%s\n",
-				tc.api,
-				tc.kind,
-				tc.spec,
-			),
-		)
+		testutil.WriteManifests(t, dir, tc.kind+"-fixture.yaml", tc.object)
 	}
 	st := store.New()
 	l := New(st)
@@ -75,11 +97,7 @@ func TestDiscovery_SkipsNonDiscoveryKinds(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()
-			group, _, found := strings.Cut(tc.api, "/")
-			if !found {
-				group = ""
-			}
-			id := manifest.NamedResource{Group: group, Kind: tc.kind, Name: "fixture", Namespace: "flux-system"}
+			id := manifest.NamedResource{Group: tc.group, Kind: tc.kind, Name: "fixture", Namespace: "flux-system"}
 			assert.Equal(t, st.GetObject(id) != nil, tc.admitted)
 			_, indexed := l.Index.Lookup(id)
 			assert.Equal(t, indexed, true)
@@ -103,15 +121,12 @@ func TestDiscovery_SkipsNonDiscoveryKinds(t *testing.T) {
 func TestDiscovery_PromoteMaterializesFromIndex(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "cm.yaml", `
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: my-cm
-  namespace: default
-data:
-  KEY: value
-`)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"cm.yaml",
+		manifesttest.ConfigMap("default", "my-cm", map[string]string{"KEY": "value"}),
+	)
 
 	st := store.New()
 	admitForTest(st, dir)
@@ -163,15 +178,12 @@ func TestPromote_FileRemovedBetweenRecordAndPromote(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "cm.yaml", `
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ephemeral
-  namespace: default
-data:
-  KEY: value
-`)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"cm.yaml",
+		manifesttest.ConfigMap("default", "ephemeral", map[string]string{"KEY": "value"}),
+	)
 	st := store.New()
 	admitForTest(st, dir)
 	l := loaderFixture(st, nil)
@@ -205,17 +217,17 @@ func TestPromote_MultiDocLoadsSiblings(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			const bundle = `apiVersion: v1
-kind: ConfigMap
-metadata: {name: app-config, namespace: apps}
-data: {KEY: value}
----
-apiVersion: v1
-kind: Secret
-metadata: {name: app-secret, namespace: apps}
-stringData: {TOKEN: "ENC[AES256_GCM,data:fixture,iv:x,tag:y,type:str]"}
-sops: {encrypted_regex: "^(data|stringData)$", version: 3.9.0}
-`
+			bundle := manifesttest.Manifests(
+				manifesttest.ConfigMap("apps", "app-config", map[string]string{"KEY": "value"}),
+				manifesttest.WithSOPS(
+					&corev1.Secret{
+						Name:       "app-secret",
+						Namespace:  "apps",
+						StringData: map[string]string{"TOKEN": "ENC[AES256_GCM,data:fixture,iv:x,tag:y,type:str]"},
+					},
+					map[string]any{"encrypted_regex": "^(data|stringData)$", "version": "3.9.0"},
+				),
+			)
 			testutil.WriteFile(t, dir, "bundle.yaml", bundle)
 			st := store.New()
 			admitForTest(st, dir)
@@ -261,31 +273,24 @@ func TestPromote_AdmissionAndPreferExisting(t *testing.T) {
 func TestDiscovery_SourcesStayFileLoaded(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "src.yaml", `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata:
-  name: upstream
-  namespace: flux-system
-spec:
-  url: https://example.test/upstream.git
----
-apiVersion: source.toolkit.fluxcd.io/v1beta2
-kind: OCIRepository
-metadata:
-  name: charts
-  namespace: flux-system
-spec:
-  url: oci://example.test/charts
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: podinfo
-  namespace: default
-spec:
-  url: https://example.test/charts
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"src.yaml",
+		manifesttest.Manifests(
+			manifesttest.GitRepository("flux-system", "upstream", "https://example.test/upstream.git"),
+			&sourcev1beta2.OCIRepository{
+				Name:      "charts",
+				Namespace: "flux-system",
+				Spec:      sourcev1beta2.OCIRepositorySpec{URL: "oci://example.test/charts"},
+			},
+			&sourcev1.HelmRepository{
+				Name:      "podinfo",
+				Namespace: "default",
+				Spec:      sourcev1.HelmRepositorySpec{URL: "https://example.test/charts"},
+			},
+		),
+	)
 
 	st := store.New()
 	l := loaderFixture(st, nil)
@@ -295,9 +300,9 @@ spec:
 	}
 
 	for _, want := range []manifest.NamedResource{
-		{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "upstream"},
-		{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindOCIRepository, Namespace: "flux-system", Name: "charts"},
-		{Group: "source.toolkit.fluxcd.io", Kind: manifest.KindHelmRepository, Namespace: "default", Name: "podinfo"},
+		{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindGitRepository, Namespace: "flux-system", Name: "upstream"},
+		{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindOCIRepository, Namespace: "flux-system", Name: "charts"},
+		{Group: sourcev1.GroupVersion.Group, Kind: manifest.KindHelmRepository, Namespace: "default", Name: "podinfo"},
 	} {
 		assert.ErrorIf(t, st.GetObject(want) == nil,
 			"source %s must stay in Store during discovery; got nil", want.String())
@@ -357,7 +362,7 @@ func TestPromote_CapturedSourceReplacement(t *testing.T) {
 		return fstest.MapFS{
 			"values.yaml": &fstest.MapFile{
 				Data: []byte(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected, namespace: apps}\ndata: {value: " + value + "}\n",
+					manifesttest.YAML(manifesttest.ConfigMap("apps", "selected", map[string]string{"value": value})),
 				),
 			},
 		}
@@ -452,16 +457,10 @@ func testPromoteAdmissionAndPreferExistingCase(
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			const bundle = `apiVersion: v1
-kind: ConfigMap
-metadata: {name: selected, namespace: apps}
-data: {source: raw}
----
-apiVersion: v1
-kind: Secret
-metadata: {name: excluded, namespace: apps}
-stringData: {value: fixture}
-`
+			bundle := manifesttest.Manifests(
+				manifesttest.ConfigMap("apps", "selected", map[string]string{"source": "raw"}),
+				&corev1.Secret{Name: "excluded", Namespace: "apps", StringData: map[string]string{"value": "fixture"}},
+			)
 			testutil.WriteFile(t, dir, "bundle.yaml", bundle)
 			cm := &manifest.ConfigMap{
 				Name:      "selected",
@@ -516,25 +515,28 @@ func testPromoteAuthoredDocumentProjectionCase(
 	},
 ) {
 	t.Helper()
-	const doc = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: podinfo, namespace: %q}\nspec:\n  interval: 1h\n  chart: {spec: {chart: podinfo, version: %s, sourceRef: {kind: HelmRepository, name: podinfo}}}\n"
-
+	release := func(ns, version string) *helmv2.HelmRelease {
+		hr := testutil.HelmRelease(
+			"podinfo",
+			ns,
+			"podinfo",
+			manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "podinfo"},
+		)
+		hr.Spec.Interval.Duration = time.Hour
+		hr.Spec.Chart.Spec.Version = version
+		return hr
+	}
+	foreignRelease := release(testCaseInput.authored, "9.0.0")
+	foreignRelease.APIVersion, foreignRelease.Kind = "foreign.example/v2", helmv2.HelmReleaseKind
 	dir := t.TempDir()
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		dir,
 		"bundle.yaml",
-		strings.Replace(
-			fmt.Sprintf(doc, testCaseInput.authored, "9.0.0"),
-			manifest.HelmReleaseDomain,
-			"foreign.example",
-			1,
-		)+"---\n"+fmt.Sprintf(
-			doc,
-			"other",
-			"2.0.0",
-		)+"---\n"+fmt.Sprintf(
-			doc, testCaseInput.authored, "1.0.0",
-		)+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: note}\n",
+		foreignRelease,
+		release("other", "2.0.0"),
+		release(testCaseInput.authored, "1.0.0"),
+		manifesttest.ConfigMap("", "note", nil),
 	)
 	st := store.New()
 	admitForTest(st, dir)
@@ -579,13 +581,23 @@ func testPromoteAuthoredDocumentProjectionCase(
 func testPromoteSourceViewCase(t *testing.T, testCaseInput *bool,
 ) {
 	t.Helper()
-	const doc = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: selected, namespace: authored}\ndata: {source: %s}\n"
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "values.yaml", fmt.Sprintf(doc, "working"))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"values.yaml",
+		manifesttest.ConfigMap("authored", "selected", map[string]string{"source": "working"}),
+	)
 	input := fstest.MapFS{}
 	if *testCaseInput {
-		input["values.yaml"] = &fstest.MapFile{Data: []byte(fmt.Sprintf(doc, "committed"))}
+		input["values.yaml"] = &fstest.MapFile{
+			Data: []byte(
+				manifesttest.YAML(
+					manifesttest.ConfigMap("authored", "selected", map[string]string{"source": "committed"}),
+				),
+			),
+		}
 	}
 	st := store.New()
 	source := &manifest.GitRepository{Name: "source"}
@@ -612,7 +624,15 @@ func testPromoteSourceViewCase(t *testing.T, testCaseInput *bool,
 		foreign.Named(),
 		&store.SourceArtifact{
 			LocalPath: dir,
-			FS:        fstest.MapFS{"values.yaml": &fstest.MapFile{Data: []byte(fmt.Sprintf(doc, "foreign"))}},
+			FS: fstest.MapFS{
+				"values.yaml": &fstest.MapFile{
+					Data: []byte(
+						manifesttest.YAML(
+							manifesttest.ConfigMap("authored", "selected", map[string]string{"source": "foreign"}),
+						),
+					),
+				},
+			},
 		},
 	)
 	for _, version := range []string{"", manifest.SourceDomain + "/v1", "v1", "foreign.example/v1", "missing.example/v1"} {

@@ -8,38 +8,61 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"path/filepath"
+	"path"
 	"strings"
 	"syscall"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
+
 	"github.com/home-operations/flate/internal/cli"
 	"github.com/home-operations/flate/internal/engine/source"
-	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/pkg/manifest"
+	"github.com/home-operations/flate/test/e2e/internal/fluxgen"
 )
+
+func transportPlan(t *testing.T, url string) *testfixture.Generated {
+	t.Helper()
+	plan, _, _ := fluxgen.DeleteApplication.GenerateHistorySelection(t, literalEntrySeed)
+	for file, body := range plan.Files {
+		var meta metav1.TypeMeta
+		if err := yaml.Unmarshal([]byte(body), &meta); err == nil && meta.Kind == manifest.KindConfigMap {
+			if url != "" {
+				plan.Files[path.Join(path.Dir(file), "kustomization.yaml")] = manifesttest.Resources(url)
+			} else {
+				plan.Schema.Transport = []testfixture.Response{
+					{
+						Host:   "fixture.invalid",
+						Method: http.MethodGet,
+						Path:   "/manifest",
+						Status: http.StatusOK,
+						Body:   file,
+					},
+				}
+			}
+			return plan
+		}
+	}
+	t.Fatal("missing transport payload")
+	return nil
+}
 
 //nolint:paralleltest // The fixture replaces process-wide HTTP and Git transports.
 func TestTransport_DeclaredHTTPS(t *testing.T) {
 	previousHTTP := http.DefaultTransport
 	previousResolver := net.DefaultResolver
 	t.Run("fixture", func(t *testing.T) {
-		f := testfixture.Materialize(t, "entry-root", "literal-app")
+		plan := transportPlan(t, "")
+		f := testfixture.PrepareGenerated(t, plan).Materialize(t)
 		isolate(t, f)
-		f.Responses = []testfixture.Response{
-			{
-				Host:   "fixture.invalid",
-				Method: "GET",
-				Path:   "/manifest",
-				Status: http.StatusOK,
-				Body:   "expect/literal-app.stdout",
-			},
-			{
-				Host: "fixture.invalid", Method: "GET", Path: "/redirect",
-				Status: http.StatusFound, Body: "expect/literal-app.stdout",
-				Headers: map[string]string{"Location": "http://fixture.invalid/manifest"},
-			},
-		}
+		f.Responses = append(f.Responses, testfixture.Response{
+			Host: "fixture.invalid", Method: http.MethodGet, Path: "/redirect",
+			Status: http.StatusFound, Body: f.Responses[0].Body,
+			Headers: map[string]string{"Location": "http://fixture.invalid/manifest"},
+		})
 		serve(t, f)
 		transport := source.NewHTTPTransport(source.TransportMaterial{})
 		defer transport.CloseIdleConnections()
@@ -67,18 +90,14 @@ func TestTransport_CLIRejectsPlainHTTP(t *testing.T) {
 		{"loopback", "http://127.0.0.1:1/manifest.yaml", "connect: connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := Open(t, "entry-root", "literal-app")
-			f := fixture.fixture
-			f.Restore(t)
-			testutil.WriteFile(t, f.Repo, "kubernetes/apps/default/app/app/kustomization.yaml",
-				"resources:\n  - "+tc.url+"\n")
+			plan := transportPlan(t, tc.url)
+			fixture := OpenGenerated(t, plan, GeneratedCutoff(t))
+			fixture.fixture.Restore(t)
 			previous, writer := slog.Default(), log.Writer()
 			t.Cleanup(func() { slog.SetDefault(previous); log.SetOutput(writer) })
 			var stdout, stderr bytes.Buffer
-			code := cli.Run([]string{
-				"build", "ks", "app", "-p", filepath.Join(f.Repo, "kubernetes", "apps"), "-n", "default",
-				"--no-progress", "--concurrency", "2",
-			}, &stdout, &stderr, cli.RunConfig{GitTransports: fixture.transport.git})
+			inputs := fixture.invocationArgs(t, fixture.fixture.Plan.Steps[0].Invoke, nil)
+			code := cli.Run(inputs.args, &stdout, &stderr, cli.RunConfig{GitTransports: fixture.transport.git})
 			if code != 1 || !strings.Contains(stderr.String(), tc.wantError) {
 				t.Fatalf(
 					"unexpected plain HTTP result: code=%d stdout=%q stderr=%q",
@@ -118,19 +137,16 @@ func assertFixtureRequest(t *testing.T, transport *http.Transport, f *testfixtur
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(body) != f.Read(t, "expect/literal-app.stdout", "") || response.StatusCode != http.StatusOK {
+	if string(body) != f.Read(t, f.Responses[0].Body, "") || response.StatusCode != http.StatusOK {
 		t.Fatalf("declared response changed: status=%d body=%q", response.StatusCode, body)
 	}
 }
 
 //nolint:paralleltest // The fixture replaces process-wide HTTP, DNS and Git transports.
 func TestTransport_ResponseOverrides(t *testing.T) {
-	f := testfixture.Materialize(t, "entry-root", "literal-app")
+	plan := transportPlan(t, "")
+	f := testfixture.PrepareGenerated(t, plan).Materialize(t)
 	isolate(t, f)
-	f.Responses = []testfixture.Response{{
-		Host: "fixture.invalid", Method: "GET", Path: "/manifest",
-		Status: http.StatusOK, Body: "expect/literal-app.stdout",
-	}}
 	fixture := serve(t, f)
 	transport := source.NewHTTPTransport(source.TransportMaterial{})
 	defer transport.CloseIdleConnections()

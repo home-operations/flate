@@ -1,6 +1,0 @@
-configMapGenerator:
-- name: a
-  namespace: apps
-  files: [value=.envrc]
-generatorOptions:
-  disableNameSuffixHash: true

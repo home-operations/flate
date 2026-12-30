@@ -4,6 +4,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/home-operations/flate/internal/testutil"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	yaml "go.yaml.in/yaml/v4"
@@ -21,33 +30,36 @@ func TestSubstitutionResolution_ReferenceOperands(t *testing.T) {
 	st.AddObject(owner)
 	l := New(st)
 	l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
-	raw := `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: release, namespace: apps}
-spec:
-  chart:
-    spec:
-      chart: "./${CHART:-charts/app}"
-      sourceRef: {kind: GitRepository, name: "${SOURCE:-repo}"}
-      valuesFiles: ["${FILE:-values.yaml}"]
-  valuesFrom: [{kind: ConfigMap, name: "${INPUT:-vars}", valuesKey: "${KEY:-values.yaml}", optional: true}]
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: external, namespace: apps}
-spec:
-  target: {name: "${SECRET:-credentials}"}
-  data: [{secretKey: "${KEY:-token}", remoteRef: {key: remote}}]
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: workload, namespace: apps}
-spec:
-  interval: 1m
-  path: ./work
-  prune: true
-  sourceRef: {kind: GitRepository, name: repo, namespace: "${SOURCE_NS:-sources}"}
-`
+	producer := manifesttest.ExternalSecret("apps", "external", "${SECRET:-credentials}")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer.Object,
+			[]any{map[string]any{"secretKey": "${KEY:-token}", "remoteRef": map[string]any{"key": "remote"}}},
+			"spec",
+			"data",
+		),
+	)
+	release := testutil.HelmRelease(
+		"release",
+		"apps",
+		"./${CHART:-charts/app}",
+		manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "${SOURCE:-repo}"},
+	)
+	release.Spec.ValuesFrom = []fluxmeta.ValuesReference{
+		{Kind: "ConfigMap", Name: "${INPUT:-vars}", ValuesKey: "${KEY:-values.yaml}", Optional: true},
+	}
+	release.Spec.Interval.Duration = 0
+	release.Spec.Chart.Spec.ValuesFiles = []string{"${FILE:-values.yaml}"}
+	workload := manifesttest.KustomizationFrom(
+		"apps",
+		"workload",
+		"./work",
+		manifesttest.GitSource("${SOURCE_NS:-sources}", "repo"),
+	)
+	workload.Spec.Interval.Duration = time.Minute
+	workload.Spec.Prune = true
+	raw := manifesttest.Manifests(release, producer, workload)
 	resolution := substitutionResolution{loader: l}
 	for raw := range strings.SplitSeq(raw, "\n---\n") {
 		var doc map[string]any

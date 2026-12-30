@@ -7,6 +7,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
 	_ "github.com/home-operations/flate/internal/engine/kustomize/krusty" // The SDK scope resolver must be registered before emitted identity queries.
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -202,10 +207,9 @@ func internalNamespaceSnapshots(
 			if side == 1 && changed[producer] {
 				value = "after"
 			}
-			doc := map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap", "metadata": metadata,
-				"data": map[string]any{"value": value},
-			}
+			configMap := manifesttest.Document(&corev1.ConfigMap{Data: map[string]string{"value": value}})
+			configMap["metadata"] = metadata
+			doc := configMap
 			snapshots[side].Manifests = append(
 				snapshots[side].Manifests,
 				testutil.DocumentBatch(parent, []map[string]any{doc}),
@@ -262,8 +266,13 @@ func testCompareInvalidOutputGroup(
 	current := documents(right)
 	producer := &manifest.ResourceSet{Name: "invalid", Namespace: "apps"}
 	subject := manifest.DiagnosticIdentity{
-		ID: producer.Named(), Path: "clusters/apps",
-		Resource: manifest.NamedResource{Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Name: "cluster"},
+		ID:   producer.Named(),
+		Path: "clusters/apps",
+		Resource: manifest.NamedResource{
+			Group: manifest.FluxOperatorDomain,
+			Kind:  fluxopv1.FluxInstanceKind,
+			Name:  "cluster",
+		},
 	}
 	invalid := Snapshot{
 		Manifests: []manifest.DocumentBatch{{
@@ -349,8 +358,14 @@ func expectedPartialGroupJSON(t *testing.T, old, current []Doc, note *Suppressio
 		}
 		id := manifest.DocIdentity(doc)
 		expected[change.group]["changes"] = append(expected[change.group]["changes"].([]Change), Change{
-			Parent: old[0].Parent, APIVersion: "v1", Kind: id.Kind, Namespace: id.Namespace, Name: id.Name,
-			Status: change.status, Old: fixtureJSON(t, change.old), New: fixtureJSON(t, change.new),
+			Parent:     old[0].Parent,
+			APIVersion: corev1.SchemeGroupVersion.String(),
+			Kind:       id.Kind,
+			Namespace:  id.Namespace,
+			Name:       id.Name,
+			Status:     change.status,
+			Old:        fixtureJSON(t, change.old),
+			New:        fixtureJSON(t, change.new),
 		})
 	}
 	wantBytes, err := json.MarshalIndent(expected, "", "  ")

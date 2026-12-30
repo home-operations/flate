@@ -6,6 +6,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
@@ -76,7 +80,7 @@ func (tc materializerOwnerCase) run(t *testing.T) {
 		object := &manifest.ResourceSet{Name: "generator", Namespace: "apps"}
 		object.InputsFrom = []fluxopv1.InputProviderReference{{Name: "provider"}}
 		object.Resources = []*apiextensionsv1.JSON{{Raw: []byte(
-			`{"apiVersion":"source.toolkit.fluxcd.io/v1","kind":"ExternalArtifact","metadata":{"name":"package","namespace":"apps"}}`,
+			string(manifesttest.JSON(&sourcev1.ExternalArtifact{Name: "package", Namespace: "apps"}).Raw),
 		)}}
 		production.Owner, production.Declaration = object.Named(), object.Named()
 		for _, s := range stores {

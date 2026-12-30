@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -82,8 +83,8 @@ func testPrepareRenderInputGeneration(t *testing.T, first string) {
 	root := testutil.WriteTree(
 		t,
 		map[string]string{
-			"kustomization.yaml": "resources: [cm.yaml]\n",
-			"cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n",
+			"kustomization.yaml": manifesttest.Resources("cm.yaml"),
+			"cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("", "first", nil)),
 		},
 	)
 	cache := newTestTreeCache(t, t.TempDir())
@@ -113,7 +114,7 @@ func testPrepareRenderInputGeneration(t *testing.T, first string) {
 	initial, _, err := Render(t.Context(), cache, req, sourcecache.RetryConfig{})
 	assert.NoError(t, err)
 	cache.PreviousRender(t.Context(), req)
-	testutil.WriteFile(t, root, "cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second}\n")
+	testutil.WriteManifests(t, root, "cm.yaml", manifesttest.ConfigMap("", "second", nil))
 	changed, _, err := Render(t.Context(), cache, req, sourcecache.RetryConfig{})
 	assert.NoError(t, err)
 	assert.FatalIf(t, manifest.ValueEqual(initial, changed), "%v", "mutable render reused stale bytes")
@@ -335,13 +336,13 @@ func testPrepareRenderSourceBinding(t *testing.T, name string) {
 		var renderRecorder manifest.WorkRecorder
 		renderRecorder.Init(&manifest.WorkKey{Owner: owner.Named()}, manifest.WorkScope{})
 		req.Work = renderRecorder.Scope().RenderWork()
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t, root, "cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, "cm.yaml", manifesttest.ConfigMap("", "first", nil))
 		initial, _, err := Render(t.Context(), cache, req, sourcecache.RetryConfig{})
 		assert.NoError(t, err)
 		initialBytes, err := manifest.EncodeRender(initial)
 		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: changed}\n")
+		testutil.WriteManifests(t, root, "cm.yaml", manifesttest.ConfigMap("", "changed", nil))
 		changed, _, err := Render(t.Context(), cache, req, sourcecache.RetryConfig{})
 		assert.NoError(t, err)
 		changedBytes, err := manifest.EncodeRender(changed)

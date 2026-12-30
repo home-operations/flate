@@ -2,7 +2,6 @@ package loader
 
 import (
 	"cmp"
-	"fmt"
 	"iter"
 	"maps"
 	"path"
@@ -12,6 +11,19 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/home-operations/flate/internal/testutil"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -171,22 +183,19 @@ func testAdmissionMaterializerInventoryAuthorityNamespaceGeneratedRoot(t *testin
 	root := t.TempDir()
 	st := store.New()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"indexed.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: indexed, namespace: apps}\nspec: {path: ./payload}\n",
+		"indexed.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "indexed", "./payload")),
+		"producer.yaml": manifesttest.ManifestFile(
+			testutil.HelmRelease(
+				"producer",
+				"apps",
+				"demo",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "charts"},
 			),
-		},
-		"producer.yaml": {
-			Data: []byte(
-				"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: producer, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: demo, sourceRef: {kind: GitRepository, name: charts}}}\n",
-			),
-		},
-		"demo/Chart.yaml": {Data: []byte("apiVersion: v2\nname: demo\nversion: 0.1.0\n")},
-		"demo/templates/generated.yaml": {
-			Data: []byte(
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: generated, namespace: apps}\nspec: {path: ./generated}\n",
-			),
-		},
+		),
+		"demo/Chart.yaml": {Data: []byte(manifesttest.ChartMetadata("demo", "0.1.0"))},
+		"demo/templates/generated.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "generated", "./generated"),
+		),
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	charts := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
@@ -222,26 +231,44 @@ func runMaterializerMode(t *testing.T, testCaseInput *string, mode string) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"consumer.yaml": {
-				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: apps}\nspec:\n  path: ./payload\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: missing}]}\n",
-				),
-			},
-			"producer.yaml": {
-				Data: []byte(
-					"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: producer, namespace: apps}\nspec:\n  interval: 1m\n  chart: {spec: {chart: demo, sourceRef: {kind: GitRepository, name: charts}}}\n",
-				),
-			},
+			"consumer.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "consumer",
+					Namespace: "apps",
+					Spec: kustomizev1.KustomizationSpec{
+						Path: "./payload",
+						PostBuild: &kustomizev1.PostBuild{
+							SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "missing"}},
+						},
+					},
+				},
+			),
+			"producer.yaml": manifesttest.ManifestFile(
+				&helmv2.HelmRelease{
+					Name:      "producer",
+					Namespace: "apps",
+					Spec: helmv2.HelmReleaseSpec{
+						Interval: metav1.Duration{Duration: time.Minute},
+						Chart: &helmv2.HelmChartTemplate{
+							Spec: helmv2.HelmChartTemplateSpec{
+								Chart: "demo",
+								SourceRef: &helmv2.CrossNamespaceObjectReference{
+									Kind: sourcev1.GitRepositoryKind,
+									Name: "charts",
+								},
+							},
+						},
+					},
+				},
+			),
 		}},
 	)
 	input := st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
 	files := input.FS.(fstest.MapFS)
 	files["demo/Chart.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: v2\nname: demo\nversion: 0.1.0\n"),
+		Data: []byte(manifesttest.ChartMetadata("demo", "0.1.0")),
 	}
-	files["demo/templates/cm.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: missing, namespace: apps}\n"),
-	}
+	files["demo/templates/cm.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "missing", nil))
 	charts := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(charts)
 	st.SetArtifact(charts.Named(), input)
@@ -388,16 +415,12 @@ func TestAdmission_ApplicationProducerEvidence(t *testing.T) {
 		{name: "compact=true", compact: true},
 		// An owner listed by the authored entry package MUST NOT produce that entry.
 		{name: "authored entry", compact: true, entry: fstest.MapFS{
-			"flux/kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
+			"flux/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
 		}},
 		// Nor MAY an owner applied by an installer that the package lists, declared outside the entry.
 		{name: "authored entry descendant", compact: true, owner: "install/owner.yaml", entry: fstest.MapFS{
-			"flux/kustomization.yaml": {Data: []byte("resources: [installer.yaml]\n")},
-			"flux/installer.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: installer, namespace: apps}
-spec: {path: ./install}
-`)},
+			"flux/kustomization.yaml": {Data: []byte(manifesttest.Resources("installer.yaml"))},
+			"flux/installer.yaml":     manifesttest.ManifestFile(manifesttest.Kustomization("apps", "installer", "./install")),
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -405,16 +428,27 @@ spec: {path: ./install}
 			root := t.TempDir()
 			st := store.New()
 			ownerFile := cmp.Or(tc.owner, "flux/owner.yaml")
-			files := fstest.MapFS{ownerFile: {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: factory, namespace: apps}
-spec: {path: ./application}
-`)}, "application/kustomization.yaml": {Data: []byte("resources: [flux.yaml]\n")}, "application/flux.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: apps}
-spec:
-  sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./flux}
-`)}}
+			files := fstest.MapFS{
+				ownerFile: manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "factory", "./application"),
+				),
+				"application/kustomization.yaml": {Data: []byte(manifesttest.Resources("flux.yaml"))},
+				"application/flux.yaml": manifesttest.ManifestFile(
+					&fluxopv1.FluxInstance{
+						Name:      "flux",
+						Namespace: "apps",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Sync: &fluxopv1.Sync{
+								Name: "self",
+								Kind: sourcev1.GitRepositoryKind,
+								URL:  "https://fixture.invalid/repo",
+								Ref:  "refs/heads/main",
+								Path: "./flux",
+							},
+						},
+					},
+				),
+			}
 			maps.Copy(files, tc.entry)
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files}
 			st.SetArtifact(manifest.BootstrapSourceID, input)
@@ -440,7 +474,7 @@ spec:
 			}
 			application := manifest.NamedResource{
 				Group:     manifest.FluxOperatorDomain,
-				Kind:      "FluxInstance",
+				Kind:      fluxopv1.FluxInstanceKind,
 				Name:      "flux",
 				Namespace: "apps",
 			}
@@ -472,19 +506,40 @@ spec:
 					Provider:  store.ProviderInput,
 					LocalPath: root,
 					FS: fstest.MapFS{
-						"application/kustomization.yaml": {Data: []byte("namespace: apps\nresources: [set.yaml]\n")},
-						"application/set.yaml": {Data: fmt.Appendf(nil, `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: factory, namespace: %q}
-spec:
-  inputs: [{}]
-  resourcesTemplate: |
-    apiVersion: fluxcd.controlplane.io/v1
-    kind: FluxInstance
-    metadata: {name: flux}
-    spec:
-      sync: {name: self, kind: GitRepository, url: https://fixture.invalid/repo, ref: refs/heads/main, path: ./flux}
-`, namespace)},
+						"application/kustomization.yaml": {
+							Data: []byte(
+								manifesttest.YAML(
+									types.Kustomization{Namespace: "apps", Resources: []string{"set.yaml"}},
+								),
+							),
+						},
+						"application/set.yaml": {
+							Data: []byte(
+								manifesttest.YAML(
+									&fluxopv1.ResourceSet{
+										Name:      "factory",
+										Namespace: namespace,
+										Spec: fluxopv1.ResourceSetSpec{
+											Inputs: []fluxopv1.ResourceSetInput{{}},
+											ResourcesTemplate: manifesttest.Manifests(
+												&fluxopv1.FluxInstance{
+													Name: "flux",
+													Spec: fluxopv1.FluxInstanceSpec{
+														Sync: &fluxopv1.Sync{
+															Name: "self",
+															Kind: sourcev1.GitRepositoryKind,
+															URL:  "https://fixture.invalid/repo",
+															Ref:  "refs/heads/main",
+															Path: "./flux",
+														},
+													},
+												},
+											),
+										},
+									},
+								),
+							),
+						},
 					},
 				}
 				st.SetArtifact(manifest.BootstrapSourceID, input)

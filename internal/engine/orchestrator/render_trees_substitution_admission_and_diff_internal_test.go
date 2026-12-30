@@ -6,13 +6,20 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,23 +39,19 @@ func TestRenderTrees_SubstitutionAdmissionAndDiff(t *testing.T) {
 			expression = "${VALUE}-head"
 		}
 		writeSubstitutionCluster(t, root, "external", expression)
-		testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, stable.yaml]\n")
+		testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "stable.yaml"))
 		testutil.WriteFile(
 			t,
 			root,
 			"stable.yaml",
-			substitutionKS(
-				"stable",
-				"stable",
-				"  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: external}]\n",
-			),
+			manifesttest.YAML(substitutionReader("stable", "stable", "ConfigMap", "external")),
 		)
-		testutil.WriteFile(t, root, "stable/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "stable/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"stable/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: stable, namespace: apps}\ndata: {value: '${VALUE}'}\n",
+			manifesttest.ConfigMap("apps", "stable", map[string]string{"value": "${VALUE}"}),
 		)
 	}
 	source := suppliedSubstitution("external")
@@ -183,13 +186,13 @@ func testRenderTreesSuppliedTransitionsMatchFullCase1(t *testing.T, transition *
 			if transition[i] == "empty" {
 				value = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
 			}
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"settings.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {VALUE: '"+value+"'}\n",
+				manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": value}),
 			)
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [flux.yaml, settings.yaml]\n")
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("flux.yaml", "settings.yaml"))
 		}
 	}
 	cfg := Config{
@@ -348,21 +351,14 @@ func testRenderTreesRequiredPostBuildPermissionCase1(t *testing.T, kind *string,
 			t,
 			root,
 			"flux.yaml",
-			substitutionKS(
-				"consumer",
-				"app",
-				"  postBuild: {substituteFrom: [{kind: "+(*kind)+", name: absent}]}\n",
-			),
+			manifesttest.YAML(substitutionReader("consumer", "app", *kind, "absent")),
 		)
-		testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"app/cm.yaml",
-			fmt.Sprintf(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered}\ndata: {value: '${VALUE}-%d'}\n",
-				i,
-			),
+			manifesttest.ConfigMap("", "rendered", map[string]string{"value": "${VALUE}-" + strconv.Itoa(i)}),
 		)
 		trees[i] = Tree{RepoRoot: root, ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(i)}}
 	}
@@ -407,43 +403,47 @@ func testRenderTreesRequiredPostBuildPermissionCase1(t *testing.T, kind *string,
 func TestRender_SubstitutionDeferredEntry(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: [root.yaml, child.yaml, source.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"entry/root.yaml",
-		substitutionKS("root", "entry", "  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}\n"),
+		"entry/kustomization.yaml",
+		manifesttest.Resources("root.yaml", "child.yaml", "source.yaml"),
 	)
 	testutil.WriteFile(
 		t,
 		root,
-		"entry/child.yaml",
-		substitutionKS(
-			"${NAME}",
-			"leaf",
-			"  sourceRef: {kind: GitRepository, name: '${SOURCE}'}\n  dependsOn: [{name: '${DEP}'}]\n",
+		"entry/root.yaml",
+		manifesttest.YAML(substitutionReader("root", "entry", "ConfigMap", "settings")),
+	)
+	childInput := substitutionOwner("${NAME}", "leaf")
+	childInput.Spec.SourceRef = manifesttest.GitSource("", "${SOURCE}")
+	childInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "${DEP}"}}
+	testutil.WriteFile(t, root, "entry/child.yaml", manifesttest.YAML(childInput))
+	testutil.WriteFile(
+		t,
+		root,
+		"entry/source.yaml",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "${SOURCE}", "https://fixture.invalid/self"),
 		),
 	)
 	testutil.WriteFile(
 		t,
 		root,
-		"entry/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: '${SOURCE}', namespace: apps}\nspec: {url: https://fixture.invalid/self}\n",
-	)
-	testutil.WriteFile(
-		t,
-		root,
 		"data/kustomization.yaml",
-		"namespace: apps\nconfigMapGenerator: [{name: settings, literals: [NAME=effective, SOURCE=late-self, DEP=ready]}]\ngeneratorOptions: {disableNameSuffixHash: true}\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: "apps",
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "settings", LiteralSources: []string{"NAME=effective", "SOURCE=late-self", "DEP=ready"}},
+				},
+				GeneratorOptions: &types.GeneratorOptions{DisableNameSuffixHash: true},
+			},
+		),
 	)
-	testutil.WriteFile(t, root, "ready/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"leaf/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload, namespace: apps}\n",
-	)
+	testutil.WriteFile(t, root, "ready/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "leaf/cm.yaml", manifesttest.ConfigMap("apps", "workload", nil))
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: filepath.Join(root, "entry"), RepoRoot: root, SelfURLs: []string{"https://fixture.invalid/self"}},
@@ -452,12 +452,7 @@ func TestRender_SubstitutionDeferredEntry(t *testing.T) {
 	assert.NoError(t, err)
 	for _, name := range []string{"data", "ready"} {
 		result1, localErr := manifest.ParseDoc(
-			map[string]any{
-				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-				"kind":       "Kustomization",
-				"metadata":   map[string]any{"name": name, "namespace": "apps"},
-				"spec":       map[string]any{"path": "./" + name},
-			},
+			manifesttest.Document(manifesttest.Kustomization("apps", name, "./"+name)),
 			manifest.ParseDocOptions{},
 		)
 		obj := result1.Object
@@ -508,24 +503,27 @@ func TestRenderTrees_IgnoredRequiredSubstitution(t *testing.T) {
 	roots := [2]string{t.TempDir(), t.TempDir()}
 	trees := make([]Tree, 2)
 	for side, root := range roots {
-		testutil.WriteFile(
-			t,
-			root,
-			"flux/consumer.yaml",
-			"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: consumer, namespace: flux-system}\nspec:\n interval: 10m\n path: ./app\n sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n postBuild:\n  substituteFrom: [{kind: ConfigMap, name: vars}]\n",
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"consumer",
+			"./app",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		)
-		testutil.WriteFile(
+		owner.Spec.Interval.Duration = 10 * time.Minute
+		owner.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "vars")
+		testutil.WriteManifests(t, root, "flux/consumer.yaml", owner)
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/vars.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: vars, namespace: flux-system}\ndata:\n FLAG: old\n",
+			manifesttest.ConfigMap("flux-system", "vars", map[string]string{"FLAG": "old"}),
 		)
-		testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"app/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: consumed, namespace: apps}\ndata:\n flag: ${FLAG}\n",
+			manifesttest.ConfigMap("apps", "consumed", map[string]string{"flag": "${FLAG}"}),
 		)
 		ignore := ""
 		if side == 1 {

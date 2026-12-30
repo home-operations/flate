@@ -5,8 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,34 +30,34 @@ func TestRenderTrees_IgnoredSelectorInput(t *testing.T) {
 			if name == "nonmatching" {
 				role = "other"
 			}
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"flux/"+name+".yaml",
-				testutil.KustomizationYAML(name+"-owner", "apps", "  path: ./"+name+"\n"),
+				manifesttest.Kustomization("apps", name+"-owner", "./"+name),
 			)
-			testutil.WriteFile(t, root, name+"/kustomization.yaml", "resources: [set.yaml]\n")
-			testutil.WriteFile(t, root, name+"/set.yaml", fmt.Sprintf(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: %s, namespace: apps}
-spec:
-  inputsFrom:
-    - kind: ResourceSetInputProvider
-      selector: {matchLabels: {role: %s}}
-  resourcesTemplate: |
-    << if inputs >>
-    apiVersion: v1
-    kind: ConfigMap
-    metadata: {name: %s-output, namespace: apps}
-    data: {value: '<< inputs.value >>'}
-    << end >>
-`, name, role, name))
+			testutil.WriteFile(t, root, name+"/kustomization.yaml", manifesttest.Resources("set.yaml"))
+			output := manifesttest.ConfigMap("apps", name+"-output", map[string]string{"value": "<< inputs.value >>"})
+			testutil.WriteManifests(
+				t,
+				root,
+				name+"/set.yaml",
+				selectedResources("apps", name, map[string]string{"role": role}, output),
+			)
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"flux/input.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: input, namespace: apps, labels: {role: selected}}\nspec: {type: Static, defaultValues: {value: ready}}\n",
+			&fluxopv1.ResourceSetInputProvider{
+				Name:      "input",
+				Namespace: "apps",
+				Labels:    map[string]string{"role": "selected"},
+				Spec: fluxopv1.ResourceSetInputProviderSpec{
+					Type:          fluxopv1.InputProviderStatic,
+					DefaultValues: fluxopv1.ResourceSetInput{"value": manifesttest.JSON("ready")},
+				},
+			},
 		)
 		ignore := ""
 		if side == 1 {

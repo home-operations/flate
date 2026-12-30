@@ -7,6 +7,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/task"
@@ -51,13 +60,23 @@ func TestGetEmission_SelectedBinding(t *testing.T) {
 		t.Run("template/"+kind, func(t *testing.T) {
 			t.Parallel()
 			s := New()
-			parsed, err := manifest.ParseDoc(map[string]any{
-				"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": manifest.KindHelmRelease,
-				"metadata": map[string]any{"name": "consumer", "namespace": "apps"},
-				"spec": map[string]any{"chart": map[string]any{"spec": map[string]any{
-					"chart": "app", "sourceRef": map[string]any{"kind": kind, "name": "backing"},
-				}}},
-			}, manifest.ParseDocOptions{})
+			parsed, err := manifest.ParseDoc(
+				manifesttest.Document(
+					&helmv2.HelmRelease{
+						Name:      "consumer",
+						Namespace: "apps",
+						Spec: helmv2.HelmReleaseSpec{
+							Chart: &helmv2.HelmChartTemplate{
+								Spec: helmv2.HelmChartTemplateSpec{
+									Chart:     "app",
+									SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: kind, Name: "backing"},
+								},
+							},
+						},
+					},
+				),
+				manifest.ParseDocOptions{},
+			)
 			assert.NoError(t, err)
 			s.AddObject(parsed.Object, parsed.Document)
 			refs := slices.Collect(manifest.References(parsed.Object, manifest.ReferenceRelations))
@@ -65,15 +84,19 @@ func TestGetEmission_SelectedBinding(t *testing.T) {
 			input := &SourceArtifact{Key: "backing"}
 			s.SetArtifact(backing, input)
 			if kind == manifest.KindHelmRepository {
-				child, parseErr := manifest.ParseDoc(map[string]any{
-					"apiVersion": manifest.SourceDomain + "/v1",
-					"kind":       chart.Kind,
-					"metadata":   map[string]any{"name": chart.Name, "namespace": chart.Namespace},
-					"spec": map[string]any{
-						"chart":     "app",
-						"sourceRef": map[string]any{"kind": kind, "name": "backing"},
-					},
-				}, manifest.ParseDocOptions{})
+				child, parseErr := manifest.ParseDoc(
+					manifesttest.Document(
+						&sourcev1.HelmChart{
+							Name:      chart.Name,
+							Namespace: chart.Namespace,
+							Spec: sourcev1.HelmChartSpec{
+								Chart:     "app",
+								SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: kind, Name: "backing"},
+							},
+						},
+					),
+					manifest.ParseDocOptions{},
+				)
 				assert.NoError(t, parseErr)
 				s.RecordEmitted(
 					parsed.Object.Named(),
@@ -108,7 +131,7 @@ func TestGetEmission_SelectedBinding(t *testing.T) {
 			}
 			if use == "artifact" {
 				obj = &manifest.RawObject{
-					APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator",
+					APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind,
 					Name: "consumer", Namespace: "apps",
 					Spec: map[string]any{"sources": []any{
 						map[string]any{"kind": source.Kind, "name": source.Name},
@@ -210,12 +233,15 @@ func TestGetEmission_SelectedBinding(t *testing.T) {
 	parent := ownerID("parent")
 	s.AddObject(&manifest.Kustomization{Name: parent.Name, Namespace: parent.Namespace})
 	obj := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 	}
-	child := Child{Obj: obj, Doc: map[string]any{"apiVersion": obj.APIVersion, "kind": obj.Kind}}
+	child := Child{
+		Obj: obj,
+		Doc: manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: obj.APIVersion, Kind: obj.Kind}),
+	}
 	first := sourceBinding{
 		source:   manifest.NamedResource{Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Name: "first"},
 		artifact: &SourceArtifact{Key: "first"},
@@ -337,8 +363,8 @@ func TestGetEmission_AuthoritativeDocument(t *testing.T) {
 
 	s := New()
 	raw := &manifest.RawObject{
-		APIVersion: "source.extensions.fluxcd.io/v1beta1",
-		Kind:       "ArtifactGenerator",
+		APIVersion: watcherv1.GroupVersion.String(),
+		Kind:       watcherv1.ArtifactGeneratorKind,
 		Name:       "generator",
 		Namespace:  "apps",
 		Spec:       map[string]any{"value": "first"},
@@ -427,10 +453,10 @@ func TestRecordEmitted_TypedChildLabelChange(t *testing.T) {
 			owner := &manifest.Kustomization{Name: "producer", Namespace: "apps"}
 			child := &manifest.Kustomization{Name: "child", Namespace: "apps"}
 			id := child.Named()
-			apiVersion := manifest.FluxKustomizeDomain + "/v1"
+			apiVersion := kustomizev1.GroupVersion.String()
 			var generator *manifest.RawObject
 			if tc.docOnly {
-				apiVersion = manifest.SourceExtensionsDomain + "/v1beta1"
+				apiVersion = watcherv1.GroupVersion.String()
 				generator = &manifest.RawObject{
 					APIVersion: apiVersion, Kind: manifest.KindArtifactGenerator,
 					Name: child.Name, Namespace: child.Namespace,
@@ -439,25 +465,24 @@ func TestRecordEmitted_TypedChildLabelChange(t *testing.T) {
 			}
 			s.AddObject(owner)
 			publish := func(value string) *Emission {
-				metadata := map[string]any{
-					"name": id.Name, "namespace": id.Namespace,
-					"labels": map[string]any{tc.key: value},
+				metadata := &metav1.PartialObjectMetadata{
+					APIVersion: apiVersion,
+					Kind:       id.Kind,
+					Name:       id.Name,
+					Namespace:  id.Namespace,
+					Labels:     map[string]string{tc.key: value},
 				}
 				var object manifest.BaseManifest
 				if generator != nil {
 					object = generator
-					metadata["uid"] = "generator-uid"
-					metadata["annotations"] = map[string]any{manifest.SourceExtensionsDomain + "/reconcile": "enabled"}
+					metadata.UID = "generator-uid"
+					metadata.Annotations = map[string]string{manifest.SourceExtensionsDomain + "/reconcile": "enabled"}
 				} else {
 					typed := child.Clone()
 					typed.Labels = map[string]string{tc.key: value}
 					object = typed
 				}
-				doc := map[string]any{
-					"apiVersion": apiVersion,
-					"kind":       id.Kind,
-					"metadata":   metadata,
-				}
+				doc := manifesttest.Document(metadata)
 				accept(t, s, owner.Named(), &Emission{Children: []Child{{Obj: object, Doc: doc}}, Complete: true})
 				_, accepted, _ := snapshotEmission(s.shardFor(owner.Named()), owner.Named())
 				assert.FatalIf(t, accepted == nil, "%s", "missing accepted emission")

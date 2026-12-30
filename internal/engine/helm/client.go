@@ -290,6 +290,9 @@ func (d *chartDescription) analyze() *chartAnalysis {
 		Allowed:        knownTopLevelKeys(d.chart),
 		RequiresLoader: requiresChartLoader(d.chart),
 	}
+	if analysis.Templates != "" {
+		analysis.TplDefaults = tplDefaults(d.chart)
+	}
 	if d.chart.Metadata != nil {
 		analysis.Version = d.chart.Metadata.Version
 	}

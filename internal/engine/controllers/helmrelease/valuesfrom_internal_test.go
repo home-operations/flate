@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -20,6 +22,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -105,13 +108,19 @@ func testControllerOmittedValuesAfterWaitCase1(t *testing.T, tc *struct {
 	t.Helper()
 
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: demo}
-data:
-  greeting: {{ .Values.greeting | default "fallback" | quote }}
-`)
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"demo",
+				map[string]string{"greeting": "{{ .Values.greeting | default \"fallback\" }}"},
+			),
+		),
+	)
 	c, st := newTestControllerWithOptions(
 		t,
 		&base.Options{Missing: depwait.NewMissingPolicy([]string{manifest.KindSecret})},
@@ -347,8 +356,8 @@ func TestPreviousRender_OptionalExpectedInput(t *testing.T) {
 	c.Cache = cachetest.New(t, t.TempDir(), sourcecache.New)
 	c.Helm = helm.NewClient(c.Cache, nil)
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(t, dir, "chart/templates/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\n")
+	testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteManifests(t, dir, "chart/templates/cm.yaml", manifesttest.ConfigMap("", "child", nil))
 	source := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(source)
 	st.SetArtifact(
@@ -470,13 +479,8 @@ func TestController_AllowMissingKindsAdmission(t *testing.T) {
 				&base.Options{Missing: depwait.NewMissingPolicy([]string{tc.allowed})},
 			)
 			dir := t.TempDir()
-			testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-			testutil.WriteFile(
-				t,
-				dir,
-				"chart/templates/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\n",
-			)
+			testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+			testutil.WriteManifests(t, dir, "chart/templates/cm.yaml", manifesttest.ConfigMap("", "child", nil))
 			src := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 			st.AddObject(src)
 			st.SetArtifact(
@@ -527,13 +531,8 @@ func TestPreviousRender_AllowMissingKindsAdmission(t *testing.T) {
 			c.Cache = cachetest.New(t, t.TempDir(), sourcecache.New)
 			c.Helm = helm.NewClient(c.Cache, nil)
 			dir := t.TempDir()
-			testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-			testutil.WriteFile(
-				t,
-				dir,
-				"chart/templates/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child}\n",
-			)
+			testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+			testutil.WriteManifests(t, dir, "chart/templates/cm.yaml", manifesttest.ConfigMap("", "child", nil))
 			src := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 			st.AddObject(src)
 			st.SetArtifact(
@@ -811,19 +810,17 @@ func testControllerPrepareRequiresDeclarationCase(
 
 func omittedValuesInput(t *testing.T, unreadable, mixed bool) store.Declaration {
 	t.Helper()
-	value := "greeting: supplied\n"
+	value := manifesttest.YAML(map[string]string{"greeting": "supplied"})
 	if unreadable {
 		value = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
 	}
 	data := map[string]any{"values.yaml": value}
 	if mixed {
-		data["readable.yaml"] = "greeting: readable\n"
+		data["readable.yaml"] = manifesttest.YAML(map[string]string{"greeting": "readable"})
 	}
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "v1", "kind": manifest.KindSecret,
-		"metadata":   map[string]any{"name": "app-values", "namespace": "default"},
-		"stringData": data,
-	}, manifest.ParseDocOptions{})
+	secret := manifesttest.Document(&corev1.Secret{Name: "app-values", Namespace: "default"})
+	secret["stringData"] = data
+	parsed, err := manifest.ParseDoc(secret, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	return store.Declaration{Obj: parsed.Object, Doc: parsed.Document, Warnings: parsed.Warnings}
 }

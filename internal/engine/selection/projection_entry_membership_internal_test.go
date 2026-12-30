@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -76,28 +80,12 @@ func TestProject_MixedBatchIdentities(t *testing.T) {
 		TargetNamespace: "derived",
 		Labels:          parent.Labels,
 	}
-	implicit := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "implicit"},
-	}
-	kept := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]any{
-			"name":      "kept",
-			"namespace": "apps",
-			"labels":    map[string]any{"selected": "yes"},
-		},
-	}
-	excluded := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "kept", "namespace": "other"},
-	}
-	emitted := map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": "emitted"},
-	}
+	implicit := manifesttest.Document(manifesttest.ConfigMap("", "implicit", nil))
+	kept := manifesttest.Document(
+		&corev1.ConfigMap{Labels: map[string]string{"selected": "yes"}, Name: "kept", Namespace: "apps"},
+	)
+	excluded := manifesttest.Document(manifesttest.ConfigMap("other", "kept", nil))
+	emitted := manifesttest.Document(manifesttest.ConfigMap("", "emitted", nil))
 	keptID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "kept"}
 	emitterID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "emitter", Name: "emitted"}
 	excludedID := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "other", Name: "kept"}

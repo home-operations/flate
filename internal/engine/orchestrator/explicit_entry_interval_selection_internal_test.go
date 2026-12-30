@@ -4,20 +4,23 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-	"github.com/home-operations/flate/internal/testutil/networktest"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
+	"github.com/home-operations/flate/internal/engine/selection"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,8 +40,8 @@ func TestRenderTrees_ExplicitEntryIntervalSelection(t *testing.T) {
 func testExplicitEntrySelection(t *testing.T, kind, mode string) {
 	t.Helper()
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
-	name := "entry-application-rendered-" + kind
-	head := testfixture.Materialize(t, "entry-applicator", name)
+	before, after := explicitEntry(kind, ""), explicitEntry(kind, mode)
+	maps.DeleteFunc(after, func(file, body string) bool { return body == before[file] })
 	wantTemplates := 0
 	if mode == "cold" || mode == "invalidated" {
 		wantTemplates = 1
@@ -49,13 +52,14 @@ func testExplicitEntrySelection(t *testing.T, kind, mode string) {
 	}
 	var oracle [2][]byte
 	for run := range 2 {
+		head := newPlexCheckout(t, before)
 		cache, err := sourcecache.New(t.Context(), t.TempDir())
 		assert.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, cache.Close()) })
 		selected := Config{Cache: cache, Concurrency: 2}
 		tree := Tree{
-			Path: filepath.Join(head.Repo, "kubernetes", "apps"), RepoRoot: head.Repo,
-			SelfURLs: []string{"https://example.test/entry/repo"},
+			Path: filepath.Join(head, "kubernetes", "apps"), RepoRoot: head,
+			SelfURLs: []string{plexOrigin},
 		}
 		if mode != "cold" {
 			prime, primeErr := newTestOrchestrator(t, tree, selected)
@@ -64,7 +68,9 @@ func testExplicitEntrySelection(t *testing.T, kind, mode string) {
 			assert.NoError(t, primeErr)
 			assert.Equal(t, cache.CanPersistRenders(), persistent)
 		}
-		editExplicitEntry(t, head, mode)
+		for file, body := range after {
+			testutil.WriteFile(t, head, file, body)
+		}
 		inputs, err := baseline.AutoResolve(
 			t.Context(),
 			baseline.Config{Network: networktest.New(t), Path: tree.Path, Base: "HEAD", Cache: cache},
@@ -113,11 +119,8 @@ func testExplicitEntrySelection(t *testing.T, kind, mode string) {
 		assertExplicitEntryWork(t, mode, persistent, logs.String())
 		if run == 0 {
 			oracle = output
-			head.Restore(t)
 		} else {
-			for side := range output {
-				assert.Equal(t, bytes.Equal(output[side], oracle[side]), true)
-			}
+			assert.Diff(t, output, oracle)
 		}
 	}
 }
@@ -153,26 +156,65 @@ func assertExplicitEntryResults(t *testing.T, results []Rendered, mode string, p
 	return outputs
 }
 
-func editExplicitEntry(t *testing.T, head *testfixture.Fixture, mode string) {
-	t.Helper()
-	for _, step := range head.Plan.Steps {
-		if step.Edit == nil {
-			continue
-		}
-		switch step.ID {
-		case "workload-edit":
-			if mode == "workload" || mode == "invalidated" {
-				head.Edit(t, step)
-			}
-		case "interval-edit":
-			if mode != "workload" {
-				head.Edit(t, step)
-			}
-		case "application-path-edit":
-			if mode == "invalidated" {
-				head.Edit(t, step)
-			}
-		}
+func explicitEntry(kind, mode string) map[string]string {
+	const entry = plexApps + "/"
+	source := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Namespace: "apps", Name: "self"}
+	ref := manifesttest.GitSource(source.Namespace, source.Name)
+	owner := manifesttest.KustomizationFrom(source.Namespace, "workload", "./workload", ref)
+	owner.Spec.Interval.Duration = time.Hour
+	if mode != "workload" && mode != "" {
+		owner.Spec.Interval.Duration *= 2
+	}
+	installer := testutil.HelmRelease("generator", source.Namespace, "charts/bootstrap", source)
+	release := testutil.HelmRelease(owner.Name, source.Namespace, "charts/workload", source)
+	value := "before"
+	if mode == "workload" || mode == "invalidated" {
+		value = "after"
+	}
+	release.Spec.Values = manifesttest.JSON(map[string]string{"value": value})
+	target := plexApps
+	if mode == "invalidated" {
+		target = "elsewhere"
+	}
+	var application string
+	if kind == "fluxinstance" {
+		instance := plexInstance(source.Name, "", nil)
+		instance.Namespace = source.Namespace
+		instance.Spec.Cluster = nil
+		instance.Spec.Sync.Path = "./" + target
+		application = manifesttest.YAML(instance)
+	} else {
+		syncer := manifesttest.KustomizationFrom(source.Namespace, "sync", "./"+target, ref)
+		syncer.Spec.Interval.Duration = time.Hour
+		application = manifesttest.YAML(syncer)
+	}
+	obj := func(name string) string {
+		return manifesttest.YAML(manifesttest.ConfigMap(source.Namespace, name, nil))
+	}
+	return map[string]string{
+		entry + "kustomization.yaml": manifesttest.Resources(
+			"application.yaml",
+			"workload.yaml",
+			"literal.yaml",
+		),
+		entry + "application.yaml": manifesttest.Manifests(
+			manifesttest.GitRepository(source.Namespace, source.Name, plexOrigin),
+			installer,
+		),
+		entry + "workload.yaml":                manifesttest.YAML(owner),
+		entry + "literal.yaml":                 obj("literal-layer"),
+		entry + "unapplied/kustomization.yaml": manifesttest.Resources("unused.yaml"),
+		entry + "unapplied/unused.yaml":        obj("unapplied"),
+		"charts/bootstrap/Chart.yaml":          manifesttest.ChartMetadata("bootstrap", "1.0.0"),
+		plexTemplate:                           application,
+		"charts/workload/Chart.yaml":           manifesttest.ChartMetadata("workload", "1.0.0"),
+		"charts/workload/templates/value.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap(source.Namespace, release.Name, map[string]string{"value": "{{ .Values.value }}"}),
+		),
+		"workload/kustomization.yaml":  manifesttest.Resources("release.yaml"),
+		"workload/release.yaml":        manifesttest.YAML(release),
+		"elsewhere/kustomization.yaml": manifesttest.Resources("target.yaml"),
+		"elsewhere/target.yaml":        obj("alternate-application"),
 	}
 }
 

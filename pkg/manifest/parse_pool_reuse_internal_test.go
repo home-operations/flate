@@ -5,56 +5,57 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestParseDoc_PoolReuseConsistency(t *testing.T) {
 	t.Parallel()
-	hr := []byte(`
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: app
-  namespace: default
-spec:
-  chart:
-    spec:
-      chart: app-template
-      version: "3.5.1"
-      sourceRef:
-        kind: HelmRepository
-        name: bjw-s
-        namespace: flux-system
-  values:
-    replicas: 2
-    env:
-      TZ: UTC
-`)
-	ks := []byte(`
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: apps
-  namespace: flux-system
-spec:
-  path: ./apps
-  sourceRef: {kind: GitRepository, name: flux-system}
-  postBuild:
-    substitute:
-      X: y
-`)
-	cm := []byte(`
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cm
-  namespace: ns
-data:
-  key1: value1
-  key2: value2
-`)
-	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: credentials, namespace: ns}\ndata: {key: dmFsdWU=}\n"
-	raw := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: app}\nspec: {value: keep}\n"
+	hr := []byte(
+		manifesttest.YAML(
+			&helmv2.HelmRelease{
+				Name:      "app",
+				Namespace: "default",
+				Spec: helmv2.HelmReleaseSpec{
+					Chart: &helmv2.HelmChartTemplate{
+						Spec: helmv2.HelmChartTemplateSpec{
+							Chart:   "app-template",
+							Version: "3.5.1",
+							SourceRef: &helmv2.CrossNamespaceObjectReference{
+								Kind:      sourcev1.HelmRepositoryKind,
+								Name:      "bjw-s",
+								Namespace: "flux-system",
+							},
+						},
+					},
+					Values: manifesttest.JSON(map[string]any{"replicas": 2, "env": map[string]any{"TZ": "UTC"}}),
+				},
+			},
+		),
+	)
+	apps := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system"))
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"X": "y"}}
+	ks := []byte(
+		manifesttest.YAML(apps),
+	)
+	cm := []byte(
+		manifesttest.YAML(manifesttest.ConfigMap("ns", "cm", map[string]string{"key1": "value1", "key2": "value2"})),
+	)
+	secret := manifesttest.YAML(
+		&corev1.Secret{Name: "credentials", Namespace: "ns", Data: map[string][]uint8{"key": []byte("value")}},
+	)
+	deployment := &unstructured.Unstructured{Object: manifesttest.Document(&appsv1.Deployment{Name: "app"})}
+	deployment.Object["spec"] = map[string]any{"value": "keep"}
+	raw := manifesttest.YAML(deployment)
 	for _, input := range []string{string(hr), string(ks), string(cm), secret, raw} {
 		t.Run(DocKind(mustYAML(t, input)), func(t *testing.T) {
 			t.Parallel()
@@ -83,7 +84,7 @@ data:
 		{
 			next, err := decodeDocMaps(
 				strings.NewReader(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next, namespace: other}\ndata: {key: next}\n",
+					manifesttest.YAML(manifesttest.ConfigMap("other", "next", map[string]string{"key": "next"})),
 				),
 			)
 			assert.NoError(t, err)
@@ -119,7 +120,7 @@ func testParseDocPoolReuseConsistencyCase(t *testing.T, testCaseInput *string,
 	}
 	ReleaseDoc(docs[0])
 	next, err := decodeDocMaps(
-		strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: next}\ndata: {key: next}\n"),
+		strings.NewReader(manifesttest.YAML(manifesttest.ConfigMap("", "next", map[string]string{"key": "next"}))),
 	)
 	assert.NoError(t, err)
 	ReleaseDoc(next[0])

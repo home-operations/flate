@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -33,6 +33,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -365,7 +366,7 @@ func TestRenderTrees_RecordedWorkFinalAndRetired(t *testing.T) {
 	owner := &manifest.ResourceSet{
 		Name:              "owner",
 		Namespace:         "apps",
-		ResourcesTemplate: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: first}\n",
+		ResourcesTemplate: manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"value": "first"})),
 	}
 	o.store.AddObject(owner)
 	first := o.rsc.ReconcileNode(t.Context(), owner.Named(), manifest.DrainNone, schedule.Result{})
@@ -431,6 +432,14 @@ func TestIndependentModel_ObservationRejects(t *testing.T) {
 	}
 }
 
+func editRenderModelOwners(w modelWorld, edit func(*kustomizev1.Kustomization)) {
+	for id := range w.producers {
+		if id.kind == kustomizev1.KustomizationKind {
+			changeRenderModelDeclaration(w, &id, edit)
+		}
+	}
+}
+
 func renameRenderModelSource(w modelWorld, binding string) modelWorld {
 	out := modelWorld{files: make(map[modelPath]modelFile), producers: make(map[modelID]modelProducer)}
 	old := renderModelSource(w)
@@ -447,11 +456,9 @@ func renameRenderModelSource(w modelWorld, binding string) modelWorld {
 	}
 	for file, content := range w.files {
 		file.source = next
-		content.body = bytes.ReplaceAll(content.body, []byte("name: "+old.binding), []byte("name: "+binding))
 		out.files[file] = content
 	}
 	for id, p := range cloneModelWorld(w).producers { //nolint:gocritic // Map iteration preserves the value snapshot without an extra lookup.
-		p.declaration = bytes.ReplaceAll(p.declaration, []byte("name: "+old.binding), []byte("name: "+binding))
 		for i := range p.reads {
 			p.reads[i].file.source = next
 		}
@@ -469,23 +476,26 @@ func renameRenderModelSource(w modelWorld, binding string) modelWorld {
 		}
 		out.producers[rename(id)] = p
 	}
+	editRenderModelOwners(out, func(ks *kustomizev1.Kustomization) { ks.Spec.SourceRef.Name = binding })
 	return out
 }
 
 func relocateRenderModel(w modelWorld) modelWorld {
 	out := cloneModelWorld(w)
-	out.files = make(map[modelPath]modelFile)
-	for file, content := range w.files {
-		file.path = "nested/" + file.path
-		content.body = bytes.ReplaceAll(content.body, []byte("path: ./"), []byte("path: ./nested/"))
-		out.files[file] = content
-	}
 	for id, p := range out.producers { //nolint:gocritic // Map iteration preserves the value snapshot without an extra lookup.
-		p.declaration = bytes.ReplaceAll(p.declaration, []byte("path: ./"), []byte("path: ./nested/"))
 		for i := range p.reads {
 			p.reads[i].file.path = "nested/" + p.reads[i].file.path
 		}
 		out.producers[id] = p
+	}
+	editRenderModelOwners(out, func(ks *kustomizev1.Kustomization) {
+		ks.Spec.Path = "./nested/" + strings.TrimPrefix(ks.Spec.Path, "./")
+	})
+	files := out.files
+	out.files = make(map[modelPath]modelFile, len(files))
+	for file, content := range files {
+		file.path = "nested/" + file.path
+		out.files[file] = content
 	}
 	return out
 }
@@ -578,14 +588,14 @@ func testIndependentModelObservationRejectsCase(
 		if testCaseInput.name == "unselected-output" {
 			side.Result.Manifests = []manifest.DocumentBatch{
 				testutil.DocumentBatch(obj, []map[string]any{
-					{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "extra"}},
+					manifesttest.Document(manifesttest.ConfigMap("", "extra", nil)),
 				}),
 			}
 		}
 	case "ownerless-extra-document":
 		side.Result.Manifests = []manifest.DocumentBatch{
 			testutil.DocumentBatch(nil, []map[string]any{
-				{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "extra"}},
+				manifesttest.Document(manifesttest.ConfigMap("", "extra", nil)),
 			}),
 		}
 	}

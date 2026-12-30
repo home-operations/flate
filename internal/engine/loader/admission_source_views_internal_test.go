@@ -8,42 +8,51 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestAdmit_SourceKinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		kind, spec string
+		kind   string
+		source runtime.Object
 	}{
-		{manifest.KindBucket, "{bucketName: fixtures, endpoint: minio.invalid}"},
-		{manifest.KindGitRepository, "{url: https://example.invalid/repo.git}"},
-		{manifest.KindHelmChart, "{chart: demo, sourceRef: {kind: HelmRepository, name: repo}}"},
-		{manifest.KindExternalArtifact, "{}"},
+		{sourcev1.BucketKind, &sourcev1.Bucket{Name: "source", Spec: sourcev1.BucketSpec{BucketName: "fixtures", Endpoint: "minio.invalid"}}},
+		{sourcev1.GitRepositoryKind, manifesttest.GitRepository("", "source", "https://example.invalid/repo.git")},
+		{sourcev1.HelmChartKind, &sourcev1.HelmChart{Name: "source", Spec: sourcev1.HelmChartSpec{
+			Chart: "demo", SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: sourcev1.HelmRepositoryKind, Name: "repo"},
+		}}},
+		{sourcev1.ExternalArtifactKind, &sourcev1.ExternalArtifact{Name: "source"}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "kustomization.yaml", "namespace: apps\nresources: [source.yaml]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"source.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: "+tc.kind+"\nmetadata: {name: source}\nspec: "+tc.spec+"\n",
+				"kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"source.yaml"}}),
 			)
+			testutil.WriteManifests(t, root, "source.yaml", tc.source)
 			l := loaderFixture(store.New(), nil)
 			l.SourceRoot = root
 			{
 				_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 				assert.NoError(t, err)
 			}
-			raw := manifest.NamedResource{Group: manifest.SourceDomain, Kind: tc.kind, Name: "source"}
+			raw := manifest.NamedResource{Group: sourcev1.GroupVersion.Group, Kind: tc.kind, Name: "source"}
 			original := l.authoredObject(filepath.Join(root, "source.yaml"), raw).Obj
 
 			assert.FatalIf(t, original == nil, "%s", "source not loaded")
@@ -89,20 +98,26 @@ func TestAdmit_ProjectionLifetime(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		st := store.New()
+		template := &kustomizev1.Kustomization{Name: "child", Namespace: "apps", Spec: kustomizev1.KustomizationSpec{
+			Path: "./payload",
+			PostBuild: &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: manifest.KindConfigMap, Name: "settings"}},
+			},
+		}}
+		factory := &fluxopv1.ResourceSet{Name: "factory", Namespace: "apps", Spec: fluxopv1.ResourceSetSpec{
+			InputsFrom: []fluxopv1.InputProviderReference{
+				{Kind: fluxopv1.ResourceSetInputProviderKind, Name: "provider"},
+			},
+			ResourcesTemplate: manifesttest.Manifests(template),
+		}}
 		input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"entry/kustomization.yaml": {Data: []byte("resources: [factory.yaml]\nnamePrefix: built-\n")},
-			"entry/factory.yaml": {Data: []byte(`apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: factory, namespace: apps}
-spec:
-  inputsFrom: [{kind: ResourceSetInputProvider, name: provider}]
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: child, namespace: apps}
-    spec: {path: ./payload, postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}}
-`)},
-			"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"entry/kustomization.yaml": {
+				Data: []byte(
+					manifesttest.YAML(types.Kustomization{NamePrefix: "built-", Resources: []string{"factory.yaml"}}),
+				),
+			},
+			"entry/factory.yaml":         {Data: []byte(manifesttest.Manifests(factory))},
+			"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		}}
 		st.SetArtifact(manifest.BootstrapSourceID, input)
 		l := New(st)
@@ -156,8 +171,15 @@ spec:
 		assert.Equal(t, st.GetObject(child), nil)
 	})
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "namePrefix: pre-\nnameSuffix: -post\nresources: [object.yaml]\n")
-	testutil.WriteFile(t, root, "object.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: before}\n")
+	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{NamePrefix: "pre-", NameSuffix: "-post", Resources: []string{"object.yaml"}},
+		),
+	)
+	testutil.WriteManifests(t, root, "object.yaml", manifesttest.ConfigMap("", "before", nil))
 	st := store.New()
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
@@ -174,7 +196,7 @@ spec:
 	old := l.scopes
 	assert.Equal(t, len(old.projections[0])+len(old.projections[1]), 1)
 	oldProjections := old.projections
-	testutil.WriteFile(t, root, "object.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: after}\n")
+	testutil.WriteManifests(t, root, "object.yaml", manifesttest.ConfigMap("", "after", nil))
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: os.DirFS(root)},
@@ -211,21 +233,23 @@ func testAdmitLateFallbackCase(t *testing.T, testCaseInput *bool,
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/objects.yaml", `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: apps}
-spec: {}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSetInputProvider
-metadata: {name: inputs}
-spec: {type: Static}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmChart
-metadata: {name: chart}
-spec: {chart: app, sourceRef: {kind: HelmRepository, name: repo}}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/objects.yaml",
+		&fluxopv1.ResourceSet{Name: "apps"},
+		&fluxopv1.ResourceSetInputProvider{
+			Name: "inputs",
+			Spec: fluxopv1.ResourceSetInputProviderSpec{Type: fluxopv1.InputProviderStatic},
+		},
+		&sourcev1.HelmChart{
+			Name: "chart",
+			Spec: sourcev1.HelmChartSpec{
+				Chart:     "app",
+				SourceRef: sourcev1.LocalHelmChartSourceReference{Kind: sourcev1.HelmRepositoryKind, Name: "repo"},
+			},
+		},
+	)
 	l := loaderFixture(store.New(), nil)
 	l.SourceRoot = root
 	if *testCaseInput {
@@ -253,9 +277,9 @@ spec: {chart: app, sourceRef: {kind: HelmRepository, name: repo}}
 	)
 	assert.NoError(t, l.Admit(t.Context(), root))
 	for _, id := range []manifest.NamedResource{
-		{Group: "fluxcd.controlplane.io", Kind: manifest.KindResourceSet, Namespace: "media", Name: "apps"},
-		{Group: "fluxcd.controlplane.io", Kind: manifest.KindResourceSetInputProvider, Namespace: "media", Name: "inputs"},
-		{Group: manifest.SourceDomain, Kind: manifest.KindHelmChart, Namespace: "media", Name: "chart"},
+		{Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.ResourceSetKind, Namespace: "media", Name: "apps"},
+		{Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.ResourceSetInputProviderKind, Namespace: "media", Name: "inputs"},
+		{Group: sourcev1.GroupVersion.Group, Kind: sourcev1.HelmChartKind, Namespace: "media", Name: "chart"},
 	} {
 		assert.FatalIf(t, l.Store.GetObject(id) == nil, "late owner did not project %s", id)
 		raw := id

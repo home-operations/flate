@@ -17,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -42,12 +43,21 @@ func testPreviousRenderUnavailableValuesTransitions(t *testing.T, mixed, persist
 	c.Cache = cachetest.New(t, t.TempDir(), sourcecache.New)
 	c.Helm = helm.NewClient(c.Cache, nil)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		root,
 		"chart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata:\n  value: {{ .Values.value | default \"fallback\" | quote }}\n  keep: {{ .Values.keep | default \"fallback\" | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"output",
+				map[string]string{
+					"value": "{{ .Values.value | default \"fallback\" }}",
+					"keep":  "{{ .Values.keep | default \"fallback\" }}",
+				},
+			),
+		),
 	)
 	src := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(src)

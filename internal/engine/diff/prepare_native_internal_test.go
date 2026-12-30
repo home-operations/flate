@@ -3,6 +3,8 @@ package diff
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/homeport/dyff/pkg/dyff"
 	yamlv3 "go.yaml.in/yaml/v3"
 
@@ -11,12 +13,7 @@ import (
 )
 
 func preparedCM(name, key, val string) Doc {
-	return Doc{Manifest: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": name, "namespace": "apps"},
-		"data":       map[string]any{key: val},
-	}}
+	return Doc{Manifest: manifesttest.Document(manifesttest.ConfigMap("apps", name, map[string]string{key: val}))}
 }
 
 func TestPrepared_NativeInputs(t *testing.T) {

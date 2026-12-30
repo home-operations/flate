@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -77,17 +79,16 @@ func BenchmarkRecordEmitted_SamePointer(b *testing.B) {
 	s.AddObject(&manifest.Kustomization{Name: id.Name, Namespace: id.Namespace})
 	manifests := make([]map[string]any, 0, 20)
 	for i := range 20 {
-		manifests = append(manifests, map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]any{
-				"name":      fmt.Sprintf("cm-%d", i),
-				"namespace": "default",
-			},
-			"data": map[string]any{
-				"key": fmt.Sprintf("value-%d", i),
-			},
-		})
+		manifests = append(
+			manifests,
+			manifesttest.Document(
+				manifesttest.ConfigMap(
+					"default",
+					fmt.Sprintf("cm-%d", i),
+					map[string]string{"key": fmt.Sprintf("value-%d", i)},
+				),
+			),
+		)
 	}
 	art := &Emission{Manifests: testutil.DocumentOccurrences(manifests), Complete: true}
 	s.RecordEmitted(id, art, nil)
@@ -105,17 +106,16 @@ func BenchmarkRecordEmitted_DistinctDedup(b *testing.B) {
 	s.AddObject(&manifest.Kustomization{Name: id.Name, Namespace: id.Namespace})
 	manifests := make([]map[string]any, 0, 20)
 	for i := range 20 {
-		manifests = append(manifests, map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]any{
-				"name":      fmt.Sprintf("cm-%d", i),
-				"namespace": "default",
-			},
-			"data": map[string]any{
-				"key": fmt.Sprintf("value-%d", i),
-			},
-		})
+		manifests = append(
+			manifests,
+			manifesttest.Document(
+				manifesttest.ConfigMap(
+					"default",
+					fmt.Sprintf("cm-%d", i),
+					map[string]string{"key": fmt.Sprintf("value-%d", i)},
+				),
+			),
+		)
 	}
 	art := &Emission{Manifests: testutil.DocumentOccurrences(manifests), Complete: true}
 	s.RecordEmitted(id, art, nil)

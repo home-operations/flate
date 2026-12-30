@@ -4,6 +4,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -76,7 +80,7 @@ func TestGeneratedObjects_FluxInstance(t *testing.T) {
 		{name: "malformed name", kind: kindFluxInstance, sync: map[string]any{"name": 42}, wantErr: ErrInput},
 		{name: "malformed path", kind: kindFluxInstance, sync: map[string]any{"path": 42}, wantErr: ErrInput},
 		{
-			name: "other kind", kind: "ResourceSet",
+			name: "other kind", kind: fluxopv1.ResourceSetKind,
 			sync: map[string]any{
 				"kind": KindGitRepository, "url": "https://fixture.invalid/repo", "ref": "main",
 				"name": "authored", "path": "./workloads",
@@ -135,7 +139,7 @@ func TestGeneratedObjects_FluxInstance(t *testing.T) {
 			sourceSpec["interval"], sourceSpec["provider"] = "45s", "aws"
 			sourceSpec["secretRef"] = map[string]any{"name": "credentials"}
 			obj := &RawObject{
-				APIVersion: FluxOperatorDomain + "/v1", Kind: "FluxInstance", Namespace: "control",
+				APIVersion: FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind, Namespace: "control",
 				Spec: map[string]any{
 					"sync": map[string]any{
 						"kind":       tt.kind,
@@ -184,7 +188,7 @@ func TestGeneratedObjects_FluxInstance(t *testing.T) {
 func TestGeneratedTargets_PatchedSyncRequiresPreparation(t *testing.T) {
 	t.Parallel()
 	obj := &RawObject{
-		APIVersion: FluxOperatorDomain + "/v1", Kind: "FluxInstance", Name: "flux", Namespace: "control",
+		APIVersion: FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind, Name: "flux", Namespace: "control",
 		Spec: map[string]any{
 			"sync": map[string]any{
 				"kind": KindGitRepository, "url": "https://example.invalid/repo",
@@ -197,7 +201,7 @@ func TestGeneratedTargets_PatchedSyncRequiresPreparation(t *testing.T) {
 	assert.Equal(t, len(targets), 2)
 	assert.Equal(t, ProducerNeedsCandidates(obj), false)
 	obj.Spec["kustomize"] = map[string]any{"patches": []any{map[string]any{
-		"patch": "- op: replace\n  path: /metadata/name\n  value: replacement",
+		"patch": manifesttest.JSONPatch("replace", "/metadata/name", "replacement"),
 	}}}
 	assert.Equal(t, ProducerNeedsCandidates(obj), true)
 	replacement := NamedResource{

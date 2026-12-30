@@ -9,6 +9,10 @@ import (
 	"sync"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -16,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -24,14 +29,14 @@ import (
 func TestReadyExpr_ProjectsObservedGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ group, kind, version string }{
-		{manifest.FluxKustomizeDomain, manifest.KindKustomization, "kustomize.toolkit.fluxcd.io/v1"},
-		{manifest.HelmReleaseDomain, manifest.KindHelmRelease, "helm.toolkit.fluxcd.io/v2"},
-		{manifest.SourceDomain, manifest.KindGitRepository, "source.toolkit.fluxcd.io/v1"},
-		{manifest.SourceDomain, manifest.KindOCIRepository, "source.toolkit.fluxcd.io/v1"},
-		{manifest.SourceDomain, manifest.KindHelmRepository, "source.toolkit.fluxcd.io/v1"},
-		{manifest.SourceDomain, manifest.KindHelmChart, "source.toolkit.fluxcd.io/v1"},
-		{manifest.SourceDomain, manifest.KindBucket, "source.toolkit.fluxcd.io/v1"},
-		{manifest.SourceDomain, manifest.KindExternalArtifact, "source.toolkit.fluxcd.io/v1"},
+		{manifest.FluxKustomizeDomain, manifest.KindKustomization, kustomizev1.GroupVersion.String()},
+		{manifest.HelmReleaseDomain, manifest.KindHelmRelease, helmv2.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindGitRepository, sourcev1.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindOCIRepository, sourcev1.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindHelmRepository, sourcev1.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindHelmChart, sourcev1.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindBucket, sourcev1.GroupVersion.String()},
+		{manifest.SourceDomain, manifest.KindExternalArtifact, sourcev1.GroupVersion.String()},
 		{manifest.FluxOperatorDomain, manifest.KindResourceSet, ""},
 		{"", manifest.KindConfigMap, ""},
 		{"", "Unknown", ""},
@@ -88,7 +93,7 @@ func TestReadyExpr_DesiredSpec(t *testing.T) {
 			id:   manifest.NamedResource{Group: manifest.HelmReleaseDomain, Kind: manifest.KindHelmRelease, Namespace: "ns", Name: "dep"},
 			spec: func(value string) map[string]any {
 				return map[string]any{
-					"chartRef": map[string]any{"kind": "OCIRepository", "name": "chart"},
+					"chartRef": map[string]any{"kind": sourcev1.OCIRepositoryKind, "name": "chart"},
 					"values":   map[string]any{"releaseVersion": value},
 				}
 			},
@@ -557,11 +562,19 @@ func TestReadyExpr_CapturedSpec(t *testing.T) {
 		t.Run(fmt.Sprintf("same=%v", same), func(t *testing.T) {
 			t.Parallel()
 			s := store.New()
-			docs, err := testutil.SplitDocs([]byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: dep, namespace: ns, labels: {version: old}, annotations: {revision: old}}
-spec: {path: ./old}
-`))
+			docs, err := testutil.SplitDocs(
+				[]byte(
+					manifesttest.YAML(
+						&kustomizev1.Kustomization{
+							Name:        "dep",
+							Namespace:   "ns",
+							Labels:      map[string]string{"version": "old"},
+							Annotations: map[string]string{"revision": "old"},
+							Spec:        kustomizev1.KustomizationSpec{Path: "./old"},
+						},
+					),
+				),
+			)
 			assert.FatalIf(t, err != nil, "%v", err)
 			parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
 			obj := parsed.Object
@@ -664,12 +677,16 @@ func testReadyExprDesiredSpecCase(t *testing.T, testCaseInput *struct {
 				if id == self && !equal {
 					value = "v2"
 				}
-				parsed2, err := manifest.ParseDoc(map[string]any{
-					"apiVersion": id.KindInfo().APIVersion(),
-					"kind":       id.Kind,
-					"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-					"spec":       testCaseInput.spec(value),
-				}, manifest.ParseDocOptions{})
+				declaration2 := manifesttest.Document(
+					&metav1.PartialObjectMetadata{
+						APIVersion: id.KindInfo().APIVersion(),
+						Kind:       id.Kind,
+						Name:       id.Name,
+						Namespace:  id.Namespace,
+					},
+				)
+				declaration2["spec"] = testCaseInput.spec(value)
+				parsed2, err := manifest.ParseDoc(declaration2, manifest.ParseDocOptions{})
 				obj := parsed2.Object
 				assert.FatalIf(t, err != nil, "%v", err)
 				s.AddObject(obj)

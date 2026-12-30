@@ -1,8 +1,0 @@
-
-  ✗  entry  path "."  kustomize build .: Found multiple kustomization files under: @@repo@@
-
-  ⚠ warnings (<PERSISTENCE:1|2>)
-<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
->    [EmptyScan] no Flux Kustomization or HelmRelease objects found under the input path
-
-  ✗ 1 failed

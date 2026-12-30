@@ -1,3 +1,0 @@
-namespace: storage
-resources:
-- application.yaml

@@ -11,11 +11,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/go-git/go-git/v6/plumbing"
-	kustypes "sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
 
 	"github.com/home-operations/flate/internal/engine/kustomize"
@@ -27,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -242,14 +248,16 @@ func TestClusterRoot_QualificationPriorityForProducedSource(t *testing.T) {
 func TestPlan_OccurrenceBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, left, right, outer string
-		plain                    bool
+		name        string
+		left, right *types.Kustomization
+		outer       string
+		plain       bool
 	}{
 		{name: "plain resource collisions", plain: true},
 		{name: "equal bytes"},
-		{name: "namespace projection", left: "namespace: left\n", right: "namespace: right\n"},
-		{name: "name projection", left: "namePrefix: left-\n", right: "nameSuffix: -right\n"},
-		{name: "explicit composition", outer: "resources: [alpha, omega]\n"},
+		{name: "namespace projection", left: &types.Kustomization{Namespace: "left"}, right: &types.Kustomization{Namespace: "right"}},
+		{name: "name projection", left: &types.Kustomization{NamePrefix: "left-"}, right: &types.Kustomization{NameSuffix: "-right"}},
+		{name: "explicit composition", outer: manifesttest.Resources("alpha", "omega")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -281,18 +289,22 @@ func TestPlan_AdmittedSourceViews(t *testing.T) {
 func TestPlan_SharedProducerProjection(t *testing.T) {
 	t.Parallel()
 	projections := new(manifest.ProducerProjections)
-	const document = `apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: set, namespace: apps}
-spec:
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: child, namespace: apps}
-    spec:
-      path: ./workload
-      sourceRef: {kind: GitRepository, name: content}
-`
+	document := manifesttest.YAML(
+		&fluxopv1.ResourceSet{
+			Name:      "set",
+			Namespace: "apps",
+			Spec: fluxopv1.ResourceSetSpec{
+				ResourcesTemplate: manifesttest.Manifests(
+					manifesttest.KustomizationFrom(
+						"apps",
+						"child",
+						"./workload",
+						manifesttest.GitSource("", "content"),
+					),
+				),
+			},
+		},
+	)
 	var entries [2][]Entry
 	var failures [2]error
 	var callers sync.WaitGroup
@@ -366,20 +378,32 @@ spec:
 func testPlanOccurrenceBoundariesCase(t *testing.T, testCaseInput *struct {
 	name string
 
-	left  string
-	right string
-	outer string
-	plain bool
+	left, right *types.Kustomization
+	outer       string
+	plain       bool
 },
 ) {
 	t.Helper()
 
 	root := t.TempDir()
-	for _, side := range []struct{ dir, projection string }{{"alpha", testCaseInput.left}, {"omega", testCaseInput.right}} {
-		testutil.WriteFile(t, root, side.dir+"/kustomization.yaml", side.projection+"resources: [cm.yaml]\n")
-		objects := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: same}\ndata: {key: equal}\n"
+	for _, side := range []struct {
+		dir        string
+		projection *types.Kustomization
+	}{{"alpha", testCaseInput.left}, {"omega", testCaseInput.right}} {
+		spec := side.projection
+		if spec == nil {
+			spec = &types.Kustomization{}
+		}
+		spec.Resources = []string{"cm.yaml"}
+		testutil.WriteFile(t, root, side.dir+"/kustomization.yaml", manifesttest.YAML(spec))
+		objects := manifesttest.YAML(manifesttest.ConfigMap("", "same", map[string]string{"key": "equal"}))
 		if !testCaseInput.plain {
-			objects += "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: " + side.dir + "}\nspec: {url: oci://fixture.invalid/chart}\n"
+			objects += "---\n" + manifesttest.Manifests(
+				&sourcev1.OCIRepository{
+					Name: side.dir,
+					Spec: sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+				},
+			)
 		}
 		testutil.WriteFile(t, root, side.dir+"/cm.yaml", objects)
 	}
@@ -427,7 +451,7 @@ func testPlanAdmittedSourceViewsCase(t *testing.T, testCaseInput *struct {
 		dirs[1] = ".hidden"
 	}
 	for _, dir := range dirs {
-		input[dir+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [object.yaml]\n")}
+		input[dir+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("object.yaml"))}
 		version := "example.test/v1"
 		if dir == "right" && testCaseInput.name == "group versions" {
 			version = "example.test/v2"
@@ -437,7 +461,14 @@ func testPlanAdmittedSourceViewsCase(t *testing.T, testCaseInput *struct {
 		}
 		input[dir+"/object.yaml"] = &fstest.MapFile{
 			Data: []byte(
-				"apiVersion: " + version + "\nkind: Widget\nmetadata: {name: same, namespace: apps}\n---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: " + dir + ", namespace: apps}\nspec: {url: oci://fixture.invalid/chart}\n",
+				manifesttest.Manifests(
+					&metav1.PartialObjectMetadata{APIVersion: version, Kind: "Widget", Name: "same", Namespace: "apps"},
+					&sourcev1.OCIRepository{
+						Name:      dir,
+						Namespace: "apps",
+						Spec:      sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+					},
+				),
 			),
 		}
 	}
@@ -481,12 +512,15 @@ func testPlanAdmittedSourceViewsCase(t *testing.T, testCaseInput *struct {
 		assert.Diff(t, paths, []string{root})
 	}
 	other := fstest.MapFS{
-		"left/kustomization.yaml": {Data: []byte("resources: [object.yaml]\n")},
-		"left/object.yaml": {
-			Data: []byte(
-				"apiVersion: example.test/v2\nkind: Widget\nmetadata: {name: changed, namespace: apps}\n",
-			),
-		},
+		"left/kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
+		"left/object.yaml": manifesttest.ManifestFile(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "example.test/v2",
+				Kind:       "Widget",
+				Name:       "changed",
+				Namespace:  "apps",
+			},
+		),
 	}
 	independent, err := Plan(
 		t.Context(),
@@ -504,35 +538,23 @@ func testPlanAdmittedSourceViewsCase(t *testing.T, testCaseInput *struct {
 func TestPlan_OrdinarySupplierCensusReuse(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	consumer := manifesttest.Kustomization("apps", "consumer", "./consumer")
+	consumer.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "hello")
 	files := fstest.MapFS{
-		"flux/consumer.yaml": {
-			Data: []byte(
-				testutil.KustomizationYAML(
-					"consumer",
-					"apps",
-					"  path: ./consumer\n  postBuild: {substituteFrom: [{kind: ConfigMap, name: hello}]}\n",
-				),
-			),
-		},
-		"flux/supplier.yaml": {
-			Data: []byte(testutil.KustomizationYAML("supplier", "apps", "  path: ./supplier\n")),
-		},
-		"supplier/kustomization.yaml": {Data: []byte("resources: [cm.yaml, spare.yaml]\n")},
-		"supplier/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello, namespace: apps}\ndata: {value: supplied}\n",
-			),
-		},
-		"consumer/kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-		"consumer/cm.yaml": {
-			Data: []byte(
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result, namespace: apps}\ndata: {value: '${value}'}\n",
-			),
-		},
+		"flux/consumer.yaml": manifesttest.ManifestFile(consumer),
+		"flux/supplier.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "supplier", "./supplier"),
+		),
+		"supplier/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml", "spare.yaml"))},
+		"supplier/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "hello", map[string]string{"value": "supplied"}),
+		),
+		"consumer/kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+		"consumer/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("apps", "result", map[string]string{"value": "${value}"}),
+		),
 	}
-	files["supplier/spare.yaml"] = &fstest.MapFile{
-		Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: spare, namespace: apps}\n"),
-	}
+	files["supplier/spare.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "spare", nil))
 	var reads, requiredReads atomic.Int64
 	view, _, err := gittree.New(
 		t.Context(),
@@ -608,10 +630,10 @@ func TestAggregateInput_BuilderProbe(t *testing.T) {
 			root := t.TempDir()
 			files := fstest.MapFS{
 				tc.builder:    {Mode: tc.mode},
-				"object.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: package}\n")},
+				"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "package", nil)),
 			}
 			if tc.alternate {
-				files["Kustomization"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+				files["Kustomization"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 			}
 			input := &store.SourceArtifact{LocalPath: root, FS: deniedBuilderFS{MapFS: files, denied: tc.denied}}
 			d := &Session{cfg: Config{Input: input, Path: root}}
@@ -655,7 +677,7 @@ func TestAggregateInput_BuilderProbe(t *testing.T) {
 				assert.FatalIf(t, aggregate == nil || aggregate == input, "expected a generated builder")
 				data, readErr := fs.ReadFile(aggregate.FS, "kustomization.yaml")
 				assert.NoError(t, readErr)
-				var document kustypes.Kustomization
+				var document types.Kustomization
 				assert.NoError(t, yaml.Unmarshal(data, &document))
 				assert.Diff(t, document.Resources, []string{"object.yaml"})
 			}
@@ -667,8 +689,8 @@ func TestEntryBuilder_ReadErrorMatchesRender(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	input := &store.SourceArtifact{LocalPath: root, FS: deniedBuilderFS{denied: true, MapFS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: []\n")},
-		"Kustomization":      {Data: []byte("resources: []\n")},
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources())},
+		"Kustomization":      {Data: []byte(manifesttest.Resources())},
 	}}}
 	session := &Session{cfg: Config{Input: input, Path: root}}
 	_, discoveryErr := session.hasEntryBuilder(session.cfg.Input)

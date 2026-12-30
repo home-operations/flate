@@ -11,6 +11,12 @@ import (
 	"testing/fstest"
 	"weak"
 
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	"sigs.k8s.io/kustomize/api/types"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -20,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -100,14 +107,17 @@ func testEntryQualificationReceiptInputsCase(t *testing.T, testCaseInput *string
 	t.Helper()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/child.yaml": {Data: []byte(testutil.KustomizationYAML("child", "apps", "  path: ./workload\n"))},
+		"entry/child.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "child", "./workload")),
 	}}
 	st := store.New()
 	st.SetArtifact(manifest.BootstrapSourceID, input)
-	app := testutil.KustomizationYAML(
-		"applier",
-		"apps",
-		"  path: ./entry\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
+	app := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"apps",
+			"applier",
+			"./entry",
+			manifesttest.GitSource("flux-system", "flux-system"),
+		),
 	)
 	documents, err := manifest.DecodeDocs(strings.NewReader(app), manifest.RequiredDocuments)
 	assert.NoError(t, err)
@@ -347,13 +357,13 @@ func (tc namedReceiptCase) test(t *testing.T) {
 	t.Helper()
 	root := t.TempDir()
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [first.yaml]\n")},
-		"entry/first.yaml": {
-			Data: []byte(testutil.KustomizationYAML("first", "apps", "  path: ./workload\n")),
-		},
-		"other/second.yaml": {
-			Data: []byte(testutil.KustomizationYAML("second", "apps", "  path: ./workload\n")),
-		},
+		"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("first.yaml"))},
+		"entry/first.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "first", "./workload"),
+		),
+		"other/second.yaml": manifesttest.ManifestFile(
+			manifesttest.Kustomization("apps", "second", "./workload"),
+		),
 	}}
 	st := store.New()
 	bootstrap, _ := manifest.BootstrapSourceID.BindLocal(root)
@@ -363,9 +373,10 @@ func (tc namedReceiptCase) test(t *testing.T) {
 	if tc.publishedRoot && !tc.delayed {
 		owner = &manifest.HelmRelease{Name: "factory", Namespace: "apps"}
 	}
-	docs, err := manifest.DecodeDocs(strings.NewReader(testutil.KustomizationYAML(
-		"sync", "apps", "  path: ./entry\n",
-	)), manifest.RequiredDocuments)
+	docs, err := manifest.DecodeDocs(
+		strings.NewReader(manifesttest.YAML(manifesttest.Kustomization("apps", "sync", "./entry"))),
+		manifest.RequiredDocuments,
+	)
 	assert.NoError(t, err)
 	document := docs[0].Document
 	parsed, err := manifest.ParseDoc(document, manifest.ParseDocOptions{})
@@ -535,32 +546,30 @@ func (tc namedReceiptCase) assertPendingReceipt(
 func TestRun_BuiltEntryReusesSameAuthoredOwner(t *testing.T) {
 	t.Parallel()
 	const root = "/virtual/authored-entry-owner"
-	const build = `resources: [owner.yaml]
-patches:
-- target: {kind: Kustomization, name: owner}
-  patch: |
-`
-	const annotationPatch = `    - op: add
-      path: /metadata/annotations
-      value: {patched: 'true'}
-`
-	const sourcePatch = `    - op: replace
-      path: /spec/sourceRef/name
-      value: second
-`
-	const listedOwner = `apiVersion: v1
-kind: List
-items:
-- apiVersion: kustomize.toolkit.fluxcd.io/v1
-  kind: Kustomization
-  metadata: {name: owner, namespace: apps}
-  spec:
-    path: ./app
-    sourceRef: {kind: GitRepository, name: first}
-`
+	annotationPatch := string(
+		manifesttest.JSON(
+			[]fluxpatch.JSON6902{
+				{
+					Op:    "add",
+					Path:  "/metadata/annotations",
+					Value: manifesttest.JSON(map[string]string{"patched": "true"}),
+				},
+			},
+		).Raw,
+	)
+	sourcePatch := string(
+		manifesttest.JSON(
+			[]fluxpatch.JSON6902{{Op: "replace", Path: "/spec/sourceRef/name", Value: manifesttest.JSON("second")}},
+		).Raw,
+	)
+	listedOwner := manifesttest.YAML(
+		manifesttest.List(
+			manifesttest.KustomizationFrom("apps", "owner", "./app", manifesttest.GitSource("", "first")),
+		),
+	)
 	owner := testutil.KustomizationID("apps", "owner")
 	literal := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "app", owner).Named()
-	authoredOwner := testutil.KustomizationYAML("owner", "apps", "  path: ./app\n")
+	authoredOwner := manifesttest.YAML(manifesttest.Kustomization("apps", "owner", "./app"))
 	for _, tc := range []struct {
 		name, patch, declaration string
 		extent                   store.SourceExtent
@@ -573,8 +582,22 @@ items:
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			input := fstest.MapFS{
-				"app/kustomization.yaml": {Data: []byte(build + tc.patch)},
-				"app/owner.yaml":         {Data: []byte(tc.declaration)},
+				"app/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources: []string{"owner.yaml"},
+								Patches: []types.Patch{
+									{
+										Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "owner"},
+										Patch:  tc.patch,
+									},
+								},
+							},
+						),
+					),
+				},
+				"app/owner.yaml": {Data: []byte(tc.declaration)},
 			}
 			st := store.New()
 			if tc.patch == sourcePatch {
@@ -617,10 +640,12 @@ func TestRun_EntryQualificationLifetime(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			input := fstest.MapFS{
-				"entry/child.yaml": {Data: []byte(testutil.KustomizationYAML("child", "apps", "  path: ./workload\n"))},
+				"entry/child.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "child", "./workload"),
+				),
 			}
 			if scenario == "bound" {
-				input["entry/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [child.yaml]\n")}
+				input["entry/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources("child.yaml"))}
 			}
 			st := store.New()
 			l := loader.New(st)
@@ -651,10 +676,8 @@ func TestRun_EntryQualificationLifetime(t *testing.T) {
 			q := a.qualification
 			assert.Equal(t, q, &session.entryState)
 			assert.Equal(t, q.loader, l)
-			applier := testutil.KustomizationYAML(
-				"applier",
-				"apps",
-				"  path: ./entry\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+			applier := manifesttest.YAML(
+				manifesttest.KustomizationFrom("apps", "applier", "./entry", manifesttest.GitSource("", "cluster")),
 			)
 			documents, err := manifest.DecodeDocs(strings.NewReader(applier), manifest.RequiredDocuments)
 			assert.NoError(t, err)
@@ -742,19 +765,8 @@ func TestBindEntry_ReplacementPackageReadFailure(t *testing.T) {
 		name, declaration string
 	}{
 		{name: "bind entry"},
-		{name: "ordinary path source", declaration: `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: entry, namespace: apps}
-spec:
-  path: ./
-  sourceRef: {kind: GitRepository, name: checkout}
-`},
-		{name: "generated pair", declaration: `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: instance, namespace: apps}
-spec:
-  sync: {kind: OCIRepository, name: sync, url: oci://fixture.invalid/checkout, ref: latest, path: ./}
-`},
+		{name: "ordinary path source", declaration: manifesttest.YAML(manifesttest.KustomizationFrom("apps", "entry", "./", manifesttest.GitSource("", "checkout")))},
+		{name: "generated pair", declaration: manifesttest.YAML(&fluxopv1.FluxInstance{Name: "instance", Namespace: "apps", Spec: fluxopv1.FluxInstanceSpec{Sync: &fluxopv1.Sync{Kind: sourcev1.OCIRepositoryKind, Name: "sync", URL: "oci://fixture.invalid/checkout", Ref: "latest", Path: "./"}}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -770,7 +782,7 @@ spec:
 			t.Cleanup(d.Close)
 			replacement := &store.SourceArtifact{
 				Provider: store.ProviderInput, LocalPath: root, Content: "replacement",
-				FS: unreadableEntryFS{FS: fstest.MapFS{"kustomization.yaml": {Data: []byte("resources: []")}}},
+				FS: unreadableEntryFS{FS: fstest.MapFS{"kustomization.yaml": {Data: []byte(manifesttest.Resources())}}},
 			}
 			object, _ := manifest.BootstrapSourceID.BindLocal(root)
 			d.bindBootstrapArtifact(&entryResolution{object: object, artifact: replacement})

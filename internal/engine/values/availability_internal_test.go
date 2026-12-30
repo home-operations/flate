@@ -5,6 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -54,13 +60,17 @@ func testResolveSelectedEvidenceKind(t *testing.T, kind string) {
 	mixedWarning := substitution + ": encrypted, zeta; supply a readable document"
 	wholeWarning := "substituteFrom " + kind +
 		` "input" could not be read offline; its variables are unavailable, so their ${VAR} references may remain unsubstituted or resolve to defaults or empty values`
-	parsed, err := manifest.ParseDoc(
-		map[string]any{
-			"apiVersion": "v1",
-			"kind":       kind,
-			"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-			"data":       cipher,
+	declaration := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: corev1.SchemeGroupVersion.String(),
+			Kind:       kind,
+			Name:       id.Name,
+			Namespace:  id.Namespace,
 		},
+	)
+	declaration["data"] = cipher
+	parsed, err := manifest.ParseDoc(
+		declaration,
 		manifest.ParseDocOptions{},
 	)
 	assert.NoError(t, err)

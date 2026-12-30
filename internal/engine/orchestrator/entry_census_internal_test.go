@@ -4,9 +4,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -37,9 +40,9 @@ func testEntryQualificationUsesCensus(t *testing.T, buildOnly, changed bool) {
 	t.Helper()
 	root := t.TempDir()
 	child := testutil.KustomizationID("apps", "child")
-	builder := "resources: [child.yaml, parent.yaml]\n"
+	builder := manifesttest.Resources("child.yaml", "parent.yaml")
 	if buildOnly {
-		builder = "resources: [child.yaml]\nnamePrefix: qualified-\n"
+		builder = manifesttest.YAML(types.Kustomization{Resources: []string{"child.yaml"}, NamePrefix: "qualified-"})
 		child.Name = "qualified-child"
 	}
 	tree := Tree{
@@ -47,24 +50,21 @@ func testEntryQualificationUsesCensus(t *testing.T, buildOnly, changed bool) {
 	}
 	for side, dir := range []string{root, t.TempDir()} {
 		if !buildOnly {
-			testutil.WriteFile(
-				t, dir, "entry/parent.yaml",
-				testutil.KustomizationYAML("parent", "apps", "  path: ./entry\n"),
+			testutil.WriteManifests(
+				t,
+				dir,
+				"entry/parent.yaml",
+				manifesttest.Kustomization("apps", "parent", "./entry"),
 			)
 		}
 		testutil.WriteFile(t, dir, "entry/kustomization.yaml", builder)
-		testutil.WriteFile(
-			t,
-			dir,
-			"entry/child.yaml",
-			testutil.KustomizationYAML("child", "apps", "  path: ./payload\n"),
-		)
-		testutil.WriteFile(t, dir, "payload/kustomization.yaml", "resources: [value.yaml]\n")
-		testutil.WriteFile(
+		testutil.WriteManifests(t, dir, "entry/child.yaml", manifesttest.Kustomization("apps", "child", "./payload"))
+		testutil.WriteFile(t, dir, "payload/kustomization.yaml", manifesttest.Resources("value.yaml"))
+		testutil.WriteManifests(
 			t,
 			dir,
 			"payload/value.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result}\ndata: {value: "+[]string{"head", "base"}[side]+"}\n",
+			manifesttest.ConfigMap("", "result", map[string]string{"value": []string{"head", "base"}[side]}),
 		)
 		if side == 1 && changed {
 			tree.BaseInput = testDirectoryInput(t, dir)

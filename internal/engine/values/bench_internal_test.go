@@ -5,6 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/yaml"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -16,34 +22,32 @@ import (
 // single whole-doc valuesFrom. Deep maps + lists, ~tens of KB, so the
 // per-HR DeepCopyMap of the cached parse is a measurable cost.
 func bigPlatformValuesYAML() string {
-	var b strings.Builder
-	b.WriteString("global:\n  domain: example.com\n  registry: ghcr.io\n")
-	for app := range 30 {
-		fmt.Fprintf(&b, "app%d:\n", app)
-		fmt.Fprintf(
-			&b,
-			"  image:\n    repository: ghcr.io/org/app%d\n    tag: v1.%d.0\n    pullPolicy: IfNotPresent\n",
-			app,
-			app,
-		)
-		fmt.Fprintf(
-			&b,
-			"  resources:\n    requests:\n      cpu: %dm\n      memory: %dMi\n    limits:\n      cpu: %dm\n      memory: %dMi\n",
-			app*10,
-			app*32,
-			app*20,
-			app*64,
-		)
-		b.WriteString("  env:\n")
-		for e := range 8 {
-			fmt.Fprintf(&b, "    - name: VAR_%d\n      value: \"value-%d-%d\"\n", e, app, e)
+	const apps, variables, hosts = 30, 8, 3
+	values := map[string]any{"global": map[string]string{"domain": "example.com", "registry": "ghcr.io"}}
+	limits := func(cpu, memory int) map[string]string {
+		return map[string]string{"cpu": fmt.Sprintf("%dm", cpu), "memory": fmt.Sprintf("%dMi", memory)}
+	}
+	for app := range apps {
+		env := make([]corev1.EnvVar, variables)
+		for i := range env {
+			env[i] = corev1.EnvVar{Name: fmt.Sprintf("VAR_%d", i), Value: fmt.Sprintf("value-%d-%d", app, i)}
 		}
-		b.WriteString("  ingress:\n    enabled: true\n    hosts:\n")
-		for h := range 3 {
-			fmt.Fprintf(&b, "      - host: app%d-%d.example.com\n        paths: [\"/\"]\n", app, h)
+		ingress := make([]map[string]any, hosts)
+		for i := range ingress {
+			ingress[i] = map[string]any{"host": fmt.Sprintf("app%d-%d.example.com", app, i), "paths": []string{"/"}}
+		}
+		values[fmt.Sprintf("app%d", app)] = map[string]any{
+			"image": map[string]string{
+				"repository": fmt.Sprintf("ghcr.io/org/app%d", app),
+				"tag":        fmt.Sprintf("v1.%d.0", app),
+				"pullPolicy": string(corev1.PullIfNotPresent),
+			},
+			"resources": map[string]any{"requests": limits(app*10, app*32), "limits": limits(app*20, app*64)},
+			"env":       env,
+			"ingress":   map[string]any{"enabled": true, "hosts": ingress},
 		}
 	}
-	return b.String()
+	return manifesttest.YAML(values)
 }
 
 // BenchmarkExpandValueReferences_SharedLargeCM is the gate for the
@@ -88,13 +92,11 @@ func BenchmarkExpandValueReferences_ManyFromRefs(b *testing.B) {
 		name := fmt.Sprintf("values-%d", i)
 		// Each CM contributes a small map; ExpandValueReferences merges
 		// them all into the final hr.Values.
-		data := fmt.Sprintf(`layer-%d:
-  k: v-%d
-shared:
-  nested-%d: %d
-counts:
-  total: %d
-`, i, i, i, i, i)
+		data := manifesttest.YAML(map[string]any{
+			fmt.Sprintf("layer-%d", i): map[string]string{"k": fmt.Sprintf("v-%d", i)},
+			"shared":                   map[string]int{fmt.Sprintf("nested-%d", i): i},
+			"counts":                   map[string]int{"total": i},
+		})
 		cms = append(cms, &manifest.ConfigMap{
 			Name: name, Namespace: "default",
 			Data: map[string]any{"values.yaml": data},
@@ -180,7 +182,7 @@ func BenchmarkExpandValueReferences_TargetPaths(b *testing.B) {
 // decode.
 func BenchmarkExpandValueReferences_ManyKeyCM(b *testing.B) {
 	data := make(map[string]any, 30)
-	data["values.yaml"] = "replicaCount: 3\n"
+	data["values.yaml"] = manifesttest.YAML(map[string]int{"replicaCount": 3})
 	for i := range 29 {
 		data[fmt.Sprintf("sibling-%d.yaml", i)] = fmt.Sprintf("key%d: value-%d\n", i, i)
 	}
@@ -243,13 +245,13 @@ func BenchmarkExpandPostBuildSubstituteReference_SharedCM(b *testing.B) {
 }
 
 func BenchmarkExpandPostBuildSubstituteReference_ParseSharedCM(b *testing.B) {
-	const input = `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: app, namespace: flux-system}
-spec:
-  sourceRef: {kind: GitRepository, name: apps}
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: cluster-settings}]}
-`
+	app := manifesttest.KustomizationFrom("flux-system", "app", "", manifesttest.GitSource("", "apps"))
+	app.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "cluster-settings")
+	body, err := yaml.JSONToYAML([]byte(manifesttest.MergePatch(app)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	input := string(body)
 	data := make(map[string]any, 50)
 	for i := range 50 {
 		data[fmt.Sprintf("VAR_%d", i)] = fmt.Sprintf("value-%d", i)

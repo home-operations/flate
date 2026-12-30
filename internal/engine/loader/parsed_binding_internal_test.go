@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/cache"
@@ -21,8 +23,9 @@ func TestParsedInputs_OverlayUsesEffectiveMaterial(t *testing.T) {
 	root := t.TempDir()
 	const file = "resource.yaml"
 	const url = "https://fixture.invalid/${AUTHORED}"
-	const body = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n" +
-		"metadata: {name: payload, namespace: apps}\nspec: {url: '" + url + "'}\n"
+	body := manifesttest.YAML(
+		manifesttest.GitRepository("apps", "payload", "https://fixture.invalid/${AUTHORED}"),
+	)
 	var opens atomic.Int64
 	authored := &store.SourceArtifact{
 		Provider: store.ProviderInput, LocalPath: root, Content: "authored",
@@ -84,7 +87,7 @@ func TestInputCache_RestoreUsesAuthoredMaterial(t *testing.T) {
 	persistent := owner.CanPersistRenders()
 	t.Logf("render persistence enabled=%t", persistent)
 	files := fstest.MapFS{
-		file: {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object}\n")},
+		file: manifesttest.ManifestFile(manifesttest.ConfigMap("", "object", nil)),
 	}
 	planning := cachedFixtureLoader(t, root, files, owner)
 	t.Cleanup(planning.Close)
@@ -120,5 +123,121 @@ func TestInputCache_RestoreUsesAuthoredMaterial(t *testing.T) {
 		assert.Equal(t, l.documents.cache[absolute].deferred != nil, true)
 	} else {
 		assert.Equal(t, after == nil, true)
+	}
+}
+
+func TestParsedInputs_SharesUnchangedDocuments(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := store.New()
+	st.SetArtifact(
+		manifest.BootstrapSourceID,
+		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
+			"one.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "one", nil)),
+			"two.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "two", nil)),
+		}},
+	)
+	l := New(st)
+	l.SourceRoot = root
+	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	first := l.ParsedInputs()
+	assert.Equal(t, len(l.facts.sources[root].loads.values), 0)
+	assert.Equal(t, len(l.facts.sources[root].walks.values), 0)
+	second := l.ParsedInputs()
+	assert.Equal(t, len(second.sources[root].documents), 0)
+	source := second.sources[root]
+	file := filepath.Join(root, "one.yaml")
+	cached := l.documents.cache[file]
+	cached.plugins = new([]pluginInputs)
+	l.documents.cache[file] = cached
+	third := l.ParsedInputs()
+	updated := third.sources[root].documents[file]
+	assert.Equal(t, updated != nil, true)
+	assert.Equal(t, &updated.objects[0] == &source.lookup(file).objects[0], true)
+	assert.Equal(t, source.lookup(file).plugins == nil, true)
+	for file, doc := range first.sources[root].documents {
+		assert.Equal(t, source.lookup(file) == doc, true)
+	}
+	replay := New(st)
+	replay.SourceRoot, replay.Options.ParsedInputs = root, second
+	_, err = replay.Load(t.Context(), root, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	occurrences, err := replay.Occurrences(t.Context(), root, "")
+	assert.NoError(t, err)
+	assert.Equal(t, len(occurrences), 2)
+}
+
+func TestParsedInputs_LoadInvalidatesOnlyNewScopeFacts(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := fstest.MapFS{
+		"apps/nested/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("default", "first", nil)),
+		"other/object.yaml":       manifesttest.ManifestFile(manifesttest.ConfigMap("default", "second", nil)),
+	}
+	planning := cachedFixtureLoader(t, root, files, nil)
+	defer planning.Close()
+	_, err := planning.Load(t.Context(), filepath.Join(root, "apps", "nested"), manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	st := store.New()
+	st.SetArtifact(manifest.BootstrapSourceID, planning.documents.artifacts[root])
+	l := New(st)
+	t.Cleanup(l.Close)
+	l.SourceRoot, l.Options.ParsedInputs = root, planning.ParsedInputs()
+	configureSelection(t, l, selection.Request{Changed: true})
+	_, err = l.Load(t.Context(), filepath.Join(root, "apps"), manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	assert.NoError(t, l.Admit(t.Context(), root))
+	assert.Equal(t, l.scopes.complete, true)
+	_, err = l.Load(t.Context(), filepath.Join(root, "apps", "nested"), manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, l.scopes.complete, true)
+	_, err = l.Load(t.Context(), filepath.Join(root, "other"), manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, l.scopes.complete, false)
+	assert.NoError(t, l.Admit(t.Context(), root))
+	assert.Equal(t, l.scopes.complete, true)
+	_, known := l.Index.Lookup(
+		manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "default", Name: "second"},
+	)
+	assert.Equal(t, known, true)
+}
+
+func TestParsedInputs_FactSnapshotIsolation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := fstest.MapFS{
+		"left/object.yaml":  manifesttest.ManifestFile(manifesttest.ConfigMap("", "left", nil)),
+		"right/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "right", nil)),
+	}
+	st := store.New()
+	st.SetArtifact(
+		manifest.BootstrapSourceID,
+		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: files},
+	)
+	l := New(st)
+	t.Cleanup(l.Close)
+	l.SourceRoot = root
+	configureSelection(t, l, selection.Request{Changed: true})
+	left, right := filepath.Join(root, "left"), filepath.Join(root, "right")
+	_, err := l.Load(t.Context(), left, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	first := l.ParsedInputs()
+	_, err = l.Load(t.Context(), right, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	second := l.ParsedInputs()
+	before, after := first.sources[root], second.sources[root]
+	leftFile := filepath.Join(left, "object.yaml")
+	rightFile := filepath.Join(right, "object.yaml")
+	assert.Equal(t, before.lookup(leftFile).declarations.Complete, true)
+	assert.Equal(t, before.lookup(rightFile) == nil, true)
+	assert.Equal(t, after.lookup(leftFile).declarations == before.lookup(leftFile).declarations, true)
+	assert.Equal(t, after.lookup(rightFile).declarations.Complete, true)
+	_, existed := before.load(loadContext{path: right})
+	assert.Equal(t, existed, false)
+	for _, path := range []string{left, right} {
+		load, known := after.load(loadContext{path: path})
+		assert.Equal(t, known, true)
+		assert.Equal(t, load.complete, true)
 	}
 }

@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -55,8 +58,8 @@ func TestCompose_CancellationDoesNotPublish(t *testing.T) {
 			t.Parallel()
 			owner := cachetest.New(t, "", New)
 			files := fstest.MapFS{
-				"base":        {Data: []byte("base: true\n"), Mode: 0o640},
-				"overlay":     {Data: []byte("overlay: true\n"), Mode: 0o600},
+				"base":        {Data: []byte(manifesttest.YAML(map[string]bool{"base": true})), Mode: 0o640},
+				"overlay":     {Data: []byte(manifesttest.YAML(map[string]bool{"overlay": true})), Mode: 0o600},
 				"archive.tgz": {Data: compressedForTest(t, fstest.MapFS{"member": {Data: []byte("archive")}})},
 			}
 			before := compositionFiles(t, files)
@@ -154,12 +157,15 @@ func TestCompose_FailurePreservesOtherGeneration(t *testing.T) {
 
 func TestCompose_MemoryAndDiskAgree(t *testing.T) {
 	t.Parallel()
+	merged := manifesttest.YAML(map[string]bool{"base": true, "overlay": true})
+	east := strings.TrimSuffix(manifesttest.YAML(map[string]string{"region": "east"}), "\n")
+	west := strings.TrimSuffix(manifesttest.YAML(map[string]string{"region": "west"}), "\n")
 	files := fstest.MapFS{
-		"base":         {Data: []byte("base: true\n"), Mode: 0o640},
-		"overlay":      {Data: []byte("overlay: true\n"), Mode: 0o600},
+		"base":         {Data: []byte(manifesttest.YAML(map[string]bool{"base": true})), Mode: 0o640},
+		"overlay":      {Data: []byte(manifesttest.YAML(map[string]bool{"overlay": true})), Mode: 0o600},
 		"skip":         {Data: []byte("excluded"), Mode: 0o600},
-		"ci.yaml":      {Data: []byte("region: east"), Mode: 0o600},
-		"other-ci.yml": {Data: []byte("region: west"), Mode: 0o600},
+		"ci.yaml":      {Data: []byte(east), Mode: 0o600},
+		"other-ci.yml": {Data: []byte(west), Mode: 0o600},
 		"archive.tgz": {Data: compressedForTest(t, fstest.MapFS{
 			"member": {Data: []byte("archive"), Mode: 0o750}, "empty": {Mode: fs.ModeDir | 0o755},
 		})},
@@ -177,12 +183,12 @@ func TestCompose_MemoryAndDiskAgree(t *testing.T) {
 		}, Policy: "fixed",
 	}
 	want := map[string]compositionFile{
-		"values": {Data: "base: true\noverlay: true\n", Mode: 0o600},
+		"values": {Data: merged, Mode: 0o600},
 		"out":    {Mode: fs.ModeDir | 0o750}, "out/empty": {Mode: fs.ModeDir | 0o750},
 		"out/member": {Data: "archive", Mode: 0o700},
 	}
 	expected := fstest.MapFS{
-		"values": {Data: []byte("base: true\noverlay: true\n"), Mode: 0o640},
+		"values": {Data: []byte(merged), Mode: 0o640},
 		"out":    {Mode: fs.ModeDir | 0o755}, "out/empty": {Mode: fs.ModeDir | 0o755},
 		"out/member": {Data: []byte("archive"), Mode: 0o750},
 	}
@@ -207,8 +213,8 @@ func TestCompose_MemoryAndDiskAgree(t *testing.T) {
 		{
 			"values",
 			0o600,
-			int64(len("base: true\noverlay: true\n")),
-			manifest.Fingerprint([]byte("base: true\noverlay: true\n")),
+			int64(len(merged)),
+			manifest.Fingerprint([]byte(merged)),
 		},
 	})
 	captures := []struct {
@@ -216,9 +222,9 @@ func TestCompose_MemoryAndDiskAgree(t *testing.T) {
 		key, identity        string
 		descriptor           ocispec.Descriptor
 	}{
-		{purpose: "annotations", path: "cloudbuild.yaml", value: "region: east"},
-		{purpose: "settings", path: "cloudbuild.yaml", value: "region: east"},
-		{purpose: "settings", path: "appveyor.yml", value: "region: west"},
+		{purpose: "annotations", path: "cloudbuild.yaml", value: east},
+		{purpose: "settings", path: "cloudbuild.yaml", value: east},
+		{purpose: "settings", path: "appveyor.yml", value: west},
 	}
 	readCapture := func(_ context.Context, path string, staged fs.FS) (string, error) {
 		data, err := fs.ReadFile(staged, path)

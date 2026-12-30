@@ -4,6 +4,10 @@ import (
 	"slices"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -163,13 +167,14 @@ func testRecordEmittedShadowedCoverageAncestorReplacementCase(
 	s.SetArtifact(source, &SourceArtifact{Key: "stable", Content: "stable", LocalPath: "source"})
 	producer := func(name string, binding manifest.NamedResource) Child {
 		t.Helper()
-		doc := map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1", "kind": manifest.KindKustomization,
-			"metadata": map[string]any{"name": name, "namespace": "apps"},
-			"spec": map[string]any{
-				"path": name, "sourceRef": map[string]any{"kind": binding.Kind, "name": binding.Name},
-			},
-		}
+		doc := manifesttest.Document(
+			manifesttest.KustomizationFrom(
+				"apps",
+				name,
+				name,
+				kustomizev1.CrossNamespaceSourceReference{Kind: binding.Kind, Name: binding.Name},
+			),
+		)
 		parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 		obj, authoritative := parsed.Object, parsed.Document
 		assert.NoError(t, err)

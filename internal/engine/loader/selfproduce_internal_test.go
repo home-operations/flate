@@ -9,12 +9,19 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,11 +35,18 @@ func TestPackageRoots_EdgeFactLifetime(t *testing.T) {
 	st := store.New()
 	bootstrap := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
 		"a/kustomization.yaml": {
-			Data: []byte("resources: [../target, ../missing]\ntransformers: [../configuration]\n"),
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources:    []string{"../target", "../missing"},
+						Transformers: []string{"../configuration"},
+					},
+				),
+			),
 		},
-		"b/kustomization.yaml":             {Data: []byte("resources: [../target]\n")},
-		"target/kustomization.yaml":        {Data: []byte("resources: []\n")},
-		"configuration/kustomization.yaml": {Data: []byte("resources: []\n")},
+		"b/kustomization.yaml":             {Data: []byte(manifesttest.Resources("../target"))},
+		"target/kustomization.yaml":        {Data: []byte(manifesttest.Resources())},
+		"configuration/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, bootstrap)
 	l := New(st)
@@ -149,19 +163,14 @@ func TestFinalizeIndex_EmptyPathRequiresSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "apps/kustomization.yaml", "namespace: apps\nresources: [cm.yaml]\n")
 			testutil.WriteFile(
 				t,
 				root,
-				"apps/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cluster-settings}\n",
+				"apps/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"cm.yaml"}}),
 			)
-			testutil.WriteFile(
-				t,
-				root,
-				"flux/nested/raw.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: loose, namespace: apps}\n",
-			)
+			testutil.WriteManifests(t, root, "apps/cm.yaml", manifesttest.ConfigMap("", "cluster-settings", nil))
+			testutil.WriteManifests(t, root, "flux/nested/raw.yaml", manifesttest.ConfigMap("apps", "loose", nil))
 			st := store.New()
 			ks := &manifest.Kustomization{
 				Name:      "root",
@@ -215,7 +224,7 @@ func TestFinalizeIndex_BareDirComponentNamespace(t *testing.T) {
 	for _, tc := range []struct{ name, target, local, namespace string }{
 		{"bare", "", "", ""},
 		{"target", "target", "", "target"},
-		{"local", "", "namespace: local\n", "local"},
+		{"local", "", "local", "local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -244,8 +253,18 @@ func TestFinalizeIndex_BareDirComponentNamespace(t *testing.T) {
 //nolint:paralleltest // This test changes process-global state.
 func TestFinalizeIndex_NonProducerNotAttributed(t *testing.T) {
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kubernetes/apps/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\nresources: []\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/apps/kustomization.yaml",
+		manifesttest.Resources()+manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+			},
+		),
+	)
 
 	s := store.New()
 	ks := &manifest.Kustomization{
@@ -339,10 +358,20 @@ func TestFinalizeIndex_OwnersOfFileDirectFileEscape(t *testing.T) {
 		t,
 		dir,
 		"apps/homelab/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../base/postgres/cluster.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"../base/postgres/cluster.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "apps/base/postgres/cluster.yaml",
-		"apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: postgres\n")
+	testutil.WriteManifests(
+		t,
+		dir,
+		"apps/base/postgres/cluster.yaml",
+		&metav1.PartialObjectMetadata{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "postgres"},
+	)
 
 	s := store.New()
 	ks := &manifest.Kustomization{Name: "apps", Namespace: "flux-system", Path: "./apps/homelab"}
@@ -421,15 +450,31 @@ func TestFinalizeIndex_OwnersOfFileDanglingResource(t *testing.T) {
 func TestFinalizeIndex_OwnersOfFileDanglingDirectory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "apps/homelab/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../base/postgres\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"apps/homelab/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"../base/postgres"},
+			},
+		),
+	)
 	// A peer overlay directly references a deleted file beneath the deleted
 	// directory: its exact-key owner must not mask the directory owner.
 	testutil.WriteFile(
 		t,
 		dir,
 		"apps/other/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../base/postgres/cluster.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"../base/postgres/cluster.yaml"},
+			},
+		),
 	)
 
 	s := store.New()
@@ -546,42 +591,87 @@ func testFinalizeIndexBareDirComponentNamespaceCase(
 		t,
 		dir,
 		"kubernetes/apps/flux-system/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: flux-system\ncomponents:\n  - ../../components/substitutions\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "flux-system",
+				Components: []string{"../../components/substitutions"},
+			},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/default/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: default\ncomponents:\n  - ../../components/substitutions\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Namespace:  "default",
+				Components: []string{"../../components/substitutions"},
+			},
+		),
 	)
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/components/substitutions/kustomization.yaml",
-		"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources:\n  - ./cluster-settings.yaml\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.ComponentVersion,
+				Kind:       types.ComponentKind,
+				Resources:  []string{"./cluster-settings.yaml"},
+			},
+		),
 	)
-	testutil.WriteFile(t, dir, "kubernetes/components/substitutions/cluster-settings.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cluster-settings\ndata:\n  CLUSTER_NAME: home\n"+
-			"---\napiVersion: foreign.example/v1\nkind: ConfigMap\nmetadata: {name: foreign-config}\ndata: {VALUE: foreign}\n"+
-			"---\napiVersion: foreign.example/v1\nkind: Secret\nmetadata: {name: foreign-secret}\nstringData: {VALUE: foreign}\n")
+	testutil.WriteFile(
+		t,
+		dir,
+		"kubernetes/components/substitutions/cluster-settings.yaml",
+		manifesttest.Manifests(
+			manifesttest.ConfigMap("", "cluster-settings", map[string]string{"CLUSTER_NAME": "home"}),
+			&corev1.ConfigMap{
+				APIVersion: "foreign.example/v1",
+				Kind:       manifest.KindConfigMap,
+				Name:       "foreign-config",
+				Data:       map[string]string{"VALUE": "foreign"},
+			},
+			&corev1.Secret{
+				APIVersion: "foreign.example/v1",
+				Kind:       manifest.KindSecret,
+				Name:       "foreign-secret",
+				StringData: map[string]string{"VALUE": "foreign"},
+			},
+		),
+	)
 
 	testutil.WriteFile(
 		t,
 		dir,
 		"kubernetes/apps/bare/kustomization.yaml",
-		testCaseInput.local+"resources: [child.yaml]\nconfigMapGenerator:\n  - name: generated\n    literals: [CLUSTER_NAME=home]\nsecretGenerator:\n  - name: generated-secret\n    literals: [KEY=value]\n",
-	)
-	testutil.WriteFile(
-		t,
-		dir,
-		"kubernetes/apps/bare/child.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
-			"",
-			"  path: ./leaf\n  postBuild:\n    substituteFrom: [{kind: ConfigMap, name: generated}, {kind: Secret, name: generated-secret}]\n",
+		manifesttest.YAML(
+			types.Kustomization{
+				Namespace: testCaseInput.local,
+				Resources: []string{"child.yaml"},
+				ConfigMapGenerator: []types.ConfigMapArgs{
+					{Name: "generated", LiteralSources: []string{"CLUSTER_NAME=home"}},
+				},
+				SecretGenerator: []types.SecretArgs{
+					{Name: "generated-secret", LiteralSources: []string{"KEY=value"}},
+				},
+			},
 		),
 	)
-	testutil.WriteFile(t, dir, "leaf/kustomization.yaml", "resources: []\n")
+	owner := manifesttest.Kustomization("", "consumer", "./leaf")
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{
+		SubstituteFrom: []kustomizev1.SubstituteReference{
+			{Kind: "ConfigMap", Name: "generated"},
+			{Kind: "Secret", Name: "generated-secret"},
+		},
+	}
+	testutil.WriteManifests(t, dir, "kubernetes/apps/bare/child.yaml", owner)
+	testutil.WriteFile(t, dir, "leaf/kustomization.yaml", manifesttest.Resources())
 	s := store.New()
 	clusterApps := &manifest.Kustomization{
 		Name:      "cluster-apps",

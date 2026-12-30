@@ -17,6 +17,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
@@ -29,6 +35,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -147,46 +154,58 @@ func (f *countedChartFetcher) Fetch(
 
 func TestRender_DeclarationOnlyExcludesUnrelatedWork(t *testing.T) {
 	t.Parallel()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	for side, root := range roots {
 		writeCluster(t, root, "same", "same")
-		testutil.WriteFile(
-			t,
-			root,
-			"ks-a.yaml",
-			testutil.KustomizationYAML(
-				"app-a",
-				"flux-system",
-				"  interval: "+[]string{"1h", "2h"}[side]+"\n  path: ./apps/app-a\n  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n",
-			),
+		owner := manifesttest.KustomizationFrom(
+			"flux-system",
+			"app-a",
+			"./apps/app-a",
+			manifesttest.GitSource("flux-system", "flux-system"),
 		)
+		owner.Spec.Interval.Duration = time.Duration(side+1) * time.Hour
+		testutil.WriteManifests(t, root, "ks-a.yaml", owner)
 		testutil.WriteFile(
 			t,
 			root,
 			"kustomization.yaml",
-			"resources: [ks-a.yaml, ks-b.yaml, chart.yaml, release.yaml]\n",
+			manifesttest.Resources("ks-a.yaml", "ks-b.yaml", "chart.yaml", "release.yaml"),
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"chart.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: unrelated-chart, namespace: flux-system}\nspec: {url: 'oci://fixture.invalid/chart', ref: {tag: 1.0.0}}\n",
+			manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "unrelated-chart",
+					Namespace: "flux-system",
+					Spec: sourcev1.OCIRepositorySpec{
+						URL:       "oci://fixture.invalid/chart",
+						Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+					},
+				},
+			),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: unrelated-release, namespace: flux-system}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: unrelated-chart}}\n",
+			&helmv2.HelmRelease{
+				Name:      "unrelated-release",
+				Namespace: "flux-system",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "unrelated-chart",
+					},
+				},
+			},
 		)
 	}
 	chart := t.TempDir()
-	testutil.WriteFile(t, chart, "fixture/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(
-		t,
-		chart,
-		"fixture/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: from-chart}\n",
-	)
+	testutil.WriteFile(t, chart, "fixture/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteManifests(t, chart, "fixture/templates/cm.yaml", manifesttest.ConfigMap("", "from-chart", nil))
 	inputs := [2]*store.SourceArtifact{testDirectoryInput(t, roots[0]), testDirectoryInput(t, roots[1])}
 	changes, err := change.Detect(t.Context(), inputs[0], inputs[1], change.DetectConfig{})
 	assert.NoError(t, err)
@@ -449,7 +468,7 @@ func testRenderDeclarationOnlyExcludesUnrelatedWorkCase(
 			}
 		}
 	}
-	assert.Equal(t, interval, any([]string{"1h", "2h"}[(*testCaseInput.side)]))
+	assert.Equal(t, interval, any((time.Duration(*testCaseInput.side+1) * time.Hour).String()))
 }
 
 func testRenderTreesEntryQualificationTransitionsCase(
@@ -463,23 +482,28 @@ func testRenderTreesEntryQualificationTransitionsCase(
 		trees = make([]Tree, 0, len(*testCaseInput))
 	}
 	for side, qualification := range *testCaseInput {
-		root := t.TempDir()
-		testutil.WriteFile(t, root, "Taskfile.yaml", "version: '3'\ntasks: {build: {cmds: [true]}}\n")
+		root := testutil.TempDir(t)
+		testutil.WriteFile(
+			t,
+			root,
+			"Taskfile.yaml",
+			manifesttest.YAML(
+				map[string]any{"version": "3", "tasks": map[string]any{"build": map[string][]bool{"cmds": {true}}}},
+			),
+		)
 		for _, name := range []string{"a", "b"} {
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"clusters/ks-"+name+".yaml",
-				testutil.KustomizationYAML(name, "apps", "  path: ./workload/"+name+"\n"),
+				manifesttest.Kustomization("apps", name, "./workload/"+name),
 			)
-			testutil.WriteFile(t, root, "workload/"+name+"/kustomization.yaml", "resources: [cm.yaml]\n")
+			testutil.WriteFile(t, root, "workload/"+name+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
 			testutil.WriteFile(
 				t,
 				root,
 				"workload/"+name+"/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+name+"}\ndata: {side: '"+strconv.Itoa(
-					side,
-				)+"'}\n",
+				manifesttest.YAML(manifesttest.ConfigMap("", name, map[string]string{"side": strconv.Itoa(side)})),
 			)
 		}
 		if qualification == "package" {
@@ -487,16 +511,16 @@ func testRenderTreesEntryQualificationTransitionsCase(
 				t,
 				root,
 				"clusters/kustomization.yaml",
-				"resources: [ks-a.yaml, ks-b.yaml]\n",
+				manifesttest.Resources("ks-a.yaml", "ks-b.yaml"),
 			)
 		}
 		if qualification == "authored" {
 			assert.NoError(t, os.Remove(filepath.Join(root, "Taskfile.yaml")))
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"clusters/owner.yaml",
-				testutil.KustomizationYAML("root-owner", "apps", "  path: ./clusters\n"),
+				manifesttest.Kustomization("apps", "root-owner", "./clusters"),
 			)
 		}
 		trees = append(
@@ -570,25 +594,27 @@ type testRenderTreesCancellationJoinsBeforeCacheCloseHTTPBootstrapCaseInputs str
 
 func cancellationSourceFiles(i int, comparison bool) fstest.MapFS {
 	files := fstest.MapFS{
-		"kustomization.yaml": {Data: []byte("resources: [flux.yaml]\n")},
-		"flux.yaml": {
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("flux.yaml"))},
+		"flux.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "owner", "./app", manifesttest.GitSource("", "cluster")),
+		),
+		"app/kustomization.yaml": {
 			Data: []byte(
-				testutil.KustomizationYAML(
-					"owner",
-					"apps",
-					"  path: ./app\n  sourceRef: {kind: GitRepository, name: cluster}\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						ConfigMapGenerator: []types.ConfigMapArgs{{Name: "held", FileSources: []string{"payload.txt"}}},
+					},
 				),
 			),
-		},
-		"app/kustomization.yaml": {
-			Data: []byte("configMapGenerator: [{name: held, files: [payload.txt]}]\n"),
 		},
 		"app/payload.txt": {Data: fmt.Appendf(nil, "fixture-%d", i)},
 	}
 	if comparison {
 		files["app/kustomization.yaml"].Data = append(files["app/kustomization.yaml"].Data,
-			"resources: [operand.yaml]\n"...)
-		files["app/operand.yaml"] = &fstest.MapFile{Data: []byte(testutil.KustomizationYAML("operand", "apps", ""))}
+			manifesttest.Resources("operand.yaml")...)
+		files["app/operand.yaml"] = &fstest.MapFile{
+			Data: []byte(manifesttest.YAML(manifesttest.Kustomization("apps", "operand", ""))),
+		}
 	}
 	return files
 }
@@ -601,7 +627,7 @@ func testRenderTreesCancellationCaseBubble(
 
 	root := ""
 	if testCaseInput.tc.backing == "disk" {
-		root = t.TempDir()
+		root = testutil.TempDir(t)
 	}
 	owner, err := sourcecache.New(t.Context(), root)
 	assert.NoError(t, err)

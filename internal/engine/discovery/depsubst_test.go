@@ -4,10 +4,15 @@ import (
 	"path/filepath"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -15,33 +20,18 @@ func TestRun_DependencyDocumentsImmutable(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testutil.GitInit(t, root)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/parent.yaml",
-		testutil.KustomizationYAML("parent", "apps", "  path: ./children\n"),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"flux/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
-			"apps",
-			"  path: ./app\n  dependsOn: [{name: '${PREFIX:-dev-}config'}]\n",
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"children/supplier.yaml",
-		testutil.KustomizationYAML("supplier", "apps", "  postBuild: {substitute: {PREFIX: prod-}}\n"),
-	)
-	testutil.WriteFile(
+	testutil.WriteManifests(t, root, "flux/parent.yaml", manifesttest.Kustomization("apps", "parent", "./children"))
+	owner := manifesttest.Kustomization("apps", "consumer", "./app")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config"}}
+	testutil.WriteManifests(t, root, "flux/consumer.yaml", owner)
+	supplierOwner := manifesttest.Kustomization("apps", "supplier", "")
+	supplierOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-"}}
+	testutil.WriteManifests(t, root, "children/supplier.yaml", supplierOwner)
+	testutil.WriteManifests(
 		t,
 		root,
 		"children/target.yaml",
-		testutil.KustomizationYAML("prod-config", "apps", "  path: ./config\n"),
+		manifesttest.Kustomization("apps", "prod-config", "./config"),
 	)
 	st := store.New()
 	res, err := discovery.Run(
@@ -77,44 +67,34 @@ func TestRun_DependsOnPreservesAdmission(t *testing.T) {
 	)
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [child.yaml, supplier.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"app/child.yaml",
-		testutil.KustomizationYAML(
-			"child",
-			"apps",
-			"  path: ./leaf\n  dependsOn: [{name: '${PREFIX:-dev-}config', namespace: '${TEAM}'}]\n",
-		),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"app/supplier.yaml",
-		testutil.KustomizationYAML("supplier", "apps", "  postBuild: {substitute: {PREFIX: prod-, TEAM: shared}}\n"),
-	)
-	testutil.WriteFile(
-		t,
-		root,
-		"other/active.yaml",
-		testutil.KustomizationYAML(
-			"active",
-			"apps",
-			"  path: ./other\n  dependsOn: [{name: '${PREFIX:-dev-}config', namespace: '${TEAM}'}]\n",
-		),
-	)
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("child.yaml", "supplier.yaml"))
+	owner := manifesttest.Kustomization("apps", "child", "./leaf")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config", Namespace: "${TEAM}"}}
+	testutil.WriteManifests(t, root, "app/child.yaml", owner)
+	supplier := manifesttest.Kustomization("apps", "supplier", "")
+	supplier.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "prod-", "TEAM": "shared"}}
+	testutil.WriteManifests(t, root, "app/supplier.yaml", supplier)
+	activeOwner := manifesttest.Kustomization("apps", "active", "./other")
+	activeOwner.Spec.DependsOn = []kustomizev1.DependencyReference{
+		{Name: "${PREFIX:-dev-}config", Namespace: "${TEAM}"},
+	}
+	testutil.WriteManifests(t, root, "other/active.yaml", activeOwner)
 	st := store.New()
-	parsed, err := manifest.ParseDoc(map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-		"kind":       "Kustomization",
-		"metadata":   map[string]any{"name": "active", "namespace": "apps", "uid": "admitted"},
-		"spec": map[string]any{
-			"path":      "./other",
-			"dependsOn": []any{map[string]any{"name": "${PREFIX:-dev-}config", "namespace": "${TEAM}"}},
-			"postBuild": map[string]any{"substitute": map[string]any{"TEAM": "shared"}},
-		},
-	}, manifest.ParseDocOptions{})
+	parsed, err := manifest.ParseDoc(
+		manifesttest.Document(
+			&kustomizev1.Kustomization{
+				Name:      "active",
+				Namespace: "apps",
+				UID:       "admitted",
+				Spec: kustomizev1.KustomizationSpec{
+					DependsOn: []fluxmeta.DependencyReference{{Name: "${PREFIX:-dev-}config", Namespace: "${TEAM}"}},
+					Path:      "./other",
+					PostBuild: &kustomizev1.PostBuild{Substitute: map[string]string{"TEAM": "shared"}},
+				},
+			},
+		),
+		manifest.ParseDocOptions{},
+	)
 	activeObject, activeDoc := parsed.Object, parsed.Document
 	assert.FatalIf(t, err != nil, "%v", err)
 	before := manifest.Fingerprint(activeDoc)
@@ -168,33 +148,26 @@ func testRunDependsOnPreservesAdmissionInactiveSupplierAndSource(t *testing.T) {
 	t.Helper()
 
 	root := t.TempDir()
-	testutil.WriteFile(
-		t,
-		root,
-		"active.yaml",
-		testutil.KustomizationYAML(
-			"active",
-			"apps",
-			"  path: ./active\n  dependsOn: [{name: '${PREFIX:-dev-}config'}]\n",
-		),
+	owner := manifesttest.Kustomization("apps", "active", "./active")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "${PREFIX:-dev-}config"}}
+	testutil.WriteManifests(t, root, "active.yaml", owner)
+	testutil.WriteFile(t, root, "inactive/kustomization.yaml", manifesttest.Resources())
+	disabled := manifesttest.KustomizationFrom(
+		"apps",
+		"disabled",
+		"./inactive-target",
+		manifesttest.GitSource("", "inactive-only"),
 	)
-	testutil.WriteFile(t, root, "inactive/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"inactive/disabled.yaml",
-		testutil.KustomizationYAML(
-			"disabled",
-			"apps",
-			"  path: ./inactive-target\n  postBuild: {substitute: {PREFIX: inactive-}}\n  sourceRef: {kind: GitRepository, name: inactive-only}\n",
-		),
-	)
-	testutil.WriteFile(t, root, "inactive-target/kustomization.yaml", "resources: [source.yaml]\n")
+	disabled.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"PREFIX": "inactive-"}}
+	testutil.WriteManifests(t, root, "inactive/disabled.yaml", disabled)
+	testutil.WriteFile(t, root, "inactive-target/kustomization.yaml", manifesttest.Resources("source.yaml"))
 	testutil.WriteFile(
 		t,
 		root,
 		"inactive-target/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: inactive-source, namespace: apps}\nspec: {url: https://fixture.invalid/inactive.git}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("apps", "inactive-source", "https://fixture.invalid/inactive.git"),
+		),
 	)
 	st := store.New()
 	result, err := discovery.Run(t.Context(), testConfig(t, discovery.Config{Path: root, Store: st}))

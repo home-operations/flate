@@ -30,6 +30,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -111,9 +112,10 @@ func TestAutoResolve_PolicyRoutes(t *testing.T) {
 func TestAutoResolve_TwoSidedInput(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	const body = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: flux-system}\n"
-	pin := initRepoWithFile(t, root, "input.yaml", body+"data: {VALUE: before}\n")
-	writeAndCommit(t, root, "input.yaml", body+"data: {VALUE: after}\n")
+	input := manifesttest.ConfigMap("flux-system", "optional", map[string]string{"VALUE": "before"})
+	pin := initRepoWithFile(t, root, "input.yaml", manifesttest.YAML(input))
+	input.Data["VALUE"] = "after"
+	writeAndCommit(t, root, "input.yaml", manifesttest.YAML(input))
 	res, err := AutoResolve(
 		t.Context(),
 		Config{
@@ -287,7 +289,7 @@ func TestCollectInputs_BaselineFailure(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			pin := initRepoWithFile(t, root, "unchanged", "base")
-			testutil.WriteFile(t, root, "input.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional}\n")
+			testutil.WriteManifests(t, root, "input.yaml", manifesttest.ConfigMap("", "optional", nil))
 			testutil.WriteFile(t, root, ".git/index", "invalid index")
 			location, err := gitrepo.Locate(t.Context(), root, "")
 			assert.NoError(t, err)
@@ -354,7 +356,11 @@ type policyRoutesCase struct {
 	policyChanged               bool
 }
 
-const policyMemberBody = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: flux-system}\ndata: {VALUE: unchanged}\n"
+func policyMemberBody() string {
+	return manifesttest.Manifests(
+		manifesttest.ConfigMap("flux-system", "optional", map[string]string{"VALUE": "unchanged"}),
+	)
+}
 
 func testAutoResolvePolicyRoutesCase(t *testing.T, tc *policyRoutesCase) {
 	t.Helper()
@@ -363,7 +369,7 @@ func testAutoResolvePolicyRoutesCase(t *testing.T, tc *policyRoutesCase) {
 	member := filepath.ToSlash(filepath.Join(tc.prefix, "member.yaml"))
 	policy := filepath.ToSlash(filepath.Join(tc.prefix, ".sourceignore"))
 	optional := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "flux-system", Name: "optional"}
-	pin := initRepoWithFile(t, root, member, policyMemberBody)
+	pin := initRepoWithFile(t, root, member, policyMemberBody())
 	if tc.bystander {
 		pin = writeAndCommit(t, root, "bystander.yaml", "unchanged ordinary bytes")
 	}
@@ -448,7 +454,7 @@ func testAutoResolvePolicyRouteInput(
 		assert.NoError(t, viewErr)
 		name, want, present := policy, wantPolicy, !absent
 		if mode == gittree.Source {
-			name, want, present = member, policyMemberBody, visible
+			name, want, present = member, policyMemberBody(), visible
 		}
 		data, readErr := fs.ReadFile(view, name)
 		if !present {
@@ -481,7 +487,7 @@ func testAutoResolveLazyBaseReadsCase(t *testing.T, testCaseInput *struct {
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	initRepoWithFile(t, root, "file", "base")
 	writeAndCommit(t, root, "unchanged.yaml", "same")
 	pin := writeAndCommit(t, root, ".sourceignore", "ignored.yaml\n")
@@ -664,7 +670,7 @@ func testAutoResolveIgnoreMembershipFlipsCase(
 		t,
 		root,
 		"apps/b.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: flux-system}\ndata: {VALUE: unchanged}\n",
+		policyMemberBody(),
 	)
 	if (*testCaseInput) == "reinclude" {
 		pin = writeAndCommit(t, root, ".sourceignore", "apps/b.yaml\n")

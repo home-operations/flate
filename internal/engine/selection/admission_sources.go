@@ -90,6 +90,17 @@ func (c *admissionClosure) seedChangedReaders(file string) {
 	}
 }
 
+// A head-only render still needs the older material for an already emitted source.
+func (c *admissionClosure) demandComparisonSources() {
+	changes := c.proposal.Request.Changes
+	for source := range changes.Sources() {
+		owner := changes.PendingSourceOwner(source, c.context.Side)
+		if change.GeneratedMaterializer(owner, source) {
+			c.prepareMaterializer(owner, change.Comparison{}, true)
+		}
+	}
+}
+
 func (c *admissionClosure) prepareMaterializer(id manifest.NamedResource, comparison change.Comparison, required bool) {
 	if comparison.Known && !comparison.Changed {
 		return

@@ -1,4 +1,0 @@
-resources:
-  - cm.yaml
-components:
-  - ../../components/shared

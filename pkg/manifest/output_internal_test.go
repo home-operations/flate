@@ -6,6 +6,12 @@ import (
 	"fmt"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
@@ -39,13 +45,16 @@ func TestDocumentBatch_IdentityAccessor(t *testing.T) {
 			t.Parallel()
 			batch := DocumentBatch{Parent: tc.parent, Identities: tc.identities}
 			for range tc.documents {
-				metadata := map[string]any{"name": "config"}
-				if tc.namespace != "" {
-					metadata["namespace"] = tc.namespace
-				}
 				batch.Documents = append(
 					batch.Documents,
-					map[string]any{"apiVersion": "v1", "kind": tc.kind, "metadata": metadata},
+					manifesttest.Document(
+						&metav1.PartialObjectMetadata{
+							APIVersion: corev1.SchemeGroupVersion.String(),
+							Kind:       tc.kind,
+							Name:       "config",
+							Namespace:  tc.namespace,
+						},
+					),
 				)
 			}
 			before, err := json.Marshal(batch)

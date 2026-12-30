@@ -1,32 +1,40 @@
 package discovery_test
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/discovery"
-	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDiscovery_FixtureEmptySourcePathOwnership(t *testing.T) {
 	t.Parallel()
 	var explicit *discovery.Result
-	for _, variant := range []string{"explicit", "omitted"} {
-		fixture := testfixture.Materialize(t, "source-bootstrap", "source-ref--empty-path-matches-root-"+variant)
+	parent := testutil.KustomizationID("flux-system", "root")
+	child := testutil.KustomizationID("apps", "child")
+	source := manifesttest.GitSource(parent.Namespace, parent.Namespace)
+	for _, path := range []string{"./", ""} {
+		repo := t.TempDir()
+		root := manifesttest.KustomizationFrom(parent.Namespace, parent.Name, path, source)
+		root.Spec.TargetNamespace = child.Namespace
+		leaf := manifesttest.KustomizationFrom(child.Namespace, child.Name, "./leaf", source)
+		testutil.WriteFile(t, repo, "flux/root.yaml", manifesttest.YAML(root))
+		testutil.WriteFile(t, repo, "kustomization.yml", manifesttest.Resources("cm.yaml", "child.yaml"))
+		testutil.WriteFile(t, repo, "child.yaml", manifesttest.YAML(leaf))
+		testutil.WriteFile(t, repo, "cm.yaml", manifesttest.YAML(manifesttest.ConfigMap("", parent.Name, nil)))
+		testutil.WriteFile(t, repo, "leaf/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteFile(t, repo, "leaf/cm.yaml", manifesttest.YAML(manifesttest.ConfigMap("", child.Name, nil)))
 		st := store.New()
 		result, err := discovery.Run(t.Context(), discovery.Config{
-			Path: filepath.Join(fixture.Repo, "flux"), RepoRoot: fixture.Repo, Store: st,
+			Path: filepath.Join(repo, "flux"), RepoRoot: repo, Store: st,
 		})
 		assert.NoError(t, err)
-		parent := testutil.KustomizationID("flux-system", "root")
-		child := testutil.KustomizationID("apps", "child")
 		record, _ := result.Index.Lookup(child)
 		assert.FatalIf(
 			t,
@@ -69,21 +77,66 @@ func TestDiscovery_FixturePinnedConsumerReplacement(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := testfixture.Materialize(
-				t,
-				"source-pins",
-				"source-ref--pinned-tree-replaces-held-consumer-"+variant.name,
+			source := pinnedSource(bootstrapNamespace, "pinned")
+			entry := manifesttest.KustomizationFrom(
+				bootstrapNamespace,
+				"a-entry",
+				"./apps",
+				manifesttest.GitSource("", bootstrapNamespace),
 			)
-			l := loader.New(store.New())
-			l.SourceRoot = fixture.Repo
-			_, err := l.Load(t.Context(), filepath.Join(fixture.Repo, "apps", "broken"), manifest.NamedResource{}, nil)
-			assert.NoError(t, err)
-			assert.NoError(t, l.Admit(t.Context(), fixture.Repo))
-			held := l.EntryFailure(t.Context(), fixture.Repo)
-			assert.FatalIf(t, !errors.Is(held, manifest.ErrInput), "expected held consumer decode error, got %v", held)
-			st := store.New()
-			_, err = discovery.Run(t.Context(), discovery.Config{Path: filepath.Join(fixture.Repo, "flux"), Store: st})
-			assert.NoError(t, err)
+			entry.Spec.Suspend = true
+			pinned := manifesttest.KustomizationFrom(
+				bootstrapNamespace,
+				"z-pinned",
+				"./apps",
+				manifesttest.GitSource("", source.Name),
+			)
+			held := manifesttest.KustomizationFrom(
+				bootstrapNamespace,
+				"a-held",
+				"./apps/broken",
+				manifesttest.GitSource("", source.Name),
+			)
+			files := map[string]string{
+				"flux/entry.yaml":                manifesttest.Manifests(entry, pinned),
+				"sources/repo.yaml":              manifesttest.YAML(source),
+				"apps/cm.yaml":                   manifesttest.YAML(manifesttest.ConfigMap("apps", "hello", nil)),
+				"apps/kustomization.yaml":        manifesttest.Resources("cm.yaml", "broken/held.yaml"),
+				"apps/broken/kustomization.yaml": manifesttest.Resources("held.yaml", "extra.yaml"),
+				"apps/broken/extra.yaml":         manifesttest.YAML(manifesttest.ConfigMap("apps", "extra", nil)),
+				"ok/kustomization.yaml":          manifesttest.Resources("cm.yaml"),
+				"ok/cm.yaml":                     manifesttest.YAML(manifesttest.ConfigMap("apps", "ok", nil)),
+			}
+			delayedSources(files, "")
+			var body string
+			switch variant.name {
+			case "removed":
+				body = manifesttest.YAML(manifesttest.ConfigMap("apps", "restored", nil))
+			case "replaced":
+				body = manifesttest.YAML(
+					manifesttest.KustomizationFrom(bootstrapNamespace, held.Name, "./ok", entry.Spec.SourceRef),
+				)
+			default:
+				child := manifesttest.KustomizationFrom(
+					bootstrapNamespace,
+					variant.survivor,
+					variant.path,
+					manifesttest.GitSource("", variant.source),
+				)
+				child.Spec.Suspend = true
+				body = manifesttest.YAML(child)
+				held.Spec.SourceRef.Name = "unknown"
+			}
+			files["apps/broken/held.yaml"] = body
+			root, _ := testutil.TaggedTree(t, sourceOrigin, sourceTag, files)
+			testutil.WriteFile(t, root, "apps/broken/held.yaml", manifesttest.YAML(held))
+			testutil.WriteFile(
+				t,
+				root,
+				"apps/broken/extra.yaml",
+				manifesttest.Truncated(manifesttest.ConfigMap("apps", "extra", nil)),
+			)
+			st := discoverHeld(t, root, "apps/broken")
 			if variant.survivor == "" {
 				return
 			}

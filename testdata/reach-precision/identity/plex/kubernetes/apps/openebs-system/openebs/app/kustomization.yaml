@@ -1,3 +1,0 @@
-namespace: openebs-system
-resources:
-- application.yaml

@@ -8,6 +8,9 @@ import (
 	"testing/fstest"
 	"testing/synctest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -23,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -106,16 +110,26 @@ func pairedCatalogReaders(t *testing.T, changed string) ([2]*Orchestrator, *chan
 		selected, err := selection.New(st, l, selection.Request{Changed: true})
 		assert.NoError(t, err)
 		l.SourceRoot, l.Options.Session = root, selected
-		testutil.WriteFile(t, root, "flux/reader.yaml", testutil.KustomizationYAML(
-			"reader", "apps", "  path: "+path+"\n  sourceRef: {kind: ExternalArtifact, name: generated}\n",
-		))
+		testutil.WriteManifests(
+			t,
+			root,
+			"flux/reader.yaml",
+			manifesttest.KustomizationFrom(
+				"apps",
+				"reader",
+				path,
+				kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: "generated"},
+			),
+		)
 		_, err = l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
 		assert.NoError(t, err)
 		st.AddObject(generator)
 		st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{FS: fstest.MapFS{}, Content: "bootstrap"})
 		files := fstest.MapFS{}
 		for _, pkg := range []string{"base", "previous", "next"} {
-			files[pkg+"/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: [../inputs/" + pkg + ".yaml]")}
+			files[pkg+"/kustomization.yaml"] = &fstest.MapFile{
+				Data: []byte(manifesttest.Resources("../inputs/" + pkg + ".yaml")),
+			}
 			files["inputs/"+pkg+".yaml"] = &fstest.MapFile{Data: []byte("same")}
 		}
 		if i == 1 {
@@ -288,10 +302,10 @@ func TestDagDispatcher_AdmitsRawRootWithoutWorker(t *testing.T) {
 	input := &store.SourceArtifact{
 		Provider: store.ProviderInput, LocalPath: root, LocalRoot: root,
 		FS: fstest.MapFS{
-			"declarations/reader.yaml": {Data: []byte(testutil.KustomizationYAML(
-				"reader", "apps", "  path: ./payload\n  sourceRef: {kind: GitRepository, name: repo}\n",
-			))},
-			"payload/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"declarations/reader.yaml": manifesttest.ManifestFile(
+				manifesttest.KustomizationFrom("apps", "reader", "./payload", manifesttest.GitSource("", "repo")),
+			),
+			"payload/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 		},
 	}
 	st.AddObject(source)

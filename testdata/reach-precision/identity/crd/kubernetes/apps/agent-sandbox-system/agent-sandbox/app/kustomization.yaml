@@ -1,3 +1,0 @@
-namespace: agent-sandbox-system
-resources:
-- application.yaml

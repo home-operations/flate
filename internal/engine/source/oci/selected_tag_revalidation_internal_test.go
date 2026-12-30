@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -39,7 +41,10 @@ func testFetcherRevalidationSelectedTagMetadataCase(
 ) {
 	t.Helper()
 
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})},
+	)
 	var m ocispec.Manifest
 	assert.NoError(t, json.Unmarshal(artifact.manifest, &m))
 	m.Annotations = map[string]string{"content.annotation": "retained"}
@@ -139,7 +144,7 @@ func testFetcherRevalidationSelectedTagMetadataCase(
 		)
 		assert.Diff(t, first.Metadata, firstMetadata)
 		if (*operation) == sourcev1.OCILayerExtract {
-			assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), "version: v1\n")
+			assert.Equal(t, mustReadFile(t, got.FS, "app.yaml"), manifesttest.YAML(map[string]string{"version": "v1"}))
 		} else {
 			body, err := fs.ReadFile(got.FS, source.OCICopiedLayerFilename)
 			assert.NoError(t, err)

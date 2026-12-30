@@ -16,24 +16,37 @@ import (
 
 func (a *Admission) fullCheckoutView(
 	id manifest.NamedResource, candidate *entryResolution, request *sourceRequest,
-) *store.SourceArtifact {
+) (*store.SourceArtifact, bool) {
 	if id != manifest.BootstrapSourceID || candidate.provider != store.ProviderAlias ||
 		candidate.checkoutSubdirectory() != "" || !candidate.usesFullGitCheckout() {
-		return nil
+		return nil, false
 	}
 	view := candidate.input
-	// Planned projections MUST retain their alias coordinates until runtime captures the declaration.
-	if request.reads != nil && needsSourcePolicy(view) && a.resolvedSources.snapshot()[id].input == view {
+	bound := a.resolvedSources.snapshot()[id]
+	captured := request.reads != nil
+	reachedSync := !request.scoped && candidate.sync != nil && !candidate.sync.predicted &&
+		(captured || candidate.sync.installerUsesSyncSource)
+	// Scoped projections retain their alias coordinates until discovery reaches the application.
+	if (captured || reachedSync) && needsSourcePolicy(view) && bound.input == view {
 		view = a.Input()
 	}
 	if !view.Available() || candidate.object.Composition().Composed() {
-		return nil
+		return nil, false
 	}
-	if gittree.PolicyKey(inputprojection.Authored(view).FS) == gittree.DefaultSourcePolicyKey ||
-		view != candidate.input && gittree.PreservesFiles(candidate.input, view) {
-		return view
+	// Source policy applies to authored files before the render-only entry is added.
+	if overlay, ok := view.FS.(*inputprojection.Overlay); ok && bound.artifact != nil &&
+		bound.artifact.FS == overlay && manifest.Equal(bound.object, candidate.object) {
+		return view, true
 	}
-	return nil
+	policy := gittree.PolicyKey(inputprojection.Authored(view).FS)
+	unchanged := policy == gittree.DefaultSourcePolicyKey ||
+		view != candidate.input && gittree.PreservesFiles(candidate.input, view)
+	// An installer republishing its inventory can still use the admitted checkout.
+	keepView := reachedSync || captured && candidate.provisional
+	if unchanged || keepView && policy != "" {
+		return view, unchanged && candidate.object.Composition().Ignore == ""
+	}
+	return nil, false
 }
 
 type sourceViewKey struct {

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -124,7 +126,9 @@ func TestExpandValueReferences_OrderedUnreadableOmissions(t *testing.T) {
 			facts.Data = &manifest.ConfigMap{
 				Name:      ref.NamedResource.Name,
 				Namespace: ref.NamedResource.Namespace,
-				Data:      map[string]any{"values.yaml": "image:\n  tag: first\n"},
+				Data: map[string]any{
+					"values.yaml": manifesttest.YAML(map[string]any{"image": map[string]string{"tag": "first"}}),
+				},
 			}
 			facts.Original = facts.Data
 		case "encrypted":
@@ -172,8 +176,8 @@ func TestExpandValueReferences_DistinctKeysOnOneObject(t *testing.T) {
 	cm := &manifest.ConfigMap{
 		Name: "shared", Namespace: "apps",
 		Data: map[string]any{
-			"first.yaml":  "first: kept\nshared: first\n",
-			"second.yaml": "second: kept\nshared: second\n",
+			"first.yaml":  manifesttest.YAML(map[string]string{"first": "kept", "shared": "first"}),
+			"second.yaml": manifesttest.YAML(map[string]string{"second": "kept", "shared": "second"}),
 		},
 	}
 	hr := &manifest.HelmRelease{Name: "consumer", Namespace: "apps", ValuesFrom: []manifest.ValuesReference{

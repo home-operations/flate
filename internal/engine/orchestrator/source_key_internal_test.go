@@ -17,6 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -37,15 +39,18 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDAG_SourceEffectiveWarmCache(t *testing.T) {
 	t.Parallel()
-	const mediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+	const mediaType = helmregistry.ChartLayerMediaType
 	layer := testutil.TarGz(t, map[string]string{
-		"app-template/Chart.yaml":        "apiVersion: v2\nname: app-template\nversion: 4.4.0\n",
-		"app-template/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: effective-output}\ndata: {value: accepted}\n",
+		"app-template/Chart.yaml": manifesttest.ChartMetadata("app-template", "4.4.0"),
+		"app-template/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("", "effective-output", map[string]string{"value": "accepted"}),
+		),
 	}, 0o644, gzip.DefaultCompression)
 	descriptor := ocispec.Descriptor{MediaType: mediaType, Digest: digest.FromBytes(layer), Size: int64(len(layer))}
 	image := ocispec.Manifest{

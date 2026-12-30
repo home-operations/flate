@@ -5,6 +5,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -19,11 +23,9 @@ func (v *countedDeclarationValue) MarshalJSON() ([]byte, error) {
 func TestDeclarationContents_DemandAndLifetime(t *testing.T) {
 	t.Parallel()
 	value := new(countedDeclarationValue)
-	document := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata":  map[string]any{"name": "input", "namespace": "apps"},
-		"unmodeled": value,
-	}
+	configMap := manifesttest.Document(&corev1.ConfigMap{Name: "input", Namespace: "apps"})
+	configMap["unmodeled"] = value
+	document := configMap
 	child, outcome, _ := Prepare(manifest.DocOccurrence{Document: document}, manifest.ParseDocOptions{})
 	assert.NoError(t, outcome.Err)
 	content := new(Loader).DeclarationContents()

@@ -3,73 +3,103 @@ package orchestrator
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRenderTrees_RemoteInstaller(t *testing.T) {
 	t.Parallel()
 	const syncRepository = "https://example.invalid/fleet.git"
-	const source = "  sourceRef: {kind: GitRepository, name: flux-system}\n"
-	const kubeConfig = "  kubeConfig: {secretRef: {name: child-kubeconfig}}\n"
 	for _, tc := range []struct{ name, installer, template, path string }{
 		{
 			name:      "Kustomization",
-			installer: testutil.KustomizationYAML("child-flux", "flux-system", kubeConfig+source+"  path: ./flux-child\n"),
+			installer: manifesttest.YAML(&kustomizev1.Kustomization{Namespace: "flux-system", Name: "child-flux", Spec: kustomizev1.KustomizationSpec{Path: "./flux-child", SourceRef: manifesttest.GitSource("", "flux-system"), KubeConfig: &fluxmeta.KubeConfigReference{SecretRef: &fluxmeta.SecretKeyReference{Name: "child-kubeconfig"}}}}),
 			template:  "flux-child/instance.yaml", path: "clusters/child",
 		},
 		{
-			name: "HelmRelease",
-			installer: `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: child-flux, namespace: flux-system}
-spec:
-` + kubeConfig + `  interval: 1h
-  chart:
-    spec:
-      chart: ./charts/child
-      sourceRef: {kind: GitRepository, name: flux-system}
-  values:
-    sync: {kind: GitRepository, url: ` + syncRepository + `, ref: refs/heads/main, path: clusters/child}
-`,
-			template: "charts/child/templates/instance.yaml", path: "{{ .Values.sync.path }}",
+			name:      "HelmRelease",
+			installer: manifesttest.YAML(&helmv2.HelmRelease{Name: "child-flux", Namespace: "flux-system", Spec: helmv2.HelmReleaseSpec{KubeConfig: &fluxmeta.KubeConfigReference{SecretRef: &fluxmeta.SecretKeyReference{Name: "child-kubeconfig"}}, Interval: metav1.Duration{Duration: time.Hour}, Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{Chart: "./charts/child", SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"}}}, Values: manifesttest.JSON(map[string]any{"sync": map[string]any{"kind": "GitRepository", "url": "https://example.invalid/fleet.git", "ref": "refs/heads/main", "path": "clusters/child"}})}}),
+			template:  "charts/child/templates/instance.yaml", path: "{{ .Values.sync.path }}",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			testutil.WriteFile(t, root, "clusters/mgmt/kustomization.yaml", "resources: [sync.yaml, child-flux.yaml]\n")
-			testutil.WriteFile(t, root, "clusters/mgmt/sync.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: flux-system, namespace: flux-system}
-spec: {url: `+syncRepository+`, ref: {branch: main}}
----
-`+testutil.KustomizationYAML("apps", "flux-system", source+"  path: ./apps\n"))
-			testutil.WriteFile(t, root, "clusters/mgmt/child-flux.yaml", tc.installer)
-			testutil.WriteFile(t, root, "charts/child/Chart.yaml", "apiVersion: v2\nname: child\nversion: 1.0.0\n")
-			testutil.WriteFile(t, root, tc.template, `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: flux-system}
-spec:
-  distribution: {version: "2.x", registry: ghcr.io/fluxcd}
-  sync: {kind: GitRepository, url: `+syncRepository+`, ref: refs/heads/main, path: `+tc.path+`}
-`)
-			testutil.WriteFile(t, root, "clusters/child/kustomization.yaml", "resources: [apps.yaml]\n")
+			root := testutil.TempDir(t)
 			testutil.WriteFile(
+				t,
+				root,
+				"clusters/mgmt/kustomization.yaml",
+				manifesttest.Resources("sync.yaml", "child-flux.yaml"),
+			)
+			testutil.WriteFile(
+				t,
+				root,
+				"clusters/mgmt/sync.yaml",
+				manifesttest.Manifests(
+					&sourcev1.GitRepository{
+						Name:      "flux-system",
+						Namespace: "flux-system",
+						Spec: sourcev1.GitRepositorySpec{
+							URL:       "https://example.invalid/fleet.git",
+							Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+						},
+					},
+					manifesttest.KustomizationFrom(
+						"flux-system",
+						"apps",
+						"./apps",
+						manifesttest.GitSource("", "flux-system"),
+					),
+				),
+			)
+			testutil.WriteFile(t, root, "clusters/mgmt/child-flux.yaml", tc.installer)
+			testutil.WriteFile(t, root, "charts/child/Chart.yaml", manifesttest.ChartMetadata("child", "1.0.0"))
+			testutil.WriteFile(
+				t,
+				root,
+				tc.template,
+				manifesttest.YAML(
+					&fluxopv1.FluxInstance{
+						Name:      "flux",
+						Namespace: "flux-system",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Distribution: fluxopv1.Distribution{Version: "2.x", Registry: "ghcr.io/fluxcd"},
+							Sync: &fluxopv1.Sync{
+								Kind: sourcev1.GitRepositoryKind,
+								URL:  "https://example.invalid/fleet.git",
+								Ref:  "refs/heads/main",
+								Path: tc.path,
+							},
+						},
+					},
+				),
+			)
+			testutil.WriteFile(t, root, "clusters/child/kustomization.yaml", manifesttest.Resources("apps.yaml"))
+			testutil.WriteManifests(
 				t,
 				root,
 				"clusters/child/apps.yaml",
-				testutil.KustomizationYAML("apps", "flux-system", source+"  path: ./apps-child\n"),
+				manifesttest.KustomizationFrom(
+					"flux-system",
+					"apps",
+					"./apps-child",
+					manifesttest.GitSource("", "flux-system"),
+				),
 			)
-			testutil.WriteFile(t, root, "apps/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n")
-			testutil.WriteFile(
-				t,
-				root,
-				"apps-child/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: child-only}\n",
-			)
+			testutil.WriteManifests(t, root, "apps/cm.yaml", manifesttest.ConfigMap("", "demo", nil))
+			testutil.WriteManifests(t, root, "apps-child/cm.yaml", manifesttest.ConfigMap("", "child-only", nil))
 
 			tree := Tree{
 				RepoRoot: root, Path: filepath.Join(root, "clusters", "mgmt"), SelfURLs: []string{syncRepository},

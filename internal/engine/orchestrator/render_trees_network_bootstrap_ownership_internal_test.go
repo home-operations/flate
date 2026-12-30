@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -159,15 +162,17 @@ func testRenderTreesNetworkBootstrapOwnershipCase(
 		<-bootstrapRequests
 	}
 	root := t.TempDir()
-	envs := srv.URL + "/vars.env"
+	envs := []string{srv.URL + "/vars.env"}
 	if *testCaseInput.failure {
-		envs += ", " + srv.URL + "/bad.env"
+		envs = append(envs, srv.URL+"/bad.env")
 	}
 	testutil.WriteFile(
 		t,
 		root,
 		"kustomization.yaml",
-		"configMapGenerator:\n- name: generated\n  envs: ["+envs+"]\n",
+		manifesttest.YAML(
+			types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", EnvSources: envs}}},
+		),
 	)
 	invocation, err := RenderTrees(ctx,
 		[]Tree{{ID: manifest.TreeID{Cluster: ".", Side: manifest.TreeHead}, Path: root, RepoRoot: root}},
@@ -223,7 +228,7 @@ func testRenderTreesNetworkOwnershipCase(t *testing.T, testCaseInput *bool,
 	var opened atomic.Int32
 	closed := make(chan struct{}, 2)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: remote}\n")
+		_, _ = io.WriteString(w, manifesttest.YAML(manifesttest.ConfigMap("", "remote", nil)))
 	}))
 	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
@@ -241,8 +246,8 @@ func testRenderTreesNetworkOwnershipCase(t *testing.T, testCaseInput *bool,
 		t.Cleanup(cfg.Network.Close)
 	}
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux.yaml", substitutionKS("consumer", "app", ""))
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: ["+srv.URL+"/cm.yaml]\n")
+	testutil.WriteFile(t, root, "flux.yaml", manifesttest.YAML(substitutionOwner("consumer", "app")))
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources(srv.URL+"/cm.yaml"))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	invocation, err := RenderTrees(ctx,

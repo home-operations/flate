@@ -1,8 +1,23 @@
 package manifest
 
 import (
-	"fmt"
 	"testing"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -17,79 +32,120 @@ func TestParseDoc_Dispatch(t *testing.T) {
 	}
 	cases := make([]dispatchCase, 0, 21)
 	cases = append(cases, []dispatchCase{
-		{"kustomization", `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: x, namespace: ns}
-spec: {path: ./a, sourceRef: {kind: GitRepository, name: r}}`, KindKustomization, false},
-		{"helmrelease", `
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: r, namespace: ns}
-spec: {chart: {spec: {chart: c, sourceRef: {kind: HelmRepository, name: rr}}}}`, KindHelmRelease, false},
-		{"helmrepository", `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata: {name: r, namespace: ns}
-spec: {url: https://example}`, KindHelmRepository, false},
-		{"helmchart", `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmChart
-metadata: {name: hc, namespace: ns}
-spec: {chart: c, sourceRef: {name: rr}}`, KindHelmChart, false},
-		{"gitrepository", `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: r, namespace: ns}
-spec: {url: https://example.git}`, KindGitRepository, false},
-		{"ocirepository", `
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: r, namespace: ns}
-spec: {url: oci://example}`, KindOCIRepository, false},
-		{"configmap", `
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: c, namespace: ns}`, KindConfigMap, false},
-		{"secret", `
-apiVersion: v1
-kind: Secret
-metadata: {name: s, namespace: ns}`, KindSecret, false},
+		{
+			"kustomization",
+			manifesttest.YAML(manifesttest.KustomizationFrom("ns", "x", "./a", manifesttest.GitSource("", "r"))),
+			KindKustomization,
+			false,
+		},
+		{
+			"helmrelease",
+			manifesttest.YAML(
+				&helmv2.HelmRelease{
+					Name:      "r",
+					Namespace: "ns",
+					Spec: helmv2.HelmReleaseSpec{
+						Chart: &helmv2.HelmChartTemplate{
+							Spec: helmv2.HelmChartTemplateSpec{
+								Chart: "c",
+								SourceRef: &helmv2.CrossNamespaceObjectReference{
+									Kind: sourcev1.HelmRepositoryKind,
+									Name: "rr",
+								},
+							},
+						},
+					},
+				},
+			),
+			KindHelmRelease,
+			false,
+		},
+		{
+			"helmrepository",
+			manifesttest.YAML(
+				&sourcev1.HelmRepository{
+					Name:      "r",
+					Namespace: "ns",
+					Spec:      sourcev1.HelmRepositorySpec{URL: "https://example"},
+				},
+			),
+			KindHelmRepository,
+			false,
+		},
+		{
+			"helmchart",
+			manifesttest.YAML(
+				&sourcev1.HelmChart{
+					Name:      "hc",
+					Namespace: "ns",
+					Spec: sourcev1.HelmChartSpec{
+						Chart:     "c",
+						SourceRef: sourcev1.LocalHelmChartSourceReference{Name: "rr"},
+					},
+				},
+			),
+			KindHelmChart,
+			false,
+		},
+		{
+			"gitrepository",
+			manifesttest.YAML(manifesttest.GitRepository("ns", "r", "https://example.git")),
+			KindGitRepository,
+			false,
+		},
+		{
+			"ocirepository",
+			manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "r",
+					Namespace: "ns",
+					Spec:      sourcev1.OCIRepositorySpec{URL: "oci://example"},
+				},
+			),
+			KindOCIRepository,
+			false,
+		},
+		{"configmap", manifesttest.YAML(manifesttest.ConfigMap("ns", "c", nil)), KindConfigMap, false},
+		{"secret", manifesttest.YAML(&corev1.Secret{Name: "s", Namespace: "ns"}), KindSecret, false},
 		{
 			"externalartifact",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: ExternalArtifact\nmetadata: {name: a}",
+			manifesttest.YAML(&sourcev1.ExternalArtifact{Name: "a"}),
 			KindExternalArtifact,
 			false,
 		},
 		{
 			"bucket",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: Bucket\nmetadata: {name: b}\nspec: {bucketName: b, endpoint: example.test}",
+			manifesttest.YAML(
+				&sourcev1.Bucket{Name: "b", Spec: sourcev1.BucketSpec{BucketName: "b", Endpoint: "example.test"}},
+			),
 			KindBucket,
 			false,
 		},
 		{
 			"resourceset",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata: {name: s}",
+			manifesttest.YAML(&fluxopv1.ResourceSet{Name: "s"}),
 			KindResourceSet,
 			false,
 		},
 		{
 			"resourcesetinputprovider",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSetInputProvider\nmetadata: {name: p}",
+			manifesttest.YAML(&fluxopv1.ResourceSetInputProvider{Name: "p"}),
 			KindResourceSetInputProvider,
 			false,
 		},
-		{"unknown", `
-apiVersion: example.com/v1
-kind: Foo
-metadata: {name: x}`, "Foo", false},
+		{
+			"unknown",
+			manifesttest.YAML(&metav1.PartialObjectMetadata{APIVersion: "example.com/v1", Kind: "Foo", Name: "x"}),
+			"Foo",
+			false,
+		},
 	}...)
 	for _, raw := range []struct {
 		apiVersion, kind string
 		cluster          bool
 	}{
-		{"apps/v1", "Deployment", false},
-		{"rbac.authorization.k8s.io/v1", "ClusterRole", true},
+		{appsv1.SchemeGroupVersion.String(), "Deployment", false},
+		{rbacv1.SchemeGroupVersion.String(), "ClusterRole", true},
 		{"foreign.example/v1", "ClusterRole", false},
 		{"rbac.authorization.k8s.io/v999", "ClusterRole", false},
 		{"gateway.networking.k8s.io/v1", "GatewayClass", false},
@@ -97,16 +153,18 @@ metadata: {name: x}`, "Foo", false},
 		{"nvidia.com/v1", "ClusterPolicy", false},
 		{"cert-manager.io/v1", "ClusterIssuer", false},
 	} {
+		obj := &unstructured.Unstructured{
+			Object: manifesttest.Document(
+				&metav1.PartialObjectMetadata{APIVersion: raw.apiVersion, Kind: raw.kind, Name: "raw"},
+			),
+		}
+		assert.NoError(t, unstructured.SetNestedField(obj.Object, "keep", "spec", "value"))
 		cases = append(cases, struct {
 			name, yaml, kind string
 			cluster          bool
 		}{
 			raw.kind + "/" + raw.apiVersion,
-			fmt.Sprintf(
-				"apiVersion: %s\nkind: %s\nmetadata: {name: raw}\nspec: {value: keep}",
-				raw.apiVersion,
-				raw.kind,
-			),
+			manifesttest.YAML(obj),
 			raw.kind,
 			raw.cluster,
 		})
@@ -130,73 +188,77 @@ func TestParseDoc_ForeignAPIGroup(t *testing.T) {
 		yaml string
 	}
 	cases := make([]foreignGroupCase, 0, 19)
+	for _, foreign := range []struct {
+		name, version, kind, resource, namespace string
+		spec                                     map[string]any
+	}{
+		{"seaweedfs bucket", "seaweed.seaweedfs.com/v1", KindBucket, "greptimedb", "observability", map[string]any{"name": "greptimedb", "reclaimPolicy": "Retain"}},
+		{"ack s3 bucket", "s3.services.k8s.aws/v1alpha1", KindBucket, "assets", "default", map[string]any{"name": "assets"}},
+		{"helm.fluxcd.io helmrelease", "helm.fluxcd.io/v1", KindHelmRelease, "app", "default", map[string]any{"chart": map[string]any{"repository": "https://example", "name": "c", "version": "1.0.0"}}},
+		{"foreign gitrepository", "example.com/v1", KindGitRepository, "r", "default", map[string]any{"url": "https://example.git"}},
+		{"foreign ocirepository", "example.com/v1", KindOCIRepository, "r", "default", map[string]any{"url": "oci://example"}},
+		{"foreign helmrepository", "example.com/v1", KindHelmRepository, "r", "default", map[string]any{"url": "https://example"}},
+		{"group with kustomize prefix", "kustomize.config.k8s.io.example.com/v1", KindKustomization, "custom", "default", map[string]any{"value": "keep"}},
+		{"component with kustomize prefix", "kustomize.config.k8s.io.example.com/v1", "Component", "custom", "default", map[string]any{"value": "keep"}},
+	} {
+		raw := &unstructured.Unstructured{Object: manifesttest.Document(&metav1.PartialObjectMetadata{
+			APIVersion: foreign.version, Kind: foreign.kind, Name: foreign.resource, Namespace: foreign.namespace,
+		})}
+		assert.NoError(t, unstructured.SetNestedMap(raw.Object, foreign.spec, "spec"))
+		cases = append(cases, foreignGroupCase{foreign.name, manifesttest.YAML(raw)})
+	}
 	cases = append(cases, []foreignGroupCase{
-		{"slash-less flux version", `
-apiVersion: kustomize.toolkit.fluxcd.io
-kind: Kustomization
-metadata: {name: raw, namespace: default}
-spec: {path: ./apps}`},
-		{"seaweedfs bucket", `
-apiVersion: seaweed.seaweedfs.com/v1
-kind: Bucket
-metadata: {name: greptimedb, namespace: observability}
-spec: {name: greptimedb, reclaimPolicy: Retain}`},
-		{"ack s3 bucket", `
-apiVersion: s3.services.k8s.aws/v1alpha1
-kind: Bucket
-metadata: {name: assets, namespace: default}
-spec: {name: assets}`},
-		{"helm.fluxcd.io helmrelease", `
-apiVersion: helm.fluxcd.io/v1
-kind: HelmRelease
-metadata: {name: app, namespace: default}
-spec: {chart: {repository: https://example, name: c, version: 1.0.0}}`},
-		{"foreign gitrepository", `
-apiVersion: example.com/v1
-kind: GitRepository
-metadata: {name: r, namespace: default}
-spec: {url: https://example.git}`},
-		{"foreign ocirepository", `
-apiVersion: example.com/v1
-kind: OCIRepository
-metadata: {name: r, namespace: default}
-spec: {url: oci://example}`},
-		{"foreign helmrepository", `
-apiVersion: example.com/v1
-kind: HelmRepository
-metadata: {name: r, namespace: default}
-spec: {url: https://example}`},
-		{"foreign configmap", `
-apiVersion: example.com/v1
-kind: ConfigMap
-metadata: {name: c, namespace: default}`},
-		{"unsupported core version", `
-apiVersion: v2
-kind: ConfigMap
-metadata: {name: c, namespace: default}`},
+		{
+			"slash-less flux version",
+			manifesttest.YAML(
+				&kustomizev1.Kustomization{
+					Kind:       kustomizev1.KustomizationKind,
+					APIVersion: kustomizev1.GroupVersion.Group,
+					Name:       "raw",
+					Namespace:  "default",
+					Spec:       kustomizev1.KustomizationSpec{Path: "./apps"},
+				},
+			),
+		},
+		{
+			"foreign configmap",
+			manifesttest.Manifests(
+				&metav1.PartialObjectMetadata{
+					APIVersion: "example.com/v1",
+					Kind:       "ConfigMap",
+					Name:       "c",
+					Namespace:  "default",
+				},
+			),
+		},
+		{
+			"unsupported core version",
+			manifesttest.YAML(
+				&corev1.ConfigMap{APIVersion: "v2", Kind: KindConfigMap, Name: "c", Namespace: "default"},
+			),
+		},
 		// Group prefixes cannot select typed decoders.
-		{"group with kustomize prefix", `
-apiVersion: kustomize.config.k8s.io.example.com/v1
-kind: Kustomization
-metadata: {name: custom, namespace: default}
-spec: {value: keep}`},
-		{"component with kustomize prefix", `
-apiVersion: kustomize.config.k8s.io.example.com/v1
-kind: Component
-metadata: {name: custom, namespace: default}
-spec: {value: keep}`},
-		{"group with flux prefix", `
-apiVersion: source.toolkit.fluxcd.io.example.com/v1
-kind: Bucket
-metadata: {name: b, namespace: default}
-spec: {name: b}`},
+		{
+			"group with flux prefix",
+			manifesttest.YAML(
+				&sourcev1.Bucket{
+					APIVersion: sourcev1.GroupVersion.Group + ".example.com/v1",
+					Kind:       sourcev1.BucketKind,
+					Name:       "b",
+					Namespace:  "default",
+					Spec:       sourcev1.BucketSpec{BucketName: "b"},
+				},
+			),
+		},
 	}...)
 	for _, kind := range []string{KindKustomization, KindHelmChart, KindExternalArtifact, KindResourceSet, KindResourceSetInputProvider, KindSecret} {
 		cases = append(
 			cases,
 			struct{ name, yaml string }{
 				kind,
-				"apiVersion: foreign.example/v1\nkind: " + kind + "\nmetadata: {name: raw}",
+				manifesttest.Manifests(
+					&metav1.PartialObjectMetadata{APIVersion: "foreign.example/v1", Kind: kind, Name: "raw"},
+				),
 			},
 		)
 	}
@@ -204,7 +266,13 @@ spec: {name: b}`},
 		cases,
 		struct{ name, yaml string }{
 			"explicit core flux kind",
-			"apiVersion: v1\nkind: Kustomization\nmetadata: {name: raw}",
+			manifesttest.YAML(
+				&metav1.PartialObjectMetadata{
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       kustomizev1.KustomizationKind,
+					Name:       "raw",
+				},
+			),
 		},
 	)
 	for _, tc := range cases {

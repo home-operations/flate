@@ -1,6 +1,0 @@
-resources: [flux]
-generatorOptions: {disableNameSuffixHash: true}
-secretGenerator:
-- name: creds
-  namespace: flux-system
-  files: [VALUE=values.yaml]

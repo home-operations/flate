@@ -3,6 +3,8 @@ package manifest
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/fluxcd/pkg/apis/kustomize"
@@ -73,16 +75,20 @@ func TestHelmRelease_Clone_Isolation(t *testing.T) {
 
 func TestKustomization_Clone_Isolation(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps, namespace: flux-system, labels: {owner: original}, annotations: {note: original}}
-spec:
-  patches: [{patch: original, target: {kind: ConfigMap, name: original}}, null]
-  components: [original]
-  commonMetadata:
-    labels: {app: null, team: original}
-    annotations: {note: null}
-`)
+	owner := manifesttest.Kustomization("flux-system", "apps", "")
+	owner.Labels = map[string]string{"owner": "original"}
+	owner.Annotations = map[string]string{"note": "original"}
+	owner.Spec.Patches = []kustomize.Patch{
+		{Patch: "original", Target: &kustomize.Selector{Kind: KindConfigMap, Name: "original"}},
+	}
+	owner.Spec.Components = []string{"original"}
+	owner.Spec.CommonMetadata = &kustomizev1.CommonMetadata{Labels: map[string]string{"team": "original"}}
+	doc := manifesttest.Document(owner)
+	spec := doc["spec"].(map[string]any)
+	spec["patches"] = append(spec["patches"].([]any), nil)
+	common := spec["commonMetadata"].(map[string]any)
+	common["labels"].(map[string]any)["app"] = nil
+	common["annotations"] = map[string]any{"note": nil}
 	src, err := parseKustomization(doc)
 	assert.NoError(t, err)
 	snapshot := Fingerprint(src.Content(nil, nil, false))

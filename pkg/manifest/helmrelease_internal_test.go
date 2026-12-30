@@ -3,6 +3,8 @@ package manifest
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -45,7 +47,7 @@ func TestHelmRelease_TracksDigest(t *testing.T) {
 		{name: "missing"},
 		{name: "direct OCI", refKind: KindOCIRepository, want: true},
 		{name: "explicit source OCI", refKind: KindOCIRepository, apiVersion: SourceDomain + "/v1", want: true},
-		{name: "explicit core OCI", refKind: KindOCIRepository, apiVersion: "v1"},
+		{name: "explicit core OCI", refKind: KindOCIRepository, apiVersion: corev1.SchemeGroupVersion.String()},
 		{name: "foreign OCI", refKind: KindOCIRepository, apiVersion: "foreign.example/v1"},
 		{name: "inline OCI", repoKind: KindOCIRepository, inline: true, want: true},
 		{name: "direct ExternalArtifact", refKind: KindExternalArtifact, want: true},

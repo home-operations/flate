@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"oras.land/oras-go/v2/errdef"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -36,8 +38,8 @@ func testAcquireWorkWinner(t *testing.T, winner int) {
 	for side := range work {
 		work[side].Key = manifest.WorkKey{
 			Tree:   manifest.TreeID{Cluster: "cluster", Side: manifest.TreeSide(side)},
-			Owner:  manifest.NamedResource{Kind: "GitRepository", Name: "owner"},
-			Source: manifest.NamedResource{Kind: "GitRepository", Name: "source"},
+			Owner:  manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "owner"},
+			Source: manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "source"},
 		}
 	}
 	entered, release := make(chan struct{}), make(chan struct{})

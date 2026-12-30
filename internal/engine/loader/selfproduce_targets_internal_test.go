@@ -6,12 +6,17 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/depwait"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,14 +33,14 @@ func TestSelfProduceBuilder_GeneratedApplication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "work/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "work/kustomization.yaml", manifesttest.Resources())
 			st := store.New()
 			admitForTest(st, root)
 			l := New(st)
 			l.SourceRoot, l.entryPath = root, filepath.Join(root, "work")
 			l.ensureScopes()
 			object := &manifest.RawObject{
-				APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+				APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind,
 				Name: "installer", Namespace: tc.namespace,
 				Spec: map[string]any{"sync": map[string]any{
 					"kind": manifest.KindGitRepository, "url": "https://fixture.invalid/repo",
@@ -217,14 +222,19 @@ func TestSelfProduceBuilder_SubstitutionExclusions(t *testing.T) {
 			owner.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"BUCKET": "shared"}}
 			st.AddObject(owner)
 			l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
-			metadata := map[string]any{"name": "${BUCKET}"}
+			external := manifesttest.ExternalSecret("", "${BUCKET}", tc.target)
 			if tc.field != "" {
-				metadata[tc.field] = map[string]any{manifest.SubstituteAnnotationKey: "disabled"}
+				assert.NoError(
+					t,
+					unstructured.SetNestedStringMap(
+						external.Object,
+						map[string]string{manifest.SubstituteAnnotationKey: kustomizev1.DisabledValue},
+						"metadata",
+						tc.field,
+					),
+				)
 			}
-			occurrence := manifest.DocOccurrence{Document: map[string]any{
-				"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": metadata,
-				"spec": map[string]any{"target": map[string]any{"name": tc.target}},
-			}}
+			occurrence := manifest.DocOccurrence{Document: external.Object}
 			reader := documentReader{}
 			child := reader.prepareStreamObject(manifest.ParseDocOptions{}, &occurrence)
 			assert.NoError(t, child.outcome.Err)

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/helm"
 	"github.com/home-operations/flate/internal/engine/kustomize"
@@ -24,8 +26,8 @@ func TestExecution_RendererPreparationTransfer(t *testing.T) {
 		source := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 		st.AddObject(source)
 		st.SetArtifact(source.Named(), &store.SourceArtifact{Kind: manifest.KindGitRepository, FS: fstest.MapFS{
-			"chart/Chart.yaml":        {Data: []byte("apiVersion: v2\nname: chart\nversion: 0.1.0\n")},
-			"chart/templates/cm.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered}\n")},
+			"chart/Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("chart", "0.1.0"))},
+			"chart/templates/cm.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "rendered", nil)),
 		}})
 		client := helm.NewClient(cachetest.New(t, "", cache.New), nil)
 		owner := &manifest.HelmRelease{Name: "owner", Namespace: "apps", Chart: manifest.HelmChart{
@@ -51,8 +53,8 @@ func TestExecution_RendererPreparationTransfer(t *testing.T) {
 		trees := kustomize.NewTreeCache(cachetest.New(t, "", cache.New), nil, nil)
 		owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "."}
 		input := kustomize.RenderRequest{Spec: owner, SubPath: ".", Source: &store.SourceArtifact{FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte("resources: [cm.yaml]\n")},
-			"cm.yaml":            {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rendered}\n")},
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("cm.yaml"))},
+			"cm.yaml":            manifesttest.ManifestFile(manifesttest.ConfigMap("", "rendered", nil)),
 		}}}
 		testRendererPreparationTransfer(
 			t,

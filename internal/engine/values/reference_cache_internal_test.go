@@ -7,6 +7,10 @@ import (
 	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -18,7 +22,12 @@ func nestedValuesCM() *manifest.ConfigMap {
 		Name:      "platform",
 		Namespace: "default",
 		Data: map[string]any{
-			"values.yaml": "image:\n  repository: nginx\n  tag: v1\nenv:\n  - name: A\n    value: \"1\"\n",
+			"values.yaml": manifesttest.YAML(
+				map[string]any{
+					"image": map[string]string{"repository": "nginx", "tag": "v1"},
+					"env":   []corev1.EnvVar{{Name: "A", Value: "1"}},
+				},
+			),
 		},
 	}
 }
@@ -238,7 +247,14 @@ func TestExpandValueReferences_InterleavedTargetPaths(t *testing.T) {
 			t.Parallel()
 			first := nestedValuesCM()
 			second := &manifest.ConfigMap{Name: "later", Namespace: "default", Data: map[string]any{
-				"values.yaml": "later:\n  image:\n    tag: v2\n  env:\n    - name: B\n      value: two\n",
+				"values.yaml": manifesttest.YAML(
+					map[string]any{
+						"later": map[string]any{
+							"image": map[string]string{"tag": "v2"},
+							"env":   []corev1.EnvVar{{Name: "B", Value: "two"}},
+						},
+					},
+				),
 			}}
 			provider := &sliceProvider{ConfigMaps: []*manifest.ConfigMap{first, second, {
 				Name: "inject", Namespace: "default", Data: map[string]any{"v": "Always"},

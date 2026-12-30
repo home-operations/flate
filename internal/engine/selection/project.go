@@ -289,7 +289,17 @@ func (s *selectionSide) includesWarning(
 	if id != (manifest.NamedResource{}) && !s.includes(id.Namespace) {
 		return false
 	}
-	return !comparison || warning.Category != manifest.WarnOmittedValues || kinds[kind] && matchName
+	if !comparison {
+		return true
+	}
+	switch warning.Category {
+	case manifest.WarnStaleValues:
+		return kinds[kind]
+	case manifest.WarnOmittedValues:
+		return kinds[kind] && matchName
+	default:
+		return true
+	}
 }
 
 func (s *selectionSide) includesProjectedIdentity(id manifest.NamedResource) bool {

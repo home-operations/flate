@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -31,8 +33,8 @@ func testFetcherFreshnessCase(t *testing.T, tt *struct {
 ) {
 	t.Helper()
 
-	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v1\n"})
-	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": "version: v2\n"})
+	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})})
+	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v2"})})
 	registry := newMutableFakeRegistry(t, v1, v2)
 
 	var resolves, pulls atomic.Int32
@@ -78,7 +80,7 @@ func testFetcherFreshnessCase(t *testing.T, tt *struct {
 
 	{
 		got := mustReadFile(t, first.FS, "app.yaml")
-		assert.FatalIf(t, got != "version: v1\n", "first content = %q", got)
+		assert.FatalIf(t, got != manifesttest.YAML(map[string]string{"version": "v1"}), "first content = %q", got)
 	}
 	beforeResolve, beforePull := resolves.Load(), pulls.Load()
 	assert.FatalIf(
@@ -109,15 +111,20 @@ func testFetcherFreshnessCase(t *testing.T, tt *struct {
 
 		{
 			got := mustReadFile(t, first.FS, "app.yaml")
-			assert.FatalIf(t, got != "version: v1\n", "failed refresh damaged held content: %q", got)
+			assert.FatalIf(
+				t,
+				got != manifesttest.YAML(map[string]string{"version": "v1"}),
+				"failed refresh damaged held content: %q",
+				got,
+			)
 		}
 		return
 	}
 	assert.NoError(t, err)
 
-	want := "version: v1\n"
+	want := manifesttest.YAML(map[string]string{"version": "v1"})
 	if tt.advance && !tt.offline {
-		want = "version: v2\n"
+		want = manifesttest.YAML(map[string]string{"version": "v2"})
 		if second.Digest == first.Digest || second.Revision == first.Revision ||
 			resolves.Load() <= beforeResolve ||
 			pulls.Load() <= beforePull {

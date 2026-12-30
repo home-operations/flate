@@ -8,6 +8,14 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
@@ -17,6 +25,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -32,19 +41,50 @@ func TestAdmission_NativeEntryNeedsOwnObligation(t *testing.T) {
 				&store.SourceArtifact{
 					Provider:  store.ProviderInput,
 					LocalPath: root,
-					FS: fstest.MapFS{"entry/kustomization.yaml": {Data: []byte(`resources: [child.yaml, missing]
-patches: [{path: patch.yaml}]
-components: [component]
-configMapGenerator: [{name: settings, envs: [input.env]}]
-`)}, "entry/child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec: {path: ./workload}
-`)}, "entry/patch.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec: {interval: 1h}
-`)}, "entry/input.env": {Data: []byte("VALUE=one\n")}, "entry/component/kustomization.yaml": {Data: []byte("apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nnamespace: apps\n")}, "workload/kustomization.yaml": {Data: []byte("resources: [value.yaml]\n")}, "workload/value.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: value}\n")}},
+					FS: fstest.MapFS{
+						"entry/kustomization.yaml": {
+							Data: []byte(
+								manifesttest.YAML(
+									types.Kustomization{
+										Resources:  []string{"child.yaml", "missing"},
+										Patches:    []types.Patch{{Path: "patch.yaml"}},
+										Components: []string{"component"},
+										ConfigMapGenerator: []types.ConfigMapArgs{
+											{Name: "settings", EnvSources: []string{"input.env"}},
+										},
+									},
+								),
+							),
+						},
+						"entry/child.yaml": manifesttest.ManifestFile(
+							manifesttest.Kustomization("apps", "child", "./workload"),
+						),
+						"entry/patch.yaml": manifesttest.ManifestFile(
+							&kustomizev1.Kustomization{
+								Name:      "child",
+								Namespace: "apps",
+								Spec: kustomizev1.KustomizationSpec{
+									Interval: metav1.Duration{Duration: time.Hour},
+								},
+							},
+						),
+						"entry/input.env": {Data: []byte("VALUE=one\n")},
+						"entry/component/kustomization.yaml": {
+							Data: []byte(
+								manifesttest.YAML(
+									types.Kustomization{
+										APIVersion: types.ComponentVersion,
+										Kind:       types.ComponentKind,
+										Namespace:  "apps",
+									},
+								),
+							),
+						},
+						"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources("value.yaml"))},
+						"workload/value.yaml": manifesttest.ManifestFile(
+							manifesttest.ConfigMap("", "value", nil),
+						),
+					},
 				},
 			)
 			l := New(st)
@@ -127,15 +167,13 @@ func TestAdmission_UnreferencedEntryFile(t *testing.T) {
 					Provider:  store.ProviderInput,
 					LocalPath: root,
 					FS: fstest.MapFS{
-						"entry/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
-						"entry/child.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: child, namespace: apps}
-spec: {path: ./workload}
-`)},
-						"entry/unreferenced.yaml": {
-							Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n"),
-						},
+						"entry/kustomization.yaml": {Data: []byte(manifesttest.Resources("child.yaml"))},
+						"entry/child.yaml": manifesttest.ManifestFile(
+							manifesttest.Kustomization("apps", "child", "./workload"),
+						),
+						"entry/unreferenced.yaml": manifesttest.ManifestFile(
+							manifesttest.ConfigMap("", "unrelated", nil),
+						),
 					},
 				},
 			)
@@ -185,19 +223,15 @@ func TestAdmission_NamedDemandRequiresNativeOwner(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	st := store.New()
+	apps := manifesttest.Kustomization("apps", "apps", "./workload")
+	apps.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
+	release := testutil.HelmRelease("selected", "apps", "charts/demo", manifest.BootstrapSourceID)
+	release.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "settings"}}
 	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"entry/kustomization.yaml": {Data: []byte("resources: [apps.yaml]\n")},
-		"entry/apps.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps, namespace: apps}
-spec: {path: ./workload, postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}}
-`)},
-		"workload/kustomization.yaml": {Data: []byte("resources: [release.yaml]\n")},
-		"workload/release.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: selected, namespace: apps}
-spec: {interval: 1m, chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}, valuesFrom: [{kind: ConfigMap, name: settings}]}
-`)},
+		"entry/kustomization.yaml":    {Data: []byte(manifesttest.Resources("apps.yaml"))},
+		"entry/apps.yaml":             manifesttest.ManifestFile(apps),
+		"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources("release.yaml"))},
+		"workload/release.yaml":       manifesttest.ManifestFile(release),
 	}}
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	l := New(st)
@@ -248,27 +282,36 @@ spec: {interval: 1m, chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRep
 
 func TestAdmission_BuiltParentRequiresNativeOwner(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, transformation, prefix string }{
-		{name: "renamed", transformation: "namePrefix: built-\n", prefix: "built-"},
-		{name: "same_name", transformation: "patches:\n- target: {kind: Kustomization, name: apps}\n  patch: |-\n    - op: add\n      path: /spec/sourceRef\n      value: {kind: GitRepository, name: effective, namespace: apps}\n"},
+	for _, tc := range []struct {
+		name, prefix string
+		patches      []types.Patch
+	}{
+		{name: "renamed", prefix: "built-"},
+		{name: "same_name", patches: []types.Patch{{Target: &types.Selector{Kind: kustomizev1.KustomizationKind, Name: "apps"}, Patch: manifesttest.JSONPatch("add", "/spec/sourceRef", manifesttest.GitSource("apps", "effective"))}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			st := store.New()
+			apps := manifesttest.Kustomization("apps", "apps", "./workload")
+			apps.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")
+			release := testutil.HelmRelease("selected", "apps", "charts/demo", manifest.BootstrapSourceID)
+			release.Spec.ValuesFrom = []helmv2.ValuesReference{{Kind: "ConfigMap", Name: "settings"}}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-				"entry/kustomization.yaml": {Data: []byte("resources: [apps.yaml]\n" + tc.transformation)},
-				"entry/apps.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps, namespace: apps}
-spec: {path: ./workload, postBuild: {substituteFrom: [{kind: ConfigMap, name: settings}]}}
-`)},
-				"workload/kustomization.yaml": {Data: []byte("resources: [release.yaml]\n")},
-				"workload/release.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: selected, namespace: apps}
-spec: {interval: 1m, chart: {spec: {chart: charts/demo, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}}, valuesFrom: [{kind: ConfigMap, name: settings}]}
-`)},
+				"entry/kustomization.yaml": {
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources:  []string{"apps.yaml"},
+								NamePrefix: tc.prefix,
+								Patches:    tc.patches,
+							},
+						),
+					),
+				},
+				"entry/apps.yaml":             manifesttest.ManifestFile(apps),
+				"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources("release.yaml"))},
+				"workload/release.yaml":       manifesttest.ManifestFile(release),
 			}}
 			st.SetArtifact(manifest.BootstrapSourceID, input)
 			l := New(st)
@@ -387,40 +430,57 @@ func TestAdmission_ProjectedBootstrapOwnership(t *testing.T) {
 			t.Parallel()
 			for _, patched := range []bool{false, true} {
 				root := t.TempDir()
-				child := "  sourceRef: {kind: GitRepository, name: fleet}\n"
+				child := manifesttest.GitSource("", source.Name)
 				inputs := fstest.MapFS{
-					cluster + "/kustomization.yaml": {Data: []byte("resources: [bootstrap, ../../bundle]\n")},
+					cluster + "/kustomization.yaml": {
+						Data: []byte(manifesttest.Resources("bootstrap", "../../bundle")),
+					},
 					cluster + "/bootstrap/kustomization.yaml": {
-						Data: []byte("resources: [owner.yaml, namespace.yaml]\n"),
+						Data: []byte(manifesttest.Resources("owner.yaml", "namespace.yaml")),
 					},
 					bootstrap: {
-						Data: []byte(testutil.KustomizationYAML("primary", "apps", "  path: ./"+cluster+"\n"+child)),
+						Data: []byte(
+							manifesttest.YAML(manifesttest.KustomizationFrom("apps", "primary", "./"+cluster, child)),
+						),
 					},
-					cluster + "/bootstrap/namespace.yaml": {
-						Data: []byte("apiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n"),
-					},
-					"bundle/kustomization.yaml": {Data: []byte("resources: [child.yaml]\n")},
+					cluster + "/bootstrap/namespace.yaml": manifesttest.ManifestFile(&corev1.Namespace{Name: "apps"}),
+					"bundle/kustomization.yaml":           {Data: []byte(manifesttest.Resources("child.yaml"))},
 					"bundle/child.yaml": {
-						Data: []byte(testutil.KustomizationYAML("application", "apps", "  path: ./workload\n"+child)),
+						Data: []byte(
+							manifesttest.YAML(
+								manifesttest.KustomizationFrom("apps", "application", "./workload", child),
+							),
+						),
 					},
-					"workload/kustomization.yaml": {Data: []byte("resources: [value.yaml]\n")},
-					changed: {
-						Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: value}\n"),
-					},
-					peer + "/kustomization.yaml": {Data: []byte("resources: [owner.yaml]\n")},
+					"workload/kustomization.yaml": {Data: []byte(manifesttest.Resources("value.yaml"))},
+					changed:                       manifesttest.ManifestFile(manifesttest.ConfigMap("", "value", nil)),
+					peer + "/kustomization.yaml":  {Data: []byte(manifesttest.Resources("owner.yaml"))},
 					peer + "/owner.yaml": {
-						Data: []byte(testutil.KustomizationYAML("peer", "apps", "  path: ./"+peer+"\n"+child)),
+						Data: []byte(
+							manifesttest.YAML(manifesttest.KustomizationFrom("apps", "peer", "./"+peer, child)),
+						),
 					},
 				}
 				if patched {
 					input := inputs[cluster+"/bootstrap/kustomization.yaml"]
-					input.Data = append(input.Data, []byte(`patches:
-- target: {kind: Namespace, name: apps}
-  patch: |-
-    - op: add
-      path: /metadata/labels
-      value: {example: patched}
-`)...)
+					input.Data = append(
+						input.Data,
+						[]byte(
+							manifesttest.YAML(
+								types.Kustomization{
+									Patches: []types.Patch{
+										{
+											Target: &types.Selector{Kind: "Namespace", Name: "apps"},
+											Patch: manifesttest.JSONPatch(
+												"add",
+												"/metadata/labels",
+												map[string]string{"example": "patched"},
+											),
+										},
+									},
+								},
+							),
+						)...)
 				}
 				st := store.New()
 				st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
@@ -494,35 +554,35 @@ func TestAdmission_PendingSelfClaimSupply(t *testing.T) {
 		{
 			name: "self claim alone for its effective identity",
 			packages: map[string]string{
-				left: "resources: [../../shared]\nnamespace: elsewhere\n",
+				left: manifesttest.YAML(types.Kustomization{Resources: []string{"../../shared"}, Namespace: "elsewhere"}),
 			},
 			selfClaim: true,
 		},
 		{
-			name: "one supplier", packages: map[string]string{left: "resources: [../../shared]\n"},
+			name: "one supplier", packages: map[string]string{left: manifesttest.Resources("../../shared")},
 			parent: left, productions: []string{left}, selfClaim: true,
 		},
 		{
 			name: "competing peer roots",
 			packages: map[string]string{
-				left: "resources: [../../shared]\n",
-				peer: "resources: [../../shared]\n",
+				left: manifesttest.Resources("../../shared"),
+				peer: manifesttest.Resources("../../shared"),
 			},
 			productions: []string{left, peer}, selfClaim: true,
 		},
 		{
 			name: "competing nested roots",
 			packages: map[string]string{
-				left:  "resources: [../../shared]\n",
-				right: "resources: [../../../shared]\n",
+				left:  manifesttest.Resources("../../shared"),
+				right: manifesttest.Resources("../../../shared"),
 			},
 			productions: []string{left, right}, selfClaim: true,
 		},
 		{
 			name: "real nested import",
 			packages: map[string]string{
-				left:  "resources: [nested]\n",
-				right: "resources: [../../../shared]\n",
+				left:  manifesttest.Resources("nested"),
+				right: manifesttest.Resources("../../../shared"),
 			},
 			parent: left, productions: []string{left}, selfClaim: true,
 		},
@@ -569,8 +629,8 @@ func TestAdmission_FrozenSelfClaimSupply(t *testing.T) {
 	t.Parallel()
 	const baseRoot = "roots/base"
 	const headRoot = "roots/head"
-	base := pendingSelfClaimLoader(t, map[string]string{baseRoot: "resources: [../../shared]\n"})
-	head := pendingSelfClaimLoader(t, map[string]string{headRoot: "resources: [../../shared]\n"})
+	base := pendingSelfClaimLoader(t, map[string]string{baseRoot: manifesttest.Resources("../../shared")})
+	head := pendingSelfClaimLoader(t, map[string]string{headRoot: manifesttest.Resources("../../shared")})
 	assert.NoError(t, base.FinalizeIndex(t.Context(), base.SourceRoot, true))
 	assert.NoError(t, head.FinalizeIndex(t.Context(), head.SourceRoot, true))
 
@@ -594,27 +654,34 @@ func pendingSelfClaimLoader(t *testing.T, packages map[string]string) *Loader {
 	owner := testutil.KustomizationID("apps", "self")
 	source := (&manifest.GitRepository{Name: "fleet", Namespace: "apps"}).Named()
 	inputs := fstest.MapFS{
-		"claim/kustomization.yaml": {Data: []byte("resources: [../shared]\n")},
-		"shared/kustomization.yaml": {Data: []byte(`resources: [owner.yaml, namespace.yaml]
-patches:
-- target: {kind: Namespace, name: apps}
-  patch: |-
-    - op: add
-      path: /metadata/labels
-      value: {example: patched}
-`)},
-		"shared/namespace.yaml": {
-			Data: []byte("apiVersion: v1\nkind: Namespace\nmetadata: {name: apps}\n"),
+		"claim/kustomization.yaml": {Data: []byte(manifesttest.Resources("../shared"))},
+		"shared/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources: []string{"owner.yaml", "namespace.yaml"},
+						Patches: []types.Patch{
+							{
+								Target: &types.Selector{Kind: "Namespace", Name: "apps"},
+								Patch: manifesttest.JSONPatch(
+									"add",
+									"/metadata/labels",
+									map[string]string{"example": "patched"},
+								),
+							},
+						},
+					},
+				),
+			),
 		},
+		"shared/namespace.yaml": manifesttest.ManifestFile(&corev1.Namespace{Name: "apps"}),
 		"shared/owner.yaml": {
-			Data: []byte(testutil.KustomizationYAML(
-				"self", "apps", "  path: ./claim\n  sourceRef: {kind: GitRepository, name: fleet}\n",
-			) + `---
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: fleet, namespace: apps}
-spec: {url: https://github.com/example/fleet.git}
-`),
+			Data: []byte(
+				manifesttest.Manifests(
+					manifesttest.KustomizationFrom("apps", "self", "./claim", manifesttest.GitSource("", "fleet")),
+					manifesttest.GitRepository("apps", "fleet", "https://github.com/example/fleet.git"),
+				),
+			),
 		},
 	}
 	for dir, kustomization := range packages {

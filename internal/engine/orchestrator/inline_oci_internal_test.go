@@ -2,53 +2,62 @@ package orchestrator
 
 import (
 	"encoding/json"
-	"io/fs"
 	"maps"
-	"os"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"sigs.k8s.io/yaml"
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	"github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/engine/helm"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func inlineChartFiles(t *testing.T) map[string]string {
 	t.Helper()
-	root := os.DirFS("../../../testdata/helm-oci/chart")
-	files := map[string]string{}
-	assert.NoError(t, fs.WalkDir(root, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		body, err := fs.ReadFile(root, name)
-		files[name] = string(body)
-		return err
-	}))
-	return files
+	return map[string]string{
+		"demo/Chart.yaml":               manifesttest.ChartMetadata("demo", "0.1.0"),
+		"demo/templates/configmap.yaml": inlineChartTemplate("first"),
+	}
 }
 
-func inlineChartRepository(t *testing.T, url string, fields map[string]any) inlineChartFixture {
+func inlineChartTemplate(payload string) string {
+	return manifesttest.YAML(manifesttest.ConfigMap("", "chart-output", map[string]string{
+		"version": "{{ .Chart.Version }}", "release": "{{ .Release.Name }}", "payload": payload,
+	}))
+}
+
+func inlineChartRepository(t *testing.T, remote string) (string, *helmv2.HelmRelease) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.CopyTree(t, "../../../testdata/helm-oci/repo", root)
-	body, err := os.ReadFile(filepath.Join(root, "apps", "release.yaml"))
-	assert.NoError(t, err)
-	var doc map[string]any
-	assert.NoError(t, yaml.Unmarshal(body, &doc))
-	spec := doc["spec"].(map[string]any)["chart"].(map[string]any)["spec"].(map[string]any)
-	spec["url"] = url
-	maps.Copy(spec, fields)
-	return inlineChartFixture{root: root, document: doc}
+	owner := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "flux-system"))
+	owner.Spec.Interval.Duration = 5 * time.Minute
+	testutil.WriteFile(t, root, "cluster/apps.yaml", manifesttest.YAML(owner))
+	chart := &helmv2.HelmChartTemplate{
+		Kind: sourcev1.OCIRepositoryKind,
+		ObjectMeta: &helmv2.HelmChartTemplateObjectMeta{
+			Labels: map[string]string{"custom": "retained"}, Annotations: map[string]string{"custom": "retained"},
+		},
+		Spec: helmv2.HelmChartTemplateSpec{OCIRepositorySpec: sourcev1.OCIRepositorySpec{
+			Interval: &metav1.Duration{Duration: time.Minute}, URL: remote, Insecure: true,
+			Reference: &sourcev1.OCIRepositoryRef{Tag: "0.1.0"},
+		}},
+	}
+	return root, &helmv2.HelmRelease{Name: "demo", Namespace: "apps", Spec: helmv2.HelmReleaseSpec{
+		Interval: owner.Spec.Interval, ReleaseName: "visible-release", TargetNamespace: "rendered", Chart: chart,
+	}}
 }
 
 func TestRender_InlineOCIRegistryParity(t *testing.T) {
@@ -249,67 +258,52 @@ func testRenderInlineOCIRegistryParityCase(t *testing.T, tc *struct {
 	t.Helper()
 
 	registry := testutil.NewChartRegistry(t, []map[string]string{inlineChartFiles(t)}, tc.auth)
-	fields := map[string]any{}
-	if tc.digest {
-		fields["ref"] = map[string]any{"digest": registry.Digest}
-	}
+	remote, err := url.Parse(registry.URL)
+	assert.NoError(t, err)
+	config := testutil.AnonymousRegistry(t, remote.Host)
+	var selector *sourcev1.OCILayerSelector
 	if tc.extract {
-		fields["layerSelector"] = map[string]any{
-			"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip",
-			"operation": "extract",
+		selector = &sourcev1.OCILayerSelector{
+			MediaType: helmregistry.ChartLayerMediaType, Operation: sourcev1.OCILayerExtract,
 		}
 	}
-	if tc.auth {
-		fields["secretRef"] = map[string]any{"name": "pull"}
-	}
-	url := registry.URL
 	if tc.fail {
-		url += "/missing"
+		remote = remote.JoinPath("missing")
 	}
 	var expected []map[string]any
 	for _, entry := range []string{"template", "chartRef"} {
-		inlineChartRepositoryResult := inlineChartRepository(t, url, fields)
-		root, doc := inlineChartRepositoryResult.root, inlineChartRepositoryResult.document
-		spec := doc["spec"].(map[string]any)
-		template := spec["chart"].(map[string]any)["spec"].(map[string]any)
-		resources := "resources: [release.yaml"
-		if entry == "chartRef" {
-			writeInlineChartReference(t, root, template)
-			resources += ", source.yaml"
-			delete(spec, "chart")
-			spec["chartRef"] = map[string]any{"kind": "OCIRepository", "name": "chart"}
+		root, release := inlineChartRepository(t, remote.String())
+		source := &release.Spec.Chart.Spec.OCIRepositorySpec
+		resources := []string{"release.yaml"}
+		if tc.digest {
+			source.Reference = &sourcev1.OCIRepositoryRef{Digest: registry.Digest}
 		}
+		source.LayerSelector = selector
 		if tc.auth {
-			resources += ", pull.yaml"
-			host := strings.TrimSuffix(strings.TrimPrefix(registry.URL, "oci://"), "/demo")
-			credentials, err := json.Marshal(
-				map[string]any{
-					"auths": map[string]any{
-						host: map[string]any{"username": "fixture", "password": "fixture-password"},
-					},
-				},
-			)
-			assert.NoError(t, err)
-			secret := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Secret",
-				"metadata":   map[string]any{"name": "pull", "namespace": "apps"},
-				"type":       "kubernetes.io/dockerconfigjson",
-				"stringData": map[string]any{".dockerconfigjson": string(credentials)},
+			source.SecretRef = &meta.LocalObjectReference{Name: "pull"}
+			creds := manifesttest.JSON(map[string]map[string]map[string]string{
+				"auths": {remote.Host: {"username": "fixture", "password": "fixture-password"}},
+			})
+			secret := &corev1.Secret{
+				Name: source.SecretRef.Name, Namespace: release.Namespace,
+				StringData: map[string]string{corev1.DockerConfigJsonKey: string(creds.Raw)},
+				Type:       corev1.SecretTypeDockerConfigJson,
 			}
-			secretBody, err := yaml.Marshal(secret)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, root, "apps/pull.yaml", string(secretBody))
+			resources = append(resources, "pull.yaml")
+			testutil.WriteFile(t, root, "apps/pull.yaml", manifesttest.YAML(secret))
 		}
-		testutil.WriteFile(t, root, "apps/kustomization.yaml", resources+"]\n")
-		body, err := yaml.Marshal(doc)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "apps/release.yaml", string(body))
+		if entry == "chartRef" {
+			writeInlineChartReference(t, root, "chart", release)
+			resources = append(resources, "source.yaml")
+		}
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources(resources...))
+		testutil.WriteFile(t, root, "apps/release.yaml", manifesttest.YAML(release))
 		cfg := Config{
-			Concurrency: 2,
-			CacheDir:    t.TempDir(),
-			HelmOptions: helm.Options{DisableChartDigestTracking: tc.disable},
-			SourceRetry: sourcecache.RetryConfig{Attempts: 1},
+			RegistryConfig: config,
+			Concurrency:    2,
+			CacheDir:       t.TempDir(),
+			HelmOptions:    helm.Options{DisableChartDigestTracking: tc.disable},
+			SourceRetry:    sourcecache.RetryConfig{Attempts: 1},
 		}
 		o, err := newTestOrchestrator(t, Tree{Path: filepath.Join(root, "cluster"), RepoRoot: root}, cfg)
 		assert.NoError(t, err)
@@ -383,14 +377,12 @@ func testRenderTreesInlineOCIIndependentGenerationsCase(t *testing.T, tc *struct
 
 	first := inlineChartFiles(t)
 	second := maps.Clone(first)
-	second["demo/templates/configmap.yaml"] = strings.Replace(
-		second["demo/templates/configmap.yaml"],
-		"payload: first",
-		"payload: second",
-		1,
-	)
+	second["demo/templates/configmap.yaml"] = inlineChartTemplate("second")
 	registry := testutil.NewChartRegistry(t, []map[string]string{first, second}, false)
 	trees := inlineGenerationTrees(t, mode, registry)
+	remote, err := url.Parse(registry.URL)
+	assert.NoError(t, err)
+	config := testutil.AnonymousRegistry(t, remote.Host)
 	id := testutil.HelmReleaseID("apps", "demo")
 	sourceID := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
@@ -409,9 +401,10 @@ func testRenderTreesInlineOCIIndependentGenerationsCase(t *testing.T, tc *struct
 				tree,
 			},
 			Config{
-				RecordWork:  true,
-				Concurrency: 2,
-				CacheDir:    t.TempDir(),
+				RegistryConfig: config,
+				RecordWork:     true,
+				Concurrency:    2,
+				CacheDir:       t.TempDir(),
 				SourceRetry: sourcecache.RetryConfig{
 					Attempts: 1,
 				},
@@ -437,9 +430,10 @@ func testRenderTreesInlineOCIIndependentGenerationsCase(t *testing.T, tc *struct
 		runs, err := renderTreesForTest(t.Context(), t,
 			trees,
 			Config{
-				RecordWork:  true,
-				Concurrency: 2,
-				CacheDir:    t.TempDir(),
+				RegistryConfig: config,
+				RecordWork:     true,
+				Concurrency:    2,
+				CacheDir:       t.TempDir(),
 				SourceRetry: sourcecache.RetryConfig{
 					Attempts: 1,
 				},
@@ -482,102 +476,63 @@ func testRenderTreesInlineOCIIndependentGenerationsCase(t *testing.T, tc *struct
 	}
 }
 
-func writeInlineChartReference(t *testing.T, root string, template map[string]any) {
+func writeInlineChartReference(t *testing.T, root, name string, release *helmv2.HelmRelease) {
 	t.Helper()
-	sourceSpec := manifest.DeepCopyMap(template)
-	if sourceSpec["layerSelector"] == nil {
-		sourceSpec["layerSelector"] = map[string]any{
-			"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip", "operation": "copy",
+	source := &sourcev1.OCIRepository{
+		Name:      name,
+		Namespace: release.Namespace,
+		Spec:      release.Spec.Chart.Spec.OCIRepositorySpec,
+	}
+	if source.Spec.LayerSelector == nil {
+		source.Spec.LayerSelector = &sourcev1.OCILayerSelector{
+			MediaType: helmregistry.ChartLayerMediaType, Operation: sourcev1.OCILayerCopy,
 		}
 	}
-	source := map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1",
-		"kind":       "OCIRepository",
-		"metadata":   map[string]any{"name": "chart", "namespace": "apps"},
-		"spec":       sourceSpec,
-	}
-	body, err := yaml.Marshal(source)
-	assert.NoError(t, err)
-	testutil.WriteFile(t, root, "apps/source.yaml", string(body))
+	testutil.WriteFile(t, root, "apps/source.yaml", manifesttest.YAML(source))
+	release.Spec.Chart = nil
+	release.Spec.ChartRef = &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: source.Name}
 }
 
 func inlineGenerationTrees(t *testing.T, mode string, registry *testutil.ChartRegistry) []Tree {
 	t.Helper()
 	trees := make([]Tree, 0, 2)
 	for i, side := range []manifest.TreeSide{manifest.TreeBase, manifest.TreeHead} {
-		inlineChartRepositoryResult2 := inlineChartRepository(
-			t,
-			registry.URL,
-			map[string]any{"ref": map[string]any{"tag": "0.1.0"}},
-		)
-		root, doc := inlineChartRepositoryResult2.root, inlineChartRepositoryResult2.document
-		sibling := manifest.DeepCopyMap(doc)
-		sibling["metadata"].(map[string]any)["name"] = "sibling"
-		siblingSpec := sibling["spec"].(map[string]any)
-		siblingSpec["releaseName"] = "unchanged"
-		siblingSpec["chart"].(map[string]any)["spec"].(map[string]any)["ref"] = map[string]any{
-			"tag": "0.1.0",
-		}
-		body, err := yaml.Marshal(sibling)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "cluster/sibling.yaml", string(body))
-		spec := doc["spec"].(map[string]any)
-		chart := spec["chart"].(map[string]any)
-		sourceSpec := chart["spec"].(map[string]any)
+		root, release := inlineChartRepository(t, registry.URL)
+		sibling := release.DeepCopy()
+		sibling.Name, sibling.Spec.ReleaseName = "sibling", "unchanged"
+		testutil.WriteFile(t, root, "cluster/sibling.yaml", manifesttest.YAML(sibling))
+		chart := release.Spec.Chart
+		source := &chart.Spec.OCIRepositorySpec
+		files := []string{"release.yaml"}
 		switch mode {
 		case "tag":
-			sourceSpec["ref"] = map[string]any{"tag": []string{"0.1.0", "next"}[i]}
+			source.Reference.Tag = []string{"0.1.0", "next"}[i]
 		case "digest":
-			sourceSpec["ref"] = map[string]any{"digest": registry.Digests[i]}
+			source.Reference = &sourcev1.OCIRepositoryRef{Digest: registry.Digests[i]}
 		case "layer_selector":
-			sourceSpec["layerSelector"] = map[string]any{
-				"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip",
-				"operation": []string{
-					"copy",
-					"extract",
-				}[i],
+			source.LayerSelector = &sourcev1.OCILayerSelector{
+				MediaType: helmregistry.ChartLayerMediaType,
+				Operation: []string{sourcev1.OCILayerCopy, sourcev1.OCILayerExtract}[i],
 			}
 		case "helm_chart":
-			repository := map[string]any{
-				"apiVersion": "source.toolkit.fluxcd.io/v1",
-
-				"kind": "HelmRepository",
-
-				"metadata": map[string]any{
-					"name": "repository",
-
-					"namespace": "apps",
-				},
-
-				"spec": map[string]any{
-					"url": strings.TrimSuffix(
-						registry.URL,
-						"/demo",
-					),
-
-					"type": "oci",
-
-					"insecure": true,
+			repo := &sourcev1.HelmRepository{
+				Name: "repository", Namespace: release.Namespace,
+				Spec: sourcev1.HelmRepositorySpec{
+					Insecure: true, Type: sourcev1.HelmRepositoryTypeOCI,
+					URL: strings.TrimSuffix(registry.URL, "/"+release.Name),
 				},
 			}
-			body, err = yaml.Marshal(repository)
-			assert.NoError(t, err)
-			testutil.WriteFile(t, root, "apps/source.yaml", string(body))
-			testutil.WriteFile(
-				t,
-				root,
-				"apps/kustomization.yaml",
-				"resources: [release.yaml, source.yaml]\n",
-			)
+			testutil.WriteFile(t, root, "apps/source.yaml", manifesttest.YAML(repo))
+			files = append(files, "source.yaml")
 			if side == manifest.TreeBase {
-				chart["kind"] = manifest.KindHelmChart
-				chart["spec"] = map[string]any{
-					"chart":    "demo",
-					"version":  "0.1.0",
-					"interval": "1m",
-					"sourceRef": map[string]any{
-						"kind": "HelmRepository",
-						"name": "repository",
+				chart.Kind = sourcev1.HelmChartKind
+				chart.Spec = helmv2.HelmChartTemplateSpec{
+					Chart:    release.Name,
+					Version:  source.Reference.Tag,
+					Interval: source.Interval,
+					SourceRef: &helmv2.CrossNamespaceObjectReference{
+						Kind: sourcev1.HelmRepositoryKind,
+						Name: repo.Name,
 					},
 				}
 			}
@@ -585,49 +540,23 @@ func inlineGenerationTrees(t *testing.T, mode string, registry *testutil.ChartRe
 		if side == manifest.TreeHead {
 			switch mode {
 			case "failed_head":
-				sourceSpec["ref"] = map[string]any{"tag": "missing"}
+				source.Reference.Tag = "missing"
 			case "url":
-				sourceSpec["url"] = registry.URL + "-other"
+				source.URL += "-other"
 			case "metadata":
-				chart["metadata"].(map[string]any)["labels"] = map[string]any{"custom": "changed"}
+				chart.ObjectMeta.Labels["custom"] = "changed"
 			case "interval":
-				sourceSpec["interval"] = "2m"
+				source.Interval.Duration = 2 * time.Minute
 			case "chart_ref":
-				sourceSpec["layerSelector"] = map[string]any{
-					"mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip", "operation": "copy",
-				}
-				source := map[string]any{
-					"apiVersion": "source.toolkit.fluxcd.io/v1",
-					"kind":       "OCIRepository",
-					"metadata": map[string]any{
-						"name":      "chart",
-						"namespace": "apps",
-					},
-					"spec": sourceSpec,
-				}
-				body, err = yaml.Marshal(source)
-				assert.NoError(t, err)
-				testutil.WriteFile(t, root, "apps/source.yaml", string(body))
-				testutil.WriteFile(
-					t,
-					root,
-					"apps/kustomization.yaml",
-					"resources: [release.yaml, source.yaml]\n",
-				)
-				delete(spec, "chart")
-				spec["chartRef"] = map[string]any{"kind": "OCIRepository", "name": "chart"}
+				writeInlineChartReference(t, root, "chart", release)
+				files = append(files, "source.yaml")
 			}
 		}
-		body, err = yaml.Marshal(doc)
-		assert.NoError(t, err)
-		testutil.WriteFile(t, root, "apps/release.yaml", string(body))
+		testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources(files...))
+		testutil.WriteFile(t, root, "apps/release.yaml", manifesttest.YAML(release))
 		trees = append(trees, Tree{
-			ID: manifest.TreeID{
-				Cluster: ".",
-				Side:    side,
-			},
-			Path:     filepath.Join(root, "cluster"),
-			RepoRoot: root,
+			ID:   manifest.TreeID{Cluster: ".", Side: side},
+			Path: filepath.Join(root, "cluster"), RepoRoot: root,
 		})
 	}
 	return trees
@@ -786,9 +715,4 @@ func (f *inlineGenerationAssertions) assertSkipped(t *testing.T, run *Rendered) 
 		record := &run.Result.Work[recordIndex]
 		assert.Equal(t, record.Counts.RemoteTransfers, uint64(0))
 	}
-}
-
-type inlineChartFixture struct {
-	root     string
-	document map[string]any
 }

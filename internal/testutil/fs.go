@@ -10,6 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 // WriteFile writes body to root/rel, creating any missing parent
@@ -21,6 +25,12 @@ import (
 func WriteFile(tb testing.TB, root, rel, body string) {
 	tb.Helper()
 	writeFileWithParents(tb, filepath.Join(root, rel), body)
+}
+
+// WriteManifests writes Kubernetes objects as one ordered document stream.
+func WriteManifests(tb testing.TB, root, rel string, objects ...runtime.Object) {
+	tb.Helper()
+	WriteFile(tb, root, rel, manifesttest.Manifests(objects...))
 }
 
 // WriteFileAt writes body to path (absolute or cwd-relative), creating
@@ -66,13 +76,20 @@ func CopyTree(tb testing.TB, src, dst string) {
 	}
 }
 
-// WriteTree writes files beneath a symlink-resolved temporary directory.
-func WriteTree(tb testing.TB, files map[string]string) string {
+// TempDir resolves temporary-directory aliases so artifact paths and source roots agree.
+func TempDir(tb testing.TB) string {
 	tb.Helper()
 	root, err := filepath.EvalSymlinks(tb.TempDir())
 	if err != nil {
 		tb.Fatalf("evalsymlinks tempdir: %v", err)
 	}
+	return root
+}
+
+// WriteTree writes files beneath a symlink-resolved temporary directory.
+func WriteTree(tb testing.TB, files map[string]string) string {
+	tb.Helper()
+	root := TempDir(tb)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		WriteFile(tb, root, name, files[name])
 	}

@@ -3,20 +3,18 @@ package manifest
 import (
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 func TestSplitDocs(t *testing.T) {
 	t.Parallel()
-	data := []byte(`
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: a, namespace: ns}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: b, namespace: ns}
-`)
+	data := []byte(
+		manifesttest.Manifests(manifesttest.ConfigMap("ns", "a", nil), manifesttest.ConfigMap("ns", "b", nil)),
+	)
 	docs, err := splitDocMaps(data)
 	assert.FatalIf(t, err != nil, "SplitDocs: %v", err)
 	assert.FatalIf(t, len(docs) != 2, "expected 2 docs, got %d", len(docs))
@@ -36,17 +34,18 @@ metadata: {name: b, namespace: ns}
 // apps/media/sonarr/app/helmrelease.yaml.
 func TestSplitDocs_AliasAsMapKey(t *testing.T) {
 	t.Parallel()
-	data := []byte(`
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: &app sonarr
-spec:
-  values:
-    controllers:
-      *app :
-        replicas: 2
-`)
+	data := []byte(
+		manifesttest.YAML(
+			&helmv2.HelmRelease{
+				Name: "sonarr",
+				Spec: helmv2.HelmReleaseSpec{
+					Values: manifesttest.JSON(
+						map[string]any{"controllers": map[string]any{"sonarr": map[string]any{"replicas": 2}}},
+					),
+				},
+			},
+		),
+	)
 	docs, err := splitDocMaps(data)
 	assert.FatalIf(t, err != nil, "SplitDocs: %v", err)
 	assert.FatalIf(t, len(docs) != 1, "expected 1 doc, got %d", len(docs))

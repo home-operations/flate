@@ -3,6 +3,8 @@ package kustomize
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -10,22 +12,24 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 //nolint:paralleltest,tparallel // Subtests finish clone checks before the parent reuses the shared original.
 func TestDocumentDependencies_PreservesFields(t *testing.T) {
 	t.Parallel()
-	docs, err := testutil.SplitDocs([]byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: consumer, namespace: apps}
-spec:
-  path: ./app
-  dependsOn:
-  - {name: plain, namespace: shared, readyExpr: 'dep.metadata.name == "plain"'}
-  - {name: '${PREFIX}config', readyExpr: 'dep.metadata.name == "prod-config"'}
-  - {name: '${PREFIX}tail', namespace: '${NS}'}
-`))
+	consumer := manifesttest.Kustomization("apps", "consumer", "./app")
+	consumer.Spec.DependsOn = []kustomizev1.DependencyReference{
+		{Name: "plain", Namespace: "shared", ReadyExpr: "dep.metadata.name == \"plain\""},
+		{Name: "${PREFIX}config", ReadyExpr: "dep.metadata.name == \"prod-config\""},
+		{Name: "${PREFIX}tail", Namespace: "${NS}"},
+	}
+	docs, err := testutil.SplitDocs(
+		[]byte(
+			manifesttest.YAML(consumer),
+		),
+	)
 	assert.NoError(t, err)
 	parsed, err := manifest.ParseDoc(docs[0], manifest.ParseDocOptions{})
 	assert.NoError(t, err)
@@ -34,7 +38,11 @@ spec:
 	data, err := values.SubstitutionDocument(manifest.DocOccurrence{Document: docs[0]}, false)
 	assert.NoError(t, err)
 	assert.FatalIf(t, data != nil || parsed.Object != original, "%s", "no-op preparation replaced object")
-	other := &manifest.RawObject{APIVersion: "v1", Kind: manifest.KindConfigMap, Name: "config"}
+	other := &manifest.RawObject{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       manifest.KindConfigMap,
+		Name:       "config",
+	}
 	otherDoc := testutil.ObjectDocument(other)
 	literal, err := values.SubstitutionDocument(manifest.DocOccurrence{Document: otherDoc}, true)
 	assert.NoError(t, err)

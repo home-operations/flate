@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
 	"github.com/home-operations/flate/internal/engine/schedule"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -24,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -215,11 +218,11 @@ func TestReconcile_EffectiveSubstitutionDiagnostics(t *testing.T) {
 func TestReconcile_StampedSubstitutionExclusion(t *testing.T) {
 	t.Parallel()
 	c, s, root := newControllerWithFixture(t)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {greeting: '${ARR[@]}'}\n",
+		manifesttest.ConfigMap("", "hello", map[string]string{"greeting": "${ARR[@]}"}),
 	)
 	ks := &manifest.Kustomization{
 		Name:      "apps",
@@ -296,18 +299,16 @@ func TestReconcile_ImmutableRootChangedRemoteLiteral(t *testing.T) {
 		if changed.Load() {
 			literal = "after"
 		}
-		fmt.Fprintf(
+		fmt.Fprint(
 			w,
-			"apiVersion: v1\n"+
-				"kind: ConfigMap\n"+
-				"metadata: {name: output, namespace: apps}\n"+
-				"data: {value: '${VALUE}', literal: %s}\n",
-			literal,
+			manifesttest.YAML(
+				manifesttest.ConfigMap("apps", "output", map[string]string{"value": "${VALUE}", "literal": literal}),
+			),
 		)
 	}))
 	t.Cleanup(server.Close)
 	fixture, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: ["+server.URL+"/resource.yaml]\n")
+	testutil.WriteFile(t, root, "apps/kustomization.yaml", manifesttest.Resources(server.URL+"/resource.yaml"))
 	freezeSourceForTest(t, st)
 	cacheDir := t.TempDir()
 	open := func() (*Controller, func()) {
@@ -407,21 +408,16 @@ func testReconcileEffectiveSubstitutionsCase(
 	c := New(s, fixture.Tasks, fixture.Trees)
 	c.Configure(Options{Cache: fixture.Cache}, sourcecache.RetryConfig{})
 	c.StartLifecycle()
-	metadata := "{name: hello, namespace: default}"
+	expression := testCaseInput.expression
+	cm := manifesttest.ConfigMap("default", "hello", map[string]string{"greeting": expression})
+	child := &kustomizev1.Kustomization{Name: cm.Name, Namespace: cm.Namespace}
+	child.Spec.Path = "./child"
+	child.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: expression, Namespace: expression}}
 	if testCaseInput.disabled {
-		metadata = "{name: hello, namespace: default, annotations: {kustomize.toolkit.fluxcd.io/substitute: disabled}}"
+		cm.Annotations = map[string]string{manifest.SubstituteAnnotationKey: kustomizev1.DisabledValue}
+		child.Annotations = cm.Annotations
 	}
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/cm.yaml",
-		fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: %s\ndata: {greeting: %q}\n---\n"+
-				"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: %s\n"+
-				"spec:\n  path: ./child\n  dependsOn: [{name: %q, namespace: %q}]\n",
-			metadata, testCaseInput.expression, metadata, testCaseInput.expression, testCaseInput.expression,
-		),
-	)
+	testutil.WriteManifests(t, root, "apps/cm.yaml", cm, child)
 	ks := &manifest.Kustomization{
 		Name: "apps", Namespace: "flux-system", Path: "./apps",
 		SourceRef: kustomizev1.CrossNamespaceSourceReference{
@@ -529,14 +525,11 @@ func testReconcileEffectiveSubstitutionDiagnosticsCase(
 	if testCaseInput.strict {
 		expression = "${USED:=${MISSING}}"
 	}
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/cm.yaml",
-		fmt.Sprintf(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hello}\ndata: {greeting: %q}\n",
-			expression,
-		),
+		manifesttest.ConfigMap("", "hello", map[string]string{"greeting": expression}),
 	)
 	kind := manifest.KindConfigMap
 	if testCaseInput.bad != nil {

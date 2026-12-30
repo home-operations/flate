@@ -71,7 +71,7 @@ func BenchmarkChartValues_PinnedSource(b *testing.B) {
 			b,
 			dir,
 			names[i],
-			fmt.Sprintf("layer-%d:\n  key: value-%d\nshared:\n  nested-%d: %d\n", i, i, i, i),
+			benchmarkLayerValues(i),
 		)
 	}
 	owner := cachetest.New(b, "", sourcecache.New)

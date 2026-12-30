@@ -9,6 +9,8 @@ import (
 	"testing/fstest"
 	"testing/synctest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -64,12 +66,7 @@ func testDAGDispatchWithdrawalNotificationDrainCase(
 		child := &manifest.Kustomization{Name: k.Name, Namespace: k.Namespace}
 		s.RecordEmitted(p, &store.Emission{Children: []store.Child{{Obj: child}}, Complete: true}, nil)
 		_, _, late := s.GetEmission(k)
-		doc := map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata":   map[string]any{"name": "late", "namespace": "apps"},
-			"data":       map[string]any{"value": "private"},
-		}
+		doc := manifesttest.Document(manifesttest.ConfigMap("apps", "late", map[string]string{"value": "private"}))
 		parseChildrenForTestResult1 := parseChildrenForTest(k, []map[string]any{doc}, manifest.ParseDocOptions{})
 		children, retained := parseChildrenForTestResult1.Children, parseChildrenForTestResult1.Documents
 		late.Children, late.Manifests = children, testutil.DocumentOccurrences(retained)

@@ -1,12 +1,16 @@
 package loader
 
 import (
+	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 
 	"sigs.k8s.io/kustomize/api/types"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -73,100 +78,94 @@ func TestMaterializeGeneratorData_ActualKeySet(t *testing.T) {
 	}
 }
 
+type generatorDataCase struct {
+	name, kind, namespace, value, want                     string
+	input                                                  types.KvPairSources
+	unreadable, existing, symlink, external, escape, probe bool
+}
+
 func TestFinalizeIndex_GeneratorData(t *testing.T) {
 	t.Parallel()
 	const encrypted = "ENC[AES256_GCM,data:fixture,iv:x,tag:y,type:str]"
-	for _, tc := range []struct {
-		name, kind, namespace, input, value, want              string
-		unreadable, existing, symlink, external, escape, probe bool
-	}{
-		{name: "unreached_probe", kind: "configMap", input: "literals: [VALUE=fixture]", external: true, probe: true},
-		{name: "outside_flux_graph", kind: "configMap", input: "literals: [VALUE=fixture]", want: "fixture", external: true},
-		{name: "missing_file", kind: "configMap", input: "files: [VALUE=missing.txt]"},
-		{name: "outside_root", kind: "configMap", input: "files: [VALUE=../../../outside.txt]"},
-		{name: "resource_outside_root", kind: "configMap", input: "literals: [VALUE=outside]", escape: true},
-		{name: "symlink_escape", kind: "configMap", input: "files: [VALUE=escape.txt]", symlink: true},
-		{name: "implicit document", kind: "configMap", input: "files: [VALUE=../input.txt]", value: "fixture", want: "fixture"},
-		{name: "normalized environment", kind: "configMap", input: "env: ../input.txt", value: "VALUE=fixture", want: "fixture"},
-		{name: "inside_root", kind: "configMap", input: "files: [VALUE=../input.txt]", value: "fixture", want: "fixture"},
-		{name: "outer_namespace", kind: "configMap", namespace: "namespace: outer\n", input: "literals: [VALUE=fixture]", want: "fixture"},
-		{name: "real_object_wins", kind: "configMap", input: "literals: [VALUE=generated]", existing: true, want: "real"},
-		{name: "sops_configmap_unreadable", kind: "configMap", input: "envs: [../input.txt]", value: "VALUE=" + encrypted, unreadable: true},
-		{name: "sops_projected_namespace", kind: "secret", namespace: "namespace: outer\n", input: "envs: [../input.txt]", value: "VALUE=" + encrypted, unreadable: true},
-		{name: "sops_secret_unreadable", kind: "secret", input: "envs: [../input.txt]", value: "VALUE=" + encrypted, unreadable: true},
-		{name: "sops_secret_preserved", kind: "secret", input: "files: [VALUE=../input.txt]", value: encrypted, unreadable: true},
-		{name: "yaml document", kind: "secret", input: "files: [VALUE=../input.txt]", value: "sops:\n  mac: ENC[fixture]\n", unreadable: true},
-		{name: "json document", kind: "secret", input: "files: [VALUE=../input.txt]", value: `{"sops": {"mac": "ENC[fixture]"}}`, unreadable: true},
-		{name: "dotenv document", kind: "secret", input: "files: [VALUE=../input.txt]", value: "sops_mac=ENC[fixture]", unreadable: true},
-		{name: "shortest ini document", kind: "secret", input: "files: [VALUE=../input.txt]", value: "[sops]", unreadable: true},
-		{name: "configmap document", kind: "configMap", input: "files: [VALUE=../input.txt]", value: "sops_mac=ENC[fixture]", want: "sops_mac=ENC[fixture]"},
-		{name: "disabled document", kind: "secret", input: "files: [VALUE=../input.txt]", value: "sops_mac=ENC[fixture]", unreadable: true},
-		{name: "cleartext_preserved", kind: "secret", input: "files: [VALUE=../input.txt]", value: "fixture", want: "fixture"},
-		{name: "ciphertext literal", kind: "configMap", input: "literals: ['VALUE=" + encrypted + "']", unreadable: true},
-		{name: "ciphertext file", kind: "secret", input: "files: [VALUE=../input.txt]", value: encrypted, unreadable: true},
-		{name: "literal prefix", kind: "configMap", input: "envs: [../input.txt]", value: "VALUE=documentation: " + encrypted, want: "documentation: " + encrypted},
-		{name: "embedded yaml", kind: "secret", input: "files: [VALUE=../input.txt]", value: "enabled: " + encrypted + "\n", want: "enabled: " + encrypted + "\n"},
-		{name: "partial framing", kind: "configMap", input: "literals: ['VALUE=ENC[AES256_GCM,data:fixture]']", want: "ENC[AES256_GCM,data:fixture]"},
-		{name: "encoded-looking plaintext", kind: "configMap", input: "files: [VALUE=../input.txt]", value: base64.StdEncoding.EncodeToString([]byte(encrypted)), want: base64.StdEncoding.EncodeToString([]byte(encrypted))},
-		{name: "encoded-looking secret", kind: "secret", input: "files: [VALUE=../input.txt]", value: base64.StdEncoding.EncodeToString([]byte(encrypted)), want: base64.StdEncoding.EncodeToString([]byte(encrypted))},
+	fromFile := types.KvPairSources{FileSources: []string{"VALUE=../input.txt"}}
+	fromEnv := types.KvPairSources{EnvSources: []string{"../input.txt"}}
+	document := map[string]map[string]string{"sops": {"mac": "ENC[fixture]"}}
+	jsonDocument, err := json.MarshalIndent(document, "", "  ")
+	assert.NoError(t, err)
+	embedded := manifesttest.YAML(map[string]string{"enabled": encrypted})
+	for _, tc := range []generatorDataCase{
+		{name: "unreached_probe", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=fixture"}}, external: true, probe: true},
+		{name: "outside_flux_graph", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=fixture"}}, want: "fixture", external: true},
+		{name: "missing_file", kind: manifest.KindConfigMap, input: types.KvPairSources{FileSources: []string{"VALUE=missing.txt"}}},
+		{name: "outside_root", kind: manifest.KindConfigMap, input: types.KvPairSources{FileSources: []string{"VALUE=../../../outside.txt"}}},
+		{name: "resource_outside_root", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=outside"}}, escape: true},
+		{name: "symlink_escape", kind: manifest.KindConfigMap, input: types.KvPairSources{FileSources: []string{"VALUE=escape.txt"}}, symlink: true},
+		{name: "implicit document", kind: manifest.KindConfigMap, input: fromFile, value: "fixture", want: "fixture"},
+		{name: "normalized environment", kind: manifest.KindConfigMap, input: types.KvPairSources{EnvSource: "../input.txt"}, value: "VALUE=fixture", want: "fixture"},
+		{name: "inside_root", kind: manifest.KindConfigMap, input: fromFile, value: "fixture", want: "fixture"},
+		{name: "outer_namespace", kind: manifest.KindConfigMap, namespace: "outer", input: types.KvPairSources{LiteralSources: []string{"VALUE=fixture"}}, want: "fixture"},
+		{name: "real_object_wins", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=generated"}}, existing: true, want: "real"},
+		{name: "sops_configmap_unreadable", kind: manifest.KindConfigMap, input: fromEnv, value: "VALUE=" + encrypted, unreadable: true},
+		{name: "sops_projected_namespace", kind: manifest.KindSecret, namespace: "outer", input: fromEnv, value: "VALUE=" + encrypted, unreadable: true},
+		{name: "sops_secret_unreadable", kind: manifest.KindSecret, input: fromEnv, value: "VALUE=" + encrypted, unreadable: true},
+		{name: "sops_secret_preserved", kind: manifest.KindSecret, input: fromFile, value: encrypted, unreadable: true},
+		{name: "yaml document", kind: manifest.KindSecret, input: fromFile, value: manifesttest.YAML(document), unreadable: true},
+		{name: "json document", kind: manifest.KindSecret, input: fromFile, value: string(jsonDocument), unreadable: true},
+		{name: "dotenv document", kind: manifest.KindSecret, input: fromFile, value: "sops_mac=ENC[fixture]", unreadable: true},
+		{name: "shortest ini document", kind: manifest.KindSecret, input: fromFile, value: "[sops]", unreadable: true},
+		{name: "configmap document", kind: manifest.KindConfigMap, input: fromFile, value: "sops_mac=ENC[fixture]", want: "sops_mac=ENC[fixture]"},
+		{name: "disabled document", kind: manifest.KindSecret, input: fromFile, value: "sops_mac=ENC[fixture]", unreadable: true},
+		{name: "cleartext_preserved", kind: manifest.KindSecret, input: fromFile, value: "fixture", want: "fixture"},
+		{name: "ciphertext literal", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=" + encrypted}}, unreadable: true},
+		{name: "ciphertext file", kind: manifest.KindSecret, input: fromFile, value: encrypted, unreadable: true},
+		{name: "literal prefix", kind: manifest.KindConfigMap, input: fromEnv, value: "VALUE=documentation: " + encrypted, want: "documentation: " + encrypted},
+		{name: "embedded yaml", kind: manifest.KindSecret, input: fromFile, value: embedded, want: embedded},
+		{name: "partial framing", kind: manifest.KindConfigMap, input: types.KvPairSources{LiteralSources: []string{"VALUE=ENC[AES256_GCM,data:fixture]"}}, want: "ENC[AES256_GCM,data:fixture]"},
+		{name: "encoded-looking plaintext", kind: manifest.KindConfigMap, input: fromFile, value: base64.StdEncoding.EncodeToString([]byte(encrypted)), want: base64.StdEncoding.EncodeToString([]byte(encrypted))},
+		{name: "encoded-looking secret", kind: manifest.KindSecret, input: fromFile, value: base64.StdEncoding.EncodeToString([]byte(encrypted)), want: base64.StdEncoding.EncodeToString([]byte(encrypted))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testFinalizeIndexGeneratorDataCase1(t, &tc, encrypted)
+			tc.checkIndex(t, encrypted)
 		})
 	}
 }
 
-func testFinalizeIndexGeneratorDataCase1(t *testing.T, tc *struct {
-	name       string
-	kind       string
-	namespace  string
-	input      string
-	value      string
-	want       string
-	unreadable bool
-	existing   bool
-	symlink    bool
-	external   bool
-	escape     bool
-	probe      bool
-}, encrypted string,
+func (tc *generatorDataCase) writeGenerators(
+	t *testing.T,
+	root string,
+	pkg *types.Kustomization,
+	generators ...types.GeneratorArgs,
 ) {
 	t.Helper()
+	for i := range generators {
+		if tc.kind == manifest.KindSecret {
+			pkg.SecretGenerator = append(pkg.SecretGenerator, types.SecretArgs{GeneratorArgs: generators[i]})
+		} else {
+			pkg.ConfigMapGenerator = append(pkg.ConfigMapGenerator, types.ConfigMapArgs{GeneratorArgs: generators[i]})
+		}
+	}
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.YAML(pkg))
+}
 
+func (tc *generatorDataCase) checkIndex(t *testing.T, encrypted string) {
+	t.Helper()
 	parent := t.TempDir()
 	root := filepath.Join(parent, "repo")
+	dir := filepath.Join(root, "apps", "a")
 	testutil.WriteFile(t, parent, "outside.txt", "OUTSIDE")
 	testutil.WriteFile(t, root, "apps/input.txt", tc.value)
-	input := tc.input
-	additional := ""
-	if tc.unreadable {
-		additional = ", 'ZULU=" + encrypted + "', 'ALPHA=" + encrypted + "'"
-	}
-	if strings.HasPrefix(input, "literals: [") {
-		input = strings.TrimSuffix(input, "]") + ", CLEAR=readable" + additional + "]"
-	} else {
-		input += "\n  literals: [CLEAR=readable" + additional + "]"
-	}
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/a/kustomization.yaml", tc.
-			namespace+tc.kind+"Generator:\n- name: input\n  namespace: inner\n  "+input+"\n- name: sibling\n  namespace: inner\n  literals: [VALUE=sibling]\n",
-	)
+	input := types.GeneratorArgs{Name: "input", Namespace: "inner", KvPairSources: tc.input}
+	sibling := types.GeneratorArgs{Name: "sibling", Namespace: "inner", LiteralSources: []string{"VALUE=sibling"}}
 	if tc.escape {
-		testutil.WriteFile(
-			t,
-			parent,
-			"outside/kustomization.yaml", tc.
-				kind+"Generator:\n- name: input\n  namespace: inner\n  "+tc.input+"\n",
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"apps/a/kustomization.yaml",
-			"resources: [../../../outside]\n"+tc.kind+"Generator:\n- name: sibling\n  namespace: inner\n  literals: [VALUE=sibling]\n",
-		)
+		tc.writeGenerators(t, filepath.Join(parent, "outside"), &types.Kustomization{}, input)
+		tc.writeGenerators(t, dir, &types.Kustomization{Resources: []string{"../../../outside"}}, sibling)
+	} else {
+		input.LiteralSources = append(slices.Clone(input.LiteralSources), "CLEAR=readable")
+		if tc.unreadable {
+			input.LiteralSources = append(input.LiteralSources, "ZULU="+encrypted, "ALPHA="+encrypted)
+		}
+		tc.writeGenerators(t, dir, &types.Kustomization{Namespace: tc.namespace}, input, sibling)
 	}
 	if tc.symlink {
 		if err := os.Symlink(
@@ -186,15 +185,7 @@ func testFinalizeIndexGeneratorDataCase1(t *testing.T, tc *struct {
 		st.AddObject(&manifest.GitRepository{Name: "external", Namespace: "flux-system"})
 	}
 	st.AddObject(ks)
-	kind := manifest.KindConfigMap
-	if tc.kind == "secret" {
-		kind = manifest.KindSecret
-	}
-	ns := "inner"
-	if tc.namespace != "" {
-		ns = "outer"
-	}
-	id := manifest.NamedResource{Kind: kind, Namespace: ns, Name: "input"}
+	id := manifest.NamedResource{Kind: tc.kind, Namespace: cmp.Or(tc.namespace, "inner"), Name: "input"}
 	if tc.existing {
 		st.AddObject(
 			&manifest.ConfigMap{Name: id.Name, Namespace: id.Namespace, Data: map[string]any{"VALUE": "real"}},
@@ -205,60 +196,43 @@ func testFinalizeIndexGeneratorDataCase1(t *testing.T, tc *struct {
 	admitForTest(st, root)
 	l.mountSources()
 	if tc.probe {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/a/release.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: excluded}\nspec: {suspend: true}\n",
+			&helmv2.HelmRelease{Name: "excluded", Spec: helmv2.HelmReleaseSpec{Suspend: true}},
 		)
 		testutil.WriteFile(
 			t,
 			root,
 			"apps/a/kustomization.yaml",
-			"resources: [release.yaml]\nconfigMapGenerator:\n- name: input\n  namespace: inner\n  literals: [VALUE=fixture]\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"release.yaml"},
+					ConfigMapGenerator: []types.ConfigMapArgs{
+						{Name: "input", Namespace: "inner", LiteralSources: []string{"VALUE=fixture"}},
+					},
+				},
+			),
 		)
 		l.documents.read(filepath.Join(root, "apps", "a"))
 	} else if _, err := l.Load(t.Context(), filepath.Join(root, "apps", "a"), manifest.NamedResource{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	testFinalizeIndexGeneratorDataCase1Tail(
-		t,
-		&testFinalizeIndexGeneratorDataCase1TailInputs{
-			l:    &l,
-			root: &root,
-			tc:   &tc,
-			st:   &st,
-			id:   &id,
-			kind: &kind,
-			ks:   &ks,
-		},
-	)
+	assert.NoError(t, l.FinalizeIndex(t.Context(), root, true))
+	tc.checkProductions(t, l, ks, id)
 }
 
-func testFinalizeIndexGeneratorDataCase1Part1(t *testing.T, tc **struct {
-	name       string
-	kind       string
-	namespace  string
-	input      string
-	value      string
-	want       string
-	unreadable bool
-	existing   bool
-	symlink    bool
-	external   bool
-	escape     bool
-	probe      bool
-}, kind *string, obj manifest.Data,
-) {
+func (tc *generatorDataCase) checkData(t *testing.T, obj manifest.Data) {
 	t.Helper()
-	want := (*tc).want
-	if (*tc).unreadable {
-		want = strings.TrimPrefix((*tc).value, "VALUE=")
+	want := tc.want
+	if tc.unreadable {
+		want = strings.TrimPrefix(tc.value, "VALUE=")
 		if want == "" {
 			want = "ENC[AES256_GCM,data:fixture,iv:x,tag:y,type:str]"
 		}
 	}
-	if (*kind) == manifest.KindSecret {
+	if tc.kind == manifest.KindSecret {
 		want = base64.StdEncoding.EncodeToString([]byte(want))
 	}
 	var got, clearValue any
@@ -268,9 +242,9 @@ func testFinalizeIndexGeneratorDataCase1Part1(t *testing.T, tc **struct {
 	case *manifest.Secret:
 		got, clearValue = o.Data["VALUE"], o.Data["CLEAR"]
 	}
-	if !(*tc).existing {
+	if !tc.existing {
 		wantClear := "readable"
-		if (*kind) == manifest.KindSecret {
+		if tc.kind == manifest.KindSecret {
 			wantClear = base64.StdEncoding.EncodeToString([]byte(wantClear))
 		}
 		assert.FatalIf(t, clearValue != wantClear,
@@ -281,85 +255,51 @@ func testFinalizeIndexGeneratorDataCase1Part1(t *testing.T, tc **struct {
 	}
 }
 
-type testFinalizeIndexGeneratorDataCase1TailInputs struct {
-	l **Loader
-
-	root *string
-
-	tc **struct {
-		name string
-
-		kind string
-
-		namespace string
-
-		input string
-
-		value      string
-		want       string
-		unreadable bool
-		existing   bool
-		symlink    bool
-		external   bool
-		escape     bool
-		probe      bool
-	}
-
-	st **store.
-		Store
-
-	id *manifest.
-		NamedResource
-
-	kind *string
-
-	ks **manifest.
-		Kustomization
-}
-
-func testFinalizeIndexGeneratorDataCase1Tail(t *testing.T, inputs *testFinalizeIndexGeneratorDataCase1TailInputs) {
+func (tc *generatorDataCase) checkProductions(
+	t *testing.T,
+	l *Loader,
+	ks *manifest.Kustomization,
+	id manifest.NamedResource,
+) {
 	t.Helper()
+	st := l.Store
+	if tc.probe {
+		assert.FatalIf(t, st.GetObject(id) != nil, "%s", "unreached generator was materialized")
 
-	if err := (*inputs.l).FinalizeIndex(t.Context(), (*inputs.root), true); err != nil {
-		t.Fatal(err)
-	}
-	if (*inputs.tc).probe {
-		assert.FatalIf(t, (*inputs.st).GetObject((*inputs.id)) != nil, "%s", "unreached generator was materialized")
-
-		if _, indexed := (*inputs.l).Index.Lookup(testutil.HelmReleaseID("", "excluded")); indexed {
+		if _, indexed := l.Index.Lookup(testutil.HelmReleaseID("", "excluded")); indexed {
 			t.Fatal("unreached generator scope indexed its application")
 		}
 		return
 	}
-	obj := values.NewStoreProvider((*inputs.st), manifest.NamedResource{}).Lookup((*inputs.id)).Data
+	obj := values.NewStoreProvider(st, manifest.NamedResource{}).Lookup(id).Data
 	assert.FatalIf(
 		t,
-		!(*inputs.tc).existing && (*inputs.st).GetObject((*inputs.id)) != nil,
+		!tc.existing && st.GetObject(id) != nil,
 		"%s",
 		"generator lookup entered canonical inventory",
 	)
 
-	if (*inputs.tc).want == "" && !(*inputs.tc).unreadable {
+	if tc.want == "" && !tc.unreadable {
 		assert.FatalIf(t, obj != nil,
 			"failed generator materialized: %+v", obj)
 	} else {
-		testFinalizeIndexGeneratorDataCase1Part1(t, inputs.tc, inputs.kind, obj)
+		tc.checkData(t, obj)
 	}
-	if obj != nil && !(*inputs.tc).existing {
+	if obj != nil && !tc.existing {
 		want := []string{"CLEAR", "VALUE"}
-		if (*inputs.tc).unreadable {
+		if tc.unreadable {
 			want = []string{"ALPHA", "CLEAR", "VALUE", "ZULU"}
 		}
-		references := (*inputs.l).Index.Records[*inputs.id].ReferenceData
+		references := l.Index.Records[id].ReferenceData
 		assert.Equal(t, len(references), 1)
 		assert.Diff(t, references[0].Keys, manifest.KeySet{Names: want, Complete: true})
 	}
-	if (*inputs.tc).unreadable {
+	if tc.unreadable {
 		var reads store.ReadSet
-		reads.Init((*inputs.st), (*inputs.ks).Named(), nil)
+		reads.Init(st, ks.Named(), nil)
 		reads.GetObject(reads.ID())
 		defer reads.Close()
-		input := values.NewStoreProvider(&reads, reads.ID()).Lookup((*inputs.id))
+		input := values.NewStoreProvider(&reads, reads.ID()).Lookup(id)
 		assert.FatalIf(
 			t,
 			input.Data == nil,
@@ -367,22 +307,22 @@ func testFinalizeIndexGeneratorDataCase1Tail(t *testing.T, inputs *testFinalizeI
 			"captured generator data missing",
 		)
 
-		if got := (*inputs.st).Warnings(); len(got) != 0 {
+		if got := st.Warnings(); len(got) != 0 {
 			t.Fatalf("unaccepted lookup published warnings: %+v", got)
 		}
 		result := values.Resolve(
 			&values.ResolveRequest{
-				Reference: manifest.Reference{NamedResource: *inputs.id, Use: "substituteFrom"},
+				Reference: manifest.Reference{NamedResource: id, Use: "substituteFrom"},
 				Facts:     input,
 			},
 		)
 		assert.NoError(t, result.Err())
 		result.ReportWarnings(&reads)
 		reads.Accept(store.AssessmentReconciled)
-		assert.Diff(t, (*inputs.st).Warnings(), []manifest.Warning{
+		assert.Diff(t, st.Warnings(), []manifest.Warning{
 			{
 				Category: manifest.WarnUnresolvedSubstitution,
-				Message:  "substituteFrom " + inputs.id.String() + " has unreadable variables: ALPHA, VALUE, ZULU; supply a readable document",
+				Message:  "substituteFrom " + id.String() + " has unreadable variables: ALPHA, VALUE, ZULU; supply a readable document",
 				Count:    1,
 			},
 		})
@@ -391,12 +331,12 @@ func testFinalizeIndexGeneratorDataCase1Tail(t *testing.T, inputs *testFinalizeI
 		assert.Equal(t, value, manifest.DataValue{Found: true, Encrypted: true})
 	}
 	var owners []manifest.NamedResource
-	if !(*inputs.tc).external && !(*inputs.tc).escape {
-		owners = []manifest.NamedResource{(*inputs.ks).Named()}
+	if !tc.external && !tc.escape {
+		owners = []manifest.NamedResource{ks.Named()}
 	}
 	var got []manifest.NamedResource
-	for valueIndex := range (*inputs.l).Index.Records[(*inputs.id)].Productions {
-		production := (*inputs.l).Index.Records[(*inputs.id)].Productions[valueIndex]
+	for valueIndex := range l.Index.Records[id].Productions {
+		production := l.Index.Records[id].Productions[valueIndex]
 		if production.Owner != (manifest.NamedResource{}) {
 			got = append(got, production.Owner)
 		}
@@ -405,11 +345,10 @@ func testFinalizeIndexGeneratorDataCase1Tail(t *testing.T, inputs *testFinalizeI
 	got = slices.Compact(got)
 	assert.FatalIf(t, !slices.Equal(got, owners),
 		"Production owners = %v, want %v", got, owners)
-	inputs.id.
-		Name = "sibling"
+	id.Name = "sibling"
 	assert.FatalIf(
 		t,
-		values.NewStoreProvider((*inputs.st), manifest.NamedResource{}).Lookup((*inputs.id)).Data == nil,
+		values.NewStoreProvider(st, manifest.NamedResource{}).Lookup(id).Data == nil,
 		"%s",
 		"failed generator stopped its sibling",
 	)

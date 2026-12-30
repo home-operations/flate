@@ -1,5 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: plex, namespace: media}
-data:
-  mode: {{ .Values.mode | default "plain" | quote }}

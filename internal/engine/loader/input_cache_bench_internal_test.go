@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
@@ -14,10 +16,10 @@ func BenchmarkInputCache_Restore(b *testing.B) {
 	files := fstest.MapFS{}
 	for i := range 128 {
 		files[fmt.Sprintf("object-%03d.yaml", i)] = &fstest.MapFile{
-			Data: fmt.Appendf(
-				nil,
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: object-%03d}\ndata: {value: before}\n",
-				i,
+			Data: []byte(
+				manifesttest.YAML(
+					manifesttest.ConfigMap("", "object-"+fmt.Sprintf("%03d", i), map[string]string{"value": "before"}),
+				),
 			),
 		}
 	}

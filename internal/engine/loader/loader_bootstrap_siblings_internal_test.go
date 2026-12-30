@@ -4,55 +4,76 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestLoader_DiscoveryPicksUpBootstrapSiblingKS(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "repositories/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ./source.yaml
-generators: ["# flux-entry.yaml"]
-`)
-	testutil.WriteFile(t, dir, "repositories/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: chart
-  namespace: flux-system
-spec:
-  url: oci://example.com/chart
-  ref:
-    tag: 1.0.0
-`)
 	testutil.WriteFile(
 		t,
 		dir,
-		"repositories/# flux-entry.yaml",
-		testutil.KustomizationYAML(
-			"flux-entry-repos",
-			"flux-system",
-			"  path: ./repositories\n  sourceRef:\n    kind: GitRepository\n    name: cluster\n  interval: 10m\n",
+		"repositories/kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"./source.yaml"},
+				Generators: []string{"# flux-entry.yaml"},
+			},
 		),
 	)
-	testutil.WriteFile(t, dir, "repositories/stray-hr.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: stray
-  namespace: flux-system
-spec:
-  chartRef:
-    kind: OCIRepository
-    name: chart
-    namespace: flux-system
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"repositories/source.yaml",
+		manifesttest.YAML(
+			&sourcev1.OCIRepository{
+				Name:      "chart",
+				Namespace: "flux-system",
+				Spec: sourcev1.OCIRepositorySpec{
+					URL:       "oci://example.com/chart",
+					Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+				},
+			},
+		),
+	)
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"flux-entry-repos",
+		"./repositories",
+		manifesttest.GitSource("", "cluster"),
+	)
+	owner.Spec.Interval.Duration = 10 * time.Minute
+	testutil.WriteManifests(t, dir, "repositories/# flux-entry.yaml", owner)
+	testutil.WriteManifests(
+		t,
+		dir,
+		"repositories/stray-hr.yaml",
+		&helmv2.HelmRelease{
+			Name:      "stray",
+			Namespace: "flux-system",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{
+					Kind:      sourcev1.OCIRepositoryKind,
+					Name:      "chart",
+					Namespace: "flux-system",
+				},
+			},
+		},
+	)
 
 	s := store.New()
 	l := loaderFixture(s, nil)
@@ -95,21 +116,21 @@ spec:
 func TestLoader_BootstrapSiblingScanDedupesWithResources(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ./entry.yaml
-`)
 	testutil.WriteFile(
 		t,
 		dir,
-		"entry.yaml",
-		testutil.KustomizationYAML(
-			"entry",
-			"flux-system",
-			"  path: ./\n  sourceRef:\n    kind: GitRepository\n    name: cluster\n  interval: 10m\n",
+		"kustomization.yaml",
+		manifesttest.YAML(
+			types.Kustomization{
+				APIVersion: types.KustomizationVersion,
+				Kind:       types.KustomizationKind,
+				Resources:  []string{"./entry.yaml"},
+			},
 		),
 	)
+	entry := manifesttest.KustomizationFrom("flux-system", "entry", "./", manifesttest.GitSource("", "cluster"))
+	entry.Spec.Interval.Duration = 10 * time.Minute
+	testutil.WriteManifests(t, dir, "entry.yaml", entry)
 	s := store.New()
 	l := loaderFixture(s, nil)
 	l.SourceRoot = dir
@@ -132,20 +153,17 @@ func TestLoader_BootstrapSiblingHonorsKrmignore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, ".krmignore", "flux-entry.yaml\n")
-	testutil.WriteFile(t, dir, "kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: []
-`)
 	testutil.WriteFile(
 		t,
 		dir,
-		"flux-entry.yaml",
-		testutil.KustomizationYAML(
-			"ignored",
-			"flux-system",
-			"  path: ./\n  sourceRef:\n    kind: GitRepository\n    name: cluster\n  interval: 10m\n",
+		"kustomization.yaml",
+		manifesttest.Resources()+manifesttest.YAML(
+			types.Kustomization{APIVersion: types.KustomizationVersion, Kind: types.KustomizationKind},
 		),
 	)
+	ignored := manifesttest.KustomizationFrom("flux-system", "ignored", "./", manifesttest.GitSource("", "cluster"))
+	ignored.Spec.Interval.Duration = 10 * time.Minute
+	testutil.WriteManifests(t, dir, "flux-entry.yaml", ignored)
 	s := store.New()
 	l := loaderFixture(s, nil)
 	l.SourceRoot = dir

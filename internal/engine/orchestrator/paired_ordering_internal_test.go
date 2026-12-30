@@ -10,9 +10,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/change"
@@ -24,8 +30,8 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/internal/testutil/networktest"
-	"github.com/home-operations/flate/internal/testutil/testfixture"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -56,7 +62,7 @@ func testDeclarationReaderPair(t *testing.T, entry, missing bool) {
 	for side, content := range []string{"base", "head"} {
 		root := t.TempDir()
 		testutil.WriteFile(t, root, "app/trigger.txt", content)
-		testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
+		testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
 		tree, err := newTestOrchestrator(t, Tree{
 			RepoRoot: root,
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
@@ -265,22 +271,34 @@ func testPairedOrderingOwners(
 
 func assertHeadOnlyOrderingWork(t *testing.T, unrelatedCharts bool) {
 	t.Helper()
-	fixture := testfixture.Materialize(t, "readiness-parity", "helmrelease-rename-patch-target")
-	root := filepath.Join(fixture.Repo, "..", "helmrelease-rename")
+	root := testutil.ReleaseOrderingHistory(t, false)
 	baseRef := "HEAD~1"
 	if unrelatedCharts {
-		release, err := os.ReadFile(filepath.Join(root, "database", "db.yaml"))
-		assert.NoError(t, err)
-		failing := strings.Replace(string(release), "./chart", "./failing-chart", 1)
+		source := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster", Namespace: "flux-system"}
 		recipe, err := os.ReadFile(filepath.Join(root, "database", "kustomization.yaml"))
 		assert.NoError(t, err)
 		repo, err := git.PlainOpen(root)
 		assert.NoError(t, err)
 
-		testutil.WriteFile(t, root, "database/kustomization.yaml", "resources: [db.yaml, emitted.yaml]\n")
-		testutil.WriteFile(t, root, "database/emitted.yaml", strings.Replace(failing, "name: db", "name: emitted", 1))
-		testutil.WriteFile(t, root, "flux/unrelated.yaml", strings.Replace(failing, "name: db", "name: unrelated", 1))
-		testutil.WriteFile(t, root, "failing-chart/Chart.yaml", "apiVersion: v2\nname: failing\nversion: 1.0.0\n")
+		testutil.WriteFile(
+			t,
+			root,
+			"database/kustomization.yaml",
+			manifesttest.Resources("release.yaml", "emitted.yaml"),
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"database/emitted.yaml",
+			testutil.HelmRelease("emitted", "web", "./failing-chart", source),
+		)
+		testutil.WriteManifests(
+			t,
+			root,
+			"flux/unrelated.yaml",
+			testutil.HelmRelease("unrelated", "web", "./failing-chart", source),
+		)
+		testutil.WriteFile(t, root, "failing-chart/Chart.yaml", manifesttest.ChartMetadata("failing", "1.0.0"))
 		testutil.WriteFile(t, root, "failing-chart/templates/error.yaml", "{{ fail \"baseline chart executed\" }}\n")
 		testutil.GitCommitAll(t, repo, "base with unrelated charts", &git.CommitOptions{
 			Author: &object.Signature{Name: "Fixture", Email: "fixture@example.test"},
@@ -318,8 +336,7 @@ func assertHeadOnlyOrderingWork(t *testing.T, unrelatedCharts bool) {
 
 func TestRenderTrees_CanceledBaseOrderingComparison(t *testing.T) {
 	t.Parallel()
-	fixture := testfixture.Materialize(t, "readiness-parity", "helmrelease-required-base-failure")
-	root := filepath.Join(fixture.Repo, "..", "helmrelease-rename", "flux")
+	root := filepath.Join(testutil.ReleaseOrderingHistory(t, true), "flux")
 	cache := cachetest.New(t, "", sourcecache.New)
 	resolved, err := baseline.AutoResolve(t.Context(), baseline.Config{
 		Network: networktest.New(t), Path: root, Base: "HEAD~1", Cache: cache,
@@ -362,7 +379,7 @@ func TestQualifyOrdering_CanceledRoot(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			r := discoverRelativeOrderingPair(ctx, t, "ordering-relative-unrelated")
+			r := discoverRelativeOrderingPair(ctx, t, false)
 			base := r.results[0].Orchestrator
 			var err error
 			base.selection, err = selection.New(
@@ -385,7 +402,7 @@ func TestQualifyOrdering_CanceledRoot(t *testing.T) {
 func TestOrderingOwners_PreservesExecutionPreparation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := discoverRelativeOrderingPair(ctx, t, "ordering-relative-component")
+	r := discoverRelativeOrderingPair(ctx, t, true)
 	assert.NoError(t, r.qualifyReaders(ctx, 0))
 	base, head := r.results[0].Orchestrator, r.results[1].Orchestrator
 	var reads store.ReadSet
@@ -418,13 +435,74 @@ func TestOrderingOwners_PreservesExecutionPreparation(t *testing.T) {
 		"ordering comparison replaced the retained execution result")
 }
 
-func discoverRelativeOrderingPair(ctx context.Context, t *testing.T, fixtureName string) *Invocation {
+func discoverRelativeOrderingPair(ctx context.Context, t *testing.T, renameGate bool) *Invocation {
 	t.Helper()
-	fixture := testfixture.Materialize(t, "readiness-parity", fixtureName)
+	source := manifest.BootstrapSourceID
+	ref := manifesttest.GitSource(source.Namespace, source.Name)
+	gitSource := manifesttest.GitRepository(source.Namespace, source.Name, "https://example.test/readiness.git")
+	owner := manifesttest.KustomizationFrom(source.Namespace, "infra", "./infra", ref)
+	owner.Spec.Components = []string{"../shared"}
+	gate := manifesttest.KustomizationFrom(source.Namespace, "gate", "./gate", ref)
+	reader := manifesttest.KustomizationFrom(source.Namespace, "app", "./app", ref)
+	reader.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: gate.Name}}
+	component := types.Kustomization{
+		APIVersion: types.ComponentVersion,
+		Kind:       types.ComponentKind,
+		Resources:  []string{"gate.yaml"},
+	}
+	files := map[string]string{
+		"flux/entry.yaml":           manifesttest.Manifests(gitSource, owner, reader),
+		"shared/kustomization.yaml": manifesttest.YAML(component),
+		"shared/gate.yaml":          manifesttest.YAML(gate),
+	}
+	for _, name := range []string{owner.Name, gate.Name, reader.Name} {
+		files[name+"/kustomization.yaml"] = manifesttest.Resources("marker.yaml")
+		files[name+"/marker.yaml"] = manifesttest.YAML(manifesttest.ConfigMap(source.Namespace, name, nil))
+	}
+	plugin := manifesttest.Builtin(
+		"mark",
+		&builtins.LabelTransformerPlugin{
+			Labels:     map[string]string{"lane": "default"},
+			FieldSpecs: []types.FieldSpec{{Path: "metadata/labels", CreateIfNotPresent: true}},
+		},
+	)
+	files["infra/plugin/label.yaml"] = manifesttest.YAML(plugin)
+	files["infra/plugin/kustomization.yaml"] = manifesttest.YAML(
+		types.Kustomization{
+			Resources: []string{"label.yaml"},
+			Patches: []types.Patch{
+				{
+					Target: &types.Selector{Kind: "LabelTransformer", Name: "mark"},
+					Patch:  manifesttest.JSONPatch("replace", "/labels/lane", "updated"),
+				},
+			},
+		},
+	)
+	files["infra/kustomization.yaml"] = manifesttest.YAML(
+		types.Kustomization{Resources: []string{"marker.yaml"}, Transformers: []string{"plugin"}},
+	)
+	root, repo := testutil.TaggedTree(t, gitSource.Spec.URL, "base", files)
+	if renameGate {
+		gate.Name = "renamed-gate"
+		testutil.WriteManifests(t, root, "shared/gate.yaml", gate)
+	} else {
+		testutil.WriteManifests(
+			t,
+			root,
+			"app/marker.yaml",
+			manifesttest.ConfigMap(source.Namespace, reader.Name, map[string]string{"key": "change"}),
+		)
+	}
+	testutil.GitCommitAll(
+		t,
+		repo,
+		"change",
+		&git.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.invalid"}},
+	)
 	cache := cachetest.New(t, "", sourcecache.New)
 	network := networktest.New(t)
 	resolved, err := baseline.AutoResolve(ctx, baseline.Config{
-		Network: network, Path: filepath.Join(fixture.Repo, "flux"), Base: "HEAD~1", Cache: cache,
+		Network: network, Path: filepath.Join(root, "flux"), Base: "HEAD~1", Cache: cache,
 	})
 	assert.NoError(t, err)
 	r, err := NewInvocation(ctx, Config{
@@ -463,51 +541,31 @@ func (f *cancelOrderingRoot) ResolveRoot(
 func TestRenderTrees_PairedOrderingTargetTransfer(t *testing.T) {
 	t.Parallel()
 	const selfURL = "https://example.test/readiness.git"
-	const sourceRef = "  sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}\n"
-	const release = `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: db, namespace: web}
-spec:
-  interval: 1m
-  chart:
-    spec:
-      chart: ./chart
-      sourceRef: {kind: GitRepository, name: cluster, namespace: flux-system}
-`
-	files := map[string]string{
-		"entry/source.yaml": `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: cluster, namespace: flux-system}
-spec:
-  interval: 1m
-  url: ` + selfURL + `
-  ref: {branch: main}
-`,
-		"entry/database.yaml":  testutil.KustomizationYAML("database", "apps", "  path: ./database\n"+sourceRef),
-		"entry/alternate.yaml": testutil.KustomizationYAML("alternate", "apps", "  path: ./alternate\n"+sourceRef),
-		"entry/web.yaml":       testutil.KustomizationYAML("web", "apps", "  path: ./web\n"+sourceRef),
-		"database/kustomization.yaml": `resources: [release.yaml, cm.yaml]
-patches:
-  - target: {kind: HelmRelease, name: candidate}
-    patch: |-
-      - {op: replace, path: /metadata/name, value: db}
-`,
-		"database/release.yaml":        strings.Replace(release, "name: db", "name: candidate", 1),
-		"database/cm.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: config}\n",
-		"alternate/kustomization.yaml": "resources: [release.yaml]\n",
-		"alternate/release.yaml":       release,
-		"web/kustomization.yaml": `resources: [release.yaml]
-patches:
-  - target: {kind: HelmRelease, name: web}
-    patch: |-
-      - {op: add, path: /spec/dependsOn, value: [{name: db}]}
-`,
-		"web/release.yaml":        strings.Replace(release, "name: db", "name: web", 1),
-		"chart/Chart.yaml":        "apiVersion: v2\nname: readiness\nversion: 1.0.0\n",
-		"chart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: {{ .Release.Name }}}\n",
-	}
+	files := testutil.ReleaseOrderingFiles("apps", selfURL)
+	files["flux/alternate.yaml"] = manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"apps",
+			"alternate",
+			"./alternate",
+			manifesttest.GitSource("flux-system", "cluster"),
+		),
+	)
+	files["alternate/kustomization.yaml"] = manifesttest.Resources("release.yaml")
+	files["alternate/release.yaml"] = files["database/release.yaml"]
+	source := manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "cluster", Namespace: "flux-system"}
+	files["database/release.yaml"] = manifesttest.YAML(testutil.HelmRelease("candidate", "web", "./chart", source))
+	files["database/cm.yaml"] = manifesttest.YAML(manifesttest.ConfigMap("", "config", nil))
+	files["database/kustomization.yaml"] = manifesttest.YAML(types.Kustomization{
+		Resources: []string{"release.yaml", "cm.yaml"},
+		Patches: []types.Patch{
+			{
+				Target: &types.Selector{Kind: helmv2.HelmReleaseKind, Name: "candidate"},
+				Patch:  manifesttest.JSONPatch("replace", "/metadata/name", "db"),
+			},
+		},
+	})
 	const packageFile = "database/kustomization.yaml"
-	packages := [2]string{files[packageFile], "resources: [cm.yaml]\n"}
+	packages := [2]string{files[packageFile], manifesttest.Resources("cm.yaml")}
 	for _, tc := range []struct {
 		name     string
 		affected manifest.TreeSide
@@ -519,7 +577,7 @@ patches:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := writeWitness(t, files)
+			root := testutil.WriteTree(t, files)
 			testutil.WriteFile(t, root, packageFile, packages[1-tc.affected])
 			repo := testutil.GitInit(t, root)
 			_, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{selfURL}})
@@ -530,7 +588,7 @@ patches:
 			testutil.WriteFile(t, root, packageFile, packages[tc.affected])
 			cache := cachetest.New(t, "", sourcecache.New)
 			resolved, err := baseline.AutoResolve(t.Context(), baseline.Config{
-				Network: networktest.New(t), Path: filepath.Join(root, "entry"), Base: "HEAD", Cache: cache,
+				Network: networktest.New(t), Path: filepath.Join(root, "flux"), Base: "HEAD", Cache: cache,
 			})
 			assert.NoError(t, err)
 			runs, err := renderTreesForTest(t.Context(), t, scopeInputTrees(resolved, resolved.SelfURLs), Config{
@@ -598,25 +656,33 @@ func testEntryAdmissionSettlesOrderingInventories(t *testing.T, baseCanceled boo
 	const chart = "charts/bootstrap/templates/instance.yaml"
 	var pair [2]Tree
 	for side, name := range [2]string{"before", "after"} {
-		fixture := testfixture.Materialize(t, "flux-instance-root", "descendant")
-		original, err := os.ReadFile(filepath.Join(fixture.Repo, chart))
-		assert.NoError(t, err)
-		template := string(original)
-		before, _, ok := strings.Cut(template, "                        patch: |")
-		assert.FatalIf(t, !ok, "entry fixture lacks the workload patch")
-		testutil.WriteFile(t, fixture.Repo, chart, before+
-			"                        patch: |\n"+
-			"                          - {op: replace, path: /metadata/name, value: "+name+"}\n")
-		testutil.WriteFile(t, fixture.Repo, "plex/kustomization.yaml", `resources: [release.yaml]
-patches:
-- target: {kind: HelmRelease, name: plex}
-  patch: |-
-    - {op: add, path: /metadata/labels, value: {fixture: plex}}
-`)
+		root := newPlexCheckout(t, plexFiles(plexApps, plexInstance("sync", "media", []fluxpatch.JSON6902{{
+			Op: "replace", Path: "/metadata/name", Value: manifesttest.JSON(name),
+		}}), false))
+		testutil.WriteFile(
+			t,
+			root,
+			"plex/kustomization.yaml",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"release.yaml"},
+					Patches: []types.Patch{
+						{
+							Target: &types.Selector{Kind: helmv2.HelmReleaseKind, Name: "plex"},
+							Patch: manifesttest.JSONPatch(
+								"add",
+								"/metadata/labels",
+								map[string]string{"fixture": "plex"},
+							),
+						},
+					},
+				},
+			),
+		)
 		pair[side] = Tree{
 			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
-			RepoRoot: fixture.Repo, Path: filepath.Join(fixture.Repo, entryPath),
-			Input:           testDirectoryInput(t, fixture.Repo),
+			RepoRoot: root, Path: filepath.Join(root, entryPath),
+			Input:           testDirectoryInput(t, root),
 			SelfURLs:        []string{"https://example.invalid/fixture"},
 			ExternalChanges: detectChanges(t, []string{chart}, []string{chart}),
 		}

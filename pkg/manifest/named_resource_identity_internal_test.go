@@ -4,6 +4,10 @@ import (
 	"errors"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -106,11 +110,14 @@ func testNamedResourceBindLocalCase(t *testing.T, testCaseInput *string,
 		assert.FatalIf(t, !ok || b.Endpoint != "file:///chosen/root" || b.BucketName != id.Name ||
 			b.Provider != sourcev1.BucketProviderGeneric, "decoded bucket identity: %#v", obj)
 	}
-	doc := map[string]any{
-		"apiVersion": sourcev1.GroupVersion.String(),
-		"kind":       (*testCaseInput),
-		"metadata":   map[string]any{"name": id.Name, "namespace": id.Namespace},
-	}
+	doc := manifesttest.Document(
+		&metav1.PartialObjectMetadata{
+			APIVersion: sourcev1.GroupVersion.String(),
+			Kind:       (*testCaseInput),
+			Name:       id.Name,
+			Namespace:  id.Namespace,
+		},
+	)
 	_, err = ParseDoc(doc, defaultParseDocOptions())
 	assert.FatalIf(
 		t,

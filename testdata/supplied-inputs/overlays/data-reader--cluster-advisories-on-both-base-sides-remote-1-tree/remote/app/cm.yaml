@@ -1,4 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: output, namespace: apps}
-data: {value: before, override: '${OVERRIDE}'}

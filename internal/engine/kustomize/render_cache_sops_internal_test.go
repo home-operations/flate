@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -14,8 +17,17 @@ func TestRender_SOPSDiagnosticsOnReplay(t *testing.T) {
 	t.Parallel()
 	const cipher = "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"
 	root := testutil.WriteTree(t, map[string]string{
-		"kustomization.yaml": "resources: [secret.yaml]\n",
-		"secret.yaml":        "apiVersion: v1\nkind: Secret\nmetadata: {name: input, namespace: apps}\nstringData: {VALUE: '" + cipher + "', PLAIN: readable}\nsops: {mac: encrypted}\n",
+		"kustomization.yaml": manifesttest.Resources("secret.yaml"),
+		"secret.yaml": manifesttest.YAML(
+			manifesttest.WithSOPS(
+				&corev1.Secret{
+					Name:       "input",
+					Namespace:  "apps",
+					StringData: map[string]string{"VALUE": cipher, "PLAIN": "readable"},
+				},
+				map[string]any{"mac": "encrypted"},
+			),
+		),
 	})
 	storage := t.TempDir()
 	cache := newTestTreeCache(t, storage)

@@ -19,6 +19,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
@@ -184,7 +186,10 @@ func TestFetcher_InputsAuthentication(t *testing.T) {
 }
 
 func TestFetcher_InputsMachineCredentialsReuse(t *testing.T) {
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	var password atomic.Value
 	password.Store("first")
@@ -590,7 +595,10 @@ func testFetcherInputsRetryCase(t *testing.T, stage *string,
 ) {
 	t.Helper()
 
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	var lists, heads atomic.Int32
 	var failed atomic.Bool

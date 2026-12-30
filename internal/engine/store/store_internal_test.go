@@ -8,6 +8,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/home-operations/flate/internal/testutil"
@@ -60,7 +67,7 @@ func TestStore_AddObject_ConcurrentDedup(t *testing.T) {
 			return &manifest.ConfigMap{Name: "app", Namespace: "ns", Data: map[string]any{"key": "value"}}
 		}},
 		{"raw", func() manifest.BaseManifest {
-			return &manifest.RawObject{Kind: "Deployment", APIVersion: "apps/v1", Name: "app", Spec: map[string]any{"replicas": 1}}
+			return &manifest.RawObject{Kind: "Deployment", APIVersion: appsv1.SchemeGroupVersion.String(), Name: "app", Spec: map[string]any{"replicas": 1}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,15 +161,17 @@ func TestObjectEqual_ConcurrentProjection(t *testing.T) {
 	t.Parallel()
 	parse := func() *manifest.Kustomization {
 		t.Helper()
-		parsed, err := manifest.ParseDoc(map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1",
-			"kind":       manifest.KindKustomization,
-			"metadata":   map[string]any{"name": "app", "namespace": "ns"},
-			"spec": map[string]any{
-				"path":      "./app",
-				"sourceRef": map[string]any{"kind": "GitRepository", "name": "repo"},
-			},
-		}, manifest.ParseDocOptions{})
+		parsed, err := manifest.ParseDoc(
+			manifesttest.Document(
+				manifesttest.KustomizationFrom(
+					"ns",
+					"app",
+					"./app",
+					kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "repo"},
+				),
+			),
+			manifest.ParseDocOptions{},
+		)
 		obj := parsed.Object
 		assert.NoError(t, err)
 		return obj.(*manifest.Kustomization)
@@ -199,14 +208,17 @@ func TestObjectEqual_KustomizationContent(t *testing.T) {
 	t.Parallel()
 	parse := func(t *testing.T) *manifest.Kustomization {
 		t.Helper()
-		parsed2, err := manifest.ParseDoc(map[string]any{
-			"apiVersion": manifest.FluxKustomizeDomain + "/v1", "kind": manifest.KindKustomization,
-			"metadata": map[string]any{"name": "app", "namespace": "ns"},
-			"spec": map[string]any{
-				"path": "./app", "sourceRef": map[string]any{"kind": "GitRepository", "name": "repo"},
-				"postBuild": map[string]any{"substitute": map[string]any{"KEY": "same"}},
-			},
-		}, manifest.ParseDocOptions{})
+		app := manifesttest.KustomizationFrom(
+			"ns",
+			"app",
+			"./app",
+			kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.GitRepositoryKind, Name: "repo"},
+		)
+		app.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"KEY": "same"}}
+		parsed2, err := manifest.ParseDoc(
+			manifesttest.Document(app),
+			manifest.ParseDocOptions{},
+		)
 		obj := parsed2.Object
 		assert.NoError(t, err)
 		return obj.(*manifest.Kustomization)
@@ -384,7 +396,7 @@ func TestRecordEmitted_DispatchesAfterAllWrites(t *testing.T) {
 	b := &manifest.RawObject{Kind: manifest.KindConfigMap, APIVersion: "example.test/v1", Name: "a", Namespace: "ns"}
 	c := &manifest.RawObject{
 		Kind:       "Deployment",
-		APIVersion: "apps/v1",
+		APIVersion: appsv1.SchemeGroupVersion.String(),
 		Name:       "b",
 		Namespace:  "ns",
 		Spec:       map[string]any{"replicas": 1},
@@ -682,7 +694,7 @@ func testStoreAddObjectContentDedupCase(t *testing.T) {
 		newObject func(string) manifest.BaseManifest
 	}{
 		{"raw", func(value string) manifest.BaseManifest {
-			return &manifest.RawObject{Kind: "Deployment", APIVersion: "apps/v1", Name: "app", Namespace: "ns", Spec: map[string]any{"replicas": value}}
+			return &manifest.RawObject{Kind: "Deployment", APIVersion: appsv1.SchemeGroupVersion.String(), Name: "app", Namespace: "ns", Spec: map[string]any{"replicas": value}}
 		}},
 		{"typed", func(value string) manifest.BaseManifest {
 			return &manifest.ConfigMap{Name: "app", Namespace: "ns", Data: map[string]any{"value": value}}

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	gogit "github.com/go-git/go-git/v6"
@@ -24,6 +30,7 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -431,21 +438,18 @@ func materializeRenderModelSourcesSegment(t *testing.T, statementInput *material
 			}
 			file := modelPath{source: (*statementInput.primary), path: "flux/source-" + coordinate.binding + ".yaml"}
 			declaration := world.files[file]
-			declaration.body = []byte(
-				fmt.Sprintf(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: %s, namespace: flux-system}\nspec: {url: 'file://%s', ref: {commit: %s}}\n",
-					coordinate.binding,
-					filepath.ToSlash(root),
-					revision,
-				),
-			)
+			// go-git uses the literal file path, including the # in fuzz seed directories.
+			origin := "file://" + filepath.ToSlash(root)
+			source := manifesttest.GitRepository("flux-system", coordinate.binding, origin)
+			source.Spec.Reference = &sourcev1.GitRepositoryRef{Commit: revision}
+			declaration.body = []byte(manifesttest.YAML(source))
 			world.files[file] = declaration
 		}
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"apps/app/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dirty-decoy}\ndata: {value: dirty}\n",
+			manifesttest.ConfigMap("", "dirty-decoy", map[string]string{"value": "dirty"}),
 		)
 	}
 }
@@ -607,14 +611,7 @@ func mutateRenderModelSegment(statementInput *mutateRenderModelSegmentInputs) bo
 		return statementInput.moveInputDirectory()
 	case 6:
 		statementInput.p.suspended = true
-		if !bytes.Contains(statementInput.p.declaration, []byte("suspend: true")) {
-			statementInput.p.declaration = bytes.Replace(
-				statementInput.p.declaration,
-				[]byte("  path:"),
-				[]byte("  suspend: true\n  path:"),
-				1,
-			)
-		}
+		statementInput.p.updateKustomization(func(ks *kustomizev1.Kustomization) { ks.Spec.Suspend = true })
 		(*statementInput.f).after.producers[(*statementInput.id)] = (*statementInput.p)
 		writeRenderModelFile(
 			(*statementInput.f),
@@ -659,7 +656,7 @@ func removeAbsentSourceModelFiles(t *testing.T, wt *gogit.Worktree, previous, fi
 }
 
 func includeInlineModelChart(id *modelID, doc map[string]any, ids modelSet) {
-	if id.group == "helm.toolkit.fluxcd.io" && id.kind == "HelmRelease" {
+	if id.group == helmv2.GroupVersion.Group && id.kind == "HelmRelease" {
 		spec, _ := doc["spec"].(map[string]any)
 		chart, _ := spec["chart"].(map[string]any)
 		template, _ := chart["spec"].(map[string]any)
@@ -668,7 +665,7 @@ func includeInlineModelChart(id *modelID, doc map[string]any, ids modelSet) {
 		if namespace == "" {
 			namespace = id.namespace
 		}
-		ids[modelID{source: id.source, group: "source.toolkit.fluxcd.io", kind: "HelmChart", namespace: namespace, name: id.namespace + "-" + id.name}] = true
+		ids[modelID{source: id.source, group: sourcev1.GroupVersion.Group, kind: sourcev1.HelmChartKind, namespace: namespace, name: id.namespace + "-" + id.name}] = true
 	}
 }
 
@@ -747,25 +744,13 @@ func (s *mutateRenderModelSegmentInputs) renameProducer() bool {
 	if next == (*s.id) || (*s.f).after.producers[next].declaration != nil {
 		return true
 	}
-	for _, dep := range s.p.ordering {
-		s.p.declaration = bytes.ReplaceAll(
-			s.p.declaration,
-			[]byte("[{name: "+dep.name+"}]"),
-			[]byte("[{name: "+dep.name+", namespace: "+dep.namespace+"}]"),
-		)
-	}
-	s.p.declaration = bytes.Replace(
-		s.p.declaration,
-		[]byte("  name: "+s.id.name+"\n"),
-		[]byte("  name: "+next.name+"\n"),
-		1,
-	)
-	s.p.declaration = bytes.Replace(
-		s.p.declaration,
-		[]byte("  namespace: "+s.id.namespace+"\n"),
-		[]byte("  namespace: "+next.namespace+"\n"),
-		1,
-	)
+	s.p.updateKustomization(func(ks *kustomizev1.Kustomization) {
+		for i := range ks.Spec.DependsOn {
+			ref := &ks.Spec.DependsOn[i]
+			ref.Namespace = cmp.Or(ref.Namespace, ks.Namespace)
+		}
+		ks.Name, ks.Namespace = next.name, next.namespace
+	})
 	for i, dep := range s.p.content {
 		if dep.namespace == s.id.namespace && (dep.kind == "ConfigMap" || dep.kind == "Secret") {
 			s.p.content[i].namespace = next.namespace
@@ -779,22 +764,6 @@ func (s *mutateRenderModelSegmentInputs) renameProducer() bool {
 		modelPath{source: s.id.source, path: "flux/" + next.name + "-" + next.namespace + ".yaml"},
 		slices.Clone(s.p.declaration),
 	)
-	for other, dependency := range (*s.f).after.producers { //nolint:gocritic // Map iteration preserves the value snapshot without an extra lookup.
-		if !slices.Contains(dependency.ordering, next) {
-			continue
-		}
-		dependency.declaration = bytes.ReplaceAll(
-			dependency.declaration,
-			[]byte("[{name: "+s.id.name+"}]"),
-			[]byte("[{name: "+next.name+", namespace: "+next.namespace+"}]"),
-		)
-		(*s.f).after.producers[other] = dependency
-		writeRenderModelFile(
-			(*s.f),
-			modelPath{source: other.source, path: "flux/" + other.name + "-" + other.namespace + ".yaml"},
-			slices.Clone(dependency.declaration),
-		)
-	}
 	return false
 }
 
@@ -820,12 +789,7 @@ func (s *mutateRenderModelSegmentInputs) moveInputDirectory() bool {
 			}
 		}
 	}
-	s.p.declaration = bytes.Replace(
-		s.p.declaration,
-		[]byte("path: ./"+directory),
-		[]byte("path: ./"+nextDirectory),
-		1,
-	)
+	s.p.updateKustomization(func(ks *kustomizev1.Kustomization) { ks.Spec.Path = "./" + nextDirectory })
 	(*s.f).after.producers[(*s.id)] = (*s.p)
 	writeRenderModelFile(
 		(*s.f),

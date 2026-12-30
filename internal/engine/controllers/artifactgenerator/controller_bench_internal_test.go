@@ -7,6 +7,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
@@ -48,22 +53,25 @@ func (f *workloadFile) Read(data []byte) (int, error) {
 
 func generatedWorkload(tb testing.TB, count int) (*manifest.RawObject, map[string]any, *workloadFS) {
 	tb.Helper()
-	artifacts := make([]any, count)
+	artifacts := make([]watcherv1.OutputArtifact, count)
 	for i := range artifacts {
-		artifacts[i] = map[string]any{
-			"name": fmt.Sprintf("output-%04d", i),
-			"copy": []any{map[string]any{"from": "@repo/input", "to": "@artifact/input"}},
+		artifacts[i] = watcherv1.OutputArtifact{
+			Name: fmt.Sprintf("output-%04d", i),
+			Copy: []watcherv1.CopyOperation{{From: "@repo/input", To: "@artifact/input"}},
 		}
 	}
-	doc := map[string]any{
-		"apiVersion": "source.extensions.fluxcd.io/v1beta1",
-		"kind":       "ArtifactGenerator",
-		"metadata":   map[string]any{"name": "workload", "namespace": "apps"},
-		"spec": map[string]any{
-			"sources":   []any{map[string]any{"alias": "repo", "kind": "GitRepository", "name": "repo"}},
-			"artifacts": artifacts,
+	doc := manifesttest.Document(
+		&watcherv1.ArtifactGenerator{
+			Name:      "workload",
+			Namespace: "apps",
+			Spec: watcherv1.ArtifactGeneratorSpec{
+				Sources: []watcherv1.SourceReference{
+					{Alias: "repo", Kind: sourcev1.GitRepositoryKind, Name: "repo"},
+				},
+				OutputArtifacts: artifacts,
+			},
 		},
-	}
+	)
 	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	obj, doc := parsed.Object, parsed.Document
 	if err != nil {

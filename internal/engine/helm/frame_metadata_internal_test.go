@@ -13,17 +13,20 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestTemplate_OversizedFrameMetadata(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+		"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 		"mychart/templates/cm.yaml": "{{/*" + strings.Repeat(
 			"x",
 			16<<20,
-		) + "*/}}apiVersion: v1\nkind: ConfigMap\nmetadata: {name: valid}\n",
+		) + "*/}}" + manifesttest.YAML(
+			manifesttest.ConfigMap("", "valid", nil),
+		),
 	})
 	client := NewClient(cachetest.New(t, "", cache.New), nil)
 	input := RenderOptions{Sources: localChartResolver(t, "chart-repo", "flux-system", root)}
@@ -52,7 +55,7 @@ func TestTemplate_OversizedFrameMetadata(t *testing.T) {
 	assert.Diff(
 		t,
 		result.docs[0].Document,
-		map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "valid"}},
+		manifesttest.Document(manifesttest.ConfigMap("", "valid", nil)),
 	)
 	assert.Equal(t, result.receipt != nil, true)
 	assert.Equal(t, result.produced == nil, true)
@@ -69,8 +72,8 @@ func TestRecordRender_OversizedFrameMetadata(t *testing.T) {
 	t.Parallel()
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml":        "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
-		"mychart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: valid}\n",
+		"mychart/Chart.yaml":        manifesttest.ChartMetadata("mychart", "0.1.0"),
+		"mychart/templates/cm.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "valid", nil)),
 	})
 	client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 	hr := newHR()

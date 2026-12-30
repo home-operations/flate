@@ -7,6 +7,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
@@ -23,34 +32,56 @@ func TestAdmission_SharedProducerNamespaces(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	st := store.New()
+	producer2 := manifesttest.ExternalSecret("", "credentials", "credentials")
+	assert.NoError(
+		t,
+		unstructured.SetNestedSlice(
+			producer2.Object,
+			[]any{map[string]any{"extract": map[string]any{"key": "credentials"}}},
+			"spec",
+			"dataFrom",
+		),
+	)
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"owners.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: selected, namespace: flux-system}
-spec: {path: ./selected, targetNamespace: selected, components: [../shared]}
----
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: sibling, namespace: flux-system}
-spec: {path: ./sibling, targetNamespace: sibling, components: [../shared]}
-`)},
-			"selected/kustomization.yaml": {Data: []byte("resources: [payload.yaml]\n")},
-			"selected/payload.yaml": {
-				Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload}\ndata: {value: changed}\n"),
-			},
-			"sibling/kustomization.yaml": {Data: []byte("resources: []\n")},
+			"owners.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "selected",
+					Namespace: "flux-system",
+					Spec: kustomizev1.KustomizationSpec{
+						Path:            "./selected",
+						TargetNamespace: "selected",
+						Components:      []string{"../shared"},
+					},
+				},
+				&kustomizev1.Kustomization{
+					Name:      "sibling",
+					Namespace: "flux-system",
+					Spec: kustomizev1.KustomizationSpec{
+						Path:            "./sibling",
+						TargetNamespace: "sibling",
+						Components:      []string{"../shared"},
+					},
+				},
+			),
+			"selected/kustomization.yaml": {Data: []byte(manifesttest.Resources("payload.yaml"))},
+			"selected/payload.yaml": manifesttest.ManifestFile(
+				manifesttest.ConfigMap("", "payload", map[string]string{"value": "changed"}),
+			),
+			"sibling/kustomization.yaml": {Data: []byte(manifesttest.Resources())},
 			"shared/kustomization.yaml": {
 				Data: []byte(
-					"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [external.yaml]\n",
+					manifesttest.YAML(
+						types.Kustomization{
+							APIVersion: types.ComponentVersion,
+							Kind:       types.ComponentKind,
+							Resources:  []string{"external.yaml"},
+						},
+					),
 				),
 			},
-			"shared/external.yaml": {
-				Data: []byte(
-					"apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: credentials}\nspec: {target: {name: credentials}, dataFrom: [{extract: {key: credentials}}]}\n",
-				),
-			},
+			"shared/external.yaml": manifesttest.ManifestFile(producer2),
 		}},
 	)
 	l := New(st)
@@ -105,23 +136,36 @@ func TestAdmission_DeclaredChartSourceNamespace(t *testing.T) {
 	st.SetArtifact(
 		manifest.BootstrapSourceID,
 		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-			"flux/kustomization.yaml": {Data: []byte("namespace: apps\nresources: [owner.yaml]\n")},
-			"flux/owner.yaml": {
+			"flux/kustomization.yaml": {
 				Data: []byte(
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: owner}\nspec: {path: ./app, targetNamespace: apps}\n",
+					manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"owner.yaml"}}),
 				),
 			},
-			"app/kustomization.yaml": {Data: []byte("resources: [source.yaml, release.yaml]\n")},
-			"app/source.yaml": {
-				Data: []byte(
-					"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart}\nspec: {url: oci://fixture.invalid/chart}\n",
-				),
-			},
-			"app/release.yaml": {
-				Data: []byte(
-					"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: consumer}\nspec: {chartRef: {kind: OCIRepository, name: chart}}\n",
-				),
-			},
+			"flux/owner.yaml": manifesttest.ManifestFile(
+				&kustomizev1.Kustomization{
+					Name:      "owner",
+					Namespace: "",
+					Spec:      kustomizev1.KustomizationSpec{Path: "./app", TargetNamespace: "apps"},
+				},
+			),
+			"app/kustomization.yaml": {Data: []byte(manifesttest.Resources("source.yaml", "release.yaml"))},
+			"app/source.yaml": manifesttest.ManifestFile(
+				&sourcev1.OCIRepository{
+					Name: "chart",
+					Spec: sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
+				},
+			),
+			"app/release.yaml": manifesttest.ManifestFile(
+				&helmv2.HelmRelease{
+					Name: "consumer",
+					Spec: helmv2.HelmReleaseSpec{
+						ChartRef: &helmv2.CrossNamespaceSourceReference{
+							Kind: sourcev1.OCIRepositoryKind,
+							Name: "chart",
+						},
+					},
+				},
+			),
 		}},
 	)
 	opaque := &manifest.HelmRelease{Name: "opaque", Namespace: "apps"}
@@ -297,90 +341,179 @@ func TestFilter_RequiredSourceProducerDemand(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			files := fstest.MapFS{
-				"cluster/ks.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: cluster-apps, namespace: flux-system}
-spec: {path: ./apps, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}
-`)},
+				"cluster/ks.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"flux-system",
+						"cluster-apps",
+						"./apps",
+						manifesttest.GitSource("flux-system", "flux-system"),
+					),
+				),
 				"apps/default/kustomization.yaml": {
 					Data: []byte(
-						"namespace: default\nresources: [nextflux/ks.yaml]\ntransformers: [transformer.yaml]\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								Namespace:    "default",
+								Resources:    []string{"nextflux/ks.yaml"},
+								Transformers: []string{"transformer.yaml"},
+							},
+						),
 					),
 				},
-				"apps/default/nextflux/ks.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: nextflux}
-spec: {path: ./apps/default/nextflux/app, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}
-`)},
+				"apps/default/nextflux/ks.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"",
+						"nextflux",
+						"./apps/default/nextflux/app",
+						manifesttest.GitSource("flux-system", "flux-system"),
+					),
+				),
 				"apps/flux-system/kustomization.yaml": {
 					Data: []byte(
-						"namespace: flux-system\nresources: [instance/ks.yaml]\ntransformers: [transformer.yaml]\n",
+						manifesttest.YAML(
+							types.Kustomization{
+								Namespace:    "flux-system",
+								Resources:    []string{"instance/ks.yaml"},
+								Transformers: []string{"transformer.yaml"},
+							},
+						),
 					),
 				},
-				"apps/flux-system/instance/ks.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: flux-instance}
-spec: {path: ./apps/flux-system/instance/ks, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}
-`)},
+				"apps/flux-system/instance/ks.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"",
+						"flux-instance",
+						"./apps/flux-system/instance/ks",
+						manifesttest.GitSource("flux-system", "flux-system"),
+					),
+				),
 				"apps/other/kustomization.yaml": {
-					Data: []byte("namespace: other\nresources: [ks.yaml]\ntransformers: [transformer.yaml]\n"),
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Namespace:    "other",
+								Resources:    []string{"ks.yaml"},
+								Transformers: []string{"transformer.yaml"},
+							},
+						),
+					),
 				},
-				"apps/other/ks.yaml": {Data: []byte(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: unrelated}
-spec: {path: ./unrelated, sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}}
-`)},
+				"apps/other/ks.yaml": manifesttest.ManifestFile(
+					manifesttest.KustomizationFrom(
+						"",
+						"unrelated",
+						"./unrelated",
+						manifesttest.GitSource("flux-system", "flux-system"),
+					),
+				),
 				"apps/default/nextflux/app/kustomization.yaml": {
-					Data: []byte("namespace: default\nresources: [helmrelease.yaml]\n"),
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{Namespace: "default", Resources: []string{"helmrelease.yaml"}},
+						),
+					),
 				},
-				"apps/default/nextflux/app/helmrelease.yaml": {Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: nextflux}
-spec:
-  chartRef: {kind: OCIRepository, name: app-template, namespace: flux-system}
-  values: {revision: before}
-`)},
-				"apps/flux-system/instance/ks/kustomization.yaml": {Data: []byte("resources: [ocirepository.yaml]\n")},
-				"apps/flux-system/instance/ks/ocirepository.yaml": {
-					Data: []byte(`apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata: {name: app-template}
-spec: {url: oci://fixture.invalid/app-template}
-`),
+				"apps/default/nextflux/app/helmrelease.yaml": manifesttest.ManifestFile(
+					&helmv2.HelmRelease{
+						Name: "nextflux",
+						Spec: helmv2.HelmReleaseSpec{
+							ChartRef: &helmv2.CrossNamespaceSourceReference{
+								Kind:      sourcev1.OCIRepositoryKind,
+								Name:      "app-template",
+								Namespace: "flux-system",
+							},
+							Values: manifesttest.JSON(map[string]string{"revision": "before"}),
+						},
+					},
+				),
+				"apps/flux-system/instance/ks/kustomization.yaml": {
+					Data: []byte(manifesttest.Resources("ocirepository.yaml")),
 				},
-				"unrelated/kustomization.yaml": {Data: []byte("resources: [configmap.yaml]\n")},
-				"unrelated/configmap.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated}\n"),
-				},
+				"apps/flux-system/instance/ks/ocirepository.yaml": manifesttest.ManifestFile(
+					&sourcev1.OCIRepository{
+						Name: "app-template",
+						Spec: sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/app-template"},
+					},
+				),
+				"unrelated/kustomization.yaml": {Data: []byte(manifesttest.Resources("configmap.yaml"))},
+				"unrelated/configmap.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "unrelated", nil),
+				),
 			}
-			files["apps/default/transformer.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: builtin
-kind: NamespaceTransformer
-metadata: {name: apply-ns, namespace: default}
-fieldSpecs:
-  - {path: spec/targetNamespace, group: kustomize.toolkit.fluxcd.io, kind: Kustomization, create: true}
-`)}
-			files["apps/flux-system/transformer.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: builtin
-kind: NamespaceTransformer
-metadata: {name: apply-ns, namespace: flux-system}
-fieldSpecs:
-  - {path: spec/targetNamespace, group: kustomize.toolkit.fluxcd.io, kind: Kustomization, create: true}
-`)}
-			files["apps/other/transformer.yaml"] = &fstest.MapFile{Data: []byte(`apiVersion: builtin
-kind: NamespaceTransformer
-metadata: {name: apply-ns, namespace: other}
-fieldSpecs:
-  - {path: spec/targetNamespace, group: kustomize.toolkit.fluxcd.io, kind: Kustomization, create: true}
-`)}
+			files["apps/default/transformer.yaml"] = &fstest.MapFile{
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.Builtin(
+							"apply-ns",
+							&builtins.NamespaceTransformerPlugin{
+								FieldSpecs: []types.FieldSpec{
+									{
+										Path:               "spec/targetNamespace",
+										Group:              "kustomize.toolkit.fluxcd.io",
+										Kind:               kustomizev1.KustomizationKind,
+										CreateIfNotPresent: true,
+									},
+								},
+								Namespace: "default",
+							},
+						),
+					),
+				),
+			}
+			files["apps/flux-system/transformer.yaml"] = &fstest.MapFile{
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.Builtin(
+							"apply-ns",
+							&builtins.NamespaceTransformerPlugin{
+								FieldSpecs: []types.FieldSpec{
+									{
+										Path:               "spec/targetNamespace",
+										Group:              "kustomize.toolkit.fluxcd.io",
+										Kind:               kustomizev1.KustomizationKind,
+										CreateIfNotPresent: true,
+									},
+								},
+								Namespace: "flux-system",
+							},
+						),
+					),
+				),
+			}
+			files["apps/other/transformer.yaml"] = &fstest.MapFile{
+				Data: []byte(
+					manifesttest.YAML(
+						manifesttest.Builtin(
+							"apply-ns",
+							&builtins.NamespaceTransformerPlugin{
+								FieldSpecs: []types.FieldSpec{
+									{
+										Path:               "spec/targetNamespace",
+										Group:              "kustomize.toolkit.fluxcd.io",
+										Kind:               kustomizev1.KustomizationKind,
+										CreateIfNotPresent: true,
+									},
+								},
+								Namespace: "other",
+							},
+						),
+					),
+				),
+			}
 			other := make(fstest.MapFS, len(files))
 			maps.Copy(other, files)
 			readerFile := "apps/default/nextflux/app/helmrelease.yaml"
-			other[readerFile] = &fstest.MapFile{Data: []byte(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: nextflux}
-spec:
-  chartRef: {kind: OCIRepository, name: app-template, namespace: flux-system}
-  values: {revision: after}
-`)}
+			other[readerFile] = manifesttest.ManifestFile(&helmv2.HelmRelease{
+				Name: "nextflux",
+				Spec: helmv2.HelmReleaseSpec{
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind:      sourcev1.OCIRepositoryKind,
+						Name:      "app-template",
+						Namespace: "flux-system",
+					},
+					Values: manifesttest.JSON(map[string]string{"revision": "after"}),
+				},
+			})
 			before, after := &store.SourceArtifact{
 				Provider:  store.ProviderInput,
 				LocalPath: root,

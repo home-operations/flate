@@ -1,7 +1,0 @@
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: old, namespace: apps}
-spec:
-  interval: 1m
-  url: git://old.fixture.invalid/chart
-  ref: {branch: main}

@@ -4,9 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -14,24 +17,22 @@ func testSuppliedApplierReadiness(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t,
-		root,
-		"consumer.yaml",
-		testutil.KustomizationYAML("consumer",
-			"apps",
-			"  path: ./app\n  dependsOn: [{name: supplied}]\n"))
+	consumer := manifesttest.Kustomization("apps", "consumer", "./app")
+	consumer.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "supplied"}}
+	testutil.WriteManifests(t, root, "consumer.yaml", consumer)
 	for _, path := range []string{"app", "supplied"} {
-		testutil.WriteFile(t, root, path+"/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(t,
-			root,
-			path+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "+path+"-output, namespace: apps}\n")
+		testutil.WriteFile(t, root, path+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(t, root, path+"/cm.yaml", manifesttest.ConfigMap("apps", path+"-output", nil))
 	}
-	inputs, err := loader.LoadDocuments(t.Context(),
-		strings.NewReader(testutil.KustomizationYAML("supplied",
-			"apps",
-			"  path: ./supplied\n  dependsOn: [{name: consumer}]\n")),
-		"supply.yaml")
+	owner := manifesttest.Kustomization("apps", "supplied", "./supplied")
+	owner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "consumer"}}
+	inputs, err := loader.LoadDocuments(
+		t.Context(),
+		strings.NewReader(
+			manifesttest.YAML(owner),
+		),
+		"supply.yaml",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

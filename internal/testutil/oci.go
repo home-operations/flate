@@ -12,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	helmregistry "helm.sh/helm/v4/pkg/registry"
+
+	"oras.land/oras-go/v2/content"
+
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -35,9 +39,9 @@ func NewChartRegistry(t *testing.T, files []map[string]string, auth bool) *Chart
 	manifests := map[string][]byte{}
 	registry := &ChartRegistry{}
 	descriptor := func(body []byte, mediaType string) ocispec.Descriptor {
-		hash := digest.FromBytes(body)
-		blobs[hash.String()] = body
-		return ocispec.Descriptor{MediaType: mediaType, Digest: hash, Size: int64(len(body))}
+		desc := content.NewDescriptorFromBytes(mediaType, body)
+		blobs[desc.Digest.String()] = body
+		return desc
 	}
 	const chartMode = 0o644
 	const schemaVersion = 2
@@ -45,10 +49,10 @@ func NewChartRegistry(t *testing.T, files []map[string]string, auth bool) *Chart
 		chart := TarGz(t, files, chartMode, gzip.DefaultCompression)
 		image := ocispec.Manifest{
 			SchemaVersion: schemaVersion, MediaType: ocispec.MediaTypeImageManifest,
-			Config: descriptor([]byte(`{}`), "application/vnd.cncf.helm.config.v1+json"),
+			Config: descriptor([]byte(`{}`), helmregistry.ConfigMediaType),
 			Layers: []ocispec.Descriptor{
-				descriptor([]byte("unrelated provenance layer"), "application/vnd.cncf.helm.chart.provenance.v1.prov"),
-				descriptor(chart, "application/vnd.cncf.helm.chart.content.v1.tar+gzip"),
+				descriptor([]byte("unrelated provenance layer"), helmregistry.ProvLayerMediaType),
+				descriptor(chart, helmregistry.ChartLayerMediaType),
 			},
 		}
 		body, err := json.Marshal(image)

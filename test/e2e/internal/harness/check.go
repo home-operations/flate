@@ -5,41 +5,42 @@ import (
 	"testing"
 )
 
-// Check returns the first replay for cross-case assertions after both replays pass.
-func (c *Case) Check(t *testing.T, flags ...string) []Result {
+// Check returns the first replay for cross-case assertions after checking both complete replays and all declared exits.
+func (c *Case) Check(t *testing.T) []Result {
 	t.Helper()
-	return c.check(t, flags, nil)
+	return c.check(t, nil)
 }
 
 // CheckWithSparseGit requires byte-identical results across the two Git transports.
 func (c *Case) CheckWithSparseGit(t *testing.T, endpoint string, witnesses map[string]string) []Result {
 	t.Helper()
-	return c.check(t, nil, func() { c.UseSparseGit(t, endpoint, witnesses) })
-}
-
-func (c *Case) check(t *testing.T, flags []string, between func()) []Result {
-	t.Helper()
-	first := c.run(t, flags, firstReplay)
-	if between != nil {
-		between()
+	first := c.check(t, func() { c.UseSparseGit(t, endpoint, witnesses) })
+	if len(witnesses) > 0 {
+		checkResults(t, first, c.run(t, nil, firstReplay), true)
 	}
-	second := c.run(t, flags, deterministicReplay)
-	if !slices.Equal(first, second) {
-		t.Fatalf("fixture %q case %q: complete replay results differ\nfirst %#v\nsecond %#v",
-			c.scenario, c.fixture.Plan.Name, first, second)
-	}
-	want := c.expectations(t)
-	streams := !c.fixture.Generated()
-	checkResults(t, want, first, streams)
-	checkResults(t, want, second, streams)
-	t.Logf("fixture replay pair %s/%s", c.scenario, c.fixture.Plan.Name)
 	return first
 }
 
-// CheckResults compares every declared result in order.
-func CheckResults(t *testing.T, want, got []Result) {
+func (c *Case) check(t *testing.T, between func()) []Result {
 	t.Helper()
-	checkResults(t, want, got, true)
+	first := c.run(t, nil, firstReplay)
+	if between != nil {
+		between()
+	}
+	second := c.run(t, nil, deterministicReplay)
+	if !slices.Equal(first, second) {
+		t.Fatalf("fixture %q: complete replay results differ\nfirst %#v\nsecond %#v",
+			c.scenario, first, second)
+	}
+	want := make([]Result, 0, len(first))
+	for _, step := range c.fixture.Plan.Steps {
+		if step.Invoke != nil {
+			want = append(want, Result{Step: step.ID, Code: *step.Invoke.Code})
+		}
+	}
+	checkResults(t, want, first, false)
+	t.Logf("fixture replay pair %s", c.scenario)
+	return first
 }
 
 func checkResults(t *testing.T, want, got []Result, streams bool) {

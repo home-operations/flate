@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: rendered, namespace: apps}
-data:
-  first: ${A}
-  second: ${B}

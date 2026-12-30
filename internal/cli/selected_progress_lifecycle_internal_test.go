@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func runSelectedProgressLifecycleName(t *testing.T, name *string) {
@@ -44,7 +47,7 @@ func runSelectedProgressLifecycleName(t *testing.T, name *string) {
 		path = writeFixture(t)
 	}
 	if (*name) == "partial-render" {
-		testutil.WriteFile(t, path, "apps/kustomization.yaml", "resources: [missing.yaml]\n")
+		testutil.WriteFile(t, path, "apps/kustomization.yaml", manifesttest.Resources("missing.yaml"))
 	}
 	expected := original
 	if (*name) == "render-warning" {
@@ -52,7 +55,13 @@ func runSelectedProgressLifecycleName(t *testing.T, name *string) {
 			t,
 			path,
 			"apps/kustomization.yaml",
-			"resources: [cm.yaml]\ncommonLabels: {progress-warning: test}\n",
+			manifesttest.YAML(
+				types.Kustomization{
+					Resources: []string{"cm.yaml"},
+					//nolint:staticcheck // Exercise the deprecation warning from kustomize.
+					CommonLabels: map[string]string{"progress-warning": "test"},
+				},
+			),
 		)
 		f, err := os.CreateTemp(t.TempDir(), "stderr")
 		assert.NoError(t, err)

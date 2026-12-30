@@ -1,4 +1,0 @@
-
-  ⚠ warnings (<PERSISTENCE:1|2>)
-<PERSISTENCE:|    [RenderPersistenceDisabled] render persistence is disabled: <PERSISTENCE_REASON>; source caching remains available
->    [DiffSuppressed] Kustomization flux-system/apps: 1 object not rendered on the current side; diff suppressed (suspended on current)

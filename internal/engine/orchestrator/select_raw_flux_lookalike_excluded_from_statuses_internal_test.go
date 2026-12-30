@@ -18,6 +18,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -169,18 +170,14 @@ func TestSelect_SourceWarningAttribution(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"one", "two"} {
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			name+".yaml",
-			testutil.KustomizationYAML(
-				name,
-				"apps",
-				"  path: ./app\n  sourceRef: {kind: GitRepository, name: "+name+"}\n",
-			),
+			manifesttest.KustomizationFrom("apps", name, "./app", manifesttest.GitSource("", name)),
 		)
 	}
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
 	original, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	current, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})

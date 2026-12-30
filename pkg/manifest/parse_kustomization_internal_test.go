@@ -5,6 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
@@ -87,19 +92,15 @@ func TestReferenceCapacity_KustomizationFieldOrder(t *testing.T) {
 
 func TestParseKustomization_DependsOnReadyExpr(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: apps, namespace: flux-system}
-spec:
-  path: ./apps
-  sourceRef: {kind: GitRepository, name: src}
-  dependsOn:
-    - name: infra
-      readyExpr: |
-        object.status.conditions.exists(c, c.type == "InfraInitialized" && c.status == "True")
-  interval: 5m
-`)
+	apps := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "src"))
+	apps.Spec.DependsOn = []fluxmeta.DependencyReference{
+		{
+			Name:      "infra",
+			ReadyExpr: "object.status.conditions.exists(c, c.type == \"InfraInitialized\" && c.status == \"True\")\n",
+		},
+	}
+	apps.Spec.Interval.Duration = 5 * time.Minute
+	doc := manifesttest.Document(apps)
 	k, err := parseKustomization(doc)
 	assert.FatalIf(t, err != nil, "parseKustomization: %v", err)
 	deps := refsForUse(t, k, "dependsOn")
@@ -117,12 +118,9 @@ func TestParseKustomization_InvalidGeneratorFields(t *testing.T) {
 	for _, field := range []string{"patches", "images", "components", "buildMetadata"} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
-			_, err := parseKustomization(
-				mustYAML(
-					t,
-					"apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: apps}\nspec: {"+field+": not-a-list}\n",
-				),
-			)
+			doc := manifesttest.Document(manifesttest.Kustomization("", "apps", ""))
+			doc["spec"].(map[string]any)[field] = "not-a-list"
+			_, err := parseKustomization(doc)
 			assert.FatalIf(
 				t,
 				!errors.Is(err, ErrInput) || !errors.Is(err, ErrFlux),
@@ -141,29 +139,13 @@ func TestParseKustomization_InvalidGeneratorFields(t *testing.T) {
 
 func TestParseKustomization_DependsOn(t *testing.T) {
 	t.Parallel()
-	doc := mustYAML(t, `
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: apps
-  namespace: flux-system
-spec:
-  path: ./apps
-  sourceRef:
-    kind: GitRepository
-    name: cluster
-  dependsOn:
-    - name: infra
-    - name: extras
-      namespace: other
-  postBuild:
-    substitute:
-      DOMAIN: example.com
-    substituteFrom:
-      - kind: ConfigMap
-        name: cluster-vars
-        optional: true
-`)
+	apps := manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "cluster"))
+	apps.Spec.DependsOn = []fluxmeta.DependencyReference{{Name: "infra"}, {Name: "extras", Namespace: "other"}}
+	apps.Spec.PostBuild = &kustomizev1.PostBuild{
+		Substitute:     map[string]string{"DOMAIN": "example.com"},
+		SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: "ConfigMap", Name: "cluster-vars", Optional: true}},
+	}
+	doc := manifesttest.Document(apps)
 	k, err := parseKustomization(doc)
 	assert.FatalIf(t, err != nil, "parseKustomization: %v", err)
 	deps := refsForUse(t, k, "dependsOn")

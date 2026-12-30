@@ -15,6 +15,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -62,7 +63,7 @@ func testRenderRemoteSelectionTransitionCase(
 	}))
 	t.Cleanup(srv.Close)
 	url := srv.URL + "/org/repo/base"
-	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": "resources: ['" + url + "']\n"})
+	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": manifesttest.Resources(url)})
 	cacheDir := t.TempDir()
 	newCache := func(owner *sourcecache.Cache) *TreeCache {
 		var c *TreeCache
@@ -84,7 +85,7 @@ func testRenderRemoteSelectionTransitionCase(
 					FS: memoryTree(
 						t,
 						map[string]string{
-							"base/kustomization.yaml": "resources: [cm.yaml]\n",
+							"base/kustomization.yaml": manifesttest.Resources("cm.yaml"),
 							"base/cm.yaml":            cmYAML(name),
 						},
 					),

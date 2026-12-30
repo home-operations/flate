@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/engine/store"
 
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -30,7 +32,10 @@ import (
 //nolint:paralleltest // The parent clears HTTPS_PROXY, NO_PROXY, and no_proxy before the rotation cases run.
 //nolint:paralleltest // testFetcherResolveTLSSnapshotRotationCase changes https_proxy and no_proxy between credential snapshots.
 func TestFetcher_ResolveTLS_SnapshotRotation(t *testing.T) {
-	artifact := newFakeOCIArtifact(t, map[string]string{"app.yaml": "kind: ConfigMap"})
+	artifact := newFakeOCIArtifact(
+		t,
+		map[string]string{"app.yaml": manifesttest.YAML(manifesttest.ConfigMap("", "app", nil))},
+	)
 	upstream := startFakeRegistry(t, artifact.manifest, artifact.config, artifact.layer)
 	var fail atomic.Bool
 	var requests, lookups atomic.Int32

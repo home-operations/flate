@@ -12,10 +12,17 @@ import (
 	"testing"
 	"testing/fstest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -128,22 +135,15 @@ func TestSet_WithReadersPreservesDeclarationOwners(t *testing.T) {
 		indexes := [2]*manifest.DiscoveryIndex{}
 		prepared := [2]map[manifest.NamedResource]store.Child{}
 		for side, file := range []string{"old.yaml", "new.yaml"} {
-			doc := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   map[string]any{"name": "settings", "namespace": "apps"},
-				"data":       map[string]any{"value": "same"},
-			}
+			doc := manifesttest.Document(manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "same"}))
 			parseDocResult, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 			object := parseDocResult.Object
 			assert.NoError(t, err)
 			artifacts[side] = &store.SourceArtifact{
 				FS: fstest.MapFS{
-					file: {
-						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {value: same}\n",
-						),
-					},
+					file: manifesttest.ManifestFile(
+						manifesttest.ConfigMap("apps", "settings", map[string]string{"value": "same"}),
+					),
 				},
 			}
 			indexes[side] = &manifest.DiscoveryIndex{
@@ -224,7 +224,7 @@ func TestDetect_OneSidedInputReadFailure(t *testing.T) {
 			cause := errors.New("evidence unavailable")
 			input := &evidenceFailureFS{
 				FS: fstest.MapFS{
-					"input.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional}\n")},
+					"input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "optional", nil)),
 				},
 				operation: operation,
 				cause:     cause,
@@ -290,7 +290,7 @@ func TestDetect_OneSidedInputCancellation(t *testing.T) {
 	defer cancel()
 	input := &cancellingInput{
 		FS: fstest.MapFS{
-			"file.yaml": {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional}\n")},
+			"file.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "optional", nil)),
 		},
 		cancel:    cancel,
 		cancelled: func() bool { return ctx.Err() != nil },
@@ -312,9 +312,10 @@ func TestDetect_OneSidedInputCancellation(t *testing.T) {
 
 func TestDetect_ExistingInputHasNoOneSidedEvidence(t *testing.T) {
 	t.Parallel()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: optional, namespace: apps}\n"
-	before := fstest.MapFS{"input.yaml": {Data: []byte(body)}}
-	after := fstest.MapFS{"input.yaml": {Data: []byte(body + "data: {VALUE: after}\n")}}
+	input := manifesttest.ConfigMap("apps", "optional", nil)
+	before := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(input)}
+	input.Data = map[string]string{"VALUE": "after"}
+	after := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(input)}
 	set, err := Detect(
 		t.Context(),
 		&store.SourceArtifact{FS: before},
@@ -409,14 +410,18 @@ func testSetWithReadersUnindexedDeclarationMoveCase(
 ) {
 	t.Helper()
 
-	body := "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart}\nspec: {url: oci://fixture.invalid/chart}\n"
-	current := body
-	if (*testCaseInput) == "changed" {
-		current = strings.ReplaceAll(current, "fixture.invalid/chart", "fixture.invalid/other")
+	repository := &sourcev1.OCIRepository{
+		Name: "chart",
+		Spec: sourcev1.OCIRepositorySpec{URL: "oci://fixture.invalid/chart"},
 	}
-	if (*testCaseInput) == "namespace" {
-		current = strings.ReplaceAll(current, "name: chart", "name: chart, namespace: other")
+	body := manifesttest.YAML(repository)
+	switch *testCaseInput {
+	case "changed":
+		repository.Spec.URL = "oci://fixture.invalid/other"
+	case "namespace":
+		repository.Namespace = "other"
 	}
+	current := manifesttest.YAML(repository)
 	inputs := [2]*store.SourceArtifact{
 		{LocalPath: t.TempDir(), FS: fstest.MapFS{"outside/source.yaml": {Data: []byte(body)}}},
 		{LocalPath: t.TempDir(), FS: fstest.MapFS{"entry/source.yaml": {Data: []byte(current)}}},
@@ -517,9 +522,8 @@ func testDetectOneSidedInputIgnorePoliciesCase(
 ) {
 	t.Helper()
 
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s, namespace: apps}\n"
-	before := fstest.MapFS{"input.yaml": {Data: fmt.Appendf(nil, body, "before")}}
-	after := fstest.MapFS{"input.yaml": {Data: fmt.Appendf(nil, body, "after")}}
+	before := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "before", nil))}
+	after := fstest.MapFS{"input.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "after", nil))}
 	if (*testCaseInput) != "after" {
 		before[".sourceignore"] = &fstest.MapFile{Data: []byte("input.yaml\n")}
 	}
@@ -612,14 +616,19 @@ func configureUnindexedMove(scenario string, inputs [2]*store.SourceArtifact, in
 
 func TestSet_WithReadersInventoryOnlyMoves(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []struct{ version, kind string }{{"apps/v1", "Deployment"}, {"example.io/v1", "Widget"}} {
+	for _, kind := range []struct{ version, kind string }{{appsv1.SchemeGroupVersion.String(), "Deployment"}, {"example.io/v1", "Widget"}} {
 		t.Run(kind.kind, func(t *testing.T) {
 			t.Parallel()
-			body := fmt.Sprintf(
-				"apiVersion: %s\nkind: %s\nmetadata: {name: resource, namespace: apps}\nspec: {value: same}\n",
-				kind.version,
-				kind.kind,
+			doc := manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: kind.version,
+					Kind:       kind.kind,
+					Name:       "resource",
+					Namespace:  "apps",
+				},
 			)
+			doc["spec"] = map[string]string{"value": "same"}
+			body := manifesttest.YAML(doc)
 			group, _, _ := strings.Cut(kind.version, "/")
 			id := manifest.NamedResource{Group: group, Kind: kind.kind, Namespace: "apps", Name: "resource"}
 			reader := testutil.KustomizationID("apps", "reader")

@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -34,20 +35,10 @@ func testTemplateCacheStorageFailuresCase(t *testing.T, testCaseInput *string,
 
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	chartDir := t.TempDir()
-	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(
-		t,
-		chartDir,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: fresh}\n",
-	)
+	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(t, chartDir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "fresh", nil))
 	if (*testCaseInput) == "construction" {
-		testutil.WriteFile(
-			t,
-			chartDir,
-			"mychart/crds/a-valid.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: prefix}\n",
-		)
+		testutil.WriteManifests(t, chartDir, "mychart/crds/a-valid.yaml", manifesttest.ConfigMap("", "prefix", nil))
 		testutil.WriteFile(t, chartDir, "mychart/crds/b-invalid.yaml", "apiVersion: [\n")
 	}
 	root := t.TempDir()

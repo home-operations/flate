@@ -1,13 +1,16 @@
 package loader
 
 import (
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"testing/fstest"
+
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,36 +30,45 @@ func TestFinalizeIndex_InputInventory(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, file string
 	}{
-		{"normalized base", "bases: [../shared]\n", "shared/cm.yaml"},
-		{"component", "components: [../component]\n", "component/value.txt"},
-		{"JSON patch", "patchesJson6902: [{path: ../inputs/value}]\n", "inputs/value"},
-		{"strategic patch", "patchesStrategicMerge: [../inputs/value]\n", "inputs/value"},
-		{"replacement", "replacements: [{path: ../inputs/value}]\n", "inputs/value"},
-		{"configuration", "configurations: [../inputs/value]\n", "inputs/value"},
-		{"CRD", "crds: [../inputs/value]\n", "inputs/value"},
-		{"schema", "openapi: {path: ../inputs/value}\n", "inputs/value"},
-		{"inline configuration", "generators:\n- |\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata: {name: input}\n    files: [key=../inputs/value]\n", "inputs/value"},
-		{"file configuration", "validators: [../plugin.yaml]\n", "inputs/value"},
+		//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+		{"normalized base", manifesttest.YAML(types.Kustomization{Bases: []string{"../shared"}}), "shared/cm.yaml"},
+		{"component", manifesttest.YAML(types.Kustomization{Components: []string{"../component"}}), "component/value.txt"},
+		//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+		{"JSON patch", manifesttest.YAML(types.Kustomization{PatchesJson6902: []types.Patch{{Path: "../inputs/value"}}}), "inputs/value"},
+		//nolint:staticcheck // Kustomize still accepts this input in existing repositories.
+		{"strategic patch", manifesttest.YAML(types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{"../inputs/value"}}), "inputs/value"},
+		{"replacement", manifesttest.YAML(types.Kustomization{Replacements: []types.ReplacementField{{Path: "../inputs/value"}}}), "inputs/value"},
+		{"configuration", manifesttest.YAML(types.Kustomization{Configurations: []string{"../inputs/value"}}), "inputs/value"},
+		{"CRD", manifesttest.YAML(types.Kustomization{Crds: []string{"../inputs/value"}}), "inputs/value"},
+		{"schema", manifesttest.YAML(types.Kustomization{OpenAPI: map[string]string{"path": "../inputs/value"}}), "inputs/value"},
+		{"inline configuration", manifesttest.YAML(types.Kustomization{Generators: []string{manifesttest.YAML(manifesttest.Builtin("input", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{"key=../inputs/value"}}))}}), "inputs/value"},
+		{"file configuration", manifesttest.YAML(types.Kustomization{Validators: []string{"../plugin.yaml"}}), "inputs/value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			testutil.WriteFile(t, root, "apps/kustomization.yaml", tc.body)
-			testutil.WriteFile(t, root, "shared/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(t, root, "shared/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: input}\n")
+			testutil.WriteFile(t, root, "shared/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(t, root, "shared/cm.yaml", manifesttest.ConfigMap("", "input", nil))
 			testutil.WriteFile(
 				t,
 				root,
 				"component/kustomization.yaml",
-				"apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nsecretGenerator: [{name: input, files: [value.txt]}]\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						APIVersion:      types.ComponentVersion,
+						Kind:            types.ComponentKind,
+						SecretGenerator: []types.SecretArgs{{Name: "input", FileSources: []string{"value.txt"}}},
+					},
+				),
 			)
 			testutil.WriteFile(t, root, "component/value.txt", "component data")
 			testutil.WriteFile(t, root, "inputs/value", "terminal data")
-			testutil.WriteFile(
+			testutil.WriteManifests(
 				t,
 				root,
 				"plugin.yaml",
-				"apiVersion: builtin\nkind: SecretGenerator\nmetadata: {name: input}\nenvs: [../inputs/value]\n",
+				manifesttest.Builtin("input", &builtins.SecretGeneratorPlugin{EnvSources: []string{"../inputs/value"}}),
 			)
 			s := store.New()
 			owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "./apps"}
@@ -75,8 +88,8 @@ func TestFinalizeIndex_InputInventory(t *testing.T) {
 func TestFinalizeIndex_DirectoryReaderAuthority(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "forecast/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "forecast/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "."}
 	factory := &manifest.Kustomization{Name: "factory", Namespace: "apps"}
@@ -125,14 +138,16 @@ func TestFinalizeIndex_InputCoordinatesAndAdmission(t *testing.T) {
 func TestLoader_InputRolesDualResourceOutside(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "apps/kustomization.yaml", "resources: []\npatches: [{path: ../inputs/dual.yaml}]\n")
-	testutil.WriteFile(t, root, "inputs/kustomization.yaml", "resources: [dual.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"inputs/dual.yaml",
-		testutil.KustomizationYAML("dual", "authored", "  path: ./hidden\n"),
+		"apps/kustomization.yaml",
+		manifesttest.Resources()+manifesttest.YAML(
+			types.Kustomization{Patches: []types.Patch{{Path: "../inputs/dual.yaml"}}},
+		),
 	)
+	testutil.WriteFile(t, root, "inputs/kustomization.yaml", manifesttest.Resources("dual.yaml"))
+	testutil.WriteManifests(t, root, "inputs/dual.yaml", manifesttest.Kustomization("authored", "dual", "./hidden"))
 	st := store.New()
 	admitForTest(st, root)
 	l := New(st)
@@ -168,16 +183,16 @@ func TestLoader_InputRolesDualResourceOutside(t *testing.T) {
 func TestFinalizeIndex_AdmissionAndConcurrentQueries(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [target]\n")
-	testutil.WriteFile(t, root, "target/kustomization.yaml", "resources: [../declarations, ../missing, broken.yaml]\n")
-	testutil.WriteFile(t, root, "target/broken.yaml", "invalid: [\n")
-	testutil.WriteFile(t, root, "declarations/kustomization.yaml", "resources: [peer.yaml]\n")
+	testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("target"))
 	testutil.WriteFile(
 		t,
 		root,
-		"declarations/peer.yaml",
-		testutil.KustomizationYAML("peer", "apps", "  path: ./target\n"),
+		"target/kustomization.yaml",
+		manifesttest.Resources("../declarations", "../missing", "broken.yaml"),
 	)
+	testutil.WriteFile(t, root, "target/broken.yaml", "invalid: [\n")
+	testutil.WriteFile(t, root, "declarations/kustomization.yaml", manifesttest.Resources("peer.yaml"))
+	testutil.WriteManifests(t, root, "declarations/peer.yaml", manifesttest.Kustomization("apps", "peer", "./target"))
 	st := store.New()
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./target"}
 	st.AddObject(parent)
@@ -282,16 +297,34 @@ func TestOccurrences_InputSourceViews(t *testing.T) {
 			local := filepath.Join(root, ".artifacts", mode)
 			input := fstest.MapFS{
 				"entry/nested/kustomization.yaml": {
-					Data: []byte("namePrefix: pre-\nnameSuffix: -post\nresources: [../../shared]\n"),
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								NamePrefix: "pre-",
+								NameSuffix: "-post",
+								Resources:  []string{"../../shared"},
+							},
+						),
+					),
 				},
 				"shared/kustomization.yaml": {
-					Data: []byte("resources: [resource.yaml]\npatches: [{path: ../inputs/patch}]\n"),
+					Data: []byte(
+						manifesttest.YAML(
+							types.Kustomization{
+								Resources: []string{"resource.yaml"},
+								Patches:   []types.Patch{{Path: "../inputs/patch"}},
+							},
+						),
+					),
 				},
-				"shared/resource.yaml": {
-					Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: mounted}\n"),
-				},
+				"shared/resource.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "mounted", nil)),
 			}
-			testutil.WriteFile(t, local, "shared/kustomization.yaml", "patches: [{path: ../inputs/host-only}]\n")
+			testutil.WriteFile(
+				t,
+				local,
+				"shared/kustomization.yaml",
+				manifesttest.YAML(types.Kustomization{Patches: []types.Patch{{Path: "../inputs/host-only"}}}),
+			)
 			s := store.New()
 			source := &manifest.GitRepository{Name: "cluster", Namespace: "flux-system"}
 			s.AddObject(source)
@@ -352,27 +385,28 @@ func testFinalizeIndexInputCoordinatesAndAdmissionCase(
 
 	parent := t.TempDir()
 	root := filepath.Join(parent, "source")
-	testutil.WriteFile(
-		t,
-		parent,
-		"outside.yaml",
-		testutil.KustomizationYAML("outside", "authored", "  path: ./hidden\n"),
-	)
-	testutil.WriteFile(
+	testutil.WriteManifests(t, parent, "outside.yaml", manifesttest.Kustomization("authored", "outside", "./hidden"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"inputs/absolute.yaml",
-		testutil.KustomizationYAML("absolute", "authored", "  path: ./hidden\n"),
+		manifesttest.Kustomization("authored", "absolute", "./hidden"),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"inputs/escaped.yaml",
-		testutil.KustomizationYAML("escaped", "authored", "  path: ./hidden\n"),
+		manifesttest.Kustomization("authored", "escaped", "./hidden"),
 	)
-	body := fmt.Sprintf(
-		"resources: [%q, ../inputs/escaped.yaml, ../../outside.yaml]\npatches: [{path: ../inputs/missing}, {path: patch.yaml}]\n",
-		filepath.ToSlash(filepath.Join(root, "inputs", "absolute.yaml")),
+	body := manifesttest.YAML(
+		types.Kustomization{
+			Resources: []string{
+				filepath.ToSlash(filepath.Join(root, "inputs", "absolute.yaml")),
+				"../inputs/escaped.yaml",
+				"../../outside.yaml",
+			},
+			Patches: []types.Patch{{Path: "../inputs/missing"}, {Path: "patch.yaml"}},
+		},
 	)
 	testutil.WriteFile(t, root, "apps/"+(*testCaseInput), body)
 	s := store.New()
@@ -380,12 +414,7 @@ func testFinalizeIndexInputCoordinatesAndAdmissionCase(
 	s.AddObject(owner)
 	sibling := &manifest.Kustomization{Name: "sibling", Namespace: "apps", Path: "./hidden"}
 	s.AddObject(sibling)
-	testutil.WriteFile(
-		t,
-		root,
-		"apps/patch.yaml",
-		testutil.KustomizationYAML("sibling", "apps", "  path: ./hidden\n"),
-	)
+	testutil.WriteManifests(t, root, "apps/patch.yaml", manifesttest.Kustomization("apps", "sibling", "./hidden"))
 	l := New(s)
 	l.Index.Records[sibling.Named()] = manifest.DiscoveryRecord{
 		File: "apps/patch.yaml",

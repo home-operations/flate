@@ -225,6 +225,9 @@ func (c *admissionClosure) refreshPrerequisites(
 	previous *store.ReadSet,
 	request *PrepareRequest,
 ) error {
+	if request.Invocation && !c.session.comparisonOnly {
+		c.proposal.reads.ReserveIndex(c.facts.SelectionIndex())
+	}
 	c.ownerCandidates, c.ownersKnown = c.ownerCandidates[:0], false
 	c.bootstrapOwners = nil
 	clear(c.capturedRoots)
@@ -449,8 +452,7 @@ func (c *admissionClosure) role(id manifest.NamedResource) admissionRole {
 	if role.selected && c.scopes.scopes != nil {
 		role.selected = c.lookupEligible(id)
 	}
-	// Promotion requires reconciliation without proving that input content changed.
-	role.dirty = role.dirty || roles&dirty != 0 && roles&promoted == 0
+	role.dirty = role.dirty || contentChanged(roles)
 	role.ordinary = role.ordinary || roles&ordinary != 0
 	role.materialize = role.materialize || roles&promoted != 0
 	role.readiness = role.readiness || roles&readiness != 0
@@ -545,6 +547,8 @@ func (c *admissionClosure) seedAdmission(
 			if err := c.start(ctx, materializers); err != nil {
 				return err
 			}
+		} else if c.proposal.Request.construction {
+			c.demandComparisonSources()
 		}
 		for _, owner := range c.session.orderingComparison {
 			c.needOrderingOwner(manifest.NamedResource{}, owner)

@@ -17,12 +17,15 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/opencontainers/go-digest"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/helmpath"
 	repo "helm.sh/helm/v4/pkg/repo/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -42,15 +45,28 @@ func TestFetchIndex_WithoutTemporaryStorage(t *testing.T) {
 	}
 }
 
+func partialVersions(versions ...*repo.ChartVersion) repo.IndexFile {
+	return repo.IndexFile{
+		APIVersion: repo.APIVersionV1, Entries: map[string]repo.ChartVersions{"chart": versions},
+	}
+}
+
+func indexWithoutVersion() string {
+	return strings.TrimPrefix(testutil.HelmIndex(), "apiVersion: "+repo.APIVersionV1+"\n")
+}
+
 //nolint:paralleltest // The test changes the process logging destination.
-//nolint:paralleltest // The test changes process logging state.
 func TestFetchIndex_Diagnostics(t *testing.T) {
+	partial := partialVersions(
+		&repo.ChartVersion{Metadata: &chartv2.Metadata{Name: "chart", Version: "1.0.0"}},
+		&repo.ChartVersion{Metadata: &chartv2.Metadata{Version: "2.0.0"}}, nil,
+	)
 	for _, tc := range []struct {
 		name, data string
 		invalid    bool
 	}{
 		{"malformed", "apiVersion: [", true},
-		{"partial", "apiVersion: v1\nentries:\n  chart:\n  - name: chart\n    version: 1.0.0\n  - version: 2.0.0\n  - null\n", false},
+		{"partial", manifesttest.YAML(partial), false},
 	} {
 		t.Run(
 			tc.name,
@@ -61,44 +77,50 @@ func TestFetchIndex_Diagnostics(t *testing.T) {
 
 func TestLoadIndex_FluxSemantics(t *testing.T) {
 	t.Parallel()
+	ordinary := testutil.IndexedChart("chart", "1.0.0", "chart.tgz", "")
+	ordinary.APIVersion, ordinary.AppVersion = chartv2.APIVersionV2, "app-v1"
+	mixed := partialVersions(
+		testutil.IndexedChart("chart", "1.0.0", "chart.tgz", ""),
+		&repo.ChartVersion{Metadata: &chartv2.Metadata{Version: "2.0.0"}},
+		&repo.ChartVersion{Metadata: &chartv2.Metadata{Name: "chart", Version: "invalid"}},
+		nil,
+		&repo.ChartVersion{
+			Metadata: &chartv2.Metadata{Name: "chart", Version: "3.0.0", Dependencies: []*chartv2.Dependency{
+				{Name: "dependency", Version: "1.0.0"},
+				{Name: "dependency", Version: "1.0.0"},
+			}},
+		},
+	)
+	jsonIndex := partialVersions(&repo.ChartVersion{Metadata: &chartv2.Metadata{Name: "chart", Version: "1.0.0"}}, nil)
+	empty := testutil.HelmIndex()
+	scalars := testutil.HelmIndex(testutil.IndexedChart("chart", "1.0.0", "yes", "1234"))
+	annotation := &repo.ChartVersion{Metadata: &chartv2.Metadata{
+		Name: "chart", Version: "1.0.0", Annotations: map[string]string{"number": "1234"},
+	}}
+	// Unquoted numeric and boolean scalars exercise Helm's coercion into string fields.
+	unquote := strings.NewReplacer(`"1234"`, "1234", `"yes"`, "yes")
+
 	for _, tc := range []struct {
 		name, data string
 		err        error
 	}{
-		{"entries", `apiVersion: v1
-entries:
-  chart:
-    - name: chart
-      version: 1.0.0
-      urls: [chart.tgz]
-    - version: 2.0.0
-    - name: chart
-      version: invalid
-    - null
-    - name: chart
-      version: 3.0.0
-      dependencies:
-        - name: dependency
-          version: 1.0.0
-        - name: dependency
-          version: 1.0.0
-`, nil},
-		{"json", `{"apiVersion":"v1","entries":{"chart":[{"name":"chart","version":"1.0.0"},null]}}`, nil},
+		{"entries", manifesttest.YAML(mixed), nil},
+		{"json", string(manifesttest.JSON(jsonIndex).Raw), nil},
 		{"empty", "", repo.ErrEmptyIndexYaml},
-		{"no api version", "entries: {}\n", repo.ErrNoAPIVersion},
-		{"ordinary metadata", "apiVersion: v1\nentries:\n  chart:\n  - name: chart\n    apiVersion: v2\n    appVersion: app-v1\n    version: 1.0.0\n    urls: [chart.tgz]\n", nil},
-		{"scalar coercion", "apiVersion: v1\nentries:\n  chart:\n  - name: chart\n    version: 1.0.0\n    digest: 1234\n    urls: [yes]\n", nil},
-		{"case insensitive fields", "APIVERSION: v1\nentries: {}\n", nil},
-		{"unknown field", "apiVersion: v1\nunknown: true\nentries: {}\n", nil},
-		{"duplicate fields", "apiVersion: v1\napiVersion: v2\nentries: {}\n", nil},
-		{"empty and null entries", "apiVersion: v1\nentries:\n  chart: [null, {}]\n", nil},
-		{"numeric annotation", "apiVersion: v1\nentries:\n  chart:\n  - name: chart\n    version: 1.0.0\n    annotations: {number: 1234}\n", nil},
+		{"no api version", indexWithoutVersion(), repo.ErrNoAPIVersion},
+		{"ordinary metadata", testutil.HelmIndex(ordinary), nil},
+		{"scalar coercion", unquote.Replace(scalars), nil},
+		{"case insensitive fields", strings.Replace(empty, "apiVersion:", "APIVERSION:", 1), nil},
+		{"unknown field", empty + "unknown: true\n", nil},
+		{"duplicate fields", empty + "apiVersion: v2\n", nil},
+		{"empty and null entries", manifesttest.YAML(partialVersions(nil, &repo.ChartVersion{})), nil},
+		{"numeric annotation", unquote.Replace(testutil.HelmIndex(annotation)), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "index.yaml", tc.data)
-			want, wantErr := repo.LoadIndexFile(filepath.Join(root, "index.yaml"))
+			testutil.WriteFile(t, root, helmpath.CacheIndexFile(""), tc.data)
+			want, wantErr := repo.LoadIndexFile(filepath.Join(root, helmpath.CacheIndexFile("")))
 			f := New(nil, Config{Concurrency: 256})
 			got, _, gotErr := f.loadIndex(
 				t.Context(),
@@ -306,7 +328,7 @@ func testFetchIndexDecodeBudgetCaseCallback(t *testing.T, testCaseInput testFetc
 	f := New(nil, cfg)
 	data := map[string]string{
 		"/one/index.yaml": helmRepoIndex(""),
-		"/two/index.yaml": strings.ReplaceAll(helmRepoIndex(""), "1.0.0", "2.0.0"),
+		"/two/index.yaml": testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", "")),
 	}
 	var calls atomic.Int32
 	transfer := make(chan struct{})
@@ -473,7 +495,7 @@ func TestFetchIndex_AuthorityAndDecodeIdentity(t *testing.T) {
 		requests[i].Add(1)
 		body := helmRepoIndex("")
 		if i == 1 && changed.Load() {
-			body = strings.ReplaceAll(body, "1.0.0", "2.0.0")
+			body = testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", ""))
 		}
 		_, _ = io.WriteString(w, body)
 	}))
@@ -525,8 +547,8 @@ func TestFetchIndex_AuthorityAndDecodeIdentity(t *testing.T) {
 		}
 	}
 	assert.Diff(t, decodes, map[string]uint64{
-		"sha256:" + chartDigest([]byte(helmRepoIndex(""))):                                       1,
-		"sha256:" + chartDigest([]byte(strings.ReplaceAll(helmRepoIndex(""), "1.0.0", "2.0.0"))): 1,
+		"sha256:" + chartDigest([]byte(helmRepoIndex(""))):                                                          1,
+		"sha256:" + chartDigest([]byte(testutil.HelmIndex(testutil.IndexedChart("app-template", "2.0.0", "", "")))): 1,
 	})
 	assert.Diff(
 		t,

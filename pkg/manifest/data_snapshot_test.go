@@ -3,6 +3,10 @@ package manifest_test
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -31,13 +35,10 @@ func TestSecret_SnapshotOwnership(t *testing.T) {
 			}
 			doc := s.Snapshot()
 			input := manifest.DeepCopyMap(doc)
-			want := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Secret",
-				"metadata":   map[string]any{"name": "credentials", "namespace": "apps"},
-				"data":       tc.data,
-				"stringData": tc.stringData,
-			}
+			secret := manifesttest.Document(&corev1.Secret{Name: "credentials", Namespace: "apps"})
+			secret["data"] = tc.data
+			secret["stringData"] = tc.stringData
+			want := secret
 			got := s.Snapshot()
 			assert.Diff(t, got, want)
 			for _, key := range []string{"data", "stringData"} {

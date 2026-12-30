@@ -28,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -150,7 +151,7 @@ type testFetcherInsecureRegistryErrorsCaseCompletionInputs struct {
 
 func testFetcherInsecureRegistryCase(t *testing.T, chart *bool) {
 	t.Helper()
-	const body = "apiVersion: v2\nname: app\nversion: 1.0.0\n"
+	body := manifesttest.ChartMetadata("app", "1.0.0")
 	art := newFakeOCIArtifact(t, map[string]string{"Chart.yaml": body})
 	art.manifest = mustManifestJSON(
 		t,

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/depwait"
@@ -15,6 +17,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -22,11 +25,11 @@ func testEnclosingStaggeredOrderingReaders(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for path, data := range map[string]string{
-		"apps/kustomization.yaml":         "resources: [support]\n",
-		"apps/entry/kustomization.yaml":   "resources: []\n",
-		"apps/support/kustomization.yaml": "resources: [a.yaml, b.yaml]\nnamePrefix: support-\n",
-		"apps/support/a.yaml":             testutil.KustomizationYAML("a", "apps", "  path: ./prerequisite\n"),
-		"apps/support/b.yaml":             testutil.KustomizationYAML("b", "apps", "  path: ./prerequisite\n"),
+		"apps/kustomization.yaml":         manifesttest.Resources("support"),
+		"apps/entry/kustomization.yaml":   manifesttest.Resources(),
+		"apps/support/kustomization.yaml": manifesttest.YAML(types.Kustomization{Resources: []string{"a.yaml", "b.yaml"}, NamePrefix: "support-"}),
+		"apps/support/a.yaml":             manifesttest.YAML(manifesttest.Kustomization("apps", "a", "./prerequisite")),
+		"apps/support/b.yaml":             manifesttest.YAML(manifesttest.Kustomization("apps", "b", "./prerequisite")),
 	} {
 		testutil.WriteFile(t, root, path, data)
 	}

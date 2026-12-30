@@ -3,10 +3,21 @@ package orchestrator
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -18,30 +29,44 @@ func TestRenderTrees_GeneratedInstallerUnderNativeEntry(t *testing.T) {
 	const entry = "clusters/test"
 	trees := make([]Tree, 2)
 	for side, version := range []string{"2.10.1", "2.10.2"} {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		testutil.WriteFile(t, root, ".sourceignore", "docs/\n")
-		testutil.WriteFile(t, root, entry+"/kustomization.yaml", "resources: [entry.yaml]\n")
-		testutil.WriteFile(t, root, entry+"/entry.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: fleet-main, namespace: fleet}
-spec: {interval: 1m, url: `+syncRepository+`, ref: {branch: main}}
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ResourceSet
-metadata: {name: clusters, namespace: fleet}
-spec:
-  inputs: [{cluster: test}]
-  resourcesTemplate: |
-    apiVersion: kustomize.toolkit.fluxcd.io/v1
-    kind: Kustomization
-    metadata: {name: '<< inputs.cluster >>-flux', namespace: fleet}
-    spec:
-      interval: 30m
-      sourceRef: {kind: GitRepository, name: fleet-main}
-      path: ./flux
-      prune: true
-`)
-		testutil.WriteFile(t, root, file, syncInstance(version, entry))
+		testutil.WriteFile(t, root, entry+"/kustomization.yaml", manifesttest.Resources("entry.yaml"))
+		owner := manifesttest.KustomizationFrom(
+			"fleet",
+			"<< inputs.cluster >>-flux",
+			"./flux",
+			manifesttest.GitSource("", "fleet-main"),
+		)
+		owner.Spec.Interval.Duration = 30 * time.Minute
+		owner.Spec.Prune = true
+		testutil.WriteFile(
+			t,
+			root,
+			entry+"/entry.yaml",
+			manifesttest.Manifests(
+				&sourcev1.GitRepository{
+					Name:      "fleet-main",
+					Namespace: "fleet",
+					Spec: sourcev1.GitRepositorySpec{
+						Interval:  metav1.Duration{Duration: time.Minute},
+						URL:       "https://example.invalid/fleet.git",
+						Reference: &sourcev1.GitRepositoryRef{Branch: "main"},
+					},
+				},
+				&fluxopv1.ResourceSet{
+					Name:      "clusters",
+					Namespace: "fleet",
+					Spec: fluxopv1.ResourceSetSpec{
+						Inputs: []fluxopv1.ResourceSetInput{{"cluster": manifesttest.JSON("test")}},
+						ResourcesTemplate: manifesttest.Manifests(
+							owner,
+						),
+					},
+				},
+			),
+		)
+		testutil.WriteFile(t, root, file, manifesttest.YAML(syncInstance(version, entry)))
 		trees[side] = syncTree(t, root, entry, manifest.TreeSide(side))
 	}
 	for _, changed := range []bool{false, true} {
@@ -76,7 +101,7 @@ func TestRenderTrees_SelfSyncDeclaration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			intervals := []string{"1h", "2h"}
+			intervals := []time.Duration{time.Hour, 2 * time.Hour}
 			if tc.build {
 				intervals = intervals[:1]
 			}
@@ -97,7 +122,7 @@ func TestRenderTrees_SelfSyncDeclaration(t *testing.T) {
 					continue
 				}
 				spec := syncDocument(t, batches, "Kustomization", "demo")
-				assert.Equal(t, spec["interval"], any(interval))
+				assert.Equal(t, spec["interval"], any(interval.String()))
 			}
 		})
 	}
@@ -109,11 +134,11 @@ type syncCase struct {
 	helm, build, patch bool
 }
 
-func (tc syncCase) trees(t *testing.T, intervals []string) []Tree {
+func (tc syncCase) trees(t *testing.T, intervals []time.Duration) []Tree {
 	t.Helper()
 	trees := make([]Tree, len(intervals))
 	for i, interval := range intervals {
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		if tc.helm {
 			writeSyncChart(t, root, tc.patch)
 		}
@@ -178,82 +203,100 @@ func syncDocument(t *testing.T, batches []manifest.DocumentBatch, kind, name str
 	return nil
 }
 
-func syncInstance(version, path string) string {
-	return `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: flux, namespace: flux-system}
-spec:
-  distribution: {version: "` + version + `", registry: ghcr.io/fluxcd}
-  sync: {kind: GitRepository, url: ` + syncRepository + `, ref: refs/heads/main, path: ` + path + `}
-`
+func syncInstance(version, path string) *fluxopv1.FluxInstance {
+	return &fluxopv1.FluxInstance{Name: "flux", Namespace: "flux-system", Spec: fluxopv1.FluxInstanceSpec{
+		Distribution: fluxopv1.Distribution{Version: version, Registry: "ghcr.io/fluxcd"},
+		Sync: &fluxopv1.Sync{
+			Kind: sourcev1.GitRepositoryKind,
+			URL:  syncRepository,
+			Ref:  "refs/heads/main",
+			Path: path,
+		},
+	}}
 }
 
-func writeSyncInstaller(t *testing.T, root, interval string, helm bool) {
+func writeSyncInstaller(t *testing.T, root string, interval time.Duration, helm bool) {
 	t.Helper()
 	const installer = "kubernetes/apps/flux-system/flux-instance"
 	const app = "kubernetes/apps/default/demo"
-	const source = "  sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}\n"
+
 	testutil.WriteFile(
 		t,
 		root,
 		"kubernetes/apps/default/kustomization.yaml",
-		"namespace: default\nresources: [demo/ks.yaml]\n",
+		manifesttest.YAML(types.Kustomization{Namespace: "default", Resources: []string{"demo/ks.yaml"}}),
 	)
-	testutil.WriteFile(t, root, app+"/ks.yaml", testutil.KustomizationYAML("demo", "default",
-		"  interval: "+interval+"\n  targetNamespace: default\n  path: ./"+app+"/app\n"+source))
-	testutil.WriteFile(t, root, app+"/app/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(t, root, app+"/app/cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n")
+	demo := manifesttest.KustomizationFrom(
+		"default",
+		"demo",
+		"./"+app+"/app",
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	demo.Spec.Interval.Duration = interval
+	demo.Spec.TargetNamespace = demo.Namespace
+	testutil.WriteFile(t, root, app+"/ks.yaml", manifesttest.YAML(demo))
+	testutil.WriteFile(t, root, app+"/app/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, app+"/app/cm.yaml", manifesttest.ConfigMap("", "demo", nil))
 	testutil.WriteFile(
 		t,
 		root,
 		"kubernetes/apps/flux-system/kustomization.yaml",
-		"namespace: flux-system\nresources: [flux-instance/ks.yaml]\n",
+		manifesttest.YAML(types.Kustomization{Namespace: "flux-system", Resources: []string{"flux-instance/ks.yaml"}}),
 	)
 	dir := installer
 	if helm {
 		dir += "/app"
-		testutil.WriteFile(t, root, dir+"/kustomization.yaml", "resources: [helmrelease.yaml]\n")
+		testutil.WriteFile(t, root, dir+"/kustomization.yaml", manifesttest.Resources("helmrelease.yaml"))
 	} else {
-		testutil.WriteFile(t, root, dir+"/kustomization.yaml", "resources: [instance.yaml]\n")
-		testutil.WriteFile(t, root, dir+"/instance.yaml", syncInstance("2.x", "kubernetes"))
+		testutil.WriteFile(t, root, dir+"/kustomization.yaml", manifesttest.Resources("instance.yaml"))
+		testutil.WriteFile(t, root, dir+"/instance.yaml", manifesttest.YAML(syncInstance("2.x", "kubernetes")))
 	}
-	testutil.WriteFile(t, root, installer+"/ks.yaml", testutil.KustomizationYAML("flux-instance", "flux-system",
-		"  interval: 1h\n  targetNamespace: flux-system\n  path: ./"+dir+"\n"+source))
+	owner := manifesttest.KustomizationFrom(
+		"flux-system",
+		"flux-instance",
+		"./"+dir,
+		manifesttest.GitSource("flux-system", "flux-system"),
+	)
+	owner.Spec.Interval.Duration = time.Hour
+	owner.Spec.TargetNamespace = "flux-system"
+	testutil.WriteManifests(t, root, installer+"/ks.yaml", owner)
 }
 
 func writeSyncChart(t *testing.T, root string, patch bool) {
 	t.Helper()
 	const dir = "kubernetes/apps/flux-system/flux-instance/app"
-	testutil.WriteFile(t, root, dir+"/helmrelease.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: flux-instance}
-spec:
-  interval: 1h
-  chart:
-    spec:
-      chart: ./charts/flux-instance
-      sourceRef: {kind: GitRepository, name: flux-system, namespace: flux-system}
-  values:
-    sync: {kind: GitRepository, url: `+syncRepository+`, ref: refs/heads/main, path: kubernetes}
-`)
+	values := syncInstance("2.x", "kubernetes")
+	release := &helmv2.HelmRelease{Name: "flux-instance", Spec: helmv2.HelmReleaseSpec{
+		Interval: metav1.Duration{Duration: time.Hour},
+		Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{
+			Chart: "./charts/flux-instance",
+			SourceRef: &helmv2.CrossNamespaceObjectReference{
+				Kind:      sourcev1.GitRepositoryKind,
+				Name:      "flux-system",
+				Namespace: "flux-system",
+			},
+		}},
+		Values: manifesttest.JSON(map[string]*fluxopv1.Sync{"sync": values.Spec.Sync}),
+	}}
+	testutil.WriteFile(t, root, dir+"/helmrelease.yaml", manifesttest.YAML(release))
 	testutil.WriteFile(
 		t,
 		root,
 		"charts/flux-instance/Chart.yaml",
-		"apiVersion: v2\nname: flux-instance\nversion: 1.0.0\n",
+		manifesttest.ChartMetadata("flux-instance", "1.0.0"),
 	)
 	instance := syncInstance("2.x", "{{ .Values.sync.path }}")
 	if patch {
-		instance += `  kustomize:
-    patches:
-      - target: {kind: GitRepository, name: flux-system}
-        patch: |-
-          - op: add
-            path: /spec/ignore
-            value: docs/
-`
+		instance.Spec.Kustomize = &fluxopv1.Kustomize{Patches: []fluxpatch.Patch{
+			{
+				Target: &fluxpatch.Selector{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+				Patch: manifesttest.YAML(
+					[]fluxpatch.JSON6902{{Op: "add", Path: "/spec/ignore", Value: manifesttest.JSON("docs/")}},
+				),
+			},
+		}}
 	} else {
 		testutil.WriteFile(t, root, ".sourceignore", "docs/\n")
 	}
-	testutil.WriteFile(t, root, "charts/flux-instance/templates/instance.yaml", instance)
+	testutil.WriteFile(t, root, "charts/flux-instance/templates/instance.yaml", manifesttest.YAML(instance))
 }

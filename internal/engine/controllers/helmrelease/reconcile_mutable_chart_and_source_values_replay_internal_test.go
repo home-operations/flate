@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/google/go-cmp/cmp"
@@ -21,6 +23,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -28,15 +31,24 @@ func TestReconcile_MutableChartAndSourceValuesReplay(t *testing.T) {
 	t.Parallel()
 	c, st := newTestController(t, nil)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(t, root, "values/overrides.yaml", "value: first\n")
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteFile(t, root, "values/overrides.yaml", manifesttest.YAML(map[string]string{"value": "first"}))
 	writeTemplate := func(value string) {
 		t.Helper()
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"chart/templates/output.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}-first'}\ndata: {value: '{{ .Values.value }}', source: "+value+"}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: '{{ .Release.Name }}-second'}\ndata: {value: '{{ .Values.value }}', source: "+value+"}\n",
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-first",
+				map[string]string{"value": "{{ .Values.value }}", "source": value},
+			),
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-second",
+				map[string]string{"value": "{{ .Values.value }}", "source": value},
+			),
 		)
 	}
 	writeTemplate("one")
@@ -197,7 +209,12 @@ func testReconcileMutableChartAndSourceValuesReplayTail(
 		"same-path mutable chart change kept the old render key",
 	)
 
-	testutil.WriteFile(t, (*tailCaseInput.root), "values/overrides.yaml", "value: second\n")
+	testutil.WriteFile(
+		t,
+		(*tailCaseInput.root),
+		"values/overrides.yaml",
+		manifesttest.YAML(map[string]string{"value": "second"}),
+	)
 	(*tailCaseInput.st).
 		SetArtifact((*tailCaseInput.source).Named(), &store.SourceArtifact{
 			Kind:      manifest.KindGitRepository,
@@ -230,14 +247,17 @@ func TestReconcile_ListNormalizationFailure(t *testing.T) {
 	t.Parallel()
 	c, st := newTestController(t, nil)
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 0.1.0\n")
-	testutil.WriteFile(t, dir, "mychart/templates/list.yaml", `apiVersion: v1
-kind: ConfigMapList
-items:
-- apiVersion: v1
-  metadata: {name: invalid}
-  data: {value: '{{ .Values.required }}'}
-`)
+	testutil.WriteFile(t, dir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "0.1.0"))
+	testutil.WriteManifests(
+		t,
+		dir,
+		"mychart/templates/list.yaml",
+		&corev1.ConfigMapList{
+			Items: []corev1.ConfigMap{
+				{APIVersion: "v1", Name: "invalid", Data: map[string]string{"value": "{{ .Values.required }}"}},
+			},
+		},
+	)
 	src := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(src)
 	st.SetArtifact(src.Named(), &store.SourceArtifact{FS: os.DirFS(dir), LocalPath: dir})
@@ -332,12 +352,18 @@ func testReconcileUnreadableParentDoesNotFillRequiredValuesCase1(t *testing.T, t
 	c.Cache = cachetest.New(t, cacheDir, sourcecache.New)
 	c.Helm = helm.NewClient(c.Cache, nil)
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+	testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		dir,
 		"chart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: rescued, namespace: apps}\ndata:\n  value: {{ required \"missing required value\" .Values.required | quote }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"apps",
+				"rescued",
+				map[string]string{"value": "{{ required \"missing required value\" .Values.required }}"},
+			),
+		),
 	)
 	source := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(source)
@@ -427,12 +453,12 @@ func TestReconcile_SuppliedAdvisoriesOnReplay(t *testing.T) {
 	t.Parallel()
 	c, st := newTestController(t, nil)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"chart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\ndata: {value: '{{ .Values.value }}'}\n",
+		manifesttest.ConfigMap("", "output", map[string]string{"value": "{{ .Values.value }}"}),
 	)
 	source := &manifest.GitRepository{Name: "charts", Namespace: "apps"}
 	st.AddObject(source)
@@ -444,7 +470,7 @@ func TestReconcile_SuppliedAdvisoriesOnReplay(t *testing.T) {
 	input := &manifest.ConfigMap{
 		Name:      "values",
 		Namespace: "apps",
-		Data:      map[string]any{"values.yaml": "value: equal\n"},
+		Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "equal"})},
 	}
 	st.AddDeclaration(
 		store.Declaration{
@@ -526,7 +552,7 @@ func testReconcileSuppliedAdvisoriesOnReplaySegment(
 			Data:      map[string]any{},
 		}
 		if value != "" {
-			repository.Data["values.yaml"] = "value: " + value + "\n"
+			repository.Data["values.yaml"] = manifesttest.YAML(map[string]string{"value": value})
 		}
 		(*statementInput.st).AddObject(repository)
 		next := statementInput.dispatchReplay(t)

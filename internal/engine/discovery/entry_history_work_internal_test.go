@@ -11,6 +11,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -21,7 +22,7 @@ func TestEntryReceipt_RecordsHistory(t *testing.T) {
 	persistent := reason == ""
 	t.Logf("render persistence reason=%q backing=disk", reason)
 	assert.Equal(t, owner.CanPersistRenders(), persistent)
-	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": manifesttest.Resources()})
 	recorder := &manifest.WorkRecorder{Key: manifest.WorkKey{Source: manifest.BootstrapSourceID}}
 	scope := recorder.Scope()
 	d := Session{loader: &loader.Loader{}, cfg: Config{

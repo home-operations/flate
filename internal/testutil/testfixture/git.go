@@ -80,6 +80,9 @@ func (f *Fixture) createCommit(tb testing.TB, c *Commit) {
 	must(tb, err)
 	f.commits[c.Name] = hash
 	f.commitOrigins[c.Name] = f.repositoryOrigins(c.Repository)
+	if c.Branch != "" {
+		must(tb, repo.Storer.SetReference(plumbing.NewHashReference(c.Branch, hash)))
+	}
 	for _, ref := range c.Refs {
 		must(tb, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.ReferenceName(ref), hash)))
 	}
@@ -181,12 +184,10 @@ func (f *Fixture) apply(tb testing.TB, op *Operation) {
 			tb.Fatal("unknown ref commit")
 		}
 		must(tb, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.ReferenceName(op.Ref.Name), hash)))
-	case op.Registry != nil:
-		f.bindRegistry(tb, op.Registry)
 	}
 }
 
-func (f *Fixture) renamePath(tb testing.TB, move *rename) {
+func (f *Fixture) renamePath(tb testing.TB, move *Rename) {
 	tb.Helper()
 	dest := f.path(tb, move.To)
 	must(tb, os.MkdirAll(filepath.Dir(dest), 0o700))
@@ -208,7 +209,11 @@ func (f *Fixture) checkout(tb testing.TB, name string) {
 	c := f.namedCommit(name)
 	wt, err := f.repositories[c.Repository].Worktree()
 	must(tb, err)
-	must(tb, wt.Checkout(&git.CheckoutOptions{Hash: f.commits[name], Force: true}))
+	opts := &git.CheckoutOptions{Branch: c.Branch, Force: true}
+	if c.Branch == "" {
+		opts.Hash = f.commits[name]
+	}
+	must(tb, wt.Checkout(opts))
 	must(tb, wt.Clean(&git.CleanOptions{Dir: true}))
 	f.useCommitOrigins(c.Repository, name)
 }
@@ -256,7 +261,7 @@ func (f *Fixture) Load(endpoint *url.URL) (storage.Storer, error) {
 	return nil, transport.ErrRepositoryNotFound
 }
 
-func (f *Fixture) seedCacheFailure(tb testing.TB, failure *cacheFailure) {
+func (f *Fixture) seedCacheFailure(tb testing.TB, failure *CacheFailure) {
 	tb.Helper()
 	// The first replay clears preparation caches before applying declared seeds.
 	f.firstReady = false
@@ -291,7 +296,7 @@ func (f *Fixture) seedCacheFailure(tb testing.TB, failure *cacheFailure) {
 	})
 }
 
-func cacheFailureKey(tb testing.TB, failure *cacheFailure) sourcecache.BlobKey {
+func cacheFailureKey(tb testing.TB, failure *CacheFailure) sourcecache.BlobKey {
 	tb.Helper()
 	repository := &manifest.HelmRepository{}
 	repository.URL = failure.Repository
@@ -307,7 +312,7 @@ func cacheFailureKey(tb testing.TB, failure *cacheFailure) sourcecache.BlobKey {
 	}
 }
 
-func (f *Fixture) addSubmodule(tb testing.TB, submodule *blob) {
+func (f *Fixture) addSubmodule(tb testing.TB, submodule *Blob) {
 	tb.Helper()
 	c := f.namedCommit(submodule.Commit)
 	repo := f.repositories[c.Repository]

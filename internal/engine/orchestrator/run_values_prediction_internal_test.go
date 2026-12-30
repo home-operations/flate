@@ -1,14 +1,17 @@
 package orchestrator
 
 import (
-	"strconv"
 	"testing"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -27,26 +30,31 @@ func TestCollectResult_HelmValuesKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "kustomization.yaml", "resources: [release.yaml]\n")
-			testutil.WriteFile(t, root, "release.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: reader, namespace: flux-system}
-spec:
-  chart:
-    spec:
-      chart: chart
-      sourceRef: {kind: GitRepository, name: flux-system}
-  valuesFrom:
-    - {kind: ConfigMap, name: input, valuesKey: values.yaml, optional: `+strconv.FormatBool(tc.optional)+`}
-`)
-			testutil.WriteFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-			testutil.WriteFile(t, root, "chart/templates/output.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: output}
-data: {greeting: {{ .Values.greeting | quote }}}
-`)
+			testutil.WriteFile(t, root, "kustomization.yaml", manifesttest.Resources("release.yaml"))
+			release := testutil.HelmRelease(
+				"reader",
+				"flux-system",
+				"chart",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "flux-system"},
+			)
+			release.Spec.ValuesFrom = []fluxmeta.ValuesReference{
+				{Kind: "ConfigMap", Name: "input", ValuesKey: "values.yaml", Optional: tc.optional},
+			}
+			release.Spec.Interval.Duration = 0
+			testutil.WriteManifests(t, root, "release.yaml", release)
+			testutil.WriteFile(t, root, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+			testutil.WriteFile(
+				t,
+				root,
+				"chart/templates/output.yaml",
+				manifesttest.YAML(
+					manifesttest.ConfigMap("", "output", map[string]string{"greeting": "{{ .Values.greeting }}"}),
+				),
+			)
 			input := &manifest.ConfigMap{
-				Name: "input", Namespace: "flux-system", Data: map[string]any{tc.key: "greeting: exact"},
+				Name:      "input",
+				Namespace: "flux-system",
+				Data:      map[string]any{tc.key: manifesttest.YAML(map[string]string{"greeting": "exact"})},
 			}
 			newRun := func() *Orchestrator {
 				t.Helper()

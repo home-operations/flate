@@ -4,6 +4,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -71,11 +75,7 @@ func TestFilter_AcceptedChildren(t *testing.T) {
 	} {
 		t.Run("raw_"+parent.Named().Kind, func(t *testing.T) {
 			t.Parallel()
-			document := map[string]any{
-				"apiVersion": "v1",
-				"kind":       manifest.KindConfigMap,
-				"metadata":   map[string]any{"name": "child"},
-			}
+			document := manifesttest.Document(manifesttest.ConfigMap("", "child", nil))
 			result := ParseChildren(
 				parent,
 				[]manifest.DocOccurrence{{Document: document}},
@@ -142,7 +142,12 @@ func testFilterAcceptedChildrenCase(t *testing.T, testCaseInput *string,
 	st := store.New()
 	parent := &manifest.ResourceSet{Name: "parent", Namespace: "ns"}
 	child := &manifest.ResourceSet{Name: "child", Namespace: "ns"}
-	leaf := &manifest.RawObject{APIVersion: "v1", Kind: manifest.KindConfigMap, Name: "leaf", Namespace: "ns"}
+	leaf := &manifest.RawObject{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       manifest.KindConfigMap,
+		Name:       "leaf",
+		Namespace:  "ns",
+	}
 	sibling := &manifest.HelmRelease{Name: "sibling", Namespace: "ns"}
 	declaration := &manifest.HelmRelease{Name: "transformed", Namespace: "ns"}
 	transformed := declaration.Clone()

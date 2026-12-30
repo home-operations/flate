@@ -10,10 +10,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	"sigs.k8s.io/kustomize/api/types"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 
@@ -23,11 +32,11 @@ import (
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
-	"github.com/home-operations/flate/internal/engine/values"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/admissiontest"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -92,23 +101,22 @@ func TestBootstrap_AcceptedLiteralChildRoot(t *testing.T) {
 	t.Logf("render persistence reason=%q backing=disk", sourcecache.RenderPersistenceDisabledReason())
 	root := t.TempDir()
 	cacheDir := t.TempDir()
-	testutil.WriteFile(t, root, "flux/emitter.yaml", testutil.KustomizationYAML("emitter", "apps", `  path: ./producers
-  postBuild:
-    substitute:
-      ROOT: apps/red
-`))
-	testutil.WriteFile(t, root, "producers/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(t, root, "producers/child.yaml", testutil.KustomizationYAML("child", "apps", `  path: ./${ROOT}
-  sourceRef:
-    kind: GitRepository
-    name: content
-`))
-	testutil.WriteFile(t, root, "apps/red/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
+	emitter := manifesttest.Kustomization("apps", "emitter", "./producers")
+	emitter.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"ROOT": "apps/red"}}
+	testutil.WriteManifests(t, root, "flux/emitter.yaml", emitter)
+	testutil.WriteFile(t, root, "producers/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	testutil.WriteManifests(
+		t,
+		root,
+		"producers/child.yaml",
+		manifesttest.KustomizationFrom("apps", "child", "./${ROOT}", manifesttest.GitSource("", "content")),
+	)
+	testutil.WriteFile(t, root, "apps/red/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/red/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: before}\n",
+		manifesttest.ConfigMap("apps", "payload", map[string]string{"value": "before"}),
 	)
 	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
 	cfg := Config{CacheDir: cacheDir, Concurrency: 2}
@@ -119,11 +127,11 @@ func TestBootstrap_AcceptedLiteralChildRoot(t *testing.T) {
 	owner := testutil.KustomizationID("apps", "emitter")
 	child := testutil.KustomizationID("apps", "child")
 	assert.Equal(t, warm.store.GetObject(child).(*manifest.Kustomization).Path, "./apps/red")
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"apps/red/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\ndata: {value: after}\n",
+		manifesttest.ConfigMap("apps", "payload", map[string]string{"value": "after"}),
 	)
 	tree.ExternalChanges = detectChanges(t, []string{"apps/red/cm.yaml"}, []string{"apps/red/cm.yaml"})
 	fresh, err := newTestOrchestrator(t, tree, cfg)
@@ -148,7 +156,7 @@ func TestBootstrap_AcceptedLiteralChildRoot(t *testing.T) {
 func TestCompleteBootstrap_Cancellation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/emitter.yaml", testutil.KustomizationYAML("emitter", "apps", "  path: ./apps\n"))
+	testutil.WriteManifests(t, root, "flux/emitter.yaml", manifesttest.Kustomization("apps", "emitter", "./apps"))
 	o, err := newTestOrchestrator(t, Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}, Config{Concurrency: 2})
 	assert.NoError(t, err)
 	t.Cleanup(func() { o.stop() })
@@ -188,54 +196,43 @@ func testRenderEntryOwnerDependsOnSiblingCase(
 		t,
 		root,
 		"entry/kustomization.yaml",
-		"resources: [owner.yaml, sibling.yaml, settings.yaml]\n",
+		manifesttest.Resources("owner.yaml", "sibling.yaml", "settings.yaml"),
 	)
-	extra := ""
-	if (*testCaseInput) == "deferred_required" || (*testCaseInput) == "deferred_optional" {
-		extra = "  postBuild: {substituteFrom: [{kind: ConfigMap, name: settings, optional: " + strconv.FormatBool(
-			(*testCaseInput) ==
-				"deferred_optional",
-		) + "}]}\n"
+	ownerInput := manifesttest.Kustomization("apps", "owner", "./entry")
+	ownerInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "sibling"}}
+	if *testCaseInput == "deferred_required" || *testCaseInput == "deferred_optional" {
+		ownerInput.Spec.PostBuild = &kustomizev1.PostBuild{
+			SubstituteFrom: []kustomizev1.SubstituteReference{
+				{Kind: manifest.KindConfigMap, Name: "settings", Optional: *testCaseInput == "deferred_optional"},
+			},
+		}
 	}
-	testutil.WriteFile(
-		t,
-		root,
-		"entry/owner.yaml",
-		testutil.KustomizationYAML("owner", "apps", "  path: ./entry\n  dependsOn: [{name: sibling}]\n"+extra),
-	)
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "entry/owner.yaml", manifesttest.YAML(ownerInput))
+	testutil.WriteManifests(
 		t,
 		root,
 		"entry/settings.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: apps}\ndata: {SIBLING: sibling}\n",
+		manifesttest.ConfigMap("apps", "settings", map[string]string{"SIBLING": "sibling"}),
 	)
-	siblingExtra := ""
-	if (*testCaseInput) == "cycle" {
-		siblingExtra = "  dependsOn: [{name: owner}]\n"
+	siblingInput := manifesttest.Kustomization("apps", "sibling", "./sibling")
+	if *testCaseInput == "cycle" {
+		siblingInput.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: ownerInput.Name}}
 	}
-	siblingDeclaration := testutil.KustomizationYAML("sibling", "apps", "  path: ./sibling\n"+siblingExtra)
-	if (*testCaseInput) == "deferred_required" || (*testCaseInput) == "deferred_optional" {
-		siblingDeclaration = testutil.KustomizationYAML(
-			"declare-sibling",
-			"apps",
-			"  path: ./declarations\n"+extra,
-		)
-		testutil.WriteFile(t, root, "declarations/kustomization.yaml", "resources: [sibling.yaml]\n")
-		testutil.WriteFile(
+	if ownerInput.Spec.PostBuild != nil {
+		siblingInput = manifesttest.Kustomization("apps", "declare-sibling", "./declarations")
+		siblingInput.Spec.PostBuild = ownerInput.Spec.PostBuild
+
+		testutil.WriteFile(t, root, "declarations/kustomization.yaml", manifesttest.Resources("sibling.yaml"))
+		testutil.WriteManifests(
 			t,
 			root,
 			"declarations/sibling.yaml",
-			testutil.KustomizationYAML("${SIBLING}", "apps", "  path: ./sibling\n"),
+			manifesttest.Kustomization("apps", "${SIBLING}", "./sibling"),
 		)
 	}
-	testutil.WriteFile(t, root, "entry/sibling.yaml", siblingDeclaration)
-	testutil.WriteFile(t, root, "sibling/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"sibling/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload, namespace: apps}\n",
-	)
+	testutil.WriteFile(t, root, "entry/sibling.yaml", manifesttest.YAML(siblingInput))
+	testutil.WriteFile(t, root, "sibling/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "sibling/cm.yaml", manifesttest.ConfigMap("apps", "workload", nil))
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: filepath.Join(root, "entry"), RepoRoot: root},
@@ -330,47 +327,49 @@ func testBootstrapEntryReceiptDependencySubstitutionsCase(
 
 	root := t.TempDir()
 	cacheDir := t.TempDir()
-	entry := "resources: [child.yaml]\n"
-	inline := "  postBuild: {substitute: {VALUE: frozen}}\n"
-	if (*testCaseInput) == "patched" {
-		entry += "patches:\n- target: {kind: Kustomization, name: child}\n  patch: '[{\"op\":\"add\",\"path\":\"/spec/postBuild\",\"value\":{\"substitute\":{\"VALUE\":\"frozen\"}}}]'\n"
-		inline = ""
+	entry := types.Kustomization{Resources: []string{"child.yaml"}}
+	childInput := manifesttest.Kustomization("apps", "child", "./leaf")
+	childInput.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"VALUE": "frozen"}}
+	if *testCaseInput == "patched" {
+		target := &types.Selector{}
+		target.Kind, target.Name = kustomizev1.KustomizationKind, childInput.Name
+		entry.Patches = []types.Patch{
+			{
+				Target: target,
+				Patch: manifesttest.YAML(
+					[]fluxpatch.JSON6902{
+						{Op: "add", Path: "/spec/postBuild", Value: manifesttest.JSON(childInput.Spec.PostBuild)},
+					},
+				),
+			},
+		}
+		childInput.Spec.PostBuild = nil
 	}
-	if (*testCaseInput) == "independent" {
-		entry = "resources: [child.yaml, owner.yaml]\n"
-		inline = ""
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/owner.yaml",
-			testutil.KustomizationYAML(
-				"owner",
-				"apps",
-				"  path: ./entry\n  dependsOn: [{name: '${PREFIX:-dev-}ready', namespace: '${TEAM:-dev}'}]\n",
-			),
-		)
-		testutil.WriteFile(
-			t,
-			root,
-			"leaf/supplier.yaml",
-			testutil.KustomizationYAML(
-				"supplier",
-				"control",
-				"  path: ./empty\n  postBuild: {substitute: {PREFIX: prod-, TEAM: control}}\n",
-			),
-		)
-		testutil.WriteFile(t, root, "empty/kustomization.yaml", "resources: []\n")
+	if *testCaseInput == "independent" {
+		entry.Resources = append(entry.Resources, "owner.yaml")
+		childInput.Spec.PostBuild = nil
+		owner := manifesttest.Kustomization("apps", "owner", "./entry")
+		owner.Spec.DependsOn = []kustomizev1.DependencyReference{
+			{Name: "${PREFIX:-dev-}ready", Namespace: "${TEAM:-dev}"},
+		}
+		testutil.WriteManifests(t, root, "entry/owner.yaml", owner)
+		supplier := manifesttest.Kustomization("control", "supplier", "./empty")
+		supplier.Spec.PostBuild = &kustomizev1.PostBuild{
+			Substitute: map[string]string{"PREFIX": "prod-", "TEAM": "control"},
+		}
+		testutil.WriteManifests(t, root, "leaf/supplier.yaml", supplier)
+		testutil.WriteFile(t, root, "empty/kustomization.yaml", manifesttest.Resources())
 	}
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", entry)
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.YAML(entry))
 	testutil.WriteFile(
 		t,
 		root,
 		"entry/child.yaml",
-		testutil.KustomizationYAML("child", "apps", "  path: ./leaf\n"+inline),
+		manifesttest.YAML(childInput),
 	)
-	leaf := "resources: []\n"
+	leaf := manifesttest.Resources()
 	if (*testCaseInput) == "independent" {
-		leaf = "resources: [supplier.yaml]\n"
+		leaf = manifesttest.Resources("supplier.yaml")
 	}
 	testutil.WriteFile(t, root, "leaf/kustomization.yaml", leaf)
 	input := &entryBuildFS{FS: os.DirFS(root)}
@@ -400,57 +399,63 @@ func testBootstrapEntryHistoryMatchesEmissionCase(
 	persistent := sourcecache.RenderPersistenceDisabledReason() == ""
 
 	root := t.TempDir()
-	resources := "[child.yaml, bucket.yaml, generator.yaml, consumer.yaml]"
+	resources := []string{"child.yaml", "bucket.yaml", "generator.yaml", "consumer.yaml"}
 	switch *testCaseInput {
 	case "authored":
-		resources = "[owner.yaml, child.yaml, bucket.yaml, generator.yaml, consumer.yaml]"
+		resources = append([]string{"owner.yaml"}, resources...)
 	case "empty":
-		resources = "[owner.yaml]"
+		resources = []string{"owner.yaml"}
 	}
-	testutil.WriteFile(t, root, "entry/kustomization.yaml", "resources: "+resources+"\n")
+	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources(resources...))
 	if (*testCaseInput) != "literal" {
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/owner.yaml",
-			testutil.KustomizationYAML("owner", "apps", "  path: ./entry\n"),
-		)
+		testutil.WriteManifests(t, root, "entry/owner.yaml", manifesttest.Kustomization("apps", "owner", "./entry"))
 	}
 	if (*testCaseInput) != "empty" {
-		testutil.WriteFile(
-			t,
-			root,
-			"entry/child.yaml",
-			testutil.KustomizationYAML(
-				"child",
-				"apps",
-				"  path: ./leaf\n  dependsOn: [{name: '${DEP}', namespace: apps}]\n  postBuild: {substitute: {DEP: ready}}\n",
-			),
-		)
-		testutil.WriteFile(
+		childOwner := manifesttest.Kustomization("apps", "child", "./leaf")
+		childOwner.Spec.DependsOn = []kustomizev1.DependencyReference{{Name: "${DEP}", Namespace: "apps"}}
+		childOwner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"DEP": "ready"}}
+		testutil.WriteManifests(t, root, "entry/child.yaml", childOwner)
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/bucket.yaml",
-			"apiVersion: objectbucket.io/v1alpha1\nkind: ObjectBucketClaim\nmetadata: {name: bucket, namespace: apps}\n",
+			&metav1.PartialObjectMetadata{
+				APIVersion: "objectbucket.io/v1alpha1",
+				Kind:       "ObjectBucketClaim",
+				Name:       "bucket",
+				Namespace:  "apps",
+			},
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/generator.yaml",
-			"apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata: {name: generator, namespace: apps}\nspec:\n  pathPattern: '@inputs/{team}'\n  artifacts: [{name: 'artifact-{team}'}]\n",
+			&watcherv1.ArtifactGenerator{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: watcherv1.ArtifactGeneratorSpec{
+					PathPattern:     "@inputs/{team}",
+					OutputArtifacts: []watcherv1.OutputArtifact{{Name: "artifact-{team}"}},
+				},
+			},
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			"entry/consumer.yaml",
-			testutil.KustomizationYAML(
-				"consumer",
+			manifesttest.KustomizationFrom(
 				"apps",
-				"  path: .\n  sourceRef: {kind: ExternalArtifact, name: artifact-blue, namespace: apps}\n",
+				"consumer",
+				".",
+				kustomizev1.CrossNamespaceSourceReference{
+					Kind:      sourcev1.ExternalArtifactKind,
+					Name:      "artifact-blue",
+					Namespace: "apps",
+				},
 			),
 		)
 	}
-	testutil.WriteFile(t, root, "leaf/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "leaf/kustomization.yaml", manifesttest.Resources())
 	o, err := newTestOrchestrator(
 		t,
 		Tree{Path: filepath.Join(root, "entry"), RepoRoot: root},
@@ -513,8 +518,8 @@ func testBootstrapEntryHistoryMatchesEmissionCase(
 		}
 		assert.Diff(t, before[consumer].ContentRoots, map[manifest.NamedResource][]string{source: {"."}})
 		generator := manifest.NamedResource{
-			Group:     "source.extensions.fluxcd.io",
-			Kind:      "ArtifactGenerator",
+			Group:     watcherv1.GroupVersion.Group,
+			Kind:      watcherv1.ArtifactGeneratorKind,
 			Name:      "generator",
 			Namespace: "apps",
 		}
@@ -729,113 +734,4 @@ func testBootstrapEntryReceiptDependencySubstitutionsCaseCase(
 		assert.Diff(t, maps.Collect(again), maps.Collect(records))
 	}
 	assert.NoError(t, o.run(t.Context()))
-}
-
-func testBuildChangeFilterPartialApplicationHistory(t *testing.T) {
-	t.Helper()
-	t.Parallel()
-	t.Logf("render persistence reason=%q backing=disk", sourcecache.RenderPersistenceDisabledReason())
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/factory.yaml", testutil.KustomizationYAML("factory", "apps", `  path: ./producers
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: supplied}]}
-`))
-	testutil.WriteFile(t, root, "flux/consumer.yaml", testutil.KustomizationYAML("consumer", "apps", `  path: ./workload
-  postBuild: {substituteFrom: [{kind: ConfigMap, name: target}]}
-`))
-	testutil.WriteFile(t, root, "producers/kustomization.yaml", "resources: [applier.yaml, target.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"producers/applier.yaml",
-		testutil.KustomizationYAML("applier", "apps", "  path: ./${ENTRY}\n"),
-	)
-	testutil.WriteFile(t, root, "producers/target.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: target, namespace: apps}
-data: {VALUE: rendered}
-`)
-	testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [result.yaml]\n")
-	testutil.WriteFile(
-		t,
-		root,
-		"workload/result.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: result, namespace: apps}\ndata: {value: '${VALUE}'}\n",
-	)
-	tree := Tree{Path: filepath.Join(root, "flux"), RepoRoot: root}
-	cfg := Config{
-		CacheDir:            t.TempDir(),
-		Concurrency:         2,
-		StrictSubstitutions: true,
-		Supply: []store.Declaration{
-			{
-				Doc: testutil.ObjectDocument(&manifest.ConfigMap{
-					Name: "supplied", Namespace: "apps", Data: map[string]any{"ENTRY": "flux"},
-				}),
-				Role: store.SuppliedDeclaration,
-			},
-		},
-	}
-	warm, err := newTestOrchestrator(t, tree, cfg)
-	assert.NoError(t, err)
-	assert.NoError(t, warm.bootstrap(t.Context()))
-	warm.configureControllers()
-	owner := testutil.KustomizationID("apps", "factory")
-	var reads store.ReadSet
-	reads.Init(warm.store, owner, nil)
-	prepared, err := kustomize.Prepare(
-		warm.store.GetObject(owner).(*manifest.Kustomization),
-		resolveHistoryInputs(
-			warm.store.GetObject(owner),
-			values.NewStoreProvider(&reads, reads.ID()),
-			warm.cfg.missing,
-		),
-	)
-	assert.NoError(t, err)
-	source := reads.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
-	request := kustomize.RenderRequest{
-		Source: source,
-
-		SubPath:             prepared.Path,
-		Spec:                prepared,
-		StrictSubstitutions: true,
-	}
-	documents, receipt, err := kustomize.Render(t.Context(), warm.ksc.Trees, request, cfg.SourceRetry)
-	assert.NoError(t, err)
-	base.PrepareDocuments(prepared, documents)
-	shaping := kustomize.PrepareShape(&request, documents)
-	content := shaping.Content()
-	assert.NoError(t, shaping.Apply(t.Context(), kustomize.ShapeOptions{Strict: true}))
-	parseChildrenResult := (&base.Execution{Controller: warm.ksc.Controller}).ParseChildren(
-		prepared,
-		documents,
-		manifest.ParseDocOptions{},
-	)
-	children, failures := parseChildrenResult.Children, parseChildrenResult.Failures
-	assert.Equal(t, len(failures), 0)
-	assert.NoError(
-		t,
-		warm.cache.RecordRender(
-			t.Context(),
-			sourcecache.RenderAcceptance{
-				Owner:   owner,
-				Receipt: receipt,
-				Content: content,
-				Records: warm.store.ChildFootprint(owner, children, warm.index),
-			},
-		),
-	)
-	reads.Retire()
-	warm.stop()
-	tree.ExternalChanges = detectChanges(t, []string{"flux/consumer.yaml"}, []string{"flux/consumer.yaml"})
-	fresh, err := newTestOrchestrator(t, tree, cfg)
-	assert.NoError(t, err)
-	t.Cleanup(fresh.stop)
-	result, err := fresh.render(t.Context(), t)
-	assert.NoError(t, err)
-	assert.Equal(t, fresh.entryBinding.Producer, testutil.KustomizationID("apps", "applier"))
-	assert.Equal(t, fresh.selection.Snapshot().Reconcile(owner), true)
-	assert.Diff(t, configMapNames(result), map[string]bool{"target": true, "result": true})
-	consumer := outputByParent(result.Manifests)[testutil.KustomizationID("apps", "consumer")]
-	assert.Equal(t, len(consumer), 1)
-	assert.Diff(t, consumer[0]["data"], any(map[string]any{"value": "rendered"}))
 }

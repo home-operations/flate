@@ -6,25 +6,28 @@ import (
 	"testing"
 	"testing/synctest"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestDecodeChart_PreparationBudget(t *testing.T) {
 	t.Parallel()
 	chartDir := t.TempDir()
-	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", "apiVersion: v2\nname: mychart\nversion: 1.0.0\n")
-	testutil.WriteFile(t, chartDir, "mychart/requirements.yaml", "dependencies: []\n")
+	testutil.WriteFile(t, chartDir, "mychart/Chart.yaml", manifesttest.ChartMetadata("mychart", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		chartDir,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n",
+		"mychart/requirements.yaml",
+		manifesttest.YAML(map[string][]chartv2.Dependency{"dependencies": {}}),
 	)
+	testutil.WriteManifests(t, chartDir, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "output", nil))
 	owner := cachetest.New(t, t.TempDir(), cache.New)
 	persistent := cache.RenderPersistenceDisabledReason() == ""
 	assert.Equal(t, owner.CanPersistRenders(), persistent)

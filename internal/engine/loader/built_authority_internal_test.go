@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/google/go-cmp/cmp"
@@ -17,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,19 +34,19 @@ func TestRegisterBuilt_KeepsCheckoutScope(t *testing.T) {
 		Name:      "fleet",
 	}
 	owner := testutil.KustomizationID("flux-system", "flux-system")
-	sync := testutil.KustomizationYAML(owner.Name, owner.Namespace,
-		"  path: ./clusters/dev\n  sourceRef: {kind: GitRepository, name: fleet}\n")
-	testutil.WriteFile(t, root, entry+"/flux-system/kustomization.yaml", "resources: [sync.yaml]\n")
-	testutil.WriteFile(t, root, entry+"/flux-system/sync.yaml", sync)
-	testutil.WriteFile(
+	sync := manifesttest.KustomizationFrom(
+		owner.Namespace,
+		owner.Name,
+		"./clusters/dev",
+		manifesttest.GitSource("", "fleet"),
+	)
+	testutil.WriteFile(t, root, entry+"/flux-system/kustomization.yaml", manifesttest.Resources("sync.yaml"))
+	testutil.WriteManifests(t, root, entry+"/flux-system/sync.yaml", sync)
+	testutil.WriteManifests(
 		t,
 		root,
 		entry+"/apps.yaml",
-		testutil.KustomizationYAML(
-			"apps",
-			"flux-system",
-			"  path: ./apps\n  sourceRef: {kind: GitRepository, name: fleet}\n",
-		),
+		manifesttest.KustomizationFrom("flux-system", "apps", "./apps", manifesttest.GitSource("", "fleet")),
 	)
 
 	st := store.New()
@@ -64,14 +67,16 @@ func TestRegisterBuilt_KeepsCheckoutScope(t *testing.T) {
 	input := supportedBuiltInputForTest(l, &BuiltInput{Root: filepath.Join(mount, entry), Owner: owner, Source: source})
 	before, found := l.Index.Lookup(owner)
 	assert.FatalIf(t, !found || before.File == "", "authored file missing for %s", owner)
-	_, _, registrationErr := l.RegisterBuilt(t.Context(), input, builtObjectsForTest(t, sync))
+	_, _, registrationErr := l.RegisterBuilt(t.Context(), input, builtObjectsForTest(t, manifesttest.YAML(sync)))
 	assert.NoError(t, registrationErr)
 	assert.Equal(t, st.GetDeclaration(owner), declaration)
 	assert.Equal(t, input.Support.Valid(), true)
-	const stamp = "  labels:\n    kustomize.toolkit.fluxcd.io/name: flux-system\n" +
-		"    kustomize.toolkit.fluxcd.io/namespace: flux-system\n"
-	stampedSync := strings.Replace(sync, "spec:\n", stamp+"spec:\n", 1)
-	stamped := builtObjectsForTest(t, stampedSync)
+	stampedSync := sync.DeepCopy()
+	stampedSync.Labels = map[string]string{
+		kustomizev1.GroupVersion.Group + "/name":      owner.Name,
+		kustomizev1.GroupVersion.Group + "/namespace": owner.Namespace,
+	}
+	stamped := builtObjectsForTest(t, manifesttest.YAML(stampedSync))
 	assert.Equal(t, manifest.Equal(stamped[0].Obj, declaration), false)
 	next := input
 	next = supportedBuiltInputForTest(l, &next)
@@ -96,11 +101,14 @@ func TestRegisterBuilt_KeepsCheckoutScope(t *testing.T) {
 
 func TestAdmitBuiltRoot_MountScope(t *testing.T) {
 	t.Parallel()
-	const sample = `apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: sample}
-spec: {path: ./apps/network/sample, sourceRef: {kind: GitRepository, name: fleet, namespace: flux-system}}
-`
+	sample := manifesttest.YAML(
+		manifesttest.KustomizationFrom(
+			"",
+			"sample",
+			"./apps/network/sample",
+			manifesttest.GitSource("flux-system", "fleet"),
+		),
+	)
 	for _, tc := range []struct {
 		name   string
 		entry  string
@@ -109,17 +117,17 @@ spec: {path: ./apps/network/sample, sourceRef: {kind: GitRepository, name: fleet
 		want   []manifest.NamedResource
 	}{
 		{
-			name: "owner without path", entry: ".", files: map[string]string{"kustomization.yaml": "resources: []\n"},
+			name: "owner without path", entry: ".", files: map[string]string{"kustomization.yaml": manifesttest.Resources()},
 			want: []manifest.NamedResource{},
 		},
 		{
 			// The native entry reads sample/ks.yaml as a network member and through its own package.
 			name: "native entry", entry: "apps", native: true,
 			files: map[string]string{
-				"apps/kustomization.yaml":                "resources: [network]\n",
-				"apps/network/kustomization.yaml":        "namespace: network\nresources: [sample/ks.yaml]\n",
+				"apps/kustomization.yaml":                manifesttest.Resources("network"),
+				"apps/network/kustomization.yaml":        manifesttest.YAML(types.Kustomization{Namespace: "network", Resources: []string{"sample/ks.yaml"}}),
 				"apps/network/sample/ks.yaml":            sample,
-				"apps/network/sample/kustomization.yaml": "resources: [ks.yaml]\n",
+				"apps/network/sample/kustomization.yaml": manifesttest.Resources("ks.yaml"),
 			},
 			want: []manifest.NamedResource{testutil.KustomizationID("network", "sample")},
 		},
@@ -184,12 +192,12 @@ func TestBuiltChildren_ConstructionDeclarations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [child.yaml]\n")
-			testutil.WriteFile(
+			testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("child.yaml"))
+			testutil.WriteManifests(
 				t,
 				root,
 				"parent/child.yaml",
-				testutil.KustomizationYAML("child", "apps", "  path: ./unpatched\n"),
+				manifesttest.Kustomization("apps", "child", "./unpatched"),
 			)
 			st := store.New()
 			admitForTest(st, root)
@@ -204,7 +212,10 @@ func TestBuiltChildren_ConstructionDeclarations(t *testing.T) {
 			assert.NoError(t, err)
 			id := testutil.KustomizationID("apps", "child")
 			raw := candidateForTest(t, l, id)
-			children := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./entry\n"))
+			children := builtObjectsForTest(
+				t,
+				manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./entry")),
+			)
 			support := new(store.ReadSet)
 			support.Init(st, owner.Named(), nil)
 			support.GetDeclaration(owner.Named())
@@ -329,7 +340,7 @@ func TestBuiltChildren_InvalidatedPreparation(t *testing.T) {
 		t.Run(invalidation, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources())
 			st := store.New()
 			admitForTest(st, root)
 			owner := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./parent"}
@@ -345,7 +356,10 @@ func TestBuiltChildren_InvalidatedPreparation(t *testing.T) {
 			packageRoot := filepath.Join(root, "parent")
 			_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
-			children := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./entry\n"))
+			children := builtObjectsForTest(
+				t,
+				manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./entry")),
+			)
 			support := new(store.ReadSet)
 			support.Init(st, owner.Named(), nil)
 			support.GetDeclaration(owner.Named())
@@ -428,7 +442,7 @@ func TestBuiltChildren_InvalidatedPreparation(t *testing.T) {
 func TestBuiltChildren_RetiredSourceAuthority(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	admitForTest(st, root)
 	source := *st.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent).(*store.SourceArtifact)
@@ -448,7 +462,7 @@ func TestBuiltChildren_RetiredSourceAuthority(t *testing.T) {
 	packageRoot := filepath.Join(root, "parent")
 	_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
-	children := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./entry\n"))
+	children := builtObjectsForTest(t, manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./entry")))
 	register := func() {
 		support := new(store.ReadSet)
 		support.Init(st, owner.Named(), nil)
@@ -481,7 +495,7 @@ func TestBuiltChildren_RetiredSourceAuthority(t *testing.T) {
 func TestBuiltChildren_SuppliedPrecedence(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources())
 	st := store.New()
 	admitForTest(st, root)
 	owner := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./parent"}
@@ -491,7 +505,7 @@ func TestBuiltChildren_SuppliedPrecedence(t *testing.T) {
 	packageRoot := filepath.Join(root, "parent")
 	_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
-	children := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./entry\n"))
+	children := builtObjectsForTest(t, manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./entry")))
 	support := new(store.ReadSet)
 	support.Init(st, owner.Named(), nil)
 	support.GetDeclaration(owner.Named())
@@ -515,8 +529,8 @@ func TestBuiltChildren_SuppliedPrecedence(t *testing.T) {
 func TestRootEvidence_CapturesRequestedBuiltChild(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [child.yaml]\n")
-	testutil.WriteFile(t, root, "parent/child.yaml", testutil.KustomizationYAML("child", "apps", "  path: ./raw\n"))
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("child.yaml"))
+	testutil.WriteManifests(t, root, "parent/child.yaml", manifesttest.Kustomization("apps", "child", "./raw"))
 	st := store.New()
 	admitForTest(st, root)
 	owner := &manifest.Kustomization{Name: "parent", Namespace: "apps", Path: "./parent"}
@@ -532,7 +546,7 @@ func TestRootEvidence_CapturesRequestedBuiltChild(t *testing.T) {
 	for i := range 32 {
 		documents = append(
 			documents,
-			testutil.KustomizationYAML(fmt.Sprintf("child-%d", i), "apps", "  path: ./entry\n"),
+			manifesttest.YAML(manifesttest.Kustomization("apps", fmt.Sprintf("child-%d", i), "./entry")),
 		)
 	}
 	children := builtObjectsForTest(t, strings.Join(documents, "---\n"))
@@ -570,12 +584,9 @@ func TestRegisterBuilt_DirectoryReadsDoNotOwnDescendants(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: []\n")
-	testutil.WriteFile(t, root, "workload/kustomization.yaml", "resources: [cm.yaml]\n")
-	testutil.WriteFile(
-		t, root, "workload/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: payload, namespace: apps}\n",
-	)
+	testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources())
+	testutil.WriteFile(t, root, "workload/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "workload/cm.yaml", manifesttest.ConfigMap("apps", "payload", nil))
 
 	st := store.New()
 	admitForTest(st, root)
@@ -630,14 +641,14 @@ func TestRootEvidence_PreparedNativeOwnerAfterClose(t *testing.T) {
 			authored := tc.authored
 			independent := !authored || !tc.compact
 			root := t.TempDir()
-			testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: []\n")
+			testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources())
 			if authored {
-				testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [child.yaml]\n")
-				testutil.WriteFile(
+				testutil.WriteFile(t, root, "parent/kustomization.yaml", manifesttest.Resources("child.yaml"))
+				testutil.WriteManifests(
 					t,
 					root,
 					"parent/child.yaml",
-					testutil.KustomizationYAML("child", "apps", "  path: ./before\n"),
+					manifesttest.Kustomization("apps", "child", "./before"),
 				)
 			}
 			st := store.New()
@@ -651,7 +662,10 @@ func TestRootEvidence_PreparedNativeOwnerAfterClose(t *testing.T) {
 			packageRoot := filepath.Join(root, "parent")
 			_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
 			assert.NoError(t, err)
-			children := builtObjectsForTest(t, testutil.KustomizationYAML("child", "apps", "  path: ./entry\n"))
+			children := builtObjectsForTest(
+				t,
+				manifesttest.YAML(manifesttest.Kustomization("apps", "child", "./entry")),
+			)
 			_, _, registrationErr := l.RegisterBuilt(t.Context(), supportedBuiltInputForTest(l, &BuiltInput{
 				Root: packageRoot, Owner: owner.Named(), Source: manifest.BootstrapSourceID,
 			}), children)
@@ -738,87 +752,4 @@ func TestRootEvidence_PreparedNativeOwnerAfterClose(t *testing.T) {
 			assert.Equal(t, after.Valid(), true)
 		})
 	}
-}
-
-func TestPreparedObject_SharedDirectoryProducerLifetimes(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	testutil.WriteFile(t, root, "parent/kustomization.yaml", "resources: [parent.yaml, child.yaml]\n")
-	parentYAML := testutil.KustomizationYAML("parent", "apps", "  path: ./parent\n")
-	childYAML := testutil.KustomizationYAML("child", "apps", "  path: ./workload\n")
-	testutil.WriteFile(t, root, "parent/parent.yaml", parentYAML)
-	testutil.WriteFile(t, root, "parent/child.yaml", childYAML)
-	st := store.New()
-	admitForTest(st, root)
-	native := manifest.NewEntryKustomization(manifest.BootstrapSourceID, "parent", manifest.NamedResource{})
-	st.AddObject(native)
-	l := New(st)
-	defer l.Close()
-	l.SourceRoot = root
-	configureSelection(t, l, selection.Request{})
-	packageRoot := filepath.Join(root, "parent")
-	_, err := l.Load(t.Context(), packageRoot, manifest.NamedResource{}, nil)
-	assert.NoError(t, err)
-	initial := builtObjectsForTest(t, parentYAML+"---\n"+childYAML)
-	nativeInput := supportedBuiltInputForTest(l, &BuiltInput{
-		Root: packageRoot, Owner: native.Named(), Source: manifest.BootstrapSourceID,
-	})
-	_, _, registrationErr := l.RegisterBuilt(t.Context(), nativeInput, initial)
-	assert.NoError(t, registrationErr)
-	parent, child := initial[0].Obj.Named(), initial[1].Obj.Named()
-	current := builtObjectsForTest(t, parentYAML+"---\n"+childYAML)
-	parentInput := supportedBuiltInputForTest(l, &BuiltInput{
-		Root: packageRoot, Owner: parent, Source: manifest.BootstrapSourceID,
-	})
-	_, _, registrationErr2 := l.RegisterBuilt(t.Context(), parentInput, current)
-	assert.NoError(t, registrationErr2)
-	var reads store.ReadSet
-	reads.Init(st, manifest.NamedResource{}, nil)
-	defer st.Retire(&reads)
-	retained, valid := l.PreparedObject(parent, &reads)
-	assert.Equal(t, valid, true)
-	assert.Equal(t, retained.Obj, initial[0].Obj)
-	prepared, valid := l.BuiltChildren(packageRoot, parent, &reads)
-	assert.Equal(t, valid, true)
-	assert.Equal(t, len(prepared), 1)
-	assert.Equal(t, prepared[0].Obj, current[1].Obj)
-	replacement := supportedBuiltInputForTest(l, &BuiltInput{
-		Root: packageRoot, Owner: parent, Source: manifest.BootstrapSourceID,
-	})
-	validationInput := testutil.KustomizationID("apps", "validation-input")
-	replacement.Support.GetDeclaration(validationInput)
-	_, _, registrationErr3 := l.RegisterBuilt(t.Context(), replacement, nil)
-	assert.NoError(t, registrationErr3)
-	assert.Equal(t, l.builtBatches[parent].input.Support, replacement.Support)
-	record, _ := l.Index.Lookup(parent)
-	assert.Equal(t, l.registeredRoot(parent, &record), packageRoot)
-	_, known := l.Index.Lookup(child)
-	assert.Equal(t, known, false)
-	assert.Equal(t, nativeInput.Support.Valid(), true)
-	l.scopes.roots = []string{"parent"}
-	assert.NoError(t, l.captureNativeRoots(root))
-	st.AddObject(&manifest.Kustomization{Name: validationInput.Name, Namespace: validationInput.Namespace})
-	assert.Equal(t, replacement.Support.Valid(), false)
-	l.SweepPreparations()
-	assert.Equal(t, l.builtBatches[parent] == nil, true)
-	assert.Equal(t, nativeInput.Support.Valid(), true)
-	var survivingReads store.ReadSet
-	survivingReads.Init(st, manifest.NamedResource{}, nil)
-	defer st.Retire(&survivingReads)
-	retained, valid = l.PreparedObject(parent, &survivingReads)
-	assert.Equal(t, valid, true)
-	assert.Equal(t, retained.Obj, initial[0].Obj)
-	assert.Equal(t, l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots[0].Built, true)
-	assert.NoError(t, l.captureNativeRoots(root))
-	roots := l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots
-	assert.FatalIf(t, len(roots) != 1, "native roots = %v", roots)
-	assert.Equal(t, roots[0].Path, "parent")
-	assert.Equal(t, roots[0].Built, true)
-	st.DeleteObject(native.Named())
-	l.SweepPreparations()
-	assert.Equal(t, l.SourceFacts(manifest.BootstrapSourceID, nil).Context.Roots[0].Built, false)
-	assert.Equal(t, roots[0].Built, true)
-	l.Close()
-	assert.Equal(t, len(l.builtBatches), 0)
-	assert.Equal(t, l.registeredRoot(parent, &record), "")
 }

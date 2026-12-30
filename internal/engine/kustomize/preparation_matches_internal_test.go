@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"sigs.k8s.io/kustomize/api/types"
+
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 
 	"github.com/home-operations/flate/internal/engine/store"
@@ -13,12 +15,13 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestPreparation_Matches(t *testing.T) {
 	t.Parallel()
-	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+	root := testutil.WriteTree(t, map[string]string{"kustomization.yaml": manifesttest.Resources()})
 	cache := newTestTreeCache(t, "")
 	var preparation Preparation
 	request := RenderRequest{
@@ -61,12 +64,12 @@ func TestPreparation_Matches(t *testing.T) {
 		{"different strict policy", func(r *RenderRequest) { r.StrictSubstitutions = true }, false},
 		{"added aggregate resource", func(r *RenderRequest) {
 			source := *r.Source
-			source.FS = fstest.MapFS{"kustomization.yaml": {Data: []byte("resources: [one, two]\n")}}
+			source.FS = fstest.MapFS{"kustomization.yaml": {Data: []byte(manifesttest.Resources("one", "two"))}}
 			r.Source = &source
 		}, true},
 		{"removed aggregate resource", func(r *RenderRequest) {
 			r.Source = &store.SourceArtifact{LocalPath: r.Source.LocalPath, FS: fstest.MapFS{
-				"kustomization.yaml": {Data: []byte("resources: [one]\n")},
+				"kustomization.yaml": {Data: []byte(manifesttest.Resources("one"))},
 			}}
 		}, true},
 		{"different skip policy", func(r *RenderRequest) { r.SkipKinds = []string{manifest.KindSecret} }, false},
@@ -91,7 +94,13 @@ func TestPreparation_ExplicitAggregateDoesNotScan(t *testing.T) {
 	const root = "/virtual/explicit-aggregate"
 	lower := fstest.MapFS{"plain.yaml": {Data: []byte(cmYAML("plain"))}}
 	overlay := tree.NewBuilder(lower)
-	const resources = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [plain.yaml]\n"
+	resources := manifesttest.YAML(
+		types.Kustomization{
+			APIVersion: types.KustomizationVersion,
+			Kind:       types.KustomizationKind,
+			Resources:  []string{"plain.yaml"},
+		},
+	)
 	assert.NoError(t, overlay.AddFile("kustomization.yaml", []byte(resources), 0o644))
 	input, err := overlay.Build()
 	assert.NoError(t, err)

@@ -13,6 +13,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/go-git/go-git/v6/plumbing"
 
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -22,6 +26,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -58,7 +63,7 @@ func TestParseFile_NoTrackedObjects(t *testing.T) {
 		wantNil bool
 	}{
 		{name: "Empty", wantNil: true},
-		{name: "RawOnly", body: "apiVersion: example.io/v1\nkind: Example\nmetadata: {name: raw}\n"},
+		{name: "RawOnly", body: manifesttest.Manifests(&metav1.PartialObjectMetadata{APIVersion: "example.io/v1", Kind: "Example", Name: "raw"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -126,7 +131,9 @@ func TestParseFile_ReadFailures(t *testing.T) {
 				FS: fstest.MapFS{
 					"input.yaml": {
 						Data: []byte(
-							"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: prefix}\n---\npartial: [" + strings.Repeat(
+							manifesttest.YAML(
+								manifesttest.ConfigMap("", "prefix", nil),
+							) + "---\npartial: [" + strings.Repeat(
 								" ",
 								1024,
 							),
@@ -305,38 +312,35 @@ func testParseFileResultOwnershipCase(t *testing.T, testCaseInput *struct {
 
 	root := t.TempDir()
 	path := filepath.Join(root, "objects.yaml")
-	body := `apiVersion: v1
-kind: ConfigMap
-metadata: {name: first, namespace: apps}
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata: {name: producer, namespace: apps}
-spec: {target: {name: generated}}
----
-`
-	if testCaseInput.invalid {
-		body += `apiVersion: source.toolkit.fluxcd.io/
-kind: GitRepository
-metadata: {name: invalid, namespace: apps}
----
-`
-	} else {
-		body += `apiVersion: v1
-kind: ConfigMap
-metadata: {name: "${APP}", namespace: apps}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: template-namespace, namespace: "${NAMESPACE}"}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {namespace: apps}
----
-`
+	externalSecret := &unstructured.Unstructured{
+		Object: manifesttest.Document(
+			&metav1.PartialObjectMetadata{
+				APIVersion: "external-secrets.io/v1",
+				Kind:       "ExternalSecret",
+				Name:       "producer",
+				Namespace:  "apps",
+			},
+		),
 	}
-	body += "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: last, namespace: apps}\n"
+	externalSecret.Object["spec"] = map[string]any{"target": map[string]any{"name": "generated"}}
+	body := manifesttest.Manifests(manifesttest.ConfigMap("apps", "first", nil), externalSecret) + "---\n"
+	if testCaseInput.invalid {
+		body += manifesttest.YAML(
+			&sourcev1.GitRepository{
+				Kind:       sourcev1.GitRepositoryKind,
+				APIVersion: sourcev1.GroupVersion.Group + "/",
+				Name:       "invalid",
+				Namespace:  "apps",
+			},
+		) + "---\n"
+	} else {
+		body += manifesttest.Manifests(
+			manifesttest.ConfigMap("apps", "${APP}", nil),
+			manifesttest.ConfigMap("${NAMESPACE}", "template-namespace", nil),
+			&sourcev1.GitRepository{Namespace: "apps"},
+		) + "---\n"
+	}
+	body += manifesttest.YAML(manifesttest.ConfigMap("apps", "last", nil))
 	testutil.WriteFile(t, root, "objects.yaml", body)
 	r := readerForTest(root)
 	if !testCaseInput.cached {

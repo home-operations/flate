@@ -4,6 +4,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	corev1 "k8s.io/api/core/v1"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/engine/controllers/base"
@@ -157,12 +161,9 @@ func TestShape_ConsumedUnreadable(t *testing.T) {
 			if tc.disabled {
 				metadata["annotations"] = map[string]any{manifest.SubstituteAnnotationKey: "disabled"}
 			}
-			docs := []manifest.DocOccurrence{{Ordinal: 7, Document: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata":   metadata,
-				"data":       map[string]any{"value": tc.expression},
-			}}}
+			configMap := manifesttest.Document(&corev1.ConfigMap{Data: map[string]string{"value": tc.expression}})
+			configMap["metadata"] = metadata
+			docs := []manifest.DocOccurrence{{Ordinal: 7, Document: configMap}}
 			shape := PrepareShape(
 				&RenderRequest{
 					Spec:                        prepared,

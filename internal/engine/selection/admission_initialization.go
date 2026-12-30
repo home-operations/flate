@@ -104,13 +104,16 @@ func (c *admissionClosure) start(
 		return nil
 	}
 	c.admitInitialStates(claims)
-	c.qualifyPossibleContentReaders()
+	if err := c.qualifyPossibleContentReaders(ctx); err != nil {
+		return err
+	}
 	c.qualifySelectionProducers()
 	c.admitTransformedOrdering()
 	if c.context.NativeEntry && c.session.request.Matches(manifest.NamedResource{}) {
 		owner := c.nativeEntryCoordinate().owner
 		if object := c.object(owner); object != nil && c.affected(owner, object) {
-			c.add(owner, admissionRole{needed: true, ordinary: true})
+			// The entry's internal namespace cannot match the requested document namespace.
+			c.add(owner, admissionRole{needed: true, ordinary: true, dirty: true})
 		}
 	}
 	c.finishStart(known, materializers)
@@ -641,8 +644,13 @@ func (c *admissionClosure) selectInitialState(id manifest.NamedResource, state *
 	if !state.listed {
 		return
 	}
-	if state.changed && c.matchesChangedScope(id) {
-		c.add(id, admissionRole{needed: true, selected: state.eligible && !id.ReportHidden(), dirty: true})
+	child := false
+	if state.changed && !state.eligible && c.session.request.Changed && c.session.request.RestrictedPackageLookup() {
+		parent := c.record(id).Parent
+		child = c.states[parent].eligible && c.session.RequestsNamedRoot(parent) && c.selectsChild(parent, id)
+	}
+	if state.changed && (child || c.matchesChangedScope(id)) {
+		c.add(id, admissionRole{needed: true, selected: (state.eligible || child) && !id.ReportHidden(), dirty: true})
 		return
 	}
 	if !state.eligible {
@@ -779,6 +787,12 @@ func (c *admissionClosure) prepareInitialIdentity(
 	c.states[id] = state
 	obj := c.object(id)
 	record := c.record(id)
+	// A visible provisional input cannot displace the prepared package's declaration for comparison.
+	if c.session.request.Changed && record.Builder != "" && record.Declaration != nil && obj != record.Declaration &&
+		c.incoming(id).Obj == nil && c.children[id].Obj == nil && !c.objects.HasDeclaration(id) &&
+		c.preparedObject(id).Obj == record.Declaration {
+		obj = record.Declaration
+	}
 	if state.initialKnown {
 		return obj, record, state.direct
 	}

@@ -1,9 +1,12 @@
 package helm
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
@@ -42,8 +45,12 @@ func TestUnreferencedValuePaths(t *testing.T) {
 		want   []string
 	}{
 		{
-			name:   "key no template references is flagged",
-			src:    "data:\n  g: {{ .Values.greeting }}\n  r: {{ .Values.replicas }}\n",
+			name: "key no template references is flagged",
+			src: manifesttest.YAML(
+				chartcommon.Values{
+					"data": map[string]string{"g": "{{ .Values.greeting }}", "r": "{{ .Values.replicas }}"},
+				},
+			),
 			values: vals("greeting", "replicas", "oldKey"),
 			want:   []string{"oldKey"},
 		},
@@ -80,7 +87,7 @@ func TestUnreferencedValuePaths(t *testing.T) {
 		},
 		{
 			name:   "opaque toYaml .Values bails (reports nothing)",
-			src:    "config.yaml: |\n  {{- toYaml .Values | nindent 4 }}",
+			src:    "{{- toYaml .Values | nindent 4 }}",
 			values: vals("anything", "more"),
 			want:   nil,
 		},
@@ -136,6 +143,42 @@ func TestUnreferencedValuePaths(t *testing.T) {
 			analysis.Allowed = al
 			got := analysis.unreferencedValuePaths(tc.values)
 			assert.FatalIf(t, !slices.Equal(got, tc.want), "unreferencedValuePaths = %v, want %v", got, tc.want)
+		})
+	}
+}
+
+func TestUnreferencedValuePaths_Tpl(t *testing.T) {
+	t.Parallel()
+	ch := &chart.Chart{
+		Values: map[string]any{
+			"config": map[string]any{"service": "Log_Level {{ .Values.logLevel }}\n# .Values.unused"},
+			"raw":    "{{ .Values.unused }}",
+		},
+		Templates: []*chartcommon.File{{Data: []byte("{{- tpl ( $.Values.config.service ) $ }}{{ .Values.raw }}")}},
+	}
+	data, err := json.Marshal((&chartDescription{chart: ch}).analyze())
+	assert.NoError(t, err)
+	var analysis chartAnalysis
+	assert.NoError(t, json.Unmarshal(data, &analysis))
+	assert.Diff(t, analysis.TplDefaults, map[string]string{"config.service": "{{ .Values.logLevel }}"})
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		want   []string
+	}{
+		{"default", nil, []string{"other", "unused"}},
+		{"sibling override", map[string]any{"extra": true}, []string{"other", "unused"}},
+		{"template override", map[string]any{"service": `{{ index .Values "other" }}`}, []string{"logLevel", "unused"}},
+		{"literal override", map[string]any{"service": "warn"}, []string{"logLevel", "other", "unused"}},
+		{"opaque override", map[string]any{"service": "{{ toYaml .Values }}"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values := map[string]any{"logLevel": "warn", "other": "info", "unused": true}
+			if tc.config != nil {
+				values["config"] = tc.config
+			}
+			assert.Diff(t, analysis.unreferencedValuePaths(values), tc.want)
 		})
 	}
 }
@@ -288,7 +331,7 @@ func TestKnownTopLevelKeys(t *testing.T) {
 func TestStaleValuePaths_MutableCapture(t *testing.T) {
 	t.Parallel()
 	input := fstest.MapFS{
-		"Chart.yaml":        {Data: []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")},
+		"Chart.yaml":        {Data: []byte(manifesttest.ChartMetadata("chart", "1.0.0"))},
 		"templates/cm.yaml": {Data: []byte("{{ .Values.first }}")},
 	}
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)

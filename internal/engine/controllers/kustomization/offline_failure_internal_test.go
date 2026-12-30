@@ -11,27 +11,27 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func TestRender_OfflineFailureBeforePublication(t *testing.T) {
 	t.Parallel()
 	c, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: healthy}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: '${TOKEN}'}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/cm.yaml",
+		manifesttest.ConfigMap("", "healthy", nil),
+		manifesttest.ConfigMap("", "${TOKEN}", nil),
+	)
 	owner := &manifest.Kustomization{
 		Name: "apps", Namespace: "flux-system", Path: "./apps",
 		PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{
 			{Kind: manifest.KindSecret, Name: "input"},
 		}},
 	}
-	testutil.WriteFile(t, root, "dependent/kustomization.yaml", "resources: []\n")
+	testutil.WriteFile(t, root, "dependent/kustomization.yaml", manifesttest.Resources())
 	st.AddObject(owner)
 	st.AddObject(&manifest.Secret{
 		Name: "input", Namespace: "flux-system",
@@ -102,16 +102,13 @@ metadata: {name: '${TOKEN}'}
 func TestRender_ReadableSiblingFailureRemainsFatal(t *testing.T) {
 	t.Parallel()
 	c, st, root := newControllerWithFixture(t)
-	testutil.WriteFile(t, root, "apps/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: healthy}
-data: {token: '${TOKEN}'}
----
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: failing}
-data: {number: '${READABLE}'}
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"apps/cm.yaml",
+		manifesttest.ConfigMap("", "healthy", map[string]string{"token": "${TOKEN}"}),
+		manifesttest.ConfigMap("", "failing", map[string]string{"number": "${READABLE}"}),
+	)
 	owner := &manifest.Kustomization{
 		Name: "apps", Namespace: "flux-system", Path: "./apps",
 		PostBuild: &kustomizev1.PostBuild{
@@ -143,18 +140,13 @@ func TestRender_UnreadableFailureBeforeReadableFailureRemainsFatal(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, st, root := newControllerWithFixture(t)
-			resource := `apiVersion: v1
-kind: ConfigMap
-metadata: {name: a-unreadable}
-data: {'${TOKEN}': value}
-`
+			resource := manifesttest.YAML(
+				manifesttest.ConfigMap("", "a-unreadable", map[string]string{"${TOKEN}": "value"}),
+			)
 			if tc.readable {
-				resource += `---
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: b-readable}
-data: {number: '${READABLE}'}
-`
+				resource += "---\n" + manifesttest.YAML(
+					manifesttest.ConfigMap("", "b-readable", map[string]string{"number": "${READABLE}"}),
+				)
 			}
 			testutil.WriteFile(t, root, "apps/cm.yaml", resource)
 			owner := &manifest.Kustomization{

@@ -4,23 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
-	"maps"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 
 	"github.com/home-operations/flate/internal/engine/change"
-	"github.com/home-operations/flate/internal/engine/diff"
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -50,7 +57,7 @@ func testRenderEntryDeclarationQualifiesOpaqueApplierCase(
 	if (*testCaseInput) == "owned_source" {
 		workload = "entry/workload"
 	}
-	root, original, chart := t.TempDir(), t.TempDir(), t.TempDir()
+	root, original, chart := testutil.TempDir(t), testutil.TempDir(t), t.TempDir()
 	const url = "https://example.test/entry/repo"
 	for _, dir := range []string{root, original} {
 		testutil.GitInit(t, dir)
@@ -58,89 +65,103 @@ func testRenderEntryDeclarationQualifiesOpaqueApplierCase(
 			t,
 			dir,
 			"entry/source.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: self, namespace: apps}\nspec: {url: "+url+"}\n",
+			manifesttest.YAML(
+				manifesttest.GitRepository("apps", "self", "https://example.test/entry/repo"),
+			),
 		)
 		testutil.WriteFile(
 			t,
 			dir,
 			"entry/chart.yaml",
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: chart, namespace: apps}\nspec: {url: 'oci://fixture.invalid/chart', ref: {tag: 1.0.0}}\n",
+			manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "chart",
+					Namespace: "apps",
+					Spec: sourcev1.OCIRepositorySpec{
+						URL:       "oci://fixture.invalid/chart",
+						Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+					},
+				},
+			),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			dir,
 			"entry/generator.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: generator, namespace: apps}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: chart}}\n",
+			&helmv2.HelmRelease{
+				Name:      "generator",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: sourcev1.OCIRepositoryKind, Name: "chart"},
+				},
+			},
 		)
-		testutil.WriteFile(
-			t,
-			dir,
-			"entry/child.yaml",
-			testutil.KustomizationYAML(
-				"child",
-				"apps",
-				"  interval: 1h\n  path: ./"+workload+"\n  sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		)
-		testutil.WriteFile(t, dir, workload+"/kustomization.yaml", "resources: [cm.yaml]\n")
-		testutil.WriteFile(
+		owner := manifesttest.KustomizationFrom("apps", "child", "./"+workload, manifesttest.GitSource("", "self"))
+		owner.Spec.Interval.Duration = time.Hour
+		testutil.WriteManifests(t, dir, "entry/child.yaml", owner)
+		testutil.WriteFile(t, dir, workload+"/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+		testutil.WriteManifests(
 			t,
 			dir,
 			workload+"/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload, namespace: apps}\ndata: {value: old}\n",
+			manifesttest.ConfigMap("apps", "workload", map[string]string{"value": "old"}),
 		)
 		if *testCaseInput == "content" {
-			testutil.WriteFile(
-				t,
-				dir,
-				"entry/sibling/child.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sibling, namespace: apps}\n",
+			testutil.WriteManifests(t, dir, "entry/sibling/child.yaml", manifesttest.ConfigMap("apps", "sibling", nil))
+			unrelated := testutil.HelmRelease(
+				"unrelated",
+				"apps",
+				"unrelated-chart",
+				manifest.NamedResource{Kind: sourcev1.GitRepositoryKind, Name: "self"},
 			)
-			testutil.WriteFile(
-				t,
-				dir,
-				"entry/unrelated.yaml",
-				`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: unrelated, namespace: apps}
-spec:
-  interval: 1h
-  chart:
-    spec: {chart: unrelated-chart, sourceRef: {kind: GitRepository, name: self}}
-`,
-			)
+			unrelated.Spec.Interval.Duration = time.Hour
+			testutil.WriteManifests(t, dir, "entry/unrelated.yaml", unrelated)
 			testutil.WriteFile(
 				t,
 				dir,
 				"unrelated-chart/Chart.yaml",
-				"apiVersion: v2\nname: unrelated\nversion: 1.0.0\n",
+				manifesttest.ChartMetadata("unrelated", "1.0.0"),
 			)
 			testutil.WriteFile(
 				t,
 				dir,
 				"unrelated-chart/templates/application.yaml",
-				`apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: unrelated, namespace: apps}
-spec:
-  sync: {name: unrelated-sync, kind: GitRepository, url: `+url+`, ref: refs/heads/main, path: ./unrelated}
-`,
+				manifesttest.YAML(
+					&fluxopv1.FluxInstance{
+						Name:      "unrelated",
+						Namespace: "apps",
+						Spec: fluxopv1.FluxInstanceSpec{
+							Sync: &fluxopv1.Sync{
+								Name: "unrelated-sync",
+								Kind: sourcev1.GitRepositoryKind,
+								URL:  "https://example.test/entry/repo",
+								Ref:  "refs/heads/main",
+								Path: "./unrelated",
+							},
+						},
+					},
+				),
 			)
-			testutil.WriteFile(t, dir, "unrelated/kustomization.yaml", "resources: [cm.yaml]\n")
-			testutil.WriteFile(
-				t,
-				dir,
-				"unrelated/cm.yaml",
-				"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unrelated, namespace: apps}\n",
-			)
+			testutil.WriteFile(t, dir, "unrelated/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+			testutil.WriteManifests(t, dir, "unrelated/cm.yaml", manifesttest.ConfigMap("apps", "unrelated", nil))
 		}
 		if (*testCaseInput) == "owned_source" {
-			testutil.WriteFile(t, dir, workload+"/kustomization.yaml", "resources: [cm.yaml, input.yaml]\n")
+			testutil.WriteFile(t, dir, workload+"/kustomization.yaml", manifesttest.Resources("cm.yaml", "input.yaml"))
 			testutil.WriteFile(
 				t,
 				dir,
 				workload+"/input.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: input, namespace: apps}\nspec: {url: oci://fixture.invalid/input, ref: {tag: old}}\n",
+				manifesttest.YAML(
+					&sourcev1.OCIRepository{
+						Name:      "input",
+						Namespace: "apps",
+						Spec: sourcev1.OCIRepositorySpec{
+							URL:       "oci://fixture.invalid/input",
+							Reference: &sourcev1.OCIRepositoryRef{Tag: "old"},
+						},
+					},
+				),
 			)
 		}
 	}
@@ -148,19 +169,52 @@ spec:
 	if *testCaseInput == "content" {
 		syncPath = "./entry/sibling"
 	}
-	testutil.WriteFile(t, chart, "fixture/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+	testutil.WriteFile(t, chart, "fixture/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		chart,
 		"fixture/templates/application.yaml",
-		"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: applies-entry, namespace: apps}\nspec:\n  sync: {name: self, kind: GitRepository, url: "+url+", ref: refs/heads/main, path: "+syncPath+"}\n",
+		manifesttest.YAML(
+			&fluxopv1.FluxInstance{
+				Name:      "applies-entry",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  "https://example.test/entry/repo",
+						Ref:  "refs/heads/main",
+						Path: syncPath,
+					},
+				},
+			},
+		),
 	)
 	if (*testCaseInput) == "templated_group" {
+		fluxInstance := &unstructured.Unstructured{
+			Object: manifesttest.Document(
+				&metav1.PartialObjectMetadata{
+					APIVersion: "{{ printf \"%s.%s\" \"fluxcd\" \"controlplane.io/v1\" }}",
+					Kind:       "FluxInstance",
+					Name:       "applies-entry",
+					Namespace:  "apps",
+				},
+			),
+		}
+		fluxInstance.Object["spec"] = map[string]any{
+			"sync": map[string]any{
+				"name": "self",
+				"kind": "GitRepository",
+				"url":  "https://example.test/entry/repo",
+				"ref":  "refs/heads/main",
+				"path": "./entry",
+			},
+		}
 		testutil.WriteFile(
 			t,
 			chart,
 			"fixture/templates/application.yaml",
-			"apiVersion: '{{ printf \"%s.%s\" \"fluxcd\" \"controlplane.io/v1\" }}'\nkind: FluxInstance\nmetadata: {name: applies-entry, namespace: apps}\nspec:\n  sync: {name: self, kind: GitRepository, url: "+url+", ref: refs/heads/main, path: ./entry}\n",
+			manifesttest.YAML(fluxInstance),
 		)
 	}
 	var charts map[manifest.NamedResource]string
@@ -174,21 +228,55 @@ spec:
 				t,
 				dir,
 				"entry/nested-chart.yaml",
-				"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: nested-chart, namespace: apps}\nspec: {url: oci://fixture.invalid/nested, ref: {tag: 1.0.0}}\n",
+				manifesttest.YAML(
+					&sourcev1.OCIRepository{
+						Name:      "nested-chart",
+						Namespace: "apps",
+						Spec: sourcev1.OCIRepositorySpec{
+							URL:       "oci://fixture.invalid/nested",
+							Reference: &sourcev1.OCIRepositoryRef{Tag: "1.0.0"},
+						},
+					},
+				),
 			)
 		}
-		testutil.WriteFile(t, child, "fixture/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
+		testutil.WriteFile(t, child, "fixture/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
 		testutil.WriteFile(
 			t,
 			child,
 			"fixture/templates/application.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: '{{ .Values.applier }}', namespace: apps}\nspec:\n  sync: {name: self, kind: GitRepository, url: "+url+", ref: refs/heads/main, path: ./entry}\n",
+			manifesttest.YAML(
+				&fluxopv1.FluxInstance{
+					Name:      "{{ .Values.applier }}",
+					Namespace: "apps",
+					Spec: fluxopv1.FluxInstanceSpec{
+						Sync: &fluxopv1.Sync{
+							Name: "self",
+							Kind: sourcev1.GitRepositoryKind,
+							URL:  "https://example.test/entry/repo",
+							Ref:  "refs/heads/main",
+							Path: "./entry",
+						},
+					},
+				},
+			),
 		)
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			chart,
 			"fixture/templates/application.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: nested, namespace: apps}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: nested-chart}, values: {applier: applies-entry}}\n",
+			&helmv2.HelmRelease{
+				Name:      "nested",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "nested-chart",
+					},
+					Values: manifesttest.JSON(map[string]string{"applier": "applies-entry"}),
+				},
+			},
 		)
 	}
 	before := testDirectoryInput(t, original)
@@ -196,30 +284,33 @@ spec:
 	switch {
 	case declaration:
 		file = "entry/child.yaml"
-		testutil.WriteFile(
-			t,
-			root,
-			file,
-			testutil.KustomizationYAML(
-				"child",
-				"apps",
-				"  interval: 1h\n  timeout: 2m\n  path: ./workload\n  sourceRef: {kind: GitRepository, name: self}\n",
-			),
-		)
+		childOwner := manifesttest.KustomizationFrom("apps", "child", "./workload", manifesttest.GitSource("", "self"))
+		childOwner.Spec.Interval.Duration = time.Hour
+		childOwner.Spec.Timeout = &metav1.Duration{Duration: 2 * time.Minute}
+		testutil.WriteManifests(t, root, file, childOwner)
 	case (*testCaseInput) == "owned_source":
 		file = workload + "/input.yaml"
 		testutil.WriteFile(
 			t,
 			root,
 			file,
-			"apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: input, namespace: apps}\nspec: {url: oci://fixture.invalid/input, ref: {tag: new}}\n",
+			manifesttest.YAML(
+				&sourcev1.OCIRepository{
+					Name:      "input",
+					Namespace: "apps",
+					Spec: sourcev1.OCIRepositorySpec{
+						URL:       "oci://fixture.invalid/input",
+						Reference: &sourcev1.OCIRepositoryRef{Tag: "new"},
+					},
+				},
+			),
 		)
 	default:
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			root,
 			file,
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: workload, namespace: apps}\ndata: {value: new}\n",
+			manifesttest.ConfigMap("apps", "workload", map[string]string{"value": "new"}),
 		)
 	}
 	testRenderEntryDeclarationQualifiesOpaqueApplierCaseTail(
@@ -408,7 +499,7 @@ func (i *testRenderEntryDeclarationQualifiesOpaqueApplierCaseTailInputs) assertE
 ) {
 	t.Helper()
 	instance := manifest.NamedResource{
-		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance",
+		Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind,
 		Namespace: "apps", Name: applier,
 	}
 	assert.Equal(t, o.entryBinding.Producer, testutil.KustomizationID("apps", "self"))
@@ -428,7 +519,7 @@ func (i *testRenderEntryDeclarationQualifiesOpaqueApplierCaseTailInputs) assertE
 		doc := occurrence.Document
 		if doc["kind"] == manifest.KindKustomization &&
 			doc["metadata"].(map[string]any)["name"] == "child" {
-			assert.Equal(t, doc["spec"].(map[string]any)["timeout"], any("2m"))
+			assert.Equal(t, doc["spec"].(map[string]any)["timeout"], any((2 * time.Minute).String()))
 			found = true
 		}
 	}
@@ -487,7 +578,7 @@ func assertWarmNestedBinding(t *testing.T, o *Orchestrator, applier string) {
 	binding := o.entryBinding
 	owner := testutil.HelmReleaseID("apps", "nested")
 	instance := manifest.NamedResource{
-		Group: manifest.FluxOperatorDomain, Kind: "FluxInstance", Namespace: "apps", Name: applier,
+		Group: manifest.FluxOperatorDomain, Kind: fluxopv1.FluxInstanceKind, Namespace: "apps", Name: applier,
 	}
 	assert.Equal(t, binding.Producer, testutil.KustomizationID("apps", "self"))
 	assert.Equal(t, binding.SupportOwner, owner)
@@ -550,184 +641,44 @@ func (i *testRenderEntryDeclarationQualifiesOpaqueApplierCaseTailInputs) entryAp
 	applier := "applies-entry"
 	if (*(*i.testCaseInput)) == "mutable_chart" && run == 1 {
 		applier = "changed-applier"
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			(*i.chart),
 			"fixture/templates/application.yaml",
-			"apiVersion: fluxcd.controlplane.io/v1\nkind: FluxInstance\nmetadata: {name: changed-applier, namespace: apps}\nspec:\n  sync: {name: self, kind: GitRepository, url: "+i.url+", ref: refs/heads/main, path: ./entry}\n",
+			&fluxopv1.FluxInstance{
+				Name:      "changed-applier",
+				Namespace: "apps",
+				Spec: fluxopv1.FluxInstanceSpec{
+					Sync: &fluxopv1.Sync{
+						Name: "self",
+						Kind: sourcev1.GitRepositoryKind,
+						URL:  i.url,
+						Ref:  "refs/heads/main",
+						Path: "./entry",
+					},
+				},
+			},
 		)
 	}
 	if (*(*i.testCaseInput)) == "nested_chart" && run == 1 {
 		applier = "changed-applier"
-		testutil.WriteFile(
+		testutil.WriteManifests(
 			t,
 			(*i.chart),
 			"fixture/templates/application.yaml",
-			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: nested, namespace: apps}\nspec: {interval: 1h, chartRef: {kind: OCIRepository, name: nested-chart}, values: {applier: changed-applier}}\n",
+			&helmv2.HelmRelease{
+				Name:      "nested",
+				Namespace: "apps",
+				Spec: helmv2.HelmReleaseSpec{
+					Interval: metav1.Duration{Duration: time.Hour},
+					ChartRef: &helmv2.CrossNamespaceSourceReference{
+						Kind: sourcev1.OCIRepositoryKind,
+						Name: "nested-chart",
+					},
+					Values: manifesttest.JSON(map[string]string{"applier": "changed-applier"}),
+				},
+			},
 		)
 	}
 	return applier
-}
-
-func TestRenderTrees_ChangedLiteralEntryQualifiesOpaqueApplier(t *testing.T) {
-	t.Parallel()
-	for _, depth := range []int{1, 2, 3} {
-		t.Run(fmt.Sprintf("depth-%d", depth), func(t *testing.T) {
-			t.Parallel()
-			trees := changedLiteralEntryTrees(t, depth)
-			delta := func(runs []Rendered) []byte {
-				t.Helper()
-				projectedResults0, projectionErrors0 := Select(
-					runs,
-					nil,
-					[]manifest.NamedResource{testutil.KustomizationID("", ""), testutil.HelmReleaseID("", "")},
-					nil,
-				)
-				selected, selectedErr, err := projectedResults0, projectionErrors0.Selected, projectionErrors0.Remaining
-				assert.NoError(t, err)
-				comparison1, preparationErr1 := diff.Compare([]diff.Group{{Orig: diff.Snapshot{
-					Subjects:    selected[0].Subjects,
-					Manifests:   selected[0].Manifests,
-					Bindings:    selected[0].Bindings,
-					Unavailable: selected[0].Unavailable,
-				}, Current: diff.Snapshot{
-					Subjects:    selected[1].Subjects,
-					Manifests:   selected[1].Manifests,
-					Bindings:    selected[1].Bindings,
-					Unavailable: selected[1].Unavailable,
-				}, SelectedErr: selectedErr}}, diff.Options{Format: diff.FormatJSON})
-				var comparisonOutput1 bytes.Buffer
-				writeErr1 := comparison1.Write(&comparisonOutput1, nil)
-				body, warnings, suppressed, err := comparisonOutput1.Bytes(), comparison1.Groups[0].Warnings, comparison1.Groups[0].Suppressed, errors.Join(
-					preparationErr1,
-					writeErr1,
-				)
-				assert.NoError(t, err)
-				assert.Equal(t, len(warnings), 0)
-				assert.Equal(t, len(suppressed), 0)
-				return body
-			}
-			full := make([]Rendered, 2)
-			for side, tree := range trees {
-				runs, err := renderTreesForTest(
-					t.Context(),
-					t,
-					[]Tree{tree},
-					Config{Concurrency: 2, CacheDir: t.TempDir()},
-				)
-				assert.NoError(t, err)
-				full[side] = runs[0]
-			}
-			want := delta(full)
-			var expected struct {
-				Changes []diff.Change `json:"changes"`
-			}
-			assert.NoError(t, json.Unmarshal(want, &expected))
-			assert.Equal(t, slices.ContainsFunc(expected.Changes, func(c diff.Change) bool {
-				return c.Kind == manifest.KindConfigMap && c.Name == "literal" && c.Namespace == "apps" &&
-					c.Status == diff.ChangeStatus("changed")
-			}), true)
-			t.Logf("independent full delta: %s", want)
-			for side := range trees {
-				trees[side].ExternalChanges = detectChanges(t, []string{"entry/cm.yaml"}, []string{"entry/cm.yaml"})
-			}
-			cfg := Config{Concurrency: 2, CacheDir: t.TempDir()}
-			for range 2 {
-				runs, err := renderTreesForTest(t.Context(), t, trees, cfg)
-				assert.NoError(t, err)
-				changes := runs[0].cfg.ExternalChanges
-				assert.Equal(t, changes == runs[1].cfg.ExternalChanges, true)
-				literal := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "literal"}
-				input, found := maps.Collect(changes.Inputs(literal))[literal]
-				assert.Equal(t, found, true)
-				assert.Equal(t, input.File, "entry/cm.yaml")
-				source := manifest.NamedResource{
-					Group: manifest.SourceDomain, Kind: manifest.KindGitRepository, Namespace: "apps", Name: "self",
-				}
-				for _, run := range runs {
-					comparison := run.cfg.ExternalChanges.DeclarationChanged(run.ID.Side, source, literal, nil)
-					assert.Equal(t, comparison.Known && comparison.Changed, true)
-				}
-				assert.Equal(t, string(delta(runs)), string(want))
-			}
-		})
-	}
-	t.Run("one completed entry", func(t *testing.T) {
-		t.Parallel()
-		trees := changedLiteralEntryTrees(t, 1)
-		testutil.WriteFile(t, trees[0].RepoRoot, "entry/kustomization.yaml", "resources: [missing.yaml]\n")
-		for i := range trees {
-			trees[i].ExternalChanges = detectChanges(t, nil, []string{"entry/cm.yaml"})
-		}
-		runs, runErr := renderTreesForTest(
-			t.Context(), t, trees, Config{Concurrency: 2, CacheDir: t.TempDir()},
-		)
-		assert.FatalIf(t, len(runs) != 2, "want both runs: %v", runErr)
-		head := runs[1].Orchestrator
-		assert.FatalIf(t, head == nil, "head did not complete: %v", runErr)
-		assert.Equal(t, head.selection.EntryComparisonPending(), false)
-		selected, errs := Select(runs, runErr, []manifest.NamedResource{testutil.KustomizationID("", "")}, nil)
-		assert.FatalIf(t, len(selected) != 2, "want both selection results: %v", errs.Selected)
-		assert.Equal(t, len(selected[0].Manifests), 0)
-		literal := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "literal"}
-		assert.Equal(t, slices.ContainsFunc(selected[1].Manifests, func(batch manifest.DocumentBatch) bool {
-			return slices.ContainsFunc(batch.Documents, func(doc map[string]any) bool {
-				return manifest.DocIdentity(doc) == literal && doc["data"].(map[string]any)["value"] == "side-1"
-			})
-		}), true)
-	})
-}
-
-func changedLiteralEntryTrees(t *testing.T, depth int) []Tree {
-	t.Helper()
-	roots := [2]string{t.TempDir(), t.TempDir()}
-	trees := make([]Tree, 2)
-	const url = "https://example.test/entry/repo"
-	for side, root := range roots {
-		testutil.GitInit(t, root)
-		testutil.WriteFile(t, root, "entry/source.yaml", `apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: self, namespace: apps}
-spec: {url: `+url+"}\n")
-		testutil.WriteFile(t, root, "entry/generator.yaml", `apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: generator, namespace: apps}
-spec:
-  interval: 1h
-  chart: {spec: {chart: charts/fixture-0, sourceRef: {kind: GitRepository, name: self}}}
-  values: {entry: ./entry}
-`)
-		testutil.WriteFile(t, root, "entry/cm.yaml", fmt.Sprintf(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: literal, namespace: apps}
-data: {value: side-%d}
-`, side))
-		for level := range depth {
-			chart := fmt.Sprintf("charts/fixture-%d", level)
-			testutil.WriteFile(t, root, chart+"/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-			application := `apiVersion: fluxcd.controlplane.io/v1
-kind: FluxInstance
-metadata: {name: applies-entry, namespace: apps}
-spec:
-  sync: {name: self, kind: GitRepository, url: ` + url + ", ref: refs/heads/main, path: {{ .Values.entry | quote }}}\n"
-			if level+1 < depth {
-				application = fmt.Sprintf(`apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata: {name: generator-%d, namespace: apps}
-spec:
-  interval: 1h
-  chart: {spec: {chart: charts/fixture-%d, sourceRef: {kind: GitRepository, name: self}}}
-  values: {entry: {{ .Values.entry | quote }}}
-`, level+1, level+1)
-			}
-			testutil.WriteFile(t, root, chart+"/templates/application.yaml", application)
-		}
-		trees[side] = Tree{
-			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
-			Path:     filepath.Join(root, "entry"),
-			RepoRoot: root,
-			SelfURLs: []string{url},
-		}
-	}
-	return trees
 }

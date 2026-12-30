@@ -16,6 +16,11 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/opencontainers/go-digest"
 
 	"github.com/home-operations/flate/internal/engine/diff"
@@ -27,6 +32,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -132,47 +138,83 @@ func sourceRevalidationFixture(t *testing.T, protocol string) *sourceRevalidatio
 	t.Helper()
 	if protocol == "bucket" {
 		return &sourceRevalidationHTTP{files: map[string][]byte{
-			"/data/kustomization.yaml": []byte("resources: [cm.yaml]\n"),
-			"/data/cm.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: output}\n" +
-				"data: {payload: stable}\n"),
+			"/data/kustomization.yaml": []byte(manifesttest.Resources("cm.yaml")),
+			"/data/cm.yaml": []byte(
+				manifesttest.YAML(manifesttest.ConfigMap("", "output", map[string]string{"payload": "stable"})),
+			),
 		}}
 	}
 	chart := testutil.TarGz(t, map[string]string{
-		"demo/Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"demo/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\n" +
-			"metadata: {name: {{ .Release.Name }}, namespace: {{ .Release.Namespace }}}\n" +
-			"data: {payload: stable}\n",
+		"demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+		"demo/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"{{ .Release.Namespace }}",
+				"{{ .Release.Name }}",
+				map[string]string{"payload": "stable"},
+			),
+		),
 	}, 0o644, gzip.DefaultCompression)
-	index := fmt.Sprintf(
-		"apiVersion: v1\nentries:\n  demo:\n    - name: demo\n"+
-			"      version: 1.0.0\n      digest: %s\n      urls: [demo.tgz]\n",
-		digest.FromBytes(chart).Encoded(),
-	)
-	return &sourceRevalidationHTTP{files: map[string][]byte{"/index.yaml": []byte(index), "/demo.tgz": chart}}
+	index := testutil.HelmIndex(testutil.IndexedChart("demo", "1.0.0", "demo.tgz", digest.FromBytes(chart).Encoded()))
+	return &sourceRevalidationHTTP{
+		files: map[string][]byte{testutil.HelmIndexPath(): []byte(index), "/demo.tgz": chart},
+	}
 }
 
 func sourceRevalidationTree(t *testing.T, protocol, url string) (Tree, []manifest.NamedResource) {
 	t.Helper()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "kustomization.yaml", "resources: [source.yaml, first.yaml, second.yaml]\n")
-	declaration := fmt.Sprintf("apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\n"+
-		"metadata: {name: remote, namespace: apps}\nspec: {url: %s, interval: 0s}\n", url)
+	testutil.WriteFile(
+		t,
+		root,
+		"kustomization.yaml",
+		manifesttest.Resources("source.yaml", "first.yaml", "second.yaml"),
+	)
+	declaration := manifesttest.YAML(
+		&sourcev1.HelmRepository{
+			Name:      "remote",
+			Namespace: "apps",
+			Spec:      sourcev1.HelmRepositorySpec{URL: url, Interval: metav1.Duration{Duration: 0 * time.Second}},
+		},
+	)
 	if protocol == "bucket" {
-		declaration = fmt.Sprintf("apiVersion: source.toolkit.fluxcd.io/v1\nkind: Bucket\n"+
-			"metadata: {name: remote, namespace: apps}\n"+
-			"spec: {bucketName: data, endpoint: %s, insecure: true, region: us-east-1, interval: 0s}\n", url)
+		declaration = manifesttest.YAML(
+			&sourcev1.Bucket{
+				Name:      "remote",
+				Namespace: "apps",
+				Spec: sourcev1.BucketSpec{
+					BucketName: "data",
+					Endpoint:   url,
+					Insecure:   true,
+					Region:     "us-east-1",
+					Interval:   metav1.Duration{Duration: 0 * time.Second},
+				},
+			},
+		)
 	}
 	testutil.WriteFile(t, root, "source.yaml", declaration)
 	parents := make([]manifest.NamedResource, 0, 2)
 	for _, name := range []string{"first", "second"} {
-		body := fmt.Sprintf("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\n"+
-			"metadata: {name: %[1]s, namespace: apps}\nspec:\n  interval: 0s\n  releaseName: %[1]s\n"+
-			"  chart:\n    spec:\n      chart: demo\n      version: '^1.0.0'\n      interval: 0s\n"+
-			"      sourceRef: {kind: HelmRepository, name: remote}\n", name)
+		release := testutil.HelmRelease(
+			name,
+			"apps",
+			"demo",
+			manifest.NamedResource{Kind: sourcev1.HelmRepositoryKind, Name: "remote"},
+		)
+		release.Spec.Interval.Duration = 0 * time.Second
+		release.Spec.ReleaseName = name
+		release.Spec.Chart.Spec.Interval = &metav1.Duration{Duration: 0 * time.Second}
+		release.Spec.Chart.Spec.Version = "^1.0.0"
+		body := manifesttest.YAML(release)
 		id := testutil.HelmReleaseID("apps", name)
 		if protocol == "bucket" {
-			body = testutil.KustomizationYAML(name, "apps", "  interval: 0s\n  path: ./\n"+
-				"  targetNamespace: "+name+"\n  sourceRef: {kind: Bucket, name: remote}\n")
+			owner := manifesttest.KustomizationFrom(
+				"apps",
+				name,
+				"./",
+				kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.BucketKind, Name: "remote"},
+			)
+			owner.Spec.TargetNamespace = name
+			body = manifesttest.YAML(owner)
 			id = testutil.KustomizationID("apps", name)
 		}
 		testutil.WriteFile(t, root, name+".yaml", body)
@@ -261,19 +303,21 @@ func testSourceRevalidationChangedOnly(t *testing.T, snapshots []Tree, direction
 func sourceRevalidationSnapshots(t *testing.T) []Tree {
 	t.Helper()
 	remote := sourceRevalidationFixture(t, "bucket")
-	remote.files["/data/flux/kustomization.yaml"] = []byte("resources: [first.yaml, second.yaml, stable.yaml]\n")
+	remote.files["/data/flux/kustomization.yaml"] = []byte(
+		manifesttest.Resources("first.yaml", "second.yaml", "stable.yaml"),
+	)
 	for _, name := range []string{"first", "second", "stable"} {
 		path := "./"
 		if name == "stable" {
 			path = "./stable"
 		}
-		body := testutil.KustomizationYAML(name, "apps",
-			"  interval: 0s\n  path: "+path+"\n  targetNamespace: "+name+
-				"\n  sourceRef: {kind: GitRepository, name: remote}\n")
+		nameOwner := manifesttest.KustomizationFrom("apps", name, path, manifesttest.GitSource("", "remote"))
+		nameOwner.Spec.TargetNamespace = name
+		body := manifesttest.YAML(nameOwner)
 		remote.files["/data/flux/"+name+".yaml"] = []byte(body)
 	}
-	remote.files["/data/stable/kustomization.yaml"] = []byte("resources: [cm.yaml]\n")
-	remote.files["/data/stable/cm.yaml"] = []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: unchanged}\n")
+	remote.files["/data/stable/kustomization.yaml"] = []byte(manifesttest.Resources("cm.yaml"))
+	remote.files["/data/stable/cm.yaml"] = []byte(manifesttest.YAML(manifesttest.ConfigMap("", "unchanged", nil)))
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
 	owner := cachetest.New(t, "", sourcecache.New)
@@ -291,8 +335,8 @@ func sourceRevalidationSnapshots(t *testing.T) []Tree {
 	trees := make([]Tree, 0, 2)
 	for side := range 2 {
 		if side == 1 {
-			remote.files["/data/kustomization.yaml"] = []byte("resources: [cm.yaml, added.yaml]\n")
-			remote.files["/data/added.yaml"] = []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: added}\n")
+			remote.files["/data/kustomization.yaml"] = []byte(manifesttest.Resources("cm.yaml", "added.yaml"))
+			remote.files["/data/added.yaml"] = []byte(manifesttest.YAML(manifesttest.ConfigMap("", "added", nil)))
 		}
 		before := remote.bodies.Load()
 		artifact, err := fetchtest.Fetch(t.Context(), fetcher.Fetch, object, &reads, &sourcecache.Policy{}, nil)
@@ -311,7 +355,11 @@ func sourceRevalidationSnapshots(t *testing.T) []Tree {
 	for side, tree := range trees {
 		body, err := fs.ReadFile(tree.Input.FS, "kustomization.yaml")
 		assert.NoError(t, err)
-		assert.Equal(t, string(body), []string{"resources: [cm.yaml]\n", "resources: [cm.yaml, added.yaml]\n"}[side])
+		assert.Equal(
+			t,
+			string(body),
+			[]string{manifesttest.Resources("cm.yaml"), manifesttest.Resources("cm.yaml", "added.yaml")}[side],
+		)
 	}
 	return trees
 }

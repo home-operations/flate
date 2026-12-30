@@ -5,6 +5,16 @@ import (
 	"strings"
 	"testing"
 
+	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	appsv1 "k8s.io/api/apps/v1"
+
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
@@ -13,142 +23,157 @@ import (
 	"github.com/home-operations/flate/internal/engine/kustomize/krusty"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
-const buildResources = `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: app
-spec:
-  template:
-    spec:
-      containers:
-      - name: main
-        image: nginx:1
-      - name: sidecar
-        image: busybox:1
----
-apiVersion: schema.example/v1
-kind: Widget
-metadata:
-  name: app
-spec:
-  items:
-  - name: first
-    value: old
-  - name: second
-    value: keep
-`
+func widget(items ...map[string]string) *unstructured.Unstructured {
+	object := manifesttest.Document(
+		&metav1.PartialObjectMetadata{APIVersion: "schema.example/v1", Kind: "Widget", Name: "app"},
+	)
+	object["spec"] = map[string]any{"items": items}
+	return &unstructured.Unstructured{Object: object}
+}
 
-const buildConfig = `resources: [resources.yaml]
-patches:
-- patch: |-
-    apiVersion: apps/v1
-    kind: Deployment
-    metadata:
-      name: app
-    spec:
-      template:
-        spec:
-          containers:
-          - name: main
-            image: nginx:2
-- patch: |-
-    apiVersion: schema.example/v1
-    kind: Widget
-    metadata:
-      name: app
-    spec:
-      items:
-      - name: first
-        value: new
-`
+func buildWorkloads() string {
+	deployment := &appsv1.Deployment{Name: "app"}
+	deployment.Spec.Template.Spec.Containers = []corev1.Container{
+		{Name: "main", Image: "nginx:1"},
+		{Name: "sidecar", Image: "busybox:1"},
+	}
+	return manifesttest.Manifests(
+		deployment,
+		widget(
+			map[string]string{"name": "first", "value": "old"},
+			map[string]string{"name": "second", "value": "keep"},
+		),
+	)
+}
 
-const buildSchema = `{"definitions":{"schema.example.v1.Widget":{
- "type":"object",
- "x-kubernetes-group-version-kind":[{"group":"schema.example","version":"v1","kind":"Widget"}],
- "properties":{"spec":{"type":"object","properties":{"items":{
-  "type":"array","x-kubernetes-patch-strategy":"merge","x-kubernetes-patch-merge-key":"name",
-  "items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"}}}
- }}}}
-}}}`
+func schemaConfig(schema map[string]string) string {
+	deployment := &appsv1.Deployment{Name: "app"}
+	deployment.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main", Image: "nginx:2"}}
+	return manifesttest.YAML(types.Kustomization{
+		Resources: []string{"resources.yaml"}, OpenAPI: schema,
+		Patches: []types.Patch{
+			{Patch: manifesttest.YAML(deployment)},
+			{Patch: manifesttest.YAML(widget(map[string]string{"name": "first", "value": "new"}))},
+		},
+	})
+}
+
+func widgetSchema() string {
+	item := apix.JSONSchemaProps{
+		Type:       "object",
+		Properties: map[string]apix.JSONSchemaProps{"name": {Type: "string"}, "value": {Type: "string"}},
+	}
+	// The OpenAPI v2 patch extensions are absent from the API server's CRD schema types.
+	items := map[string]any{
+		"type":                         "array",
+		"items":                        item,
+		"x-kubernetes-patch-strategy":  "merge",
+		"x-kubernetes-patch-merge-key": "name",
+	}
+	spec := map[string]any{"type": "object", "properties": map[string]any{"items": items}}
+	definition := map[string]any{
+		"type": "object",
+		"x-kubernetes-group-version-kind": []metav1.GroupVersionKind{
+			{Group: "schema.example", Version: "v1", Kind: "Widget"},
+		},
+		"properties": map[string]any{"spec": spec},
+	}
+	return string(
+		manifesttest.JSON(map[string]any{"definitions": map[string]any{"schema.example.v1.Widget": definition}}).Raw,
+	)
+}
 
 func buildFixture(t *testing.T) buildFiles {
 	t.Helper()
 	root := t.TempDir()
+	resources, schema := buildWorkloads(), widgetSchema()
 	configs := map[string]string{
-		"plain":          buildConfig,
-		"custom":         buildConfig + "openapi:\n  path: schema.json\n",
-		"nested":         "resources: [../custom]\n",
-		"default":        buildConfig + "openapi:\n  version: " + openapi.DefaultOpenAPI + "\n",
-		"unsupported":    buildConfig + "openapi:\n  version: not-built-in\n",
-		"unreadable":     buildConfig + "openapi:\n  path: missing.json\n",
-		"conflict":       buildConfig + "openapi:\n  path: schema.json\n  version: " + openapi.DefaultOpenAPI + "\n",
-		"ordinary-error": "resources: [missing.yaml]\n",
-		"resource-error": "resources: [missing.yaml]\nopenapi:\n  path: schema.json\n",
-		"parent-file":    "resources: [../shared.yaml]\n",
-		"plugin":         "resources: [../shared.yaml]\ntransformers: [transformer.yaml]\n",
+		"plain":          schemaConfig(nil),
+		"custom":         schemaConfig(map[string]string{"path": "schema.json"}),
+		"nested":         manifesttest.Resources("../custom"),
+		"default":        schemaConfig(map[string]string{"version": openapi.DefaultOpenAPI}),
+		"unsupported":    schemaConfig(map[string]string{"version": "not-built-in"}),
+		"unreadable":     schemaConfig(map[string]string{"path": "missing.json"}),
+		"conflict":       schemaConfig(map[string]string{"path": "schema.json", "version": openapi.DefaultOpenAPI}),
+		"ordinary-error": manifesttest.Resources("missing.yaml"),
+		"resource-error": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"missing.yaml"}, OpenAPI: map[string]string{"path": "schema.json"}},
+		),
+		"parent-file": manifesttest.Resources("../shared.yaml"),
+		"plugin": manifesttest.YAML(
+			types.Kustomization{Resources: []string{"../shared.yaml"}, Transformers: []string{"transformer.yaml"}},
+		),
 	}
 	for dir, config := range configs {
 		testutil.WriteFile(t, root, dir+"/kustomization.yaml", config)
-		testutil.WriteFile(t, root, dir+"/resources.yaml", buildResources)
-		testutil.WriteFile(t, root, dir+"/schema.json", buildSchema)
+		testutil.WriteFile(t, root, dir+"/resources.yaml", resources)
+		testutil.WriteFile(t, root, dir+"/schema.json", schema)
 	}
-	testutil.WriteFile(t, root, "shared.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shared}\n")
-	testutil.WriteFile(
+	testutil.WriteManifests(t, root, "shared.yaml", manifesttest.ConfigMap("", "shared", nil))
+	testutil.WriteManifests(
 		t,
 		root,
 		"plugin/transformer.yaml",
-		"apiVersion: schema.example/v1\nkind: ExternalTransformer\nmetadata: {name: external}\n",
+		&metav1.PartialObjectMetadata{APIVersion: "schema.example/v1", Kind: "ExternalTransformer", Name: "external"},
 	)
 	for _, behavior := range []string{"create", "merge", "replace", "disabled"} {
-		config := "resources: [../generator-base]\n"
-		if behavior == "create" || behavior == "disabled" {
-			config = "resources: [../generator-base/pod.yaml]\n"
+		control := types.Kustomization{
+			Resources:          []string{"../generator-base"},
+			ConfigMapGenerator: []types.ConfigMapArgs{{Name: "settings", LiteralSources: []string{"new=value"}}},
+			SecretGenerator:    []types.SecretArgs{{Name: "credentials", LiteralSources: []string{"token=synthetic"}}},
 		}
-		generatorBehavior := ""
 		if behavior == "merge" || behavior == "replace" {
-			generatorBehavior = "    behavior: " + behavior + "\n"
+			control.ConfigMapGenerator[0].Behavior = behavior
+			control.SecretGenerator[0].Behavior = behavior
+		} else {
+			control.Resources[0] = "../generator-base/pod.yaml"
 		}
-		config += "configMapGenerator:\n  - name: settings\n" + generatorBehavior + "    literals: [new=value]\n" +
-			"secretGenerator:\n  - name: credentials\n" + generatorBehavior + "    literals: [token=synthetic]\n"
 		if behavior == "disabled" {
-			config += "generatorOptions:\n  disableNameSuffixHash: true\n"
+			control.GeneratorOptions = &types.GeneratorOptions{DisableNameSuffixHash: true}
 		}
-		testutil.WriteFile(t, root, "generator-"+behavior+"/kustomization.yaml", config)
+		testutil.WriteFile(t, root, "generator-"+behavior+"/kustomization.yaml", manifesttest.YAML(control))
 	}
 	testutil.WriteFile(
 		t,
 		root,
 		"generator-base/kustomization.yaml",
-		"resources: [configmap.yaml, secret.yaml, pod.yaml]\n",
+		manifesttest.Resources("configmap.yaml", "secret.yaml", "pod.yaml"),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"generator-base/configmap.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {original: retained}\n",
+		manifesttest.ConfigMap("", "settings", map[string]string{"original": "retained"}),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		root,
 		"generator-base/secret.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: credentials}\ntype: Opaque\ndata: {original: c3ludGhldGlj}\n",
+		&corev1.Secret{Name: "credentials", Type: "Opaque", Data: map[string][]uint8{"original": []byte("synthetic")}},
 	)
-	testutil.WriteFile(t, root, "generator-base/pod.yaml", `apiVersion: v1
-kind: Pod
-metadata:
-  name: consumer
-spec:
-  containers:
-    - name: app
-      image: example.test/app:v1
-      envFrom:
-        - configMapRef:
-            name: settings
-        - secretRef:
-            name: credentials
-`)
+	testutil.WriteManifests(
+		t,
+		root,
+		"generator-base/pod.yaml",
+		&corev1.Pod{
+			Name: "consumer",
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{
+						Name:  "app",
+						Image: "example.test/app:v1",
+						EnvFrom: []corev1.EnvFromSource{
+							{ConfigMapRef: &corev1.ConfigMapEnvSource{Name: "settings"}},
+							{SecretRef: &corev1.SecretEnvSource{Name: "credentials"}},
+						},
+					},
+				},
+			},
+		},
+	)
 
 	return buildFiles{fs: filesys.MakeFsOnDisk(), root: root}
 }
@@ -166,7 +191,7 @@ func TestBuild_BuiltinRetention(t *testing.T) {
 	assert.NoError(t, err)
 	want, err := first.AsYaml()
 	assert.NoError(t, err)
-	meta := yaml.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
+	meta := yaml.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"}
 	definition := openapi.SchemaForResourceType(meta).Schema
 	for _, dir := range []string{"plain", "ordinary-error"} {
 		t.Run(dir, func(t *testing.T) {
@@ -283,20 +308,31 @@ func TestBuild_FluxParity(t *testing.T) {
 func TestBuild_PanicRecovery(t *testing.T) {
 	fixture := buildFixture(t)
 
-	testutil.WriteFile(t, fixture.root, "malformed/kustomization.yaml", buildConfig+"openapi:\n  path: schema.json\n")
-	testutil.WriteFile(t, fixture.root, "malformed/resources.yaml", buildResources)
+	testutil.WriteFile(
+		t,
+		fixture.root,
+		"malformed/kustomization.yaml",
+		schemaConfig(map[string]string{"path": "schema.json"}),
+	)
+	testutil.WriteFile(t, fixture.root, "malformed/resources.yaml", buildWorkloads())
 	testutil.WriteFile(t, fixture.root, "malformed/schema.json", "{invalid")
 	testutil.WriteFile(
 		t,
 		fixture.root,
 		"invalid-object/kustomization.yaml",
-		"namespace: test\nnamePrefix: test\nresources: [resource.yaml]\n",
+		manifesttest.YAML(
+			types.Kustomization{Namespace: "test", NamePrefix: "test", Resources: []string{"resource.yaml"}},
+		),
 	)
-	testutil.WriteFile(
+	testutil.WriteManifests(
 		t,
 		fixture.root,
 		"invalid-object/resource.yaml",
-		"apiVersion: invalid[value,kind:synthetic]\nkind: invalid[value,kind:synthetic]\nmetadata: {name: app}\n",
+		&metav1.PartialObjectMetadata{
+			APIVersion: "invalid[value,kind:synthetic]",
+			Kind:       "invalid[value,kind:synthetic]",
+			Name:       "app",
+		},
 	)
 	krusty.BuildMutex.Lock()
 	defer krusty.BuildMutex.Unlock()
@@ -325,7 +361,9 @@ func TestBuild_PanicRecovery(t *testing.T) {
 			assert.Equal(t, len(definitions.Definitions), 0)
 			_, err = krusty.Build(fixture.fs, filepath.Join(fixture.root, "plain"), false)
 			assert.NoError(t, err)
-			namespaced, found := openapi.IsNamespaceScoped(yaml.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"})
+			namespaced, found := openapi.IsNamespaceScoped(
+				yaml.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"},
+			)
 			assert.Equal(t, found, true)
 			assert.Equal(t, namespaced, true)
 		})

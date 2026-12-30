@@ -4,40 +4,51 @@ import (
 	"path/filepath"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	"github.com/home-operations/flate/internal/engine/selection"
 
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 )
 
 func TestAdvance_UnreadableInputReachesFixpoint(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "flux/kustomization.yaml", "namespace: apps\nresources: [consumer.yaml, source.yaml]\n")
 	testutil.WriteFile(
 		t,
 		root,
-		"flux/consumer.yaml",
-		testutil.KustomizationYAML(
-			"consumer",
-			"",
-			"  path: ./app\n  sourceRef: {kind: GitRepository, name: cluster}\n  postBuild:\n    substituteFrom: [{kind: Secret, name: settings}]\n",
-		),
+		"flux/kustomization.yaml",
+		manifesttest.YAML(types.Kustomization{Namespace: "apps", Resources: []string{"consumer.yaml", "source.yaml"}}),
 	)
+	consumer := manifesttest.KustomizationFrom("", "consumer", "./app", manifesttest.GitSource("", "cluster"))
+	consumer.Spec.PostBuild = manifesttest.SubstituteFrom("Secret", "settings")
+	testutil.WriteManifests(t, root, "flux/consumer.yaml", consumer)
 	testutil.WriteFile(
 		t,
 		root,
 		"flux/source.yaml",
-		"apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata: {name: cluster}\nspec: {url: 'git://fixture.invalid/repo'}\n",
+		manifesttest.YAML(
+			manifesttest.GitRepository("", "cluster", "git://fixture.invalid/repo"),
+		),
 	)
-	testutil.WriteFile(t, root, "app/kustomization.yaml", "resources: [settings.yaml]\n")
-	testutil.WriteFile(
+	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources("settings.yaml"))
+	testutil.WriteManifests(
 		t,
 		root,
 		"app/settings.yaml",
-		"apiVersion: v1\nkind: Secret\nmetadata: {name: settings}\nstringData: {KEY: 'ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]'}\nsops: {mac: encrypted}\n",
+		manifesttest.WithSOPS(
+			&corev1.Secret{
+				Name:       "settings",
+				StringData: map[string]string{"KEY": "ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]"},
+			},
+			map[string]any{"mac": "encrypted"},
+		),
 	)
 	st := store.New()
 	l := loader.New(st)

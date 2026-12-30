@@ -1,9 +1,13 @@
 package kustomize
 
 import (
+	"bytes"
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
@@ -14,70 +18,40 @@ import (
 
 func TestShape_BinarySubstitutionFraming(t *testing.T) {
 	t.Parallel()
+	config := func(data map[string]string) map[string]any {
+		doc := manifesttest.Document(manifesttest.ConfigMap("", "", data))
+		delete(doc, "metadata")
+		return doc
+	}
+	const cipher = "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"
+	binaryKey := config(map[string]string{"TOKEN": cipher})
+	binaryKey["\xff"] = "binary"
+	shapedKey := config(map[string]string{"TOKEN": cipher})
+	shapedKey["�"] = "binary"
 	for _, tc := range []struct {
-		name     string
-		input    string
-		decoded  map[string]any
-		shaped   map[string]any
-		prepared bool
-		output   string
+		name            string
+		decoded, shaped map[string]any
+		prepared        bool
 	}{
 		{
-			name:  "binary opaque dollar",
-			input: "apiVersion: v1\nkind: ConfigMap\ndata:\n  TOKEN: !!binary RU5DW0FFUzI1Nl9HQ00sZGF0YTr/JFRPS0VOLGl2OnksdGFnOnosdHlwZTpzdHJd\n",
-			decoded: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:\xff$TOKEN,iv:y,tag:z,type:str]"},
-			},
-			shaped: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:�$$TOKEN,iv:y,tag:z,type:str]"},
-			},
-			prepared: true,
-			output:   `{"apiVersion":"v1","data":{"TOKEN":"ENC[AES256_GCM,data:�$$TOKEN,iv:y,tag:z,type:str]"},"kind":"ConfigMap"}`,
+			name:    "binary opaque dollar",
+			decoded: config(map[string]string{"TOKEN": "ENC[AES256_GCM,data:\xff$TOKEN,iv:y,tag:z,type:str]"}),
+			shaped:  config(map[string]string{"TOKEN": "ENC[AES256_GCM,data:�$$TOKEN,iv:y,tag:z,type:str]"}), prepared: true,
 		},
 		{
-			name:  "binary value with opaque dollar",
-			input: "apiVersion: v1\nkind: ConfigMap\ndata:\n  TOKEN: ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]\n  RAW: !!binary /w==\n",
-			decoded: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]", "RAW": "\xff"},
-			},
-			shaped: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]", "RAW": "�"},
-			},
-			prepared: true,
-			output:   `{"apiVersion":"v1","data":{"RAW":"�","TOKEN":"ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},"kind":"ConfigMap"}`,
+			name:    "binary value with opaque dollar",
+			decoded: config(map[string]string{"TOKEN": cipher, "RAW": "\xff"}),
+			shaped:  config(map[string]string{"TOKEN": cipher, "RAW": "�"}), prepared: true,
 		},
-		{
-			name:  "binary key normalization",
-			input: "apiVersion: v1\nkind: ConfigMap\ndata:\n  TOKEN: ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]\n!!binary /w==: binary\n",
-			decoded: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"\xff": "binary",
-			},
-			shaped: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap",
-				"data": map[string]any{"TOKEN": "ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},
-				"�":    "binary",
-			},
-			prepared: true,
-			output:   `{"apiVersion":"v1","data":{"TOKEN":"ENC[AES256_GCM,data:$TOKEN,iv:y,tag:z,type:str]"},"kind":"ConfigMap","�":"binary"}`,
-		},
-		{
-			name:  "binary without projected syntax",
-			input: "apiVersion: v1\nkind: ConfigMap\ndata:\n  RAW: !!binary /w==\n",
-			decoded: map[string]any{
-				"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"RAW": "\xff"},
-			},
-			output: `{"apiVersion":"v1","data":{"RAW":"�"},"kind":"ConfigMap"}`,
-		},
+		{name: "binary key normalization", decoded: binaryKey, shaped: shapedKey, prepared: true},
+		{name: "binary without projected syntax", decoded: config(map[string]string{"RAW": "\xff"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			docs, err := manifest.DecodeDocs(strings.NewReader(tc.input), manifest.RequiredDocuments)
+			// The native YAML codec emits !!binary for non-UTF-8 input before JSON normalizes it.
+			input, err := yaml.Marshal(tc.decoded)
+			assert.NoError(t, err)
+			docs, err := manifest.DecodeDocs(bytes.NewReader(input), manifest.RequiredDocuments)
 			assert.NoError(t, err)
 			assert.FatalIf(t, len(docs) != 1, "decoded %d documents", len(docs))
 			assert.NoError(t, docs[0].Err)
@@ -101,7 +75,7 @@ func TestShape_BinarySubstitutionFraming(t *testing.T) {
 			assert.Diff(t, docs[0].Document, want)
 			encoded, err := json.Marshal(docs[0].Document)
 			assert.NoError(t, err)
-			assert.Equal(t, string(encoded), tc.output)
+			assert.Equal(t, string(encoded), string(manifesttest.JSON(want).Raw))
 			assert.Equal(t, docs[0].Ordinal, 0)
 			assert.Equal(t, len(docs[0].ConsumedUnreadable), 0)
 		})

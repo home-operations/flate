@@ -9,6 +9,16 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -106,7 +116,9 @@ func testProjectedSyncSourceAuthority(t *testing.T, tc *projectedSyncSourceCase)
 	}
 	instance := func(ref, path string) *manifest.RawObject {
 		return &manifest.RawObject{
-			APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance", Namespace: "gitops-system",
+			APIVersion: fluxopv1.GroupVersion.String(),
+			Kind:       fluxopv1.FluxInstanceKind,
+			Namespace:  "gitops-system",
 			Spec: map[string]any{"sync": map[string]any{
 				"kind": manifest.KindGitRepository, "name": "custom-sync",
 				"url": "https://fixture.invalid/repo", "ref": ref, "path": path,
@@ -178,16 +190,20 @@ func testProjectedSyncSourceAuthority(t *testing.T, tc *projectedSyncSourceCase)
 		if !tc.otherTargetOnly {
 			template := instance("refs/heads/other", cmp.Or(tc.otherSyncPath, syncPath))
 			if tc.removeOtherPair {
-				template.Spec["kustomize"] = map[string]any{"patches": []map[string]any{{"patch": `$patch: delete
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: GitRepository
-metadata: {name: custom-sync, namespace: gitops-system}
----
-$patch: delete
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata: {name: custom-sync, namespace: gitops-system}
-`}}}
+				remove := func(obj runtime.Object) *unstructured.Unstructured {
+					doc := manifesttest.Document(obj)
+					doc["$patch"] = "delete"
+					return &unstructured.Unstructured{Object: doc}
+				}
+				patch := manifesttest.Manifests(
+					remove(&sourcev1.GitRepository{Name: "custom-sync", Namespace: template.Namespace}),
+					remove(&kustomizev1.Kustomization{Name: "custom-sync", Namespace: template.Namespace}),
+				)
+				settings, err := runtime.DefaultUnstructuredConverter.ToUnstructured(
+					&fluxopv1.Kustomize{Patches: []fluxpatch.Patch{{Patch: patch}}},
+				)
+				assert.NoError(t, err)
+				template.Spec["kustomize"] = settings
 			}
 			other.TemplateObjects = []manifest.BaseManifest{template}
 		}
@@ -262,7 +278,7 @@ func TestSession_PrepareEntryPreservesLocatedSyncPair(t *testing.T) {
 	d := projectedSourceFixture(t)
 	input := d.cfg.Input
 	instance := &manifest.RawObject{
-		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: "FluxInstance",
+		APIVersion: manifest.FluxOperatorDomain + "/v1", Kind: fluxopv1.FluxInstanceKind,
 		Name: "instance", Namespace: "apps",
 		Spec: map[string]any{"sync": map[string]any{
 			"kind": manifest.KindOCIRepository, "name": "sync",

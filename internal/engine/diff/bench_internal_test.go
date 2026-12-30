@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -86,28 +88,12 @@ func buildDiffCorpus(n, changeCount int) diffCorpus {
 			other = fmt.Sprintf("value-%d-changed", i)
 		}
 		left = append(left, Doc{
-			Manifest: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata": map[string]any{
-					"name":      name,
-					"namespace": "default",
-				},
-				"data": map[string]any{"k": baseValue},
-			},
-			Parent: parent,
+			Manifest: manifesttest.Document(manifesttest.ConfigMap("default", name, map[string]string{"k": baseValue})),
+			Parent:   parent,
 		})
 		right = append(right, Doc{
-			Manifest: map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata": map[string]any{
-					"name":      name,
-					"namespace": "default",
-				},
-				"data": map[string]any{"k": other},
-			},
-			Parent: parent,
+			Manifest: manifesttest.Document(manifesttest.ConfigMap("default", name, map[string]string{"k": other})),
+			Parent:   parent,
 		})
 	}
 	return diffCorpus{left: left, right: right}

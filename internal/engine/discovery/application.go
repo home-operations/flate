@@ -769,10 +769,27 @@ func (a *Admission) publishPrivateEntryOperands() {
 	a.privateOperands.Store(new(operands))
 }
 
-func (q *entryQualification) orderMatches() {
+func (q *entryQualification) orderMatches(wholeEntry bool) {
 	slices.SortFunc(q.matches, func(a, b applicationEvidence) int { return a.object.Named().Compare(b.object.Named()) })
 	q.matches = slices.CompactFunc(
 		q.matches,
 		func(a, b applicationEvidence) bool { return a.object.Named() == b.object.Named() },
 	)
+	if !wholeEntry || len(q.matches) < 2 {
+		return
+	}
+	var ancestors map[manifest.NamedResource]bool
+	for i := range q.matches {
+		match := &q.matches[i]
+		if match.descendant {
+			if ancestors == nil {
+				ancestors = make(map[manifest.NamedResource]bool)
+			}
+			ancestors[match.object.Named()] = true
+		}
+	}
+	// A nested applier owned by the scoped ancestor is part of the same entry route.
+	q.matches = slices.DeleteFunc(q.matches, func(match applicationEvidence) bool {
+		return !match.descendant && ancestors[match.owner]
+	})
 }

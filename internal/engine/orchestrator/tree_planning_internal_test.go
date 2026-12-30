@@ -8,12 +8,15 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
 	"github.com/home-operations/flate/internal/engine/discovery"
 	"github.com/home-operations/flate/internal/engine/source"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
-	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -42,8 +45,12 @@ func TestPlanTree_CancellationDuringRound(t *testing.T) {
 	defer cancel()
 	files := &planningCancellationFS{cancel: cancel, FS: fstest.MapFS{
 		".sourceignore": {Data: []byte("# source policy\n")},
-		"flux/owner.yaml": {Data: []byte(testutil.KustomizationYAML("owner", "apps",
-			"  path: ./work\n  sourceRef: {kind: OCIRepository, name: missing}\n"))},
+		"flux/owner.yaml": manifesttest.ManifestFile(
+			manifesttest.KustomizationFrom("apps", "owner", "./work", kustomizev1.CrossNamespaceSourceReference{
+				Kind: sourcev1.OCIRepositoryKind,
+				Name: "missing",
+			}),
+		),
 	}}
 	r := Invocation{Config: &Config{Concurrency: 2}, budget: task.NewBounded(2)}
 	inputs := source.NewHTTPInputs(nil, nil, r.budget)

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	"sigs.k8s.io/yaml"
@@ -59,7 +61,7 @@ func TestLoadChart_sContentWithMemoryOwner(t *testing.T) {
 	hr.Chart.Source.Kind = manifest.KindGitRepository
 	second := t.TempDir()
 	writeChartFiles(t, second, "podinfo", "6.15.0")
-	testutil.WriteFile(t, second, "prod.yaml", "marker: second\n")
+	testutil.WriteFile(t, second, "prod.yaml", manifesttest.YAML(map[string]string{"marker": "second"}))
 	cli := NewClient(cachetest.New(t, "", sourcecache.New), nil)
 	cliSources := NewSources(st, nil)
 	var previous string

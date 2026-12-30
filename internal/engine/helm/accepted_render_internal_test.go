@@ -14,6 +14,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -56,10 +57,11 @@ func testPrepareTemplateInputGeneration(t *testing.T, first string) {
 	root := testutil.WriteTree(
 		t,
 		map[string]string{
-			"outer.yaml":         "marker: first\n",
-			"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
-			"mychart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\ndata: {marker: " +
-				"{{ .Values.marker | quote }}}\n",
+			"outer.yaml":         manifesttest.YAML(map[string]string{"marker": "first"}),
+			"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
+			"mychart/templates/cm.yaml": manifesttest.YAML(
+				manifesttest.ConfigMap("", "first", map[string]string{"marker": "{{ .Values.marker }}"}),
+			),
 		},
 	)
 	client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
@@ -82,7 +84,7 @@ func testPrepareTemplateInputGeneration(t *testing.T, first string) {
 	client.PreviousRender(t.Context(), hr, nil, input)
 	_, _, err = client.Template(t.Context(), hr, nil, input)
 	assert.NoError(t, err)
-	testutil.WriteFile(t, root, "outer.yaml", "marker: second\n")
+	testutil.WriteFile(t, root, "outer.yaml", manifesttest.YAML(map[string]string{"marker": "second"}))
 	hr = hr.Clone()
 	input.Work = recorder.Scope().RenderWork()
 	observed, _, err := client.Template(t.Context(), hr, nil, input)
@@ -93,12 +95,7 @@ func testPrepareTemplateInputGeneration(t *testing.T, first string) {
 		"%v",
 		"source values outside the chart reused stale bytes",
 	)
-	testutil.WriteFile(
-		t,
-		root,
-		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second}\n",
-	)
+	testutil.WriteManifests(t, root, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "second", nil))
 	hr = hr.Clone()
 	input.Work = recorder.Scope().RenderWork()
 	changed, _, err := client.Template(t.Context(), hr, nil, input)
@@ -139,7 +136,7 @@ func TestPrepareTemplate_MutableSuppliedValues(t *testing.T) {
 		t.Run(map[bool]string{false: "single_operation", true: "retained"}[retained], func(t *testing.T) {
 			t.Parallel()
 			root := testutil.WriteTree(t, map[string]string{
-				"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+				"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 			})
 			client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 			hr := newHR()
@@ -172,7 +169,7 @@ func TestPrepareTemplate_RetainedValuesReplacement(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(
 		t,
-		map[string]string{"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n"},
+		map[string]string{"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0")},
 	)
 	client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 	hr := newHR()
@@ -270,7 +267,7 @@ func TestPrepareTemplate_SourceBinding(t *testing.T) {
 func testPrepareTemplateSourceBinding(t *testing.T, name string) {
 	t.Helper()
 	root := testutil.WriteTree(t, map[string]string{
-		"mychart/Chart.yaml": "apiVersion: v2\nname: mychart\nversion: 0.1.0\n",
+		"mychart/Chart.yaml": manifesttest.ChartMetadata("mychart", "0.1.0"),
 	})
 	client := NewClient(cachetest.New(t, t.TempDir(), cache.New), nil)
 	hr := newHR()
@@ -373,12 +370,7 @@ func testPrepareTemplateSourceBinding(t *testing.T, name string) {
 		assert.NoError(t, err)
 		initialBytes, err := manifest.EncodeRender(initial)
 		assert.NoError(t, err)
-		testutil.WriteFile(
-			t,
-			root,
-			"mychart/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: changed}\n",
-		)
+		testutil.WriteManifests(t, root, "mychart/templates/cm.yaml", manifesttest.ConfigMap("", "changed", nil))
 		changed, _, err := client.Template(t.Context(), hr, nil, input)
 		assert.NoError(t, err)
 		changedBytes, err := manifest.EncodeRender(changed)

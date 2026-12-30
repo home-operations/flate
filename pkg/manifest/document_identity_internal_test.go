@@ -3,12 +3,22 @@ package manifest
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
 //nolint:paralleltest // testing.AllocsPerRun measures process-wide allocation counters for DocIdentity.
 //nolint:paralleltest // testing.AllocsPerRun measures process-wide allocation counters for DocIdentity.
 func TestDocIdentity_ReadOnly(t *testing.T) {
+	wrong := manifesttest.Document(manifesttest.ConfigMap("", "", nil))
+	wrong["apiVersion"], wrong["kind"], wrong["metadata"] = 1, false, "wrong"
+	null := manifesttest.Document(manifesttest.ConfigMap("", "", nil))
+	null["metadata"] = nil
+	invalid := manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Widget"})
+	invalid["metadata"] = map[string]any{"name": 1, "namespace": false}
 	for _, tc := range []struct {
 		name string
 		doc  map[string]any
@@ -16,13 +26,13 @@ func TestDocIdentity_ReadOnly(t *testing.T) {
 	}{
 		{name: "nil"},
 		{name: "empty", doc: map[string]any{}},
-		{name: "wrong fields", doc: map[string]any{"apiVersion": 1, "kind": false, "metadata": "wrong"}},
-		{name: "null metadata", doc: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": nil}, want: NamedResource{Kind: "ConfigMap"}},
-		{name: "wrong metadata fields", doc: map[string]any{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": map[string]any{"name": 1, "namespace": false}}, want: NamedResource{Group: "example.test", Kind: "Widget"}},
-		{name: "core", doc: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "config", "namespace": "apps"}}, want: NamedResource{Kind: "ConfigMap", Namespace: "apps", Name: "config"}},
-		{name: "group", doc: map[string]any{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": map[string]any{"name": "widget", "namespace": "apps"}}, want: NamedResource{Group: "example.test", Kind: "Widget", Namespace: "apps", Name: "widget"}},
-		{name: "version", doc: map[string]any{"apiVersion": "example.test/v2", "kind": "Widget", "metadata": map[string]any{"name": "widget", "namespace": "apps"}}, want: NamedResource{Group: "example.test", Kind: "Widget", Namespace: "apps", Name: "widget"}},
-		{name: "permissive group", doc: map[string]any{"apiVersion": "example.test/v1/extra", "kind": "Widget", "metadata": map[string]any{"name": "widget"}}, want: NamedResource{Group: "example.test", Kind: "Widget", Name: "widget"}},
+		{name: "wrong fields", doc: wrong},
+		{name: "null metadata", doc: null, want: NamedResource{Kind: "ConfigMap"}},
+		{name: "wrong metadata fields", doc: invalid, want: NamedResource{Group: "example.test", Kind: "Widget"}},
+		{name: "core", doc: manifesttest.Document(manifesttest.ConfigMap("apps", "config", nil)), want: NamedResource{Kind: "ConfigMap", Namespace: "apps", Name: "config"}},
+		{name: "group", doc: manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.test/v1", Kind: "Widget", Name: "widget", Namespace: "apps"}), want: NamedResource{Group: "example.test", Kind: "Widget", Namespace: "apps", Name: "widget"}},
+		{name: "version", doc: manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.test/v2", Kind: "Widget", Name: "widget", Namespace: "apps"}), want: NamedResource{Group: "example.test", Kind: "Widget", Namespace: "apps", Name: "widget"}},
+		{name: "permissive group", doc: manifesttest.Document(&metav1.PartialObjectMetadata{APIVersion: "example.test/v1/extra", Kind: "Widget", Name: "widget"}), want: NamedResource{Group: "example.test", Kind: "Widget", Name: "widget"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := DeepCopyMap(tc.doc)

@@ -16,13 +16,14 @@ import (
 
 func runCLI(ctx context.Context, t *testing.T, args []string, cfg cli.RunConfig) (Result, bool) {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
+	if deadline, ok := t.Deadline(); ok {
+		const cleanupFraction = 2
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, min(time.Minute, time.Until(deadline)/cleanupFraction))
+		defer cancel()
+	} else if _, bounded := ctx.Deadline(); !bounded {
 		t.Fatal("CLI fixture requires a test deadline")
 	}
-	const cleanupFraction = 2
-	ctx, cancel := context.WithTimeout(ctx, time.Until(deadline)/cleanupFraction)
-	defer cancel()
 	// Keep SIGTERM handled if completion races with the guard.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM)

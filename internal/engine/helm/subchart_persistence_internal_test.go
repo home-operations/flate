@@ -5,9 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"reflect"
-	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 
 	"oras.land/oras-go/v2/errdef"
 
@@ -40,15 +43,17 @@ func testTemplateCacheSubchartPersistenceCase(
 		}),
 	)
 	if (*testCaseInput.field) == "template" {
-		files["charts/child/templates/cm.yaml"].Data = []byte(
-			strings.ReplaceAll(
-				string(files["charts/child/templates/cm.yaml"].Data),
-				"marker:",
-				"edited-template:",
+		files["charts/child/templates/cm.yaml"] = manifesttest.ManifestFile(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Chart.Name }}",
+				map[string]string{"edited-template": "{{ .Values.marker }}"},
 			),
 		)
 	} else {
-		files["charts/child/values.yaml"].Data = []byte("enabled: true\nmarker: edited-default\n")
+		files["charts/child/values.yaml"].Data = []byte(
+			manifesttest.YAML(chartcommon.Values{"enabled": true, "marker": "edited-default"}),
+		)
 	}
 	updated := acquireChartFS(t, cachetest.New(t, t.TempDir(), cache.New), chartFixtureFS((*testCaseInput.hr), files))
 	nextStore := store.New()

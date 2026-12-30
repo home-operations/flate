@@ -3,6 +3,8 @@ package kustomize
 import (
 	"testing"
 
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -24,11 +26,13 @@ func TestShaping_ReuseBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			documents := func(value string) []manifest.DocOccurrence {
-				return []manifest.DocOccurrence{{Document: map[string]any{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": map[string]any{"name": "input"},
-					"data":     map[string]any{"value": value},
-				}}}
+				return []manifest.DocOccurrence{
+					{
+						Document: manifesttest.Document(
+							manifesttest.ConfigMap("", "input", map[string]string{"value": value}),
+						),
+					},
+				}
 			}
 			spec := func(active bool) *manifest.Kustomization {
 				ks := &manifest.Kustomization{Name: "app", Namespace: "apps"}

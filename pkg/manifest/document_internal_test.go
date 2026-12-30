@@ -3,6 +3,14 @@ package manifest
 import (
 	"testing"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
+	watcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
+
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	"github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -15,18 +23,32 @@ import (
 
 func TestObjectDocument_Ownership(t *testing.T) {
 	t.Parallel()
+	owner := manifesttest.Kustomization("authored", "original", "./old")
+	owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"releaseVersion": "v1"}}
+	release := &helmv2.HelmRelease{
+		Name: "original", Namespace: "authored",
+		Spec: helmv2.HelmReleaseSpec{
+			Chart: &helmv2.HelmChartTemplate{Spec: helmv2.HelmChartTemplateSpec{
+				Chart:     "authored",
+				SourceRef: &helmv2.CrossNamespaceObjectReference{Kind: sourcev1.GitRepositoryKind, Name: "source"},
+			}},
+			Values: manifesttest.JSON(
+				map[string]any{"nested": map[string]any{"integer": int64(9007199254740993), "fraction": 1.25}},
+			),
+		},
+	}
 	for _, tc := range []struct {
-		kind, version, spec string
+		kind, version string
+		input         runtime.Object
 	}{
-		{KindConfigMap, "v1", ""},
-		{KindKustomization, FluxKustomizeDomain + "/v1", "path: ./old\npostBuild: {substitute: {releaseVersion: v1}}"},
-		{KindHelmRelease, HelmReleaseDomain + "/v2", "chart: {spec: {chart: authored, sourceRef: {kind: GitRepository, name: source}}}\nvalues: {nested: {integer: 9007199254740993, fraction: 1.25}}"},
+		{KindConfigMap, corev1.SchemeGroupVersion.String(), manifesttest.ConfigMap("authored", "original", nil)},
+		{KindKustomization, kustomizev1.GroupVersion.String(), owner},
+		{KindHelmRelease, helmv2.GroupVersion.String(), release},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()
-			testObjectDocumentOwnershipCase(t, &tc)
-		},
-		)
+			testObjectDocumentOwnershipCase(t, tc.input, tc.version)
+		})
 	}
 }
 
@@ -38,8 +60,8 @@ func TestExternalArtifact_RenderDocument(t *testing.T) {
 		inputs map[string]*apiextensionsv1.JSON
 	}{
 		{name: "absent"},
-		{name: "local", ref: &meta.NamespacedObjectKindReference{Kind: "ArtifactGenerator", Name: "generator"}},
-		{name: "qualified", ref: &meta.NamespacedObjectKindReference{APIVersion: "source.extensions.fluxcd.io/v1beta1", Kind: "ArtifactGenerator", Name: "generator", Namespace: "sources"}},
+		{name: "local", ref: &meta.NamespacedObjectKindReference{Kind: watcherv1.ArtifactGeneratorKind, Name: "generator"}},
+		{name: "qualified", ref: &meta.NamespacedObjectKindReference{APIVersion: watcherv1.GroupVersion.String(), Kind: watcherv1.ArtifactGeneratorKind, Name: "generator", Namespace: "sources"}},
 		{name: "exported_inputs", inputs: map[string]*apiextensionsv1.JSON{
 			"nested": {Raw: []byte(`{"list":[true,null,{"integer":9007199254740993}]}`)},
 			"empty":  nil,
@@ -83,25 +105,14 @@ func TestExternalArtifact_RenderDocument(t *testing.T) {
 	}
 }
 
-func testObjectDocumentOwnershipCase(t *testing.T, testCaseInput *struct {
-	kind    string
-	version string
-	spec    string
-},
-) {
+func testObjectDocumentOwnershipCase(t *testing.T, input runtime.Object, version string) {
 	t.Helper()
-
-	docs, err := splitDocMaps(
-		[]byte(
-			"apiVersion: " + testCaseInput.version + "\nkind: " + testCaseInput.kind + "\nmetadata: {name: original, namespace: authored, labels: {}, annotations: {}}\nspec: {}\n",
-		),
-	)
+	docs, err := splitDocMaps([]byte(manifesttest.Manifests(input)))
 	assert.NoError(t, err)
-	specs, err := splitDocMaps([]byte(testCaseInput.spec))
-	assert.NoError(t, err)
-	if testCaseInput.spec != "" {
-		docs[0]["spec"] = specs[0]
-	}
+	// The typed marshaler omits empty maps, which must also be absent after projection.
+	original := docs[0]["metadata"].(map[string]any)
+	original["labels"] = map[string]any{}
+	original["annotations"] = map[string]any{}
 	parsed, err := ParseDoc(docs[0], ParseDocOptions{})
 	obj := parsed.Object
 	assert.NoError(t, err)
@@ -113,10 +124,9 @@ func testObjectDocumentOwnershipCase(t *testing.T, testCaseInput *struct {
 	if !ok {
 		id := obj.Named()
 		id.Name, id.Namespace = "captured", ""
-		want := map[string]any{
-			"apiVersion": "", "kind": KindConfigMap,
-			"metadata": map[string]any{"name": "captured", "namespace": ""},
-		}
+		want := manifesttest.Document(&metav1.PartialObjectMetadata{Kind: KindConfigMap, Name: "captured"})
+		want["apiVersion"] = ""
+		want["metadata"].(map[string]any)["namespace"] = ""
 		doc, projectionErr := ObjectDocument(id, obj)
 		assert.NoError(t, projectionErr)
 		assert.Diff(t, doc, want)
@@ -138,7 +148,7 @@ func testObjectDocumentOwnershipCase(t *testing.T, testCaseInput *struct {
 	doc, err := ObjectDocument(id, obj)
 	assert.NoError(t, err)
 	assert.Equal(t, DocIdentity(doc), id)
-	assert.Equal(t, doc["apiVersion"].(string), testCaseInput.version)
+	assert.Equal(t, doc["apiVersion"].(string), version)
 	metadata := doc["metadata"].(map[string]any)
 	assert.Equal(t, metadata["name"], "captured")
 	assert.Equal(t, metadata["namespace"], "")

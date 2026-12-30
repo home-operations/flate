@@ -9,11 +9,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -331,11 +336,16 @@ func newRemoteDependencyFixture(t *testing.T, inputs *remoteDependencyFixtureInp
 		name := fmt.Sprintf("remote-v%d", inputs.version.Load())
 		switch *(*inputs.origin) {
 		case "patch":
-			return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: local}\ndata: {marker: " + name + "}\n"
+			return manifesttest.YAML(manifesttest.ConfigMap("", "local", map[string]string{"marker": name}))
 		case "generator", "plugin-directory":
 			return name
 		case "plugin":
-			return "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: " + name + "}\nliterals: [marker=" + name + "]\n"
+			return manifesttest.YAML(
+				manifesttest.Builtin(
+					name,
+					&builtins.ConfigMapGeneratorPlugin{LiteralSources: []string{"marker=" + name}},
+				),
+			)
 		default:
 			return cmYAML(name)
 		}
@@ -347,28 +357,36 @@ func newRemoteDependencyFixture(t *testing.T, inputs *remoteDependencyFixtureInp
 	remoteFiles := map[string]string{}
 	if (*(*inputs.origin)) == "git" || (*(*inputs.origin)) == "nested-mount" {
 		ref = inputs.gitURL + "//remote?ref=main"
-		remoteFiles["remote/kustomization.yaml"] = "resources: [cm.yaml]\n"
+		remoteFiles["remote/kustomization.yaml"] = manifesttest.Resources("cm.yaml")
 	}
-	kustomization := "resources: [local.yaml, " + fmt.Sprintf("%q", ref) + "]\n"
+	kustomization := manifesttest.Resources("local.yaml", ref)
 	if (*(*inputs.origin)) == "nested-mount" {
 		remoteFiles["outer/nested/kustomization.yaml"] = kustomization
 		remoteFiles["outer/nested/local.yaml"] = cmYAML("local")
-		remoteFiles["outer/kustomization.yaml"] = "resources: [nested]\n"
-		kustomization = fmt.Sprintf("resources: [%q]\n", inputs.gitURL+"//outer?ref=main")
+		remoteFiles["outer/kustomization.yaml"] = manifesttest.Resources("nested")
+		kustomization = manifesttest.Resources(inputs.gitURL + "//outer?ref=main")
 	}
 	files := map[string]string{"local.yaml": cmYAML("local")}
 	switch *(*inputs.origin) {
 	case "patch":
-		kustomization = "resources: [local.yaml]\npatches: [{path: " + ref + "}]\n"
+		kustomization = manifesttest.YAML(
+			types.Kustomization{Resources: []string{"local.yaml"}, Patches: []types.Patch{{Path: ref}}},
+		)
 	case "generator":
-		kustomization = "configMapGenerator: [{name: generated, files: [chosen=" + ref + "]}]\n"
+		kustomization = manifesttest.YAML(
+			types.Kustomization{
+				ConfigMapGenerator: []types.ConfigMapArgs{{Name: "generated", FileSources: []string{"chosen=" + ref}}},
+			},
+		)
 	case "plugin":
-		kustomization = "generators: [" + ref + "]\n"
+		kustomization = manifesttest.YAML(types.Kustomization{Generators: []string{ref}})
 	case "plugin-directory":
-		kustomization = "generators: [plugins]\n"
-		files["plugins/kustomization.yaml"] = "resources: [nested]\n"
-		files["plugins/nested/kustomization.yaml"] = "resources: [../g.yaml]\n"
-		files["plugins/g.yaml"] = "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: generated}\nfiles: [" + ref + "]\n"
+		kustomization = manifesttest.YAML(types.Kustomization{Generators: []string{"plugins"}})
+		files["plugins/kustomization.yaml"] = manifesttest.Resources("nested")
+		files["plugins/nested/kustomization.yaml"] = manifesttest.Resources("../g.yaml")
+		files["plugins/g.yaml"] = manifesttest.Manifests(
+			manifesttest.Builtin("generated", &builtins.ConfigMapGeneratorPlugin{FileSources: []string{ref}}),
+		)
 	}
 	files["kustomization.yaml"] = kustomization
 	root := testutil.WriteTree(t, files)

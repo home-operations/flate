@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+
 	"github.com/home-operations/flate/internal/testutil/assert"
 
 	"github.com/home-operations/flate/internal/engine/helm"
@@ -14,6 +16,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -26,19 +29,27 @@ import (
 func TestSourceResolver_NoAddCallsNeeded(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "mychart/Chart.yaml", `apiVersion: v2
-name: mychart
-version: 0.1.0
-description: test
-`)
-	testutil.WriteFile(t, dir, "mychart/values.yaml", "greeting: hi\n")
-	testutil.WriteFile(t, dir, "mychart/templates/configmap.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Release.Name }}-cm
-data:
-  greeting: {{ .Values.greeting }}
-`)
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/Chart.yaml",
+		manifesttest.YAML(
+			chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "mychart", Version: "0.1.0", Description: "test"},
+		),
+	)
+	testutil.WriteFile(t, dir, "mychart/values.yaml", manifesttest.YAML(map[string]string{"greeting": "hi"}))
+	testutil.WriteFile(
+		t,
+		dir,
+		"mychart/templates/configmap.yaml",
+		manifesttest.YAML(
+			manifesttest.ConfigMap(
+				"",
+				"{{ .Release.Name }}-cm",
+				map[string]string{"greeting": "{{ .Values.greeting }}"},
+			),
+		),
+	)
 
 	// Build a Store containing the GitRepository + its on-disk artifact.
 	st := store.New()
@@ -134,14 +145,20 @@ func TestSourceResolver_OverlappingCapturedInputs(t *testing.T) {
 	var failures [2]error
 	for i, name := range []string{"first", "second"} {
 		root := t.TempDir()
-		testutil.WriteFile(t, root, "mychart/Chart.yaml", "apiVersion: v2\nname: "+name+"\nversion: 1.0.0\n")
+		testutil.WriteFile(t, root, "mychart/Chart.yaml", manifesttest.ChartMetadata(name, "1.0.0"))
 		testutil.WriteFile(
 			t,
 			root,
 			"mychart/templates/cm.yaml",
-			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Chart.Name }}\ndata:\n  greeting: {{ .Values.greeting }}\n",
+			manifesttest.YAML(
+				manifesttest.ConfigMap(
+					"",
+					"{{ .Chart.Name }}",
+					map[string]string{"greeting": "{{ .Values.greeting }}"},
+				),
+			),
 		)
-		testutil.WriteFile(t, root, "config.yaml", "greeting: "+name+"\n")
+		testutil.WriteFile(t, root, "config.yaml", manifesttest.YAML(map[string]string{"greeting": name}))
 		repository := &manifest.GitRepository{Name: name, Namespace: "apps"}
 		st.AddObject(repository)
 		st.SetArtifact(
@@ -187,14 +204,16 @@ func TestSourceResolver_OverlappingCapturedInputs(t *testing.T) {
 	<-entered
 	<-entered
 	replacement := t.TempDir()
-	testutil.WriteFile(t, replacement, "mychart/Chart.yaml", "apiVersion: v2\nname: replacement\nversion: 1.0.0\n")
+	testutil.WriteFile(t, replacement, "mychart/Chart.yaml", manifesttest.ChartMetadata("replacement", "1.0.0"))
 	testutil.WriteFile(
 		t,
 		replacement,
 		"mychart/templates/cm.yaml",
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Chart.Name }}\ndata:\n  greeting: {{ .Values.greeting }}\n",
+		manifesttest.YAML(
+			manifesttest.ConfigMap("", "{{ .Chart.Name }}", map[string]string{"greeting": "{{ .Values.greeting }}"}),
+		),
 	)
-	testutil.WriteFile(t, replacement, "config.yaml", "greeting: replacement\n")
+	testutil.WriteFile(t, replacement, "config.yaml", manifesttest.YAML(map[string]string{"greeting": "replacement"}))
 	st.SetArtifact(releases[0].ChartSource(), &store.SourceArtifact{FS: os.DirFS(replacement)})
 	close(release)
 	workers.Wait()

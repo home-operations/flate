@@ -6,6 +6,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // Kustomize exposes builtin plugin types only through this package.
+
+	"sigs.k8s.io/kustomize/api/types"
+
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
+
 	"github.com/google/go-cmp/cmp"
 	"oras.land/oras-go/v2/errdef"
 
@@ -36,31 +43,50 @@ func testInputCacheRestoresIndependentWalks(t *testing.T, edit string) {
 	defer func() { assert.NoError(t, owner.Close()) }()
 	files := fstest.MapFS{
 		"left/kustomization.yml": {
-			Data: []byte(`resources: [objects, absent.yaml]
-components: [component, empty-component]
-transformers: [../transformer]
-`),
-		},
-		"left/objects/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: left}\n"),
-		},
-		"left/component/kustomization.yaml": {
-			Data: []byte("kind: Component\nresources: [object.yaml]\n"),
-		},
-		"left/component/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: component}\n"),
-		},
-		"left/empty-component/kustomization.yaml": {Data: []byte("kind: Component\n")},
-		"right/kustomization.yaml":                {Data: []byte("resources: [object.yaml]\n")},
-		"right/object.yaml": {
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: right}\n"),
-		},
-		"transformer/kustomization.yaml": {Data: []byte("namespace: old\nresources: [namespace.yaml]\n")},
-		"transformer/namespace.yaml": {
 			Data: []byte(
-				"apiVersion: builtin\nkind: NamespaceTransformer\nmetadata: {name: namespace}\nfieldSpecs:\n- group: kustomize.toolkit.fluxcd.io\n  kind: Kustomization\n  path: spec/targetNamespace\n  create: true\n",
+				manifesttest.YAML(
+					types.Kustomization{
+						Resources:    []string{"objects", "absent.yaml"},
+						Components:   []string{"component", "empty-component"},
+						Transformers: []string{"../transformer"},
+					},
+				),
 			),
 		},
+		"left/objects/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "left", nil)),
+		"left/component/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind, Resources: []string{"object.yaml"}}),
+			),
+		},
+		"left/component/object.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "component", nil),
+		),
+		"left/empty-component/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind})),
+		},
+		"right/kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
+		"right/object.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "right", nil)),
+		"transformer/kustomization.yaml": {
+			Data: []byte(
+				manifesttest.YAML(types.Kustomization{Namespace: "old", Resources: []string{"namespace.yaml"}}),
+			),
+		},
+		"transformer/namespace.yaml": manifesttest.ManifestFile(
+			manifesttest.Builtin(
+				"namespace",
+				&builtins.NamespaceTransformerPlugin{
+					FieldSpecs: []types.FieldSpec{
+						{
+							Group:              "kustomize.toolkit.fluxcd.io",
+							Kind:               kustomizev1.KustomizationKind,
+							Path:               "spec/targetNamespace",
+							CreateIfNotPresent: true,
+						},
+					},
+				},
+			),
+		),
 	}
 	key := func(side string) physicalContext {
 		return physicalContext{root: root, dir: side, role: kustomizeinput.Resource, sourceRoot: root}
@@ -75,23 +101,26 @@ transformers: [../transformer]
 	switch edit {
 	case "file":
 		files["left/objects/object.yaml"].Data = []byte(
-			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: changed}\n",
+			manifesttest.YAML(manifesttest.ConfigMap("", "changed", nil)),
 		)
 	case "builder":
-		files["left/kustomization.yml"].Data = []byte("namespace: changed\nresources: [objects]\n")
+		files["left/kustomization.yml"].Data = []byte(
+			manifesttest.YAML(types.Kustomization{Namespace: "changed", Resources: []string{"objects"}}),
+		)
 	case "precedence":
-		files["left/kustomization.yaml"] = &fstest.MapFile{Data: []byte("resources: []\n")}
+		files["left/kustomization.yaml"] = &fstest.MapFile{Data: []byte(manifesttest.Resources())}
 	case "membership":
-		files["left/objects/added.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: added}\n"),
-		}
+		files["left/objects/added.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "added", nil))
 	case "missing":
-		files["left/absent.yaml"] = &fstest.MapFile{
-			Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: present}\n"),
-		}
+		files["left/absent.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("", "present", nil))
 	case "transformer":
 		files["transformer/namespace.yaml"].Data = []byte(
-			"apiVersion: builtin\nkind: NamespaceTransformer\nmetadata: {name: namespace}\nfieldSpecs: []\n",
+			manifesttest.YAML(
+				manifesttest.Builtin(
+					"namespace",
+					&builtins.NamespaceTransformerPlugin{FieldSpecs: []types.FieldSpec{}},
+				),
+			),
 		)
 	}
 	restored := cachedFixtureLoader(t, root, files, owner)
@@ -158,8 +187,12 @@ func TestInputCache_RejectsFrameWithoutComponentEdges(t *testing.T) {
 	assert.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, owner.Close()) })
 	files := fstest.MapFS{
-		"apps/kustomization.yaml":       {Data: []byte("components: [empty]\n")},
-		"apps/empty/kustomization.yaml": {Data: []byte("kind: Component\n")},
+		"apps/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Components: []string{"empty"}})),
+		},
+		"apps/empty/kustomization.yaml": {
+			Data: []byte(manifesttest.YAML(types.Kustomization{Kind: types.ComponentKind})),
+		},
 	}
 	key := physicalContext{root: root, dir: "apps", sourceRoot: root}
 	entry := filepath.Join(root, "apps", "empty")

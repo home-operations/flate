@@ -10,6 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -24,6 +28,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/controllertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -87,7 +92,7 @@ func TestReconcile_SyntheticChartReplayContent(t *testing.T) {
 	input := &manifest.ConfigMap{
 		Name:      "values",
 		Namespace: "apps",
-		Data:      map[string]any{"values.yaml": "value: first\n"},
+		Data:      map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "first"})},
 	}
 	st.AddObject(input)
 	hr := &manifest.HelmRelease{
@@ -153,12 +158,23 @@ func TestReconcile_SyntheticChartReplayContent(t *testing.T) {
 	chart := charts[0].Named()
 	firstDir, secondDir := t.TempDir(), t.TempDir()
 	for _, fixture := range []struct{ dir, value string }{{firstDir, "one"}, {secondDir, "two"}} {
-		testutil.WriteFile(t, fixture.dir, "chart/Chart.yaml", "apiVersion: v2\nname: fixture\nversion: 1.0.0\n")
-		testutil.WriteFile(
+		testutil.WriteFile(t, fixture.dir, "chart/Chart.yaml", manifesttest.ChartMetadata("fixture", "1.0.0"))
+		testutil.WriteManifests(
 			t,
 			fixture.dir,
 			"chart/templates/output.yaml",
-			"apiVersion: v1\nkind: ConfigMapList\nitems:\n- metadata: {name: '{{ .Release.Name }}-first'}\n  data: {value: '{{ .Values.value }}', source: "+fixture.value+"}\n- metadata: {name: '{{ .Release.Name }}-second'}\n  data: {value: '{{ .Values.value }}', source: "+fixture.value+"}\n",
+			&corev1.ConfigMapList{
+				Items: []corev1.ConfigMap{
+					{
+						Name: "{{ .Release.Name }}-first",
+						Data: map[string]string{"value": "{{ .Values.value }}", "source": fixture.value},
+					},
+					{
+						Name: "{{ .Release.Name }}-second",
+						Data: map[string]string{"value": "{{ .Values.value }}", "source": fixture.value},
+					},
+				},
+			},
 		)
 	}
 	st.SetArtifact(
@@ -244,7 +260,7 @@ func testReconcileSyntheticChartReplayContentTail(
 		assert.FatalIf(t, diff != "", "same content changed output (-want +got): %s", diff)
 	}
 	fresh := *(*tailCaseInput.input)
-	fresh.Data = map[string]any{"values.yaml": "value: second\n"}
+	fresh.Data = map[string]any{"values.yaml": manifesttest.YAML(map[string]string{"value": "second"})}
 	(*tailCaseInput.st).
 		AddObject(&fresh)
 	valuesRun := (*tailCaseInput.reconcile)()
@@ -365,12 +381,13 @@ func testReconcileSuspensionAfterRefreshCaseCase(
 		},
 	)
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: refresh\nversion: 1.0.0\n")
-	testutil.WriteFile(t, dir, "chart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: {{ .Values.output }}, namespace: apps}
-data: {greeting: hi}
-`)
+	testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("refresh", "1.0.0"))
+	testutil.WriteFile(
+		t,
+		dir,
+		"chart/templates/cm.yaml",
+		manifesttest.YAML(manifesttest.ConfigMap("apps", "{{ .Values.output }}", map[string]string{"greeting": "hi"})),
+	)
 	src := &manifest.OCIRepository{Name: "chart", Namespace: "apps", URL: "oci://example.test/chart"}
 	st.AddObject(src)
 	st.SetArtifact(
@@ -384,15 +401,17 @@ data: {greeting: hi}
 		},
 	)
 	st.UpdateStatus(src.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
-	doc := map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": manifest.KindHelmRelease,
-		"metadata": map[string]any{"name": id.Name, "namespace": id.Namespace},
-		"spec": map[string]any{
-			"chartRef":  map[string]any{"kind": manifest.KindOCIRepository, "name": src.Name},
-			"dependsOn": []any{map[string]any{"name": dep.Name}},
-			"values":    map[string]any{"output": "stale-output"},
+	doc := manifesttest.Document(
+		&helmv2.HelmRelease{
+			Name:      id.Name,
+			Namespace: id.Namespace,
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef:  &helmv2.CrossNamespaceSourceReference{Kind: manifest.KindOCIRepository, Name: src.Name},
+				DependsOn: []fluxmeta.DependencyReference{{Name: dep.Name}},
+				Values:    manifesttest.JSON(map[string]any{"output": "stale-output"}),
+			},
 		},
-	}
+	)
 	if (*testCaseInput.testCaseInput).message == "resolving values inputs" {
 		input := &manifest.ConfigMap{
 			Name:      "values",
@@ -425,11 +444,7 @@ data: {greeting: hi}
 			Fingerprint: "prior",
 			Manifests: testutil.DocumentOccurrences(
 				[]map[string]any{
-					{
-						"apiVersion": "v1",
-						"kind":       "ConfigMap",
-						"metadata":   map[string]any{"name": "prior"},
-					},
+					manifesttest.Document(manifesttest.ConfigMap("", "prior", nil)),
 				},
 			),
 		}
@@ -611,14 +626,10 @@ func checkParentUpdateDuringRender(t *testing.T, workers *int) {
 	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
 	st.AddObject(parent)
 	dir := t.TempDir()
-	testutil.WriteFile(t, dir, "chart/Chart.yaml", "apiVersion: v2\nname: binding\nversion: 1.0.0\n")
-	testutil.WriteFile(t, dir, "chart/templates/cm.yaml", `apiVersion: v1
-kind: ConfigMap
-metadata: {name: binding}
-data:
-  output: {{ .Values.output | quote }}
-  required: {{ required "required value" .Values.required | quote }}
-`)
+	testutil.WriteFile(t, dir, "chart/Chart.yaml", manifesttest.ChartMetadata("binding", "1.0.0"))
+	testutil.WriteManifests(t, dir, "chart/templates/cm.yaml", manifesttest.ConfigMap("", "binding", map[string]string{
+		"output": "{{ .Values.output }}", "required": `{{ required "required value" .Values.required }}`,
+	}))
 	src := &manifest.OCIRepository{Name: "chart", Namespace: "apps", URL: "oci://example.test/chart"}
 	st.AddObject(src)
 	source := &store.SourceArtifact{
@@ -631,14 +642,16 @@ data:
 	st.SetArtifact(src.Named(), source)
 	st.UpdateStatus(src.Named(), store.StatusInfo{Status: store.StatusReady, Reason: "", Message: ""})
 	required := "present"
-	docA := map[string]any{
-		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": manifest.KindHelmRelease,
-		"metadata": map[string]any{"name": "release", "namespace": "apps"},
-		"spec": map[string]any{
-			"chartRef": map[string]any{"kind": manifest.KindOCIRepository, "name": src.Name},
-			"values":   map[string]any{"output": "A", "required": required},
+	docA := manifesttest.Document(
+		&helmv2.HelmRelease{
+			Name:      "release",
+			Namespace: "apps",
+			Spec: helmv2.HelmReleaseSpec{
+				ChartRef: &helmv2.CrossNamespaceSourceReference{Kind: manifest.KindOCIRepository, Name: src.Name},
+				Values:   manifesttest.JSON(map[string]any{"output": "A", "required": required}),
+			},
 		},
-	}
+	)
 	docB := manifest.DeepCopyMap(docA)
 	docB["spec"].(map[string]any)["values"].(map[string]any)["output"] = "B"
 	publish := func(doc map[string]any) {

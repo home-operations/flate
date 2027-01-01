@@ -34,7 +34,7 @@ type prospectiveRootReader interface {
 
 type capturedRootEvidence struct {
 	physical   RootEvidence
-	support    RootEvidence
+	support    rootSupport
 	supported  bool
 	owners     [1]RootCoveringOwner
 	ownersUsed bool
@@ -95,13 +95,13 @@ func captureRootSources(facts *RootEvidence, objects rootReader) {
 		break
 	}
 	for i, candidate := range [...]manifest.NamedResource{source, manifest.BootstrapSourceID} {
-		if i != 0 && candidate == facts.Sources[0].Source {
+		if i != 0 && candidate == source {
 			facts.Sources[i] = facts.Sources[0]
 			continue
 		}
 		input, _ := objects.GetArtifact(candidate, store.ArtifactContent).(*store.SourceArtifact)
 		support := RootSourceSupport{
-			Source: candidate, Allowed: objects.SourceAdmission(facts.Identity, candidate), Available: input != nil,
+			Allowed: objects.SourceAdmission(facts.Identity, candidate), Available: input != nil,
 		}
 		if input != nil {
 			support.Path, support.Origin = input.LocalPath, input.OriginPath(input.LocalPath)
@@ -185,7 +185,7 @@ func rootOwnerCandidates(objects rootReader, index *manifest.DiscoveryIndex, roo
 	if owners == nil {
 		owners = appendRootOwnerCandidates([]RootCoveringOwner{}, objects, index, nil)
 	}
-	captureOwnerClaims(owners, index, root, nil)
+	captureOwnerClaims(owners, index, root)
 	if cache != nil {
 		*cache = owners
 	}
@@ -202,81 +202,62 @@ func appendRootOwnerCandidates(
 		if !info.Structural {
 			continue
 		}
-		for _, object := range objects.ListProductionCandidates(info.Group, info.Kind, index, prospective) {
+		candidates := objects.ListProductionCandidates(info.Group, info.Kind, index, prospective)
+		owners = slices.Grow(owners, len(candidates))
+		for _, object := range candidates {
 			owners = append(owners, rootOwnerFact(object, objects))
 		}
 	}
 	return owners
 }
 
-// Claim keys MUST stay within the current prerequisite snapshot.
-type ownerClaimKey struct {
-	object                manifest.BaseManifest
-	identity, source      manifest.NamedResource
-	input                 *store.SourceArtifact
-	root, path, indexRoot string
-}
+// Claim matchers MUST stay within the current prerequisite snapshot.
+type ownerClaimCache map[manifest.BaseManifest]*ownerClaim
 
-type ownerClaimCache map[ownerClaimKey]*manifest.DiscoveryIndex
-
-func (o *RootCoveringOwner) claimKey(root string) ownerClaimKey {
-	return ownerClaimKey{
-		object: o.Object, identity: o.Identity, source: o.Source,
-		input: o.Input, root: o.Root, path: o.Path, indexRoot: root,
-	}
+type ownerClaim struct {
+	owner RootCoveringOwner
+	root  string
+	match func(string, manifest.NamedResource, manifest.NamedResource) bool
 }
 
 func (o *RootCoveringOwner) hasClaimsFor(root string) bool {
 	return o.claims != nil && o.claimRoot == root
 }
 
+func (o *RootCoveringOwner) claimInput(index *manifest.DiscoveryIndex, root string) (manifest.ClaimInput, bool) {
+	if o.Input == nil || o.Path == "" {
+		return manifest.ClaimInput{}, false
+	}
+	base, err := filepath.Rel(o.Root, o.Path)
+	if err != nil || !filepath.IsLocal(base) {
+		return manifest.ClaimInput{}, false
+	}
+	pinned := o.Input.Provider == store.ProviderCommit
+
+	return manifest.ClaimInput{
+		Declaration: o.Object,
+		Base:        filepath.ToSlash(base), Root: o.Root, IndexRoot: root,
+		Components: index.Components[filepath.Join(o.Input.LocalPath, base)], Pinned: pinned,
+	}, true
+}
+
 func captureOwnerClaims(
 	owners []RootCoveringOwner,
 	index *manifest.DiscoveryIndex,
 	root string,
-	cache *ownerClaimCache,
 ) {
 	if len(owners) == 0 || owners[0].hasClaimsFor(root) {
 		return
 	}
 	var storage [16]manifest.ClaimInput
 	inputs := storage[:0]
-	var single *RootCoveringOwner
-	if len(owners) == 1 {
-		single = &owners[0]
-	}
 	for i := range owners {
 		owner := &owners[i]
-		if owner.Input == nil || owner.Path == "" {
-			continue
+		if input, ok := owner.claimInput(index, root); ok {
+			inputs = append(inputs, input)
 		}
-		base, err := filepath.Rel(owner.Root, owner.Path)
-		if err != nil || !filepath.IsLocal(base) {
-			continue
-		}
-		pinned := owner.Input.Provider == store.ProviderCommit
-		single = owner
-		inputs = append(inputs, manifest.ClaimInput{
-			Declaration: owner.Object,
-			Base:        filepath.ToSlash(base), Root: owner.Root, IndexRoot: root,
-			Components: index.Components[filepath.Join(owner.Input.LocalPath, base)], Pinned: pinned,
-		})
 	}
-	var claims *manifest.DiscoveryIndex
-	// Only a single eligible owner can share its targeted index with the full peer capture.
-	if cache != nil && len(inputs) <= 1 && single != nil {
-		key := single.claimKey(root)
-		claims = (*cache)[key]
-		if claims == nil {
-			claims = index.CaptureClaims(inputs)
-			if *cache == nil {
-				*cache = make(ownerClaimCache)
-			}
-			(*cache)[key] = claims
-		}
-	} else {
-		claims = index.CaptureClaims(inputs)
-	}
+	claims := index.CaptureClaims(inputs)
 	for i := range owners {
 		owners[i].claims = claims
 		owners[i].claimRoot = root

@@ -3,7 +3,6 @@ package loader
 import (
 	"context"
 	"io/fs"
-	"maps"
 	"path"
 	"slices"
 
@@ -17,14 +16,64 @@ type inputEvidence struct {
 	coverage   manifest.DocumentRole
 }
 
-func (s *inputCache) certify(ctx context.Context, frame *inputFrame) error {
-	requested := slices.Collect(maps.Keys(frame.Digests))
+// Aliases may share observations within one restore or one publication, never across the two.
+type inputPass map[*gittree.FS]inputRead
+
+type inputRead struct {
+	lookup    any
+	frame     *inputFrame
+	requested []string
+	current   gittree.InputObservations
+}
+
+func newInputPass(sources int) inputPass {
+	if sources <= 1 {
+		return nil
+	}
+	return make(inputPass)
+}
+
+// The pass owns the request slices. Nil reads all bodies. An empty slice reads only membership.
+func (p inputPass) observe(
+	ctx context.Context, view *gittree.FS, requested []string,
+) (gittree.InputObservations, error) {
+	if err := ctx.Err(); err != nil {
+		return gittree.InputObservations{}, err
+	}
+	if prior, ok := p[view]; ok && (requested == nil) == (prior.requested == nil) &&
+		len(requested) == len(prior.requested) {
+		slices.Sort(requested)
+		slices.Sort(prior.requested)
+		if slices.Equal(requested, prior.requested) {
+			return prior.current, nil
+		}
+	}
+	var current gittree.InputObservations
+	var err error
+	if requested == nil {
+		current, err = view.AdmittedInputs(ctx)
+	} else {
+		current, err = view.FreshInputs(ctx, requested)
+	}
+	if err == nil && p != nil {
+		p[view] = inputRead{requested: requested, current: current}
+	}
+	return current, err
+}
+
+func (s *inputCache) certify(ctx context.Context, frame *inputFrame, pass inputPass) error {
+	requested := make([]string, 0, len(frame.Digests)+len(frame.Files))
+	for name := range frame.Digests {
+		requested = append(requested, name)
+	}
 	for i := range frame.Files {
-		file := &frame.Files[i]
-		requested = append(requested, file.Name)
+		name := frame.Files[i].Name
+		if _, included := frame.Digests[name]; !included {
+			requested = append(requested, name)
+		}
 	}
 	//nolint:errcheck // Only native source owners create input cache state.
-	current, err := s.input.FS.(*gittree.FS).FreshInputs(ctx, requested, nil)
+	current, err := pass.observe(ctx, s.input.FS.(*gittree.FS), requested)
 	if err != nil {
 		return err
 	}
@@ -43,18 +92,22 @@ func (s *inputCache) certify(ctx context.Context, frame *inputFrame) error {
 	}
 	for i := range frame.Files {
 		file := &frame.Files[i]
-		mode, observed := current.Types[file.Name]
-		sameFile := current.Files[file.Name] == file.Digest && observed && mode.IsRegular()
-		sameBuilder := file.Builder == "" || frame.matchesBuilderFiles(file.Name, current.Types)
-		if !sameFile || !sameBuilder {
+		if !frame.matchesFile(file, current.Files, current.Types) {
 			return manifest.NewError(manifest.ErrInput, nil, "discovery inputs changed during construction")
 		}
 	}
 	return nil
 }
 
-func (f *inputFrame) matchesBuilderFiles(file string, current map[string]fs.FileMode) bool {
-	dir := path.Dir(file)
+func (f *inputFrame) matchesFile(file *cachedInput, digests map[string]string, current map[string]fs.FileMode) bool {
+	mode, observed := current[file.Name]
+	if !observed || !mode.IsRegular() || digests[file.Name] != file.Digest {
+		return false
+	}
+	if file.Builder == "" {
+		return true
+	}
+	dir := path.Dir(file.Name)
 	for _, name := range manifest.KustomizeBuilderFilenames {
 		candidate := path.Join(dir, name)
 		before, saved := f.Types[candidate]
@@ -72,7 +125,7 @@ type inputChanges struct {
 }
 
 func (f *inputFrame) changes(files map[string]string, nodeTypes map[string]fs.FileMode) inputChanges {
-	changed := map[string]bool{}
+	changed := make(map[string]bool, max(0, len(nodeTypes)-len(f.Types)))
 	for name, digest := range f.Digests {
 		if files[name] != digest {
 			changed[name] = true

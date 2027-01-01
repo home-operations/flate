@@ -618,7 +618,7 @@ func TestPreparedEntryReach_CurrentSyncSource(t *testing.T) {
 
 func TestPreparedEntryReach_GeneratedGitSource(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	assert.NoError(t, repo.Storer.SetReference(
 		plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("preview")),

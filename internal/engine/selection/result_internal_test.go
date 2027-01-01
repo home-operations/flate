@@ -132,8 +132,8 @@ func TestPrepareFailures_RequiredNamedLookup(t *testing.T) {
 					Failed:   map[manifest.NamedResource]store.StatusInfo{owner: failure, unrelated: failure},
 					Decision: decision,
 				},
-				roots:  tc.roots,
-				result: &Result{LookupMatched: tc.matched},
+				hiddenRoots: tc.roots,
+				result:      &Result{LookupMatched: tc.matched},
 			}
 			side.prepareFailures([]manifest.NamedResource{request}, nil)
 			_, fatal := side.result.Failed[owner]

@@ -50,8 +50,7 @@ func (w *qualificationWalk) nativeContinuations(
 	candidates []applicationEvidence, root string, owner manifest.NamedResource,
 ) []applicationEvidence {
 	if root == "" ||
-		owner != manifest.NewEntryKustomization(manifest.BootstrapSourceID, w.entryPath(), manifest.NamedResource{}).
-			Named() {
+		owner != manifest.EntryKustomizationID(manifest.BootstrapSourceID, w.entryPath()) {
 		return candidates
 	}
 	// A history request can need the native inventory without demanding its applications.

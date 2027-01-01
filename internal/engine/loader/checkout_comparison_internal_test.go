@@ -1,14 +1,21 @@
 package loader
 
 import (
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	"github.com/go-git/go-git/v6/plumbing"
+
 	"github.com/home-operations/flate/internal/engine/change"
 	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/filtertest"
+	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -100,4 +107,74 @@ func TestSourceFacts_SuppliedCheckoutComparison(t *testing.T) {
 	assert.Equal(t, facts.Path, "")
 	assert.Equal(t, facts.Delta, l.Options.Changes)
 	assert.Diff(t, facts.Files, []selection.SourceFile{{Path: "changed.yaml", Indexed: "changed.yaml"}})
+}
+
+func TestParsedInputs_CheckoutAlias(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		separate, composed bool
+		reads              int64
+	}{
+		{name: "shared", reads: 1},
+		{name: "different view", separate: true, reads: 2},
+		{name: "composed", composed: true, reads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const name = "work.yaml"
+			var reads atomic.Int64
+			source := func(path string) *gittree.FS {
+				t.Helper()
+				obj := manifesttest.Kustomization("apps", "${VALUE}", path)
+				files := fstest.MapFS{name: {Data: []byte(manifesttest.YAML(obj))}}
+				view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash, gittree.ViewOptions{
+					Mode:    gittree.Direct,
+					Current: parsedReadFS{FS: files, reads: map[string]*atomic.Int64{name: &reads}},
+				})
+				assert.NoError(t, err)
+				return view
+			}
+			root, alias := t.TempDir(), t.TempDir()
+			view := source("./${VALUE}")
+			checkout := &store.SourceArtifact{Provider: store.ProviderInput, FS: view, LocalPath: root}
+			mapped := &store.SourceArtifact{Provider: store.ProviderAlias, FS: view, LocalPath: alias, LocalRoot: root}
+			if tc.separate {
+				mapped.FS = source("./other/${VALUE}")
+			}
+			if tc.composed {
+				mapped.Extent = store.ExtentComposed
+			}
+			l := New(store.New())
+			defer l.Close()
+			l.SourceRoot = root
+			l.scopes = &scopeConstruction{}
+			l.documents.compact, l.documents.bootstrap = true, root
+			l.documents.setSources(map[string]*store.SourceArtifact{root: checkout, alias: mapped})
+			reads.Store(0)
+			resolution := substitutionResolution{loader: l}
+			for _, mount := range []struct{ dir, value string }{{root, "first"}, {alias, "second"}} {
+				owner := &manifest.Kustomization{Name: mount.value, Namespace: "apps"}
+				owner.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"VALUE": mount.value}}
+				l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{Declaration: owner}
+				file := filepath.Join(mount.dir, name)
+				_, err := l.loadFile(t.Context(), file, &l.documents)
+				assert.NoError(t, err)
+				visit := graphVisit{
+					file: file, owner: owner.Named(), source: manifest.BootstrapSourceID, readable: true,
+				}
+				assert.NoError(t, resolution.resolveVisit(t.Context(), &visit))
+			}
+			assert.Equal(t, len(resolution.contextual), 2)
+			for id, projected := range resolution.contextual {
+				path := "./" + id.owner.Name
+				if tc.separate && id.owner.Name == "second" {
+					path = "./other/second"
+				}
+				assert.Equal(t, projected.Identity.Name, id.owner.Name)
+				assert.Equal(t, projected.path, path)
+			}
+			assert.Equal(t, reads.Load(), tc.reads)
+		})
+	}
 }

@@ -1,6 +1,8 @@
 package selection
 
 import (
+	"fmt"
+	"math/bits"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +86,47 @@ func TestAdmission_InputChangesQualifiedOnce(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestAdmission_ManyChangedFiles(t *testing.T) {
+	t.Parallel()
+	source := manifest.BootstrapSourceID
+	const unrelated = 256
+	files := make([]string, 0, unrelated+3)
+	for i := range unrelated {
+		files = append(files, fmt.Sprintf("other/%d.yaml", i))
+	}
+	files = append(files, "selected-extra/input.yaml", "selected/input.yaml", "sibling-only/input.yaml")
+	st := store.New()
+	changes := detectChanges(t, nil, files)
+	c := solverClosure(t, st, &solverFacts{store: st, changes: changes})
+	var reads store.ReadSet
+	reads.Init(st, source, nil)
+	defer reads.Close()
+	var work manifest.WorkRecorder
+	reads.SetWork(&work)
+	c.objects, c.proposal.reads = &reads, &reads
+	assert.Equal(t, c.inputsChanged(source, []string{"unrelated.yaml"}), false)
+	assert.Equal(t, c.inputsChanged(source, []string{"selected/input.yaml"}), true)
+	assert.Equal(t, work.Scope().Admission().Counts.FileEntries, uint64(2))
+
+	evidence := c.boundSource(source)
+	for _, tc := range []struct {
+		root    string
+		changed bool
+	}{
+		{"selected", true},
+		{"selected/input.yaml", true},
+		{"sibling", false},
+		{"absent", false},
+		{".", true},
+	} {
+		before := work.Scope().Admission().Counts.FileEntries
+		location := affectedLocation{base: tc.root, prefix: tc.root, known: true}
+		assert.Equal(t, c.affectedSubtree(source, &location, evidence), tc.changed)
+		visits := work.Scope().Admission().Counts.FileEntries - before
+		assert.FatalIf(t, visits > uint64(bits.Len(uint(len(files)))+2), "%s visited %d paths", tc.root, visits)
 	}
 }
 
@@ -231,17 +274,9 @@ func TestAdmission_OrderingKeepsDeclarationStable(t *testing.T) {
 	stable := true
 	c.checkDeclarationReferences(owner.Named(), &stable)
 	assert.Equal(t, stable, true)
-	noInputs := &manifest.DiscoveryRecord{}
-	c.checkDeclarationFiles(manifest.BootstrapSourceID, &stable, noInputs, noInputs)
-	assert.Equal(t, stable, true)
+	assert.Equal(t, c.inputsChanged(manifest.BootstrapSourceID, nil, nil), false)
 	assert.Equal(t, work.Scope().Admission().Counts.FileEntries, uint64(0))
-	c.checkDeclarationFiles(
-		manifest.BootstrapSourceID,
-		&stable,
-		&manifest.DiscoveryRecord{Inputs: []string{path}},
-		noInputs,
-	)
-	assert.Equal(t, stable, false)
+	assert.Equal(t, c.inputsChanged(manifest.BootstrapSourceID, nil, []string{path}), true)
 	assert.Equal(t, work.Scope().Admission().Counts.FileEntries, uint64(1))
 }
 
@@ -424,6 +459,44 @@ func TestAdmission_ContentPathsSettleBeforeReach(t *testing.T) {
 	}
 }
 
+func TestAdmission_SharedFileReaderLookup(t *testing.T) {
+	t.Parallel()
+	const file = "shared/values.yaml"
+	owner := (&manifest.Kustomization{Name: "selected", Namespace: "apps"}).Named()
+	first := (&manifest.GitRepository{Name: "first", Namespace: "apps"}).Named()
+	source := (&manifest.GitRepository{Name: "second", Namespace: "apps"}).Named()
+	const unrelated = 64
+	readers := make([]manifest.FileReader, 0, unrelated+2)
+	for i := range unrelated {
+		id := owner
+		id.Name = fmt.Sprintf("app-%02d", i)
+		readers = append(readers, manifest.FileReader{Reader: id, Source: source})
+	}
+	reader := manifest.FileReader{Reader: owner, Source: source}
+	readers = append(readers, manifest.FileReader{Reader: owner, Source: first}, reader)
+	delta := detectChanges(t, []string{file}, []string{file})
+	facts := &solverFacts{
+		sources: map[manifest.NamedResource]SourceFacts{source: {Delta: delta}},
+		index: manifest.DiscoveryIndex{
+			Readers: map[string][]manifest.FileReader{file: readers},
+			Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				owner: {ContentRoots: map[manifest.NamedResource][]string{source: {"elsewhere"}}},
+			},
+		},
+	}
+	st := store.New()
+	c := solverClosure(t, st, facts)
+	var reads store.ReadSet
+	reads.Init(st, owner, nil)
+	t.Cleanup(reads.Close)
+	var work manifest.WorkRecorder
+	reads.SetWork(&work)
+	c.objects = &reads
+	assert.Equal(t, c.changedClaim(&reader, file, false), true)
+	visits := work.Scope().Admission().Counts.ReaderEdges
+	assert.ErrorIf(t, visits > uint64(bits.Len(uint(len(readers))))+2, "visited %d reader edges", visits)
+}
+
 func TestAdmission_DirectoryReadersRespectContentRoots(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -518,7 +591,7 @@ func TestAdmission_DirectoryReadersRespectContentRoots(t *testing.T) {
 			var work manifest.WorkRecorder
 			reads.SetWork(&work)
 			c.objects = &reads
-			c.seedChangedReaders(tc.file)
+			c.seedChangedReaders(tc.file, work.Scope().Admission())
 			assert.Equal(t, c.states[owner.Named()].seed, tc.changed && !tc.materialize)
 			assert.Diff(t, c.proposal.demands, want)
 			if tc.readerEdges != 0 {

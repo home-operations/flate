@@ -489,31 +489,67 @@ func TestFinalizeIndex_ProducedChildPath(t *testing.T) {
 	}
 }
 
-func TestSubstitutionResolution_UnavailableProjectionInputs(t *testing.T) {
+func TestSubstitutionResolution_ProjectionReads(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	input := &declarationReadFS{FS: fstest.MapFS{
-		"work/cm.yaml": manifesttest.ManifestFile(
-			manifesttest.ConfigMap("", "output", map[string]string{"VALUE": "${VALUE}"}),
-		),
-	}}
-	st := store.New()
-	st.SetArtifact(
-		manifest.BootstrapSourceID,
-		&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: input},
-	)
-	l := New(st)
-	l.SourceRoot = root
-	owner := &manifest.Kustomization{Name: "reader", Namespace: "apps"}
-	owner.Path = "./work"
-	owner.PostBuild = &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{
-		{Kind: manifest.KindConfigMap, Name: "missing"},
-	}}
-	record := manifest.DiscoveryRecord{ContentRoots: map[manifest.NamedResource][]string{
-		manifest.BootstrapSourceID: {"work/cm.yaml"},
-	}}
-	resolution := substitutionResolution{loader: l}
-	assert.NoError(t, resolution.projectSubstitutions(t.Context(), owner.Named(), owner, &record))
-	assert.Equal(t, len(resolution.projections), 0)
-	assert.Equal(t, input.opens.Load(), 0)
+	for _, tc := range []struct {
+		name               string
+		changed, available bool
+		prefix             string
+		reads              int64
+	}{
+		{name: "missing input", changed: true},
+		{name: "build", available: true},
+		{name: "unknown names", changed: true, available: true, prefix: "generated-"},
+		{name: "diff", changed: true, available: true, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			input := &declarationReadFS{FS: fstest.MapFS{
+				"work/cm.yaml": manifesttest.ManifestFile(
+					manifesttest.ConfigMap("", "output", map[string]string{"VALUE": "${VALUE}"}),
+				),
+			}}
+			st := store.New()
+			st.SetArtifact(
+				manifest.BootstrapSourceID,
+				&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: input},
+			)
+			provider := &substitutionConfigMap{ConfigMap: &manifest.ConfigMap{
+				Name: "vars", Namespace: "apps", Data: map[string]any{"VALUE": "blue"},
+			}}
+			if tc.available {
+				st.AddObject(provider)
+			}
+			l := New(st)
+			l.SourceRoot = root
+			configureSelection(t, l, selection.Request{Changed: tc.changed})
+			owner := &manifest.Kustomization{
+				Name: "reader", Namespace: "apps", Path: "./work",
+				NamePrefix: tc.prefix,
+				PostBuild:  manifesttest.SubstituteFrom(manifest.KindConfigMap, "vars"),
+			}
+			l.Index.Records[owner.Named()] = manifest.DiscoveryRecord{
+				Declaration:  owner,
+				ContentRoots: map[manifest.NamedResource][]string{manifest.BootstrapSourceID: {"work/cm.yaml"}},
+			}
+			assert.NoError(t, l.resolvePaths(t.Context()))
+			assert.Equal(t, input.opens.Load(), int64(0))
+			assert.Equal(t, provider.reads, 0)
+			plan := l.InputContent[owner.Named()].Substitutions
+			assert.Equal(t, plan != nil, tc.reads != 0)
+			if plan != nil {
+				content, err := l.SubstitutionContent(t.Context(), plan)
+				assert.NoError(t, err)
+				assert.Equal(t, content != nil, true)
+				delete(l.Index.Records, owner.Named())
+				assert.NoError(t, l.resolvePaths(t.Context()))
+				withdrawn, err := l.SubstitutionContent(t.Context(), plan)
+				assert.NoError(t, err)
+				assert.Equal(t, withdrawn == nil, true)
+			}
+			assert.Equal(t, input.opens.Load(), tc.reads)
+			assert.Equal(t, int64(provider.reads), tc.reads)
+		})
+	}
 }

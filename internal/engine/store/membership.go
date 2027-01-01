@@ -41,7 +41,6 @@ type capturePayload struct {
 	child         capturedChild
 	record        *Emission
 	payload       *SourceArtifact
-	payloadInput  *ArtifactInput
 	payloadOwner  *producerSlot
 	payloadRecord *Emission
 	source        sourceBinding
@@ -108,15 +107,19 @@ func (c *objectCell) retainsSeed() bool {
 	return c.links != nil && c.links.retained.Load()
 }
 
-func (c *objectCell) staticChild() Child {
-	return Child{
+func (c *objectCell) staticPolicy() DeclarationPolicy {
+	return DeclarationPolicy{Root: true, Reconcile: c.reconcile, Report: c.report}
+}
+
+func (c *objectCell) staticChild() capturedChild {
+	return capturedChild{
 		Obj: c.static, Doc: c.document, Warnings: c.warnings,
-		policy: DeclarationPolicy{Root: true, Reconcile: c.reconcile, Report: c.report},
+		policy: c.staticPolicy(),
 	}
 }
 
-func (c *capture) setRepresentative(child *Child, cell *objectCell, classified bool) {
-	c.child = snapshotChild(child)
+func (c *capture) setRepresentative(child *capturedChild, cell *objectCell, classified bool) {
+	c.child = *child
 	c.classified, c.independent, c.accepted = classified, cell.independent, cell.rooted
 }
 
@@ -133,6 +136,9 @@ func (sh *shard) captureLocked(
 	}
 	classifiedHidden := view != nil && cell.classified && !cell.retired
 	bound := (!cell.hidden || classifiedHidden) && cell.bound()
+	if view == nil && bound && (cell.rooted || !sh.derived && cell.static != nil) {
+		return cell.static, cell.staticPolicy()
+	}
 	if view != nil {
 		*view = capture{
 			short:          short,
@@ -149,10 +155,10 @@ func (sh *shard) captureLocked(
 			reference:      cell.reference,
 		}
 	}
-	var child Child
+	var child capturedChild
 	if cell.hidden {
 		if cell.reference != nil {
-			child = cell.reference.child()
+			child = snapshotChild(cell.reference.child())
 		}
 	} else {
 		child = sh.captureRepresentativeLocked(id, cell, view, bound)
@@ -168,14 +174,10 @@ func (sh *shard) captureRepresentativeLocked(
 	cell *objectCell,
 	view *capture,
 	bound bool,
-) Child {
+) capturedChild {
 	child := cell.staticChild()
 	if !bound {
 		child.Obj = nil
-	}
-	available := cell.rooted || !sh.derived && child.Obj != nil
-	if view == nil && bound && available {
-		return child
 	}
 	chosen := sh.captureMembersLocked(id, view)
 	if !cell.rooted && !cell.retainsSeed() || !bound {
@@ -188,14 +190,14 @@ func (sh *shard) captureRepresentativeLocked(
 				view.position = chosen.position
 				view.composed = record.entries[chosen.position].composed
 			}
-			return *child
+			return snapshotChild(child)
 		}
 		if cell.retired {
 			child.Obj = nil
 		}
 	}
 	if child.Obj == nil && cell.reference != nil {
-		return cell.reference.child()
+		return snapshotChild(cell.reference.child())
 	}
 	if generated := sh.generatedDeclarations[id]; child.Obj != nil && generated != nil {
 		child.Generated, child.VisibleGeneration = true, true
@@ -441,7 +443,6 @@ func (sh *shard) captureMembersLocked(id manifest.NamedResource, view *capture) 
 			payload := record.entries[m.position].child.payload
 			if payload != nil && (view.payloadOwner == nil || m.slot.id.Compare(view.payloadOwner.id) > 0) {
 				view.payload, view.payloadOwner, view.payloadRecord = payload, m.slot, record
-				view.payloadInput = record.entries[m.position].input
 			}
 		}
 	}

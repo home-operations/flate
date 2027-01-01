@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
+	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/kustomize"
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/schedule"
@@ -20,14 +21,8 @@ import (
 func (o *Orchestrator) qualifyDeclarationPair(
 	ctx context.Context, other *Orchestrator, inventories [][2]change.DeclarationInventory, reuseAuthored bool,
 ) error {
-	base, head := o.store, (*store.Store)(nil)
-	if other != nil {
-		head = other.store
-	}
-	if o.cfg.ID.Side == manifest.TreeHead {
-		base, head = head, base
-	}
-	stores := [2]*store.Store{base, head}
+	var trees [2]*Orchestrator
+	trees[o.cfg.ID.Side], trees[1-o.cfg.ID.Side] = o, other
 	work := o.cfg.work.Scope()
 	changes := o.cfg.ExternalChanges
 	if !reuseAuthored && o.hasComparison(other, changes) {
@@ -38,7 +33,6 @@ func (o *Orchestrator) qualifyDeclarationPair(
 		}
 	}
 	input := change.DeclarationInputs{
-		Stores:        stores,
 		Inventories:   inventories,
 		Work:          work,
 		ReuseAuthored: reuseAuthored,
@@ -47,15 +41,22 @@ func (o *Orchestrator) qualifyDeclarationPair(
 		if err := o.completeDeclarations(ctx, other, changes); err != nil {
 			return err
 		}
-		input.Prepared = o.declarationChildren(other, base, head)
+		input.Resolve = func(ctx context.Context, side int, plan *inputprojection.Substitutions) (any, error) {
+			return trees[side].loader.SubstitutionContent(ctx, plan)
+		}
+	}
+	for side, tree := range trees {
+		if tree == nil {
+			continue
+		}
+		input.Stores[side] = tree.store
+		if !reuseAuthored && other != nil {
+			input.Prepared[side] = tree.promotionChildren()
+		}
 	}
 	if len(inventories) != 0 {
-		loaders := [2]*Orchestrator{o, other}
-		if o.cfg.ID.Side == manifest.TreeHead {
-			loaders[0], loaders[1] = loaders[1], loaders[0]
-		}
 		input.IndexedFile = func(side int, id manifest.NamedResource) string {
-			return loaders[side].loader.IndexedDeclarationFile(id)
+			return trees[side].loader.IndexedDeclarationFile(id)
 		}
 	}
 	refined, err := changes.WithDeclarations(ctx, &input)
@@ -175,17 +176,7 @@ func (o *Orchestrator) readProducerHistory(
 		return nil, false
 	}
 	reads := &history.Assessment.Reads
-	materialized := make(map[manifest.NamedResource]manifest.DiscoveryRecord)
-	for child, record := range records { //nolint:gocritic // The iterator yields records by value.
-		record.Refs = slices.Clone(record.Refs)
-		record.Productions = slices.Clone(record.Productions)
-		record.Inputs = slices.Clone(record.Inputs)
-		record.ContentRoots = maps.Clone(record.ContentRoots)
-		for source, roots := range record.ContentRoots {
-			record.ContentRoots[source] = slices.Clone(roots)
-		}
-		materialized[child] = record
-	}
+	materialized := maps.Collect(records)
 	if reads.Valid() {
 		if canNarrow {
 			for child, record := range materialized { //nolint:gocritic // Map iteration preserves a value snapshot without an extra lookup.
@@ -227,20 +218,23 @@ func (o *Orchestrator) appendHistoryQuery(
 	if len(paths) == 0 {
 		return query
 	}
-	found := false
+	identities := make([]manifest.SourceIdentity, 0, len(inputs))
 	for _, input := range inputs {
-		if input != nil && input.FS != nil && input.Reads.Valid() {
-			for _, file := range paths {
-				query = append(query, manifest.SourceEvidence{Source: input.HistoryIdentity(), Path: file})
-			}
-			found = true
+		if !input.Available() {
+			continue
+		}
+		id := input.HistoryIdentity()
+		if !slices.Contains(identities, id) {
+			identities = append(identities, id)
 		}
 	}
-	if !found && source == manifest.BootstrapSourceID {
-		if input := o.cfg.Input; input != nil && input.FS != nil && input.Reads.Valid() {
-			for _, file := range paths {
-				query = append(query, manifest.SourceEvidence{Source: input.HistoryIdentity(), Path: file})
-			}
+	if len(identities) == 0 && source == manifest.BootstrapSourceID && o.cfg.Input.Available() {
+		identities = append(identities, o.cfg.Input.HistoryIdentity())
+	}
+	query = slices.Grow(query, len(identities)*len(paths))
+	for _, id := range identities {
+		for _, file := range paths {
+			query = append(query, manifest.SourceEvidence{Source: id, Path: file})
 		}
 	}
 	return query

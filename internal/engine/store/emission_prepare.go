@@ -334,12 +334,17 @@ func (e *Emission) retainPreviousDocuments(prev *Emission, prepared []admission)
 	}
 	used := make([]bool, len(e.Manifests))
 	originalsOwned := false
+	retain := func(start, end int) {
+		e.Manifests = append(e.Manifests, prev.Manifests[start:end]...)
+		e.documentOwners = append(e.documentOwners, prev.documentOwners[start:end]...)
+	}
+	start := 0
 	for i, doc := range prev.Manifests {
 		owner := prev.documentOwners[i]
-		if _, replaced := visited[owner]; owner != (manifest.NamedResource{}) && replaced {
-			continue
-		}
-		if e.consumePreviousDocument(doc, available, used) {
+		_, replaced := visited[owner]
+		if owner != (manifest.NamedResource{}) && replaced || e.consumePreviousDocument(doc, available, used) {
+			retain(start, i)
+			start = i + 1
 			continue
 		}
 		if original := prev.Originals[i]; original != nil {
@@ -351,11 +356,10 @@ func (e *Emission) retainPreviousDocuments(prev *Emission, prepared []admission)
 				}
 				originalsOwned = true
 			}
-			e.Originals[len(e.Manifests)] = original
+			e.Originals[len(e.Manifests)+i-start] = original
 		}
-		e.Manifests = append(e.Manifests, doc)
-		e.documentOwners = append(e.documentOwners, owner)
 	}
+	retain(start, len(prev.Manifests))
 }
 
 //nolint:gocritic // DocOccurrence preserves an immutable value snapshot across this boundary.
@@ -375,7 +379,15 @@ func (e *Emission) consumePreviousDocument(
 }
 
 func (e *Emission) retainPreviousCoverage(prev *Emission) {
-	e.coverage = slices.Clone(e.coverage)
+	// Successive partial publications borrow the same immutable discovery records.
+	if len(e.coverage) == 0 {
+		e.coverage = prev.coverage
+		return
+	}
+	if len(prev.coverage) == 0 || len(e.coverage) == len(prev.coverage) && &e.coverage[0] == &prev.coverage[0] {
+		return
+	}
+	e.coverage = slices.Clip(e.coverage)
 	{
 		oldValues5 := prev.coverage
 		for oldIndex5 := range oldValues5 {

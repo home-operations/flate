@@ -331,8 +331,8 @@ func TestEntryRoots_CurrentOwnership(t *testing.T) {
 	var reads store.ReadSet
 	reads.Init(l.Store, manifest.NamedResource{}, nil)
 	defer reads.Retire()
-	contains := func(roots []selection.OccurrenceFacts) bool {
-		return slices.ContainsFunc(roots, func(root selection.OccurrenceFacts) bool { return root.Identity == child })
+	contains := func(roots []EntryRoot) bool {
+		return slices.ContainsFunc(roots, func(root EntryRoot) bool { return root.Identity == child })
 	}
 	assert.Equal(t, contains(l.EntryRoots(nil, &reads)), true)
 	l.Store.RecordEmitted(factory.Named(), &store.Emission{Children: []store.Child{{Obj: owner}}, Complete: true}, nil)
@@ -376,18 +376,26 @@ func TestEntryRoots_EffectiveApplication(t *testing.T) {
 				l.Store.AddDeclaration(store.Declaration{Obj: &supplied, Role: store.SuppliedDeclaration})
 			}
 			roots := l.EntryRoots(nil, nil)
-			start := slices.IndexFunc(roots, func(root selection.OccurrenceFacts) bool { return root.Identity == id })
+			start := slices.IndexFunc(roots, func(root EntryRoot) bool { return root.Identity == id })
 			assert.FatalIf(t, start < 0, "no entry occurrence for %s", id)
-			occurrence := roots[start]
-			application, applies := occurrence.EntryApplication()
+			facts := selection.CaptureRoot(l.RootEvidence(id, nil), l.Store, l.Index)
+			occurrence := selection.Root(facts).Occurrence
+			assert.Equal(t, roots[start].Declaration, occurrence.Declaration)
+			assert.Equal(t, occurrence.Declaration != (selection.OccurrenceID{}), tc.witness)
+			object := facts.Declaration
+			application, applies := manifest.ApplicationFor(object)
+			if tc.witness {
+				application, applies = occurrence.EntryApplication()
+			}
 			assert.Equal(t, applies, true)
 			assert.Equal(t, application, manifest.EntryApplication{Source: source.Named(), Path: tc.path})
-			assert.FatalIf(t, occurrence.Object == nil, "entry root has no object for %s", id)
-			_, objectPath, _ := occurrence.Object.SourcePath()
 			wantObjectPath := supplied.Path
 			if tc.full {
+				object = occurrence.Object
 				wantObjectPath = tc.path
 			}
+			assert.FatalIf(t, object == nil, "entry root has no object for %s", id)
+			_, objectPath, _ := object.SourcePath()
 			assert.Equal(t, objectPath, wantObjectPath)
 		})
 	}
@@ -440,7 +448,7 @@ func TestEntryRoots_AcceptedSupport(t *testing.T) {
 	roots := l.EntryRoots(nil, &reads)
 	assert.Equal(
 		t,
-		slices.ContainsFunc(roots, func(root selection.OccurrenceFacts) bool { return root.Identity == child }),
+		slices.ContainsFunc(roots, func(root EntryRoot) bool { return root.Identity == child }),
 		true,
 	)
 	l.Store.RecordEmitted(factory.Named(), &store.Emission{Complete: true}, nil)
@@ -450,7 +458,7 @@ func TestEntryRoots_AcceptedSupport(t *testing.T) {
 	roots = l.EntryRoots(nil, nil)
 	assert.Equal(
 		t,
-		slices.ContainsFunc(roots, func(root selection.OccurrenceFacts) bool { return root.Identity == child }),
+		slices.ContainsFunc(roots, func(root EntryRoot) bool { return root.Identity == child }),
 		false,
 	)
 }

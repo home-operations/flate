@@ -2,7 +2,6 @@ package diff
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -27,43 +26,6 @@ const (
 	dyffMinorChangeThreshold = 0.1
 )
 
-type diffGroup struct {
-	Cluster        string
-	Added, Removed bool
-	Body           []byte
-}
-
-func (e encoder) diffGroups(groups []diffGroup) error {
-	if len(groups) == 1 && !groups[0].Added && !groups[0].Removed {
-		if _, err := e.Writer.Write(groups[0].Body); err != nil {
-			return fmt.Errorf("write cluster diff: %w", err)
-		}
-		return nil
-	}
-	values := make([]map[string]json.RawMessage, len(groups))
-	for i, g := range groups {
-		value := make(map[string]json.RawMessage)
-		if len(g.Body) > 0 {
-			if err := json.Unmarshal(g.Body, &value); err != nil {
-				return fmt.Errorf("decode cluster diff: %w", err)
-			}
-		}
-		cluster, err := json.Marshal(g.Cluster)
-		if err != nil {
-			return fmt.Errorf("encode cluster name: %w", err)
-		}
-		value["cluster"] = cluster
-		if g.Added {
-			value["added"] = json.RawMessage("true")
-		}
-		if g.Removed {
-			value["removed"] = json.RawMessage("true")
-		}
-		values[i] = value
-	}
-	return e.json(values)
-}
-
 type lineChange struct {
 	Resource, Parent Subject
 	ParentPath       string
@@ -75,7 +37,7 @@ type lineChange struct {
 }
 
 func prepareLines(prepared *prepared) []lineChange {
-	var out []lineChange
+	out := make([]lineChange, 0, prepared.changeCount)
 	for p := range prepared.changes() {
 		out = append(out, lineChange{
 			Resource:       Subject{ID: p.Resource},
@@ -229,18 +191,4 @@ func diffSyntax(path, root, change string) func(dyff.Report) dyff.ReportWriter {
 			MinorChangeThreshold:  dyffMinorChangeThreshold,
 		}
 	}
-}
-
-func (e encoder) json(value any) error {
-	out, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode output: %w", err)
-	}
-	if _, writeErr := e.Writer.Write(out); writeErr != nil {
-		return fmt.Errorf("write output: %w", writeErr)
-	}
-	if _, err = io.WriteString(e.Writer, "\n"); err != nil {
-		return fmt.Errorf("write output: %w", err)
-	}
-	return nil
 }

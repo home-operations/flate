@@ -46,7 +46,12 @@ func (d dagDispatcher) Dispatch(
 	replaying := prior != nil && prior.EntryReplay
 	if d.o.selection.EntryReplay(id) || replaying {
 		history := d.o.controllers.PreviousRender(ctx, d.o.store.GetDeclaration(id), previous)
-		if history.Replay != nil && history.Assessment.Reads.Valid() && (history.Complete || replaying) {
+		if history.Replay != nil && !history.Assessment.Reads.Valid() {
+			// A stale probe must retry without starting or abandoning entry replay.
+			history.Assessment.EntryReplay = replaying
+			return schedule.Result{Assessment: history.Assessment}
+		}
+		if history.Replay != nil && (history.Complete || replaying) {
 			return schedule.Result{Assessment: history.Replay(ctx, level)}
 		}
 		if history.Assessment != nil {

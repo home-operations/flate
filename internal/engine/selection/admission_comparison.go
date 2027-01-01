@@ -5,6 +5,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -83,12 +84,36 @@ func (c *admissionClosure) fileChanged(evidence *SourceFacts, file string) fileC
 	return fileComparison{path: file, changed: evidence.Delta.Contains(file)}
 }
 
-func (c *admissionClosure) inputsChanged(source manifest.NamedResource, inputs []string) bool {
-	if len(inputs) == 0 {
+func (c *admissionClosure) inputsChanged(source manifest.NamedResource, groups ...[]string) bool {
+	count := 0
+	for _, inputs := range groups {
+		count += len(inputs)
+	}
+	if count == 0 {
 		return false
 	}
-	for file := range c.sourceFiles(source) {
-		if slices.Contains(inputs, file) {
+	evidence := c.boundSource(source)
+	if len(evidence.Files) == 0 {
+		return false
+	}
+	work := c.objects.WorkScope().Admission()
+	// An offset mount can map distinct indexed paths to the same source file.
+	if count < len(evidence.Files) && (!evidence.Paired || evidence.Origin == c.context.Root) {
+		for _, inputs := range groups {
+			for _, file := range inputs {
+				work.Add(&manifest.WorkCounts{FileEntries: 1})
+				if evidence.Delta.Contains(file) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for file := range evidence.indexedFiles(work) {
+		if slices.ContainsFunc(groups, func(inputs []string) bool {
+			_, found := slices.BinarySearch(inputs, file)
+			return found
+		}) {
 			return true
 		}
 	}
@@ -433,11 +458,31 @@ func (c *admissionClosure) affectedSubtree(
 	evidence *SourceFacts,
 ) bool {
 	base := strings.TrimSuffix(location.base, "/")
-	for _, file := range evidence.Files {
-		c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{FileEntries: 1})
-		matches := base == "." || file.Path == base || strings.HasPrefix(file.Path, base+"/")
+	files := evidence.Files
+	work := c.objects.WorkScope().Admission()
+	if base != "." && len(files) > 2 {
+		first := sort.Search(len(files), func(i int) bool {
+			work.Add(&manifest.WorkCounts{FileEntries: 1})
+			return files[i].Path >= base
+		})
+		files = files[first:]
+	}
+	for _, file := range files {
+		work.Add(&manifest.WorkCounts{FileEntries: 1})
+		if base != "." {
+			if file.Path < base {
+				continue
+			}
+			rest, matched := strings.CutPrefix(file.Path, base)
+			if !matched {
+				break
+			}
+			if rest != "" && !strings.HasPrefix(rest, "/") {
+				continue
+			}
+		}
 		missingCoordinates := evidence.Paired && evidence.Input != nil && file.Indexed == ""
-		if matches && !missingCoordinates && c.affectedClaim(id, location.prefix, file.Indexed) {
+		if !missingCoordinates && c.affectedClaim(id, location.prefix, file.Indexed) {
 			return true
 		}
 	}

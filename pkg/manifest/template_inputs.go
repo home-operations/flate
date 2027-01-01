@@ -146,6 +146,9 @@ func (h *HelmRelease) entryPrecondition(content iter.Seq[[]byte]) bool {
 	if h.EmissionPolicy().Remote {
 		return false
 	}
+	if content == nil {
+		return true
+	}
 	declaration, err := json.Marshal(h)
 	return err != nil || application.Contains(declaration) || possibleApplication(content)
 }
@@ -187,7 +190,15 @@ func visitValuesSyncSpecs(value any, yield func(map[string]any, map[string]any))
 		if source, valid := value["sync"].(map[string]any); valid {
 			yield(value, source)
 		}
-		for _, key := range slices.Sorted(maps.Keys(value)) {
+		var children []string
+		for key, child := range value {
+			switch child.(type) {
+			case map[string]any, []any:
+				children = append(children, key)
+			}
+		}
+		slices.Sort(children)
+		for _, key := range children {
 			visitValuesSyncSpecs(value[key], yield)
 		}
 	case []any:
@@ -198,6 +209,9 @@ func visitValuesSyncSpecs(value any, yield func(map[string]any, map[string]any))
 }
 
 func (r *ResourceSet) entryPrecondition(content iter.Seq[[]byte]) bool {
+	if content == nil {
+		return true
+	}
 	inputs, err := json.Marshal(r.Inputs)
 	if err != nil || application.Contains(inputs) || application.Contains([]byte(r.ResourcesTemplate)) {
 		return true
@@ -221,9 +235,6 @@ func (r *ResourceSet) entryPrecondition(content iter.Seq[[]byte]) bool {
 }
 
 func possibleApplication(content iter.Seq[[]byte]) bool {
-	if content == nil {
-		return true
-	}
 	for data := range content {
 		if application.Contains(data) {
 			return true

@@ -759,6 +759,17 @@ func TestDecision_OrderingExpressionChange(t *testing.T) {
 	assert.Equal(t, after.OrdinaryDemand(dependency), false)
 }
 
+func TestDecision_OrderingAcrossExecution(t *testing.T) {
+	t.Parallel()
+	seed := newPublicationSession(t).Snapshot()
+	target := testutil.KustomizationID("infra", "dependency")
+	build, _ := seed.include(&Admission{
+		ordering: map[manifest.NamedResource][]store.OrderingEdge{{}: {{Target: target}}},
+	}, false)
+	run, _ := build.include(&Admission{}, true)
+	assert.Equal(t, run.ReadinessDemand(target), true)
+}
+
 func TestDecision_OrderingDemandWithdrawal(t *testing.T) {
 	t.Parallel()
 	session := newPublicationSession(t)
@@ -769,10 +780,14 @@ func TestDecision_OrderingDemandWithdrawal(t *testing.T) {
 	decision, _ := session.Snapshot().include(&Admission{
 		Ordinary: []manifest.NamedResource{first, second},
 		Needed:   []manifest.NamedResource{middle, leaf},
+		Fatal:    []manifest.NamedResource{first},
 		ordering: map[manifest.NamedResource][]store.OrderingEdge{
 			first: {{Target: middle}}, second: {{Target: middle}}, middle: {{Target: leaf}}, leaf: {{Target: middle}},
 		},
 	}, true)
+	repeated, included := decision.include(&Admission{Fatal: []manifest.NamedResource{first}}, true)
+	assert.Equal(t, repeated, decision)
+	assert.Equal(t, len(included), 0)
 	for _, id := range []manifest.NamedResource{middle, leaf} {
 		assert.Equal(t, decision.ReadinessDemand(id), true)
 		assert.Equal(t, decision.Output(id), false)
@@ -784,9 +799,16 @@ func TestDecision_OrderingDemandWithdrawal(t *testing.T) {
 	final, retired := next.include(&Admission{
 		ordering: map[manifest.NamedResource][]store.OrderingEdge{second: nil},
 	}, true)
+	assert.Equal(t, final.ReadinessDemand(first), true)
 	assert.Diff(t, retired, []manifest.NamedResource{leaf, middle})
 	for _, id := range retired {
 		assert.Equal(t, final.ReadinessDemand(id), false)
 		assert.Equal(t, next.ReadinessDemand(id), true)
 	}
+	unrelated := testutil.KustomizationID("apps", "unrelated")
+	idle, _ := final.include(&Admission{Ordinary: []manifest.NamedResource{unrelated}}, true)
+	assert.Equal(t, idle.ReadinessDemand(leaf), false)
+	resumed, _ := idle.include(&Admission{Ordinary: []manifest.NamedResource{middle}}, true)
+	assert.Equal(t, resumed.ReadinessDemand(leaf), true)
+	assert.Equal(t, resumed.ReadinessDemand(middle), true)
 }

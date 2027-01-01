@@ -90,26 +90,52 @@ func (b *Builder) put(name string, n *node) error {
 	return nil
 }
 
-// AddFile copies data once. Duplicate files are last-wins; directories and
-// symlinks are conflicts until removed explicitly.
-func (b *Builder) AddFile(name string, data []byte, mode fs.FileMode) error {
-	p, err := b.normalize(addFileOperation, name)
+// AddDirectory preserves existing children, including those inherited from the lower tree.
+func (b *Builder) AddDirectory(name string) error {
+	p, err := b.normalize("mkdir", name)
 	if err != nil {
 		return err
 	}
+	_, err = b.directory(p)
+	return err
+}
+
+// AddFile copies borrowed data. Directories and symlinks must be removed before replacement.
+func (b *Builder) AddFile(name string, data []byte, mode fs.FileMode) error {
+	n, err := b.addFile(name, mode)
+	if err == nil {
+		n.data = bytes.Clone(data)
+	}
+	return err
+}
+
+// AddImmutableFile retains data without copying. Neither the caller nor the tree may modify it.
+func (b *Builder) AddImmutableFile(name string, data []byte, mode fs.FileMode) error {
+	n, err := b.addFile(name, mode)
+	if err == nil {
+		n.data = data
+	}
+	return err
+}
+
+func (b *Builder) addFile(name string, mode fs.FileMode) (*node, error) {
+	p, err := b.normalize(addFileOperation, name)
+	if err != nil {
+		return nil, err
+	}
 	if p == "." || mode.Type() != 0 {
-		return &fs.PathError{Op: addFileOperation, Path: name, Err: fs.ErrInvalid}
+		return nil, &fs.PathError{Op: addFileOperation, Path: name, Err: fs.ErrInvalid}
 	}
 	if n, err := b.lookup(p); err == nil && n.mode.Type() != 0 {
-		return &fs.PathError{Op: addFileOperation, Path: name, Err: ErrConflict}
+		return nil, &fs.PathError{Op: addFileOperation, Path: name, Err: ErrConflict}
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	n := &node{name: path.Base(p), mode: mode, data: bytes.Clone(data)}
+	n := &node{name: path.Base(p), mode: mode}
 	if err := b.put(p, n); err != nil {
-		return &fs.PathError{Op: addFileOperation, Path: name, Err: err}
+		return nil, &fs.PathError{Op: addFileOperation, Path: name, Err: err}
 	}
-	return nil
+	return n, nil
 }
 
 // AddSymlink stores a lexical target, including dangling, absolute and escaping
@@ -213,6 +239,7 @@ func (b *Builder) Mount(name string, input fs.FS) error {
 	for key := range b.nodes {
 		if key != p && (p == "." || strings.HasPrefix(key, prefix)) {
 			delete(b.nodes, key)
+			delete(b.input.mounts, key)
 		}
 	}
 	return nil

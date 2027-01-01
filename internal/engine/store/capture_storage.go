@@ -21,23 +21,19 @@ func (r *ReadSet) details(input *Input) *inputDetails {
 	if details := input.details.Load(); details != nil {
 		return details
 	}
-	if len(r.spareDetails) == 0 {
-		r.spareDetails = make([]inputDetails, max(1, allocationGrowthFactor*cap(r.spareDetails)))
+	details := &r.localDetails
+	if r.localDetailsUsed {
+		if len(r.spareDetails) == 0 {
+			r.spareDetails = make([]inputDetails, max(1, allocationGrowthFactor*cap(r.spareDetails)))
+		}
+		i := len(r.spareDetails) - 1
+		details = &r.spareDetails[i]
+		r.spareDetails = r.spareDetails[:i]
+	} else {
+		r.localDetailsUsed = true
 	}
-	i := len(r.spareDetails) - 1
-	details := &r.spareDetails[i]
-	r.spareDetails = r.spareDetails[:i]
 	input.details.Store(details)
 	return details
-}
-
-func (in *Input) productionDetails() *productionCapture {
-	if captured := in.productions.Load(); captured != nil {
-		return captured
-	}
-	captured := &in.productionData
-	in.productions.Store(captured)
-	return captured
 }
 
 func (in *Input) cell(kind facet) *registration {
@@ -48,11 +44,7 @@ func (in *Input) cell(kind facet) *registration {
 		return in.production.Load()
 	}
 	if details := in.details.Load(); details != nil {
-		index := kind - conditionFacet
-		if kind > producerFacet {
-			index--
-		}
-		return details.cells[index].Load()
+		return details.slot(kind).Load()
 	}
 	return nil
 }
@@ -90,11 +82,15 @@ func (r *ReadSet) registrationSlot(input *Input, kind facet) *atomic.Pointer[reg
 	if kind == producerFacet {
 		return &input.production
 	}
+	return r.details(input).slot(kind)
+}
+
+func (d *inputDetails) slot(kind facet) *atomic.Pointer[registration] {
 	index := kind - conditionFacet
 	if kind > producerFacet {
 		index--
 	}
-	return &r.details(input).cells[index]
+	return &d.cells[index]
 }
 
 // ReserveIndex groups the input and mutable evidence storage for a full admission scan.

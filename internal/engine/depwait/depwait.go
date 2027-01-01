@@ -17,6 +17,7 @@ import (
 )
 
 type stateReader interface {
+	AwaitingReacquisition(manifest.NamedResource) bool
 	ReadableSourceArtifact(manifest.NamedResource, store.ArtifactRead) (*store.SourceArtifact, bool)
 	GetObject(manifest.NamedResource) manifest.BaseManifest
 	GetDeclaration(manifest.NamedResource) manifest.BaseManifest

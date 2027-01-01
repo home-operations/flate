@@ -21,20 +21,33 @@ func (r *ReadSet) Admit(child Child, source, owner manifest.NamedResource) {
 	r.admit(child, source, owner, admitRaw)
 }
 
+// AdmissionSource must leave SourceSupport unset when the source is inferred.
+func AdmissionSource(child *Child, fallback manifest.NamedResource) manifest.NamedResource {
+	if child.SourceSupport != (manifest.NamedResource{}) {
+		return child.SourceSupport
+	}
+	for i := range child.Productions {
+		if source := child.Productions[i].Source; source != (manifest.NamedResource{}) {
+			return source
+		}
+	}
+	return fallback
+}
+
 // AdmitSelection MUST recheck production reads after publishing the proposal's absent declarations.
 func (r *ReadSet) AdmitSelection(
 	ctx context.Context,
 	children []Child,
-	sources []manifest.NamedResource,
 	current func() bool,
 ) bool {
 	complete := true
 	for i := range children {
-		if ctx.Err() != nil || !r.Valid() || !current() {
+		if ctx.Err() != nil || !current() || !r.Valid() {
 			complete = false
 			break
 		}
-		r.admit(children[i], sources[i], manifest.NamedResource{}, admitSelectionProposal)
+		source := AdmissionSource(&children[i], manifest.BootstrapSourceID)
+		r.admit(children[i], source, manifest.NamedResource{}, admitSelectionProposal)
 	}
 	for input := r.inputs; input != nil; input = input.next {
 		if production := input.production.Load(); production != nil && production.consumed.Load() {
@@ -46,12 +59,7 @@ func (r *ReadSet) AdmitSelection(
 
 // AdmitConstructed retains the source coordinate captured by construction.
 func (r *ReadSet) AdmitConstructed(child *Child) {
-	source := child.SourceSupport
-	for i := range child.Productions {
-		if source == (manifest.NamedResource{}) && child.Productions[i].Source != (manifest.NamedResource{}) {
-			source = child.Productions[i].Source
-		}
-	}
+	source := AdmissionSource(child, manifest.NamedResource{})
 	if source == (manifest.NamedResource{}) {
 		source = manifest.BootstrapSourceID
 		if declaration := r.GetDeclaration(r.ID()); declaration != nil {
@@ -70,8 +78,10 @@ func (r *ReadSet) AdmitOperand(child *Child, source manifest.NamedResource) {
 
 //nolint:gocritic // Admission consumes a stable child snapshot through publication retries.
 func (r *ReadSet) admit(child Child, source, owner manifest.NamedResource, mode admissionMode) {
+	// AdmitSelection checks the read set for each proposal immediately before admission.
 	if child.SourceSupport != (manifest.NamedResource{}) &&
-		(child.SourceSupport != source || !r.Valid() || !r.SourceAdmission(child.Obj.Named(), source)) {
+		(child.SourceSupport != source || mode != admitSelectionProposal && !r.Valid() ||
+			!r.SourceAdmission(child.Obj.Named(), source)) {
 		return
 	}
 	r.GetArtifact(source, ArtifactContent)
@@ -98,6 +108,9 @@ func (r *ReadSet) admit(child Child, source, owner manifest.NamedResource, mode 
 	if child.VisibleGeneration {
 		update.generated = new(child)
 	}
+	if mode != admitSelectionProposal && !r.Valid() {
+		return
+	}
 	refresh := r.bindAdmissionTarget(&update, child.Obj.Named(), mode == admitSelectionProposal)
 	r.store.addObject(&update)
 	if refresh && update.target.consumed.Load() {
@@ -108,6 +121,9 @@ func (r *ReadSet) admit(child Child, source, owner manifest.NamedResource, mode 
 func (r *ReadSet) bindAdmissionTarget(update *objectUpdate, id manifest.NamedResource, selection bool) bool {
 	refresh := false
 	for input := r.inputs; input != nil; input = input.next {
+		if name := input.Ref.Name; name != "" && name != id.Name {
+			continue
+		}
 		switch {
 		case input.Ref.NamedResource == id && input.object.head != nil && input.view.declaration() == nil:
 			update.target = &input.object

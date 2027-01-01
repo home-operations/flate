@@ -76,13 +76,10 @@ func (c *admissionClosure) materializers(
 		return pending
 	}
 
-	candidates := func(yield func(manifest.NamedResource, OccurrenceFacts) bool) {
-		c.yieldMaterializerCandidates(&demand, yield)
-	}
-	var opaque []OccurrenceFacts
-	//nolint:gocritic // The iterator supplies immutable value snapshots.
-	for id, occurrence := range candidates {
-		candidate := c.materializerCandidate(&demand, id, &occurrence)
+	var opaque []*OccurrenceFacts
+	for occurrence, source := range c.materializerOccurrences(&demand) {
+		id := occurrence.Identity
+		candidate := c.materializerCandidate(&demand, occurrence, source)
 		if !candidate.eligible || !candidate.match && pending {
 			continue
 		}
@@ -94,7 +91,7 @@ func (c *admissionClosure) materializers(
 		}
 		if candidate.match {
 			pending = c.admitMatchedMaterializer(id, &demand) || pending
-		} else if c.opaqueMaterializerPending(&demand, id, &occurrence, target) {
+		} else if c.opaqueMaterializerPending(&demand, id, occurrence, target) {
 			opaque = append(opaque, occurrence)
 		}
 	}
@@ -112,10 +109,15 @@ func (c *admissionClosure) materializeReferenceInput(
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) {
 	ref := *refValue
-	if ref.Ordering || wasNeeded && (ref.Optional || ref.Acquisition || !ref.ContentInput()) {
+	requiredContent := !ref.Acquisition && ref.ContentInput()
+	if ref.Ordering || wasNeeded && (ref.Optional || !requiredContent) {
 		return
 	}
 	target := ref.NamedResource
+	if c.proposal.Request.Invocation && !c.context.Frozen && !c.session.request.Changed &&
+		requiredSourceInput(refValue) {
+		c.queueSourceInput(target)
+	}
 	index := c.facts.SelectionIndex()
 	record, indexed := index.Lookup(target)
 	var nativePath string
@@ -133,7 +135,6 @@ func (c *admissionClosure) materializeReferenceInput(
 	if admission == AvailableInput {
 		return
 	}
-	requiredContent := !ref.Acquisition && ref.ContentInput()
 	required := requiredContent && admission == RequiredInput && !c.changedInput(id, target)
 	demand := materializerDemand{
 		target: target, key: ref.Key, use: ref.Use,
@@ -142,6 +143,17 @@ func (c *admissionClosure) materializeReferenceInput(
 		nativePath: nativePath, inputChecked: true,
 	}
 	materializers(demand, id)
+}
+
+func requiredSourceInput(ref *manifest.Reference) bool {
+	return !ref.Acquisition && !ref.Optional && ref.ContentInput() && ref.KindInfo().SourceArtifact
+}
+
+func (c *admissionClosure) queueSourceInput(target manifest.NamedResource) {
+	bound := c.boundSource(target)
+	if (bound.generated() || bound.Input == nil) && !slices.Contains(c.sourceInputs, target) {
+		c.sourceInputs = append(c.sourceInputs, target)
+	}
 }
 
 func (c *admissionClosure) classifyMaterializerInput(
@@ -155,8 +167,8 @@ func (c *admissionClosure) classifyMaterializerInput(
 }
 
 func (c *admissionClosure) admitMaterializer(id manifest.NamedResource, demand *materializerDemand) {
-	if demand.nativePath != "" || demand.required && c.states[demand.target].requested {
-		state := c.states[id]
+	state := c.states[id]
+	if !state.requested && (demand.nativePath != "" || demand.required && c.states[demand.target].requested) {
 		state.requested = true
 		c.states[id] = state
 	}
@@ -164,7 +176,7 @@ func (c *admissionClosure) admitMaterializer(id manifest.NamedResource, demand *
 		c.needOrderingOwner(demand.target, id)
 		return
 	}
-	c.add(id, admissionRole{needed: true, ordinary: true, dirty: c.states[id].changed})
+	c.add(id, admissionRole{needed: true, ordinary: true, dirty: state.changed})
 }
 
 // A named input borrows the scratch slot until the next call.
@@ -404,26 +416,28 @@ func (c *admissionClosure) prioritizeOpaqueMaterializers(
 	}
 }
 
+func matchesDeclaredTarget(target manifest.NamedResource, targets []manifest.ProducerTarget) bool {
+	for i := range targets {
+		if matchesMaterializerIdentity(target, targets[i].NamedResource) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *admissionClosure) materializerTargetsMatch(
 	id manifest.NamedResource,
 	facts *OccurrenceFacts,
 	demand *materializerDemand,
 ) bool {
 	target := demand.target
-	targets := facts.Targets
-	if extra := c.context.TemplateProjections[id].Targets; len(extra) != 0 {
-		targets = append(slices.Clone(targets), extra...)
+	if matchesDeclaredTarget(target, facts.Targets) ||
+		matchesDeclaredTarget(target, c.context.TemplateProjections[id].Targets) {
+		return true
 	}
 	if facts.NeedsCandidates {
-		targets = append(
-			slices.Clone(targets),
-			manifest.ProducerTargets(facts.Catalog.WithNamespace(id.Namespace), target)...)
-	}
-	for _, produced := range targets {
-		ref := produced.NamedResource
-		if (target.Kind == "" || ref.Group == target.Group && ref.Kind == target.Kind) &&
-			(target.Name == "" || ref.Name == target.Name) &&
-			(target.Namespace == "" || target.Namespace == "*" || ref.Namespace == target.Namespace || ref.Namespace == "") {
+		targets := manifest.ProducerTargets(facts.Catalog.WithNamespace(id.Namespace), target)
+		if matchesDeclaredTarget(target, targets) {
 			return true
 		}
 	}
@@ -431,7 +445,7 @@ func (c *admissionClosure) materializerTargetsMatch(
 	if demand.ordering && c.session.request.Changed {
 		scope = indexedClaimScope
 	}
-	return c.coversDeclaration(new(rootOwnerFact(facts.Catalog, c.rootReader())), target, scope) ||
+	return c.coversDeclaration(new(c.prospectiveOwner(facts.Catalog)), target, scope) ||
 		scope == targetedClaimScope && demand.lookup && c.lookupPackageSource(id, target, facts)
 }
 
@@ -450,35 +464,29 @@ func (c *admissionClosure) materializerPending(consumer manifest.NamedResource) 
 	return false
 }
 
-func (c *admissionClosure) yieldMaterializerCandidates(
-	demand *materializerDemand,
-	yield func(manifest.NamedResource, OccurrenceFacts) bool,
-) {
-	if demand.nativePath != "" {
-		source := c.boundSource(manifest.BootstrapSourceID)
-		candidate := manifest.NewEntryKustomization(
-			manifest.BootstrapSourceID, demand.nativePath, manifest.NamedResource{},
-		)
-		id := candidate.Named()
-		yield(id, OccurrenceFacts{
-			Identity:    id,
-			Catalog:     candidate,
-			Declaration: OccurrenceID{Source: source.Origin},
-			Source:      source.Source,
-			Path:        demand.nativePath,
-			HasPath:     true,
-			Targets:     []manifest.ProducerTarget{{NamedResource: demand.target}},
-		})
-		return
-	}
-	snapshot := c.materializerCandidates(demand.ordering)
-	for _, occurrence := range snapshot[0] {
-		if !yield(occurrence.Identity, *occurrence) {
+func (c *admissionClosure) materializerOccurrences(demand *materializerDemand) iter.Seq2[*OccurrenceFacts, string] {
+	return func(yield func(*OccurrenceFacts, string) bool) {
+		if demand.nativePath != "" {
+			source := c.boundSource(manifest.BootstrapSourceID)
+			candidate := manifest.NewEntryKustomization(
+				manifest.BootstrapSourceID, demand.nativePath, manifest.NamedResource{},
+			)
+			yield(&OccurrenceFacts{
+				Identity: candidate.Named(), Catalog: candidate, Source: source.Source,
+				Path: demand.nativePath, HasPath: true,
+				Targets: []manifest.ProducerTarget{{NamedResource: demand.target}},
+			}, source.Origin)
 			return
 		}
-	}
-	if demand.source != "" {
-		c.yieldObjectMaterializerCandidates(demand, snapshot[1], yield)
+		snapshot := c.materializerCandidates(demand.ordering)
+		for _, occurrence := range snapshot[0] {
+			if !yield(occurrence, occurrence.Declaration.Source) {
+				return
+			}
+		}
+		if demand.source != "" {
+			c.yieldObjectMaterializerCandidates(demand, snapshot[1], yield)
+		}
 	}
 }
 
@@ -498,7 +506,7 @@ func (c *admissionClosure) materializerNativePath(record *manifest.DiscoveryReco
 func (c *admissionClosure) admitOpaqueMaterializers(
 	consumer manifest.NamedResource,
 	demand *materializerDemand,
-	opaque []OccurrenceFacts,
+	opaque []*OccurrenceFacts,
 ) bool {
 	if len(opaque) == 0 {
 		return false
@@ -506,28 +514,23 @@ func (c *admissionClosure) admitOpaqueMaterializers(
 	pending := false
 	priority := map[manifest.NamedResource]bool{}
 	c.prioritizeOpaqueMaterializers(consumer, priority)
-	slices.SortFunc(opaque, func(a, b OccurrenceFacts) int { return a.Identity.Compare(b.Identity) })
+	slices.SortFunc(opaque, func(a, b *OccurrenceFacts) int { return a.Identity.Compare(b.Identity) })
 	for tier := range 2 {
 		var admitted []manifest.NamedResource
-		{
-			occurrenceValues5 := opaque
-			for occurrenceIndex4 := range occurrenceValues5 {
-				occurrence := occurrenceValues5[occurrenceIndex4]
-				id := occurrence.Identity
-				first := priority[id] || priority[c.rootEvidence(id).Owner]
-				productions := c.productions(id)
-				first = first || slices.ContainsFunc(productions, func(production manifest.Production) bool {
-					return priority[production.Materializer(id)]
-				})
-				if first != (tier == 0) || occurrence.HasPath && !first {
-					continue
-				}
-				if !c.role(id).needed {
-					admitted = append(admitted, id)
-				}
-				c.admitMaterializer(id, demand)
-				pending = true
+		for _, occurrence := range opaque {
+			id := occurrence.Identity
+			first := priority[id] || priority[c.rootEvidence(id).Owner]
+			first = first || slices.ContainsFunc(c.productions(id), func(production manifest.Production) bool {
+				return priority[production.Materializer(id)]
+			})
+			if first != (tier == 0) || occurrence.HasPath && !first {
+				continue
 			}
+			if !c.role(id).needed {
+				admitted = append(admitted, id)
+			}
+			c.admitMaterializer(id, demand)
+			pending = true
 		}
 		if len(admitted) != 0 {
 			slog.Debug(
@@ -615,19 +618,18 @@ func (c *admissionClosure) matchComparedInputs(
 }
 
 func (c *admissionClosure) materializerSourceMatches(
-	demandValue *materializerDemand,
+	demand *materializerDemand,
 	consumer manifest.NamedResource,
 	id manifest.NamedResource,
 	occurrence *OccurrenceFacts,
 ) bool {
-	demand := *demandValue
 	if source, _, applies := occurrence.SourcePath(); applies &&
 		consumer != (manifest.NamedResource{}) {
 		if source.Name == "" && c.isFileIndexed(id) {
 			source = manifest.BootstrapSourceID
 		}
 		_, input, _ := c.delta(source)
-		if input == nil || demand.ordering && occurrence.Traversed && !c.transformsOrderingTarget(&demand, id) {
+		if input == nil || demand.ordering && occurrence.Traversed && !c.transformsOrderingTarget(demand, id) {
 			return false
 		}
 		if input.OriginPath(input.LocalPath) != demand.source {
@@ -647,12 +649,11 @@ func (c *admissionClosure) sharedMaterializerSource(consumer, source manifest.Na
 }
 
 func (c *admissionClosure) opaqueMaterializerPending(
-	demandValue *materializerDemand,
+	demand *materializerDemand,
 	id manifest.NamedResource,
 	facts *OccurrenceFacts,
 	target manifest.NamedResource,
 ) bool {
-	demand := *demandValue
 	templates := c.context.TemplateProjections[id].Targets
 	if demand.consumer == (manifest.NamedResource{}) {
 		templates = nil
@@ -662,7 +663,7 @@ func (c *admissionClosure) opaqueMaterializerPending(
 	}
 	source, _, pathBearing := facts.SourcePath()
 	sharedPackage := pathBearing && facts.Policy != nil && facts.Policy.MatchesNamespace(target) &&
-		(c.sharedMaterializerSource(demand.consumer, source) || c.transformsOrderingTarget(&demand, id))
+		(c.sharedMaterializerSource(demand.consumer, source) || c.transformsOrderingTarget(demand, id))
 	if !sharedPackage && (demand.ordering || !opaqueOccurrence(facts, templates)) {
 		return false
 	}
@@ -724,24 +725,25 @@ type materializerMatch struct{ match, eligible bool }
 
 func (c *admissionClosure) materializerCandidate(
 	demand *materializerDemand,
-	id manifest.NamedResource,
 	facts *OccurrenceFacts,
+	source string,
 ) materializerMatch {
-	target, consumer := demand.target, demand.consumer
-	otherSource := !demand.lookup && demand.source != "" && demand.source != facts.Declaration.Source
+	target, consumer, id := demand.target, demand.consumer, facts.Identity
+	otherSource := !demand.lookup && demand.source != "" && demand.source != source
 	if id == consumer || id == target || otherSource || facts.Witness == nil && facts.Catalog == nil {
 		return materializerMatch{}
 	}
 	if !c.materializerSourceMatches(demand, consumer, id, facts) {
 		// A generated package can publish required inputs without sharing the reader's checkout.
-		if !demand.ordering && demand.required && c.lookupPackageSource(id, target, facts) {
+		if !demand.ordering && demand.required && !target.KindInfo().SourceArtifact &&
+			c.lookupPackageSource(id, target, facts) {
 			return materializerMatch{match: true, eligible: true}
 		}
 		return materializerMatch{}
 	}
 	fixedPath := facts.HasPath && !slices.ContainsFunc(facts.Roots, manifest.HasEnvsubstReference)
 	if target.Kind == "" && fixedPath &&
-		!c.coversDeclaration(new(rootOwnerFact(c.object(id), c.rootReader())), consumer, targetedClaimScope) {
+		!c.coversDeclaration(new(c.prospectiveOwner(c.object(id))), consumer, targetedClaimScope) {
 		return materializerMatch{}
 	}
 	return materializerMatch{match: c.materializerTargetsMatch(id, facts, demand), eligible: true}
@@ -780,41 +782,29 @@ func (c *admissionClosure) materializerOwners(consumer manifest.NamedResource) i
 	}
 }
 
+// A path-bearing object uses the reader's origin without changing its shared occurrence.
 func (c *admissionClosure) yieldObjectMaterializerCandidates(
 	demand *materializerDemand,
 	occurrences []*OccurrenceFacts,
-	yield func(manifest.NamedResource, OccurrenceFacts) bool,
+	yield func(*OccurrenceFacts, string) bool,
 ) {
-	target := demand.target
-	{
-		occurrenceValues3 := occurrences
-		for occurrenceIndex3 := range occurrenceValues3 {
-			occurrence := *occurrenceValues3[occurrenceIndex3]
-			id := occurrence.Identity
-			if c.skipIndexedMaterializer(id, demand.ordering) {
-				continue
-			}
-			_, _, pathBearing := occurrence.SourcePath()
-			policy := occurrence.Policy
-			if !pathBearing && !demand.ordering || policy == nil {
-				continue
-			}
-			if !policy.MatchesNamespace(target) {
-				continue
-			}
-			if demand.ordering &&
-				!slices.ContainsFunc(
-					c.productions(id),
-					func(p manifest.Production) bool { return p.Owner != (manifest.NamedResource{}) },
-				) {
-				continue
-			}
-			if pathBearing {
-				occurrence.Declaration.Source = demand.source
-			}
-			if !yield(id, occurrence) {
-				return
-			}
+	for _, occurrence := range occurrences {
+		id := occurrence.Identity
+		if c.skipIndexedMaterializer(id, demand.ordering) || !occurrence.HasPath && !demand.ordering ||
+			occurrence.Policy == nil || !occurrence.Policy.MatchesNamespace(demand.target) {
+			continue
+		}
+		if demand.ordering && !slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
+			return p.Owner != (manifest.NamedResource{})
+		}) {
+			continue
+		}
+		source := occurrence.Declaration.Source
+		if occurrence.HasPath {
+			source = demand.source
+		}
+		if !yield(occurrence, source) {
+			return
 		}
 	}
 }

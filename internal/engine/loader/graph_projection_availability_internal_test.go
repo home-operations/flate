@@ -187,14 +187,13 @@ func testAdmitGraphProjectionCase3(t *testing.T, testCaseInput *bool,
 	assert.NoError(t, l.Admit(t.Context(), root))
 	assert.FatalIf(
 		t,
-		!slices.EqualFunc(before, l.Kustomizations(), func(a, b store.Child) bool { return a.Obj == b.Obj }),
+		!slices.Equal(before, l.Kustomizations()),
 		"%s",
 		"unchanged revision replaced declarations",
 	)
-	for i := range before {
-		ks := &before[i]
+	for _, ks := range before {
 		if !(*testCaseInput) {
-			t.Fatalf("inactive cycle enabled %s", ks.Obj.Named())
+			t.Fatalf("inactive cycle enabled %s", ks.Named())
 		}
 	}
 	{

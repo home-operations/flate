@@ -523,11 +523,10 @@ func testAdmitGraphProjectionCase(t *testing.T, testCaseInput *struct {
 	assert.Equal(t, external, true)
 	assert.Equal(t, slices.Contains(l.scopes.roots, entry), true)
 	assert.Equal(t, l.documents.cache[filepath.Join(root, entry)].buildExcluded, false)
-	names := make([]string, 0, len(l.Kustomizations()))
-	children := l.Kustomizations()
-	for i := range children {
-		child := &children[i]
-		names = append(names, child.Obj.Named().Name)
+	owners := l.Kustomizations()
+	names := make([]string, 0, len(owners))
+	for _, owner := range owners {
+		names = append(names, owner.Name)
 	}
 	assert.Equal(t, slices.Contains(names, "app"), testCaseInput.listed || !testCaseInput.local)
 	assert.Equal(t, slices.Contains(names, testCaseInput.localName), testCaseInput.listed)
@@ -631,10 +630,10 @@ func testAdmitGraphProjectionPathWitnessConstructionLifetime(t *testing.T) {
 	l.SourceRoot = root
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
-	witnesses := l.PathObjects()
+	witnesses := l.PathObjects(nil)
 	assert.Equal(t, len(witnesses), 2)
 	assert.NoError(t, l.Admit(t.Context(), root))
-	assert.Equal(t, len(l.PathObjects()), 1)
+	assert.Equal(t, len(l.PathObjects(nil)), 1)
 	paths := make([]string, 0, len(witnesses))
 	for i := range witnesses {
 		child := witnesses[i]
@@ -652,10 +651,8 @@ func checkMembershipNamespace(t *testing.T, l *Loader) manifest.NamedResource {
 			indexed = append(indexed, id)
 		}
 	}
-	children := l.Kustomizations()
-	for i := range children {
-		child := &children[i]
-		if id := child.Obj.Named(); id.Name == "child" {
+	for _, owner := range l.Kustomizations() {
+		if id := owner.Named(); id.Name == "child" {
 			admitted = append(admitted, id)
 		}
 	}

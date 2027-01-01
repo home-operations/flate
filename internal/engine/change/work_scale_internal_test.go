@@ -95,3 +95,90 @@ func assertAbsentInputFiles(t *testing.T, root string, paths []string) {
 		}
 	}
 }
+
+func BenchmarkWithReaders_FanOut(b *testing.B) {
+	const count = 1000
+	root := testutil.KustomizationID("apps", "root")
+	index := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		root: {File: "root.yaml", Authored: root},
+	}}
+	for i := range count {
+		id := testutil.KustomizationID("apps", "child-"+strconv.Itoa(i))
+		index.Records[id] = manifest.DiscoveryRecord{
+			File: id.Name + ".yaml", Authored: id, Parent: root,
+			Productions: []manifest.Production{{Owner: root, Source: manifest.BootstrapSourceID}},
+		}
+	}
+	for _, tc := range []struct {
+		name, file string
+		readers    int
+	}{
+		{"unchanged", "", 0},
+		{"child", "child-0.yaml", 1},
+		{"root", "root.yaml", count + 1},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			changes := &Set{}
+			if tc.file != "" {
+				changes.paths = map[string][2]filePresence{tc.file: {filePresent, filePresent}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := changes.WithReaders(b.Context(), [2]*manifest.DiscoveryIndex{index, index},
+					[2]map[manifest.NamedResource]inputprojection.Projection{}, manifest.WorkScope{})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if n := len(got.inputs); n != tc.readers {
+					b.Fatalf("expected %d readers, got %d", tc.readers, n)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkWithDeclarations_OneChangedValue(b *testing.B) {
+	const count = 500
+	changes := &Set{}
+	input := &DeclarationInputs{Stores: [2]*store.Store{store.New(), store.New()}}
+	for side, st := range input.Stores {
+		changes.origins[side] = &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: b.TempDir()}
+		st.SetArtifact(manifest.BootstrapSourceID, changes.origins[side])
+		for i := range count {
+			name := "release-" + strconv.Itoa(i)
+			value := "tag: stable"
+			if side == 1 && i == 0 {
+				value = "tag: latest"
+			}
+			data := &manifest.ConfigMap{Name: name, Namespace: "apps", Data: map[string]any{"values.yaml": value}}
+			configMap := manifesttest.ConfigMap("apps", name, map[string]string{"values.yaml": value})
+			st.AddObject(data, manifesttest.Document(configMap))
+			release := &manifest.HelmRelease{
+				Name: name, Namespace: "apps",
+				ValuesFrom: []manifest.ValuesReference{
+					{Kind: manifest.KindConfigMap, Name: name, ValuesKey: "values.yaml"},
+				},
+			}
+			doc, err := manifest.ObjectDocument(release.Named(), release)
+			assert.NoError(b, err)
+			st.AddObject(release, doc)
+		}
+	}
+	var result *Set
+	b.ReportAllocs()
+	for b.Loop() {
+		var err error
+		result, err = changes.WithDeclarations(b.Context(), input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	assert.Equal(b, len(result.declarations), 3*count)
+	changed := 0
+	for key := range result.declarations {
+		if result.declarations[key].changed {
+			changed++
+		}
+	}
+	assert.Equal(b, changed, 2)
+}

@@ -221,7 +221,7 @@ func TestContentFingerprint_ExcludedDirectoryOrder(t *testing.T) {
 		assert.NoError(t, err)
 		scopedRoot := filepath.Join(root, "cache-sibling")
 		excluded := ExcludeDirectory(&store.SourceArtifact{FS: scope, LocalPath: scopedRoot}, scopedRoot)
-		_, err = excluded.FS.(*FS).FreshInputs(t.Context(), nil, nil)
+		_, err = excluded.FS.(*FS).FreshInputs(t.Context(), nil)
 		assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
 	})
 }
@@ -242,7 +242,7 @@ func assertExcludedDirectoryListing(t *testing.T, input *FS, dirs []string) {
 		names[i] = entry.Name()
 	}
 	assert.Diff(t, names, visible)
-	observed, err := input.FreshInputs(t.Context(), nil, nil)
+	observed, err := input.FreshInputs(t.Context(), nil)
 	assert.NoError(t, err)
 	assert.Diff(t, slices.Sorted(maps.Keys(observed.Files)), visibleFiles)
 	assertExcludedDirectoryBodies(t, input, dirs...)
@@ -251,7 +251,7 @@ func assertExcludedDirectoryListing(t *testing.T, input *FS, dirs []string) {
 func testExcludedDirectoryContentChange(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "cache/body", "excluded")
 	var keys [2]string
 	for i, body := range []string{"before", "after"} {

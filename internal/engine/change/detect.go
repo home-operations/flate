@@ -11,8 +11,6 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/go-git/go-git/v6/plumbing"
-
 	"golang.org/x/sync/errgroup"
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
@@ -415,27 +413,46 @@ func (e *sourceDelta) readable() bool {
 }
 
 func (s *Set) qualifyDelta(id manifest.NamedResource, evidence *sourceDelta) *Set {
-	var previous sourceDelta
-	if s != nil {
-		previous = s.sources[id]
+	if s == nil {
+		return nil
 	}
-	if previous.changes != nil && previous.artifacts == evidence.artifacts &&
-		previous.declarations == evidence.declarations {
-		return previous.changes
+	if len(s.sources) != 0 {
+		previous := s.sources[id]
+		if previous.artifacts == evidence.artifacts && previous.declarations == evidence.declarations {
+			return previous.changes
+		}
+		return nil
 	}
-	reuseBootstrap := id == manifest.BootstrapSourceID && s != nil && previous.changes == nil
-	if reuseBootstrap &&
-		gittree.PreservesFiles(
-			inputprojection.Authored(s.origins[0]),
-			inputprojection.Authored(evidence.artifacts[0]),
-		) &&
-		gittree.PreservesFiles(
-			inputprojection.Authored(s.origins[1]),
-			inputprojection.Authored(evidence.artifacts[1]),
-		) {
-		return s
+	// A checkout alias can reuse the raw comparison only when both mounts expose the same files.
+	original, current := s.origins, evidence.artifacts
+	sameMounts := true
+	for side := range original {
+		before := inputprojection.Authored(original[side])
+		after := inputprojection.Authored(current[side])
+		if before == nil || after == nil || before != after && !gittree.PreservesMembers(before.FS, after.FS) {
+			return nil
+		}
+		original[side], current[side] = before, after
+		sameMounts = sameMounts && before.LocalPath == after.LocalPath
 	}
-	return nil
+	if !sameMounts && visibleExclusions(original) != visibleExclusions(current) {
+		return nil
+	}
+	return s
+}
+
+func visibleExclusions(inputs [2]*store.SourceArtifact) [2]string {
+	var excluded [2]string
+	for side, input := range inputs {
+		name := nestedCheckout(input, inputs[1-side])
+		if name == "" {
+			continue
+		}
+		if _, err := fs.Lstat(input.FS, name); !errors.Is(err, fs.ErrNotExist) {
+			excluded[side] = name
+		}
+	}
+	return excluded
 }
 
 func (e *sourceDelta) compare(
@@ -465,15 +482,20 @@ func (e *sourceDelta) compare(
 	return delta, nil
 }
 
+func nestedCheckout(input, opposite *store.SourceArtifact) string {
+	relative, err := filepath.Rel(input.LocalPath, opposite.LocalPath)
+	relative = filepath.ToSlash(relative)
+	if err != nil || !fs.ValidPath(relative) || relative == "." {
+		return ""
+	}
+	return relative
+}
+
 func (e *sourceDelta) readerPair() readerPair {
 	a, b := e.artifacts[0], e.artifacts[1]
 	pair := readerPair{before: a, after: b}
 	for i, input := range e.artifacts {
-		exclusion, err := filepath.Rel(input.LocalPath, e.artifacts[1-i].LocalPath)
-		exclusion = filepath.ToSlash(exclusion)
-		if err == nil && fs.ValidPath(exclusion) && exclusion != "." {
-			pair.exclusions[i] = exclusion
-		}
+		pair.exclusions[i] = nestedCheckout(input, e.artifacts[1-i])
 	}
 	if reflect.ValueOf(a.FS).Comparable() && reflect.ValueOf(b.FS).Comparable() {
 		pair.before, pair.after = a.FS, b.FS
@@ -602,6 +624,11 @@ func (s *Set) Contains(rel string) bool {
 	return ok
 }
 
+// Modified excludes files with unknown or one-sided presence.
+func (s *Set) Modified(file string) bool {
+	return s != nil && s.paths[filepath.ToSlash(file)] == [2]filePresence{filePresent, filePresent}
+}
+
 // Present reads scan membership without filesystem access.
 func (s *Set) Present(
 	side manifest.TreeSide,
@@ -676,13 +703,6 @@ func detect(
 	return out, nil
 }
 
-type hashJob struct {
-	name         string
-	present      [2]bool
-	changed      bool
-	readRequired bool
-}
-
 type scannedInputs struct{ before, after fileScan }
 
 func scanInputs(
@@ -718,69 +738,6 @@ func scanInputs(
 		return scannedInputs{}, fmt.Errorf("wait: %w", err)
 	}
 	return scannedInputs{before: bef, after: aft}, nil
-}
-
-func hashJobs(ctx context.Context, inputs [2]*store.SourceArtifact, jobs []hashJob) error {
-	hg, hashCtx := errgroup.WithContext(ctx)
-	const hashWorkers = 8
-	for worker := range min(hashWorkers, len(jobs)) {
-		hg.Go(func() error {
-			for i := worker; i < len(jobs); i += hashWorkers {
-				if err := hashCtx.Err(); err != nil {
-					return fmt.Errorf("context: %w", err)
-				}
-				if err := jobs[i].compare(hashCtx, inputs); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-	if err := hg.Wait(); err != nil {
-		return fmt.Errorf("wait: %w", err)
-	}
-	return nil
-}
-
-func (j *hashJob) compare(ctx context.Context, inputs [2]*store.SourceArtifact) error {
-	var identities [2]string
-	for side, input := range inputs {
-		if !j.present[side] {
-			continue
-		}
-		if j.readRequired {
-			sum, err := hashFile(ctx, input.FS, j.name)
-			if err != nil {
-				return manifest.NewError(manifest.ErrInput, err, "")
-			}
-			identities[side] = string(sum[:])
-			continue
-		}
-		source, native := input.FS.(*gittree.FS)
-		if !native {
-			var err error
-			source, _, err = gittree.New(
-				ctx,
-				nil,
-				plumbing.ZeroHash,
-				gittree.ViewOptions{Mode: gittree.Direct, Current: input.FS},
-			)
-			if err != nil {
-				return err
-			}
-		}
-		observed, err := source.FreshInputs(ctx, []string{j.name}, map[string]fs.FileMode{j.name: 0})
-		if err != nil {
-			return err
-		}
-		identity, present := observed.Files[j.name]
-		if !present {
-			return fmt.Errorf("read %s: %w", j.name, fs.ErrNotExist)
-		}
-		identities[side] = identity
-	}
-	j.changed = j.changed || identities[0] != identities[1]
-	return nil
 }
 
 type fileComparison struct {
@@ -822,7 +779,7 @@ func compareScannedFiles(
 		case changed || evidence.digests[0] != nil && evidence.digests[0][name] != evidence.digests[1][name]:
 			out.paths[name] = [2]filePresence{}
 		case evidence.digests[0] == nil && !evidence.contentEqual:
-			out.jobs = append(out.jobs, hashJob{name: name, present: [2]bool{true, true}})
+			out.jobs = append(out.jobs, hashJob{name: name})
 		}
 	}
 	for name := range before {

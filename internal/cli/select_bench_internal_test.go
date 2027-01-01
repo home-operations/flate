@@ -202,6 +202,34 @@ func BenchmarkIncludeNamespace_KeepSet(b *testing.B) {
 	}
 }
 
+func BenchmarkSelect_Narrow(b *testing.B) {
+	runs := []orchestrator.Rendered{completedScopeFixture(b, 5000, false, false)}
+	for _, tc := range []struct {
+		scope, namespace, name string
+		want                   int
+	}{
+		{"name", "", "item-00000", 1},
+		{"missing", "", "missing", 0},
+		{"namespace", "ns-0", "", 625},
+		{"both", "ns-0", "item-00000", 1},
+	} {
+		b.Run(tc.scope, func(b *testing.B) {
+			roots := []manifest.NamedResource{testutil.KustomizationID(tc.namespace, tc.name)}
+			b.ReportAllocs()
+			for b.Loop() {
+				selected, errs := orchestrator.Select(runs, nil, roots, nil)
+				if errs.Selected != nil {
+					b.Fatal(errs.Selected)
+				}
+				objects, batches := len(selected[0].Objects), len(selected[0].Manifests)
+				if objects != tc.want || batches != tc.want {
+					b.Fatalf("got %d objects and %d batches, want %d of each", objects, batches, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSelect_CompletedScope(b *testing.B) {
 	for _, count := range []int{100, 5000} {
 		for _, failures := range []bool{false, true} {

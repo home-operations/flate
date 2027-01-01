@@ -194,26 +194,28 @@ func encodeReferenceRoles(refs []manifest.Reference) []referencerole.Roles {
 }
 
 func (f *inputFrame) indexVisits() {
-	f.Visits = nil
 	visits := map[cachedVisit]int{}
 	for i := range f.Walks {
 		walk := &f.Walks[i]
-		var ids []int
+		ids := make([]int, 0, max(len(walk.Visits), len(walk.VisitIDs)))
 		for visit := range walk.visits() {
 			id, known := visits[*visit]
 			if !known {
-				id = len(f.Visits)
+				id = len(visits)
 				visits[*visit] = id
-				f.Visits = append(f.Visits, *visit)
 			}
 			ids = append(ids, id)
 		}
 		walk.VisitIDs = ids
 		walk.dictionary = nil
+		walk.Visits = nil
+	}
+	f.Visits = make([]cachedVisit, len(visits))
+	for visit, id := range visits {
+		f.Visits[id] = visit
 	}
 	for i := range f.Walks {
 		f.Walks[i].dictionary = f.Visits
-		f.Walks[i].Visits = nil
 	}
 }
 

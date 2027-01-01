@@ -23,7 +23,7 @@ func (l *Loader) resetAdmissions() {
 	l.roots.retainMembership()
 	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
 	for file, doc := range l.documents.cache {
-		doc.eligible, doc.rootKnown, doc.rootAdmitted, doc.terminal = selection.RootUnknown, false, false, false
+		doc.eligible, doc.rootKnown, doc.terminal = selection.RootUnknown, false, false
 		l.documents.cache[file] = doc
 	}
 }

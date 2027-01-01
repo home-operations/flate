@@ -13,6 +13,33 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestNewFrame_MetadataEncoding(t *testing.T) {
+	t.Parallel()
+	type item struct {
+		Name string
+		Size int
+	}
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"null", nil, "null"},
+		{"nested zero fields", []item{{Name: "<&>"}, {}}, `[{"Name":"\u003c\u0026\u003e"},{}]`},
+		{"raw bytes", json.RawMessage(` [ -0, 1.00, 1e+09 ] `), `[-0,1.00,1e+09]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			frame, err := NewFrame("domain", tc.value, nil)
+			assert.NoError(t, err)
+			want := fmt.Sprintf(`{"Domain":"domain","Metadata":%s,"Size":0,"Payload":%q}`,
+				tc.want, manifest.Fingerprint([]byte{}))
+			assert.Equal(t, string(frame.header.data), want)
+			assert.Equal(t, frame.raw, frameIdentity([]byte(want)))
+		})
+	}
+}
+
 func TestFrame_MetadataOffsets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, envelope string }{
@@ -25,11 +52,10 @@ func TestFrame_MetadataOffsets(t *testing.T) {
 			wire := append(make([]byte, framePrefixSize), data...)
 			copy(wire, framePrefix)
 			binary.BigEndian.PutUint32(wire[8:framePrefixSize], uint32(len(data)))
-			var metadata map[string]string
+			var metadata json.RawMessage
 			opened, err := OpenFrame(t.Context(), "domain", frameGeneration(wire), &metadata)
 			assert.NoError(t, err)
-			assert.Diff(t, metadata, map[string]string{"key": "value"})
-			assert.Equal(t, string(opened.envelope.Metadata.RawMessage), `{"key":"value"}`)
+			assert.Equal(t, string(metadata), `{"key":"value"}`)
 			assert.Equal(t, bytes.Equal(frameBytes(t, opened, FramePublicationInput{}), wire), true)
 		})
 	}

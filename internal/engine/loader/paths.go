@@ -3,7 +3,9 @@ package loader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -34,9 +36,8 @@ func (l *Loader) ReferenceFacts(id manifest.NamedResource,
 func (l *Loader) resolvePaths(ctx context.Context) error {
 	p := substitutionResolution{loader: l}
 
-	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
-	for id, record := range l.Index.Records {
-		if err := p.resolveRecord(ctx, id, new(record)); err != nil {
+	for id := range l.Index.Records {
+		if err := p.resolveRecord(ctx, id); err != nil {
 			return err
 		}
 	}
@@ -126,19 +127,15 @@ func (l *Loader) hydratePathInput(ctx context.Context, inputID manifest.NamedRes
 		cached.pathInputs[inputID] = data
 		l.documents.cache[file] = cached
 	}
-	{
-		productionValues := inputRecord.Productions
-		for productionIndex := range productionValues {
-			production := productionValues[productionIndex]
-			inputRecord.ReferenceData = append(
-				inputRecord.ReferenceData,
-				manifest.ReferenceData{
-					Production:  production,
-					OfflineData: data,
-					Keys:        manifest.KeySet{Names: slices.Sorted(data.Keys()), Complete: data.KeysKnown()},
-				},
-			)
-		}
+	if len(inputRecord.Productions) == 0 {
+		return true
+	}
+	keys := manifest.KeySet{Names: slices.Sorted(data.Keys()), Complete: data.KeysKnown()}
+	inputRecord.ReferenceData = slices.Grow(inputRecord.ReferenceData, len(inputRecord.Productions))
+	for i := range inputRecord.Productions {
+		inputRecord.ReferenceData = append(inputRecord.ReferenceData, manifest.ReferenceData{
+			Production: inputRecord.Productions[i], OfflineData: data, Keys: keys,
+		})
 	}
 	l.Index.Records[inputID] = inputRecord
 	return true
@@ -173,51 +170,42 @@ func projectionPatch(patches []any, i int, patch any, field string) bool {
 
 func (l *Loader) pathDeclaration(
 	id manifest.NamedResource,
-	recordValue *manifest.DiscoveryRecord,
+	record *manifest.DiscoveryRecord,
 ) *manifest.Kustomization {
-	record := *recordValue
 	child, _ := record.Declaration.(*manifest.Kustomization)
 	if child == nil {
 		if occurrence, known := l.occurrence(id); known {
 			child, _ = occurrence.facts.catalog.(*manifest.Kustomization)
 		} else {
-			child, _ = l.IndexedObject(id, record).Obj.(*manifest.Kustomization)
+			child, _ = l.IndexedObject(id, *record).Obj.(*manifest.Kustomization)
 		}
 	}
 	return child
 }
 
-func (l *Loader) packageProjectionKnown(location string, known bool) bool {
+func (l *Loader) packageProjectionKnown(location string) bool {
 	packageDoc := l.documents.cache[filepath.Dir(location)]
 	body := packageDoc.body
-	if packageDoc.file == location && body != nil {
-		hasVars := len(
-			body.Vars,
-		) != 0
-		unproved := len(body.Replacements) != 0 || hasVars || body.NamePrefix != "" ||
-			body.NameSuffix != ""
-		if unproved {
-			known = false
-		}
-		if len(body.Generators) != 0 || len(body.Transformers) != 0 || len(body.Images) != 0 {
-			known = false
-		}
-		{
-			generatorValues := body.ConfigMapGenerator
-			for generatorIndex := range generatorValues {
-				generator := generatorValues[generatorIndex]
-				known = known && len(generator.FileSources) == 0 && len(generator.EnvSources) == 0
-			}
-		}
-		{
-			generatorValues2 := body.SecretGenerator
-			for generatorIndex2 := range generatorValues2 {
-				generator := generatorValues2[generatorIndex2]
-				known = known && len(generator.FileSources) == 0 && len(generator.EnvSources) == 0
-			}
+	if packageDoc.file != location || body == nil {
+		return true
+	}
+	if len(body.Replacements) != 0 || len(body.Vars) != 0 || body.NamePrefix != "" || body.NameSuffix != "" ||
+		len(body.Generators) != 0 || len(body.Transformers) != 0 || len(body.Images) != 0 {
+		return false
+	}
+	for i := range body.ConfigMapGenerator {
+		generator := &body.ConfigMapGenerator[i]
+		if len(generator.FileSources)+len(generator.EnvSources) != 0 {
+			return false
 		}
 	}
-	return known
+	for i := range body.SecretGenerator {
+		generator := &body.SecretGenerator[i]
+		if len(generator.FileSources)+len(generator.EnvSources) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 type projectionInputs struct {
@@ -227,86 +215,107 @@ type projectionInputs struct {
 	NamesKnown bool
 }
 
-type projectionRead struct {
-	inputs      *projectionInputs
-	known, stop bool
-}
-
+//nolint:nilnil // A nil result means this file cannot prove the substitution inputs.
 func (l *Loader) projectionFile(
 	ctx context.Context,
 	input *store.SourceArtifact,
 	file string,
 	active bool,
-) (projectionRead, error) {
+) (*projectionInputs, error) {
 	if err := ctx.Err(); err != nil {
-		return projectionRead{}, err
+		return nil, err
 	}
 	location := filepath.Join(input.LocalPath, filepath.FromSlash(file))
-	known := l.packageProjectionKnown(location, true)
-	mounted := l.documents.artifacts[input.LocalPath]
-	shared := mounted != nil && new(parsedBindingFor(mounted)).matches(new(parsedBindingFor(input)), true)
-	var retained *projectionInputs
-	if shared {
-		l.documents.restore(location)
-		retained = l.documents.cache[location].projection
-		if retained != nil && (!active || retained.NamesKnown) {
-			return projectionRead{inputs: retained, known: known && retained.Known}, nil
+	if !l.documents.unshadowed(input.LocalPath) {
+		if root := l.documents.mountedRoot(location); root != "" && root != input.LocalPath {
+			return nil, nil
 		}
 	}
-	projection, err := retained.readProjection(ctx, input, file, active, shared && l.documents.recordInputs)
-	if err != nil || projection.stop {
-		return projection, err
+	if !l.packageProjectionKnown(location) {
+		return nil, nil
 	}
-	inputs := projection.inputs
-
+	// Document snapshots contain only authored material, even when an overlay is mounted.
+	mounted := inputprojection.Authored(l.documents.artifacts[input.LocalPath])
+	shared := input == mounted
+	if !shared && mounted != nil && inputprojection.Authored(input) == input {
+		shared = new(parsedBindingFor(mounted)).matches(new(parsedBindingFor(input)), true)
+	}
+	var retained *projectionInputs
 	if shared {
+		retained = l.documents.cache[location].projection
+		if retained == nil && l.documents.parsed != nil {
+			l.documents.restore(location)
+			retained = l.documents.cache[location].projection
+		}
+		if retained != nil && (!active || retained.NamesKnown) {
+			return retained, nil
+		}
+	}
+	inputs, err := retained.readProjection(ctx, input, file, active, shared && l.documents.recordInputs)
+	if shared && inputs != nil && (!l.frozen || l.documents.recordInputs) {
 		doc := l.documents.cache[location]
 		doc.projection = inputs
 		l.documents.cache[location] = doc
 	}
-	return projectionRead{inputs: inputs, known: known && inputs.Known}, nil
+	return inputs, err
 }
 
-type projectionNames struct {
-	names map[string]struct{}
-	known bool
-}
-
-func (l *Loader) projectionNames(
-	ctx context.Context,
-	child *manifest.Kustomization,
-	roots map[manifest.NamedResource][]string,
-	active bool,
-) (projectionNames, error) {
-	declared, err := child.RenderDocument()
-	known := err == nil && classifyFluxSpec(child)&fluxNamesUnknown == 0
+// SubstitutionContent must reject a plan withdrawn by a later discovery pass.
+//
+//nolint:nilnil // A nil result leaves the variable comparison unknown.
+func (l *Loader) SubstitutionContent(ctx context.Context, plan *inputprojection.Substitutions) (any, error) {
+	projection := l.InputContent[plan.Owner]
+	if projection.Substitutions != plan {
+		return nil, nil
+	}
+	inputs := make([]values.Result, len(projection.Inputs))
+	for i := range projection.Inputs {
+		input := &projection.Inputs[i]
+		inputs[i] = values.Resolve(&values.ResolveRequest{
+			Reference: input.Reference, Facts: input.Facts, Permission: l.Options.Missing,
+		})
+	}
+	if values.UncertainSubstitutionInputs(inputs) {
+		return nil, nil
+	}
+	prepared := *plan.Declared
+	prepared.PostBuild = new(*plan.Declared.PostBuild)
+	if err := values.ExpandPostBuildSubstituteReference(&prepared, inputs); err != nil {
+		return nil, nil //nolint:nilerr // Reconciliation reports substitution errors.
+	}
+	active := values.SubstitutionActive(&prepared, false)
+	declared, err := plan.Declared.RenderDocument()
+	if err != nil {
+		return nil, nil //nolint:nilerr // Reconciliation reports render errors. The comparison must stay conservative.
+	}
 	declared, decoded := projectionPatches(declared)
-	known = known && decoded
+	if !decoded {
+		return nil, nil
+	}
 	names := projectionSubstitutionNames(
 		[]manifest.DocOccurrence{{Document: map[string]any{"input": declared}}},
 		active,
 	)
-	for source, files := range roots {
-		known = known && len(files) != 0
-		input, _ := l.Store.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
-		if input == nil || input.FS == nil || !input.Reads.Valid() {
-			known = false
-			break
+	if names == nil {
+		return nil, nil
+	}
+	for i := range plan.Roots {
+		root := &plan.Roots[i]
+		input := l.substitutionSource(root.Source, &root.Material)
+		if input == nil {
+			return nil, nil
 		}
-		for _, file := range files {
+		for _, file := range root.Files {
 			projection, err := l.projectionFile(ctx, input, file, active)
-			if err != nil {
-				return projectionNames{}, err
+			if err != nil || projection == nil || !projection.Known || active && projection.Names == nil {
+				return nil, err
 			}
-			known = known && projection.known
-			if projection.stop {
-				break
+			if active {
+				maps.Copy(names, projection.Names)
 			}
-			names = mergeProjectionNames(names, projection.inputs, active)
 		}
 	}
-	known = known && len(roots) != 0
-	return projectionNames{names: names, known: known}, nil
+	return prepared.Content(nil, names, active), nil
 }
 
 //nolint:gocritic // Lazy map initialization MUST remain visible to the caller across path resolutions.
@@ -522,66 +531,106 @@ func (p *substitutionResolution) projectSubstitutions(
 	ctx context.Context,
 	id manifest.NamedResource,
 	child *manifest.Kustomization,
-	recordValue *manifest.DiscoveryRecord,
+	roots map[manifest.NamedResource][]string,
 ) error {
 	l := p.loader
-
-	record := *recordValue
 	if !l.hydratePathReferences(ctx, child, &p.hydrated) {
 		return ctx.Err()
+	}
+	// Path resolution needs the bindings, but only a comparison needs the files that consume them.
+	if !l.Options.Session.ComparesDeclarations() || classifyFluxSpec(child)&fluxNamesUnknown != 0 {
+		return nil
 	}
 	if p.provider == nil {
 		p.provider = values.NewStoreProvider(l, manifest.NamedResource{})
 	}
-	bindings := map[manifest.NamedResource]manifest.Data{}
-	var inputs []values.Result
-	for result := range values.SubstitutionInputs(child, p.provider, l.Options.Missing) {
-		inputID := result.ID()
-		input := p.provider.Lookup(inputID)
-		if input.Data == nil || len(input.Materializers) != 0 || !l.Store.Policy(inputID).Root {
+	bindings := make([]inputprojection.Binding, 0, len(child.PostBuild.SubstituteFrom))
+	for ref := range values.SubstitutionReferences(child) {
+		input := p.provider.Lookup(ref.NamedResource)
+		if input.Data == nil || !input.Data.KeysKnown() || len(input.Materializers) != 0 ||
+			!l.Store.Policy(ref.NamedResource).Root {
 			return nil
 		}
-		bindings[inputID] = input.Data
-		inputs = append(inputs, result)
+		bindings = append(bindings, inputprojection.Binding{Reference: ref, Facts: input})
 	}
-	prepared := new(*child)
-	prepared.PostBuild = new(*child.PostBuild)
-	if err := values.ExpandPostBuildSubstituteReference(prepared, inputs); err != nil {
-		// Reconciliation reports substitution errors when projection cannot certify content.
+	files := l.substitutionRoots(id, roots)
+	if len(files) == 0 {
 		return nil
 	}
-	uncertain := values.UncertainSubstitutionInputs(inputs)
-	active := values.SubstitutionActive(prepared, uncertain)
-	if uncertain {
+	previous := l.InputContent[id]
+	plan := previous.Substitutions
+	if plan == nil || plan.Declared != child || !sameSubstitutionRoots(plan.Roots, files) ||
+		!slices.EqualFunc(previous.Inputs, bindings, func(a, b inputprojection.Binding) bool {
+			return a.Reference.NamedResource == b.Reference.NamedResource &&
+				manifest.ValueEqual(a.Facts.Data, b.Facts.Data)
+		}) {
+		plan = &inputprojection.Substitutions{Owner: id, Declared: child, Roots: files}
+	}
+	p.retainProjection(id, inputprojection.Projection{Substitutions: plan, Inputs: bindings})
+	return nil
+}
+
+func sameSubstitutionRoots(a, b []inputprojection.Root) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Source != b[i].Source || a[i].Material != b[i].Material || !slices.Equal(a[i].Files, b[i].Files) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *Loader) substitutionSource(source manifest.NamedResource, expected *store.MaterialKey) *store.SourceArtifact {
+	input, _ := l.Store.GetArtifact(source, sourceMaterialFacets).(*store.SourceArtifact)
+	if !input.Available() || expected != nil && input.MaterialKey(sourceMaterialFacets) != *expected {
 		return nil
 	}
-	roots := record.ContentRoots
-	if occurrence, ok := l.catalogOccurrence(id); roots == nil && ok {
-		source, _, _ := occurrence.SourcePath()
-		roots = map[manifest.NamedResource][]string{source: occurrence.facts.roots}
+	return input
+}
+
+func (l *Loader) substitutionRoots(
+	id manifest.NamedResource,
+	roots map[manifest.NamedResource][]string,
+) []inputprojection.Root {
+	if roots == nil {
+		if occurrence, ok := l.catalogOccurrence(id); ok {
+			source, _, _ := occurrence.SourcePath()
+			roots = map[manifest.NamedResource][]string{source: occurrence.facts.roots}
+		}
 	}
-	projection, err := l.projectionNames(ctx, child, roots, active)
-	if err != nil {
-		return err
+	if len(roots) == 0 {
+		return nil
 	}
-	if projection.known && projection.names != nil {
-		p.retainProjection(id, inputprojection.Projection{
-			Content: prepared.Content(nil, projection.names, active),
-			Inputs:  bindings,
+	bound := make([]inputprojection.Root, 0, len(roots))
+	for source, files := range roots {
+		input := l.substitutionSource(source, nil)
+		if len(files) == 0 || input == nil {
+			return nil
+		}
+		// A later source mount can evict a builder before the comparison.
+		for _, file := range files {
+			if slices.Contains(manifest.KustomizeBuilderFilenames, filepath.Base(file)) &&
+				!l.packageProjectionKnown(filepath.Join(input.LocalPath, filepath.FromSlash(file))) {
+				return nil
+			}
+		}
+		bound = append(bound, inputprojection.Root{
+			Source: source, Material: input.MaterialKey(sourceMaterialFacets), Files: files,
 		})
 	}
-	return nil
+	slices.SortFunc(bound, func(a, b inputprojection.Root) int { return a.Source.Compare(b.Source) })
+	return bound
 }
 
 func (p *substitutionResolution) resolveInheritedPath(
 	ctx context.Context,
 	id manifest.NamedResource,
 	child *manifest.Kustomization,
-	recordValue *manifest.DiscoveryRecord,
+	record *manifest.DiscoveryRecord,
 ) error {
 	l := p.loader
-
-	record := *recordValue
 	if !manifest.HasEnvsubstReference(child.Path) {
 		return nil
 	}
@@ -628,7 +677,7 @@ func (p *substitutionResolution) resolveInheritedPath(
 		producer.ContentRoots = map[manifest.NamedResource][]string{source: {""}}
 		l.Index.Records[owner] = producer
 	}
-	l.Index.Records[id] = record
+	l.Index.Records[id] = *record
 	return nil
 }
 
@@ -639,17 +688,11 @@ func (p *substitutionResolution) retainProjection(id manifest.NamedResource, pro
 	p.projections[id] = projection
 }
 
-func (p *substitutionResolution) resolveRecord(
-	ctx context.Context,
-	id manifest.NamedResource,
-	recordValue *manifest.DiscoveryRecord,
-) error {
+func (p *substitutionResolution) resolveRecord(ctx context.Context, id manifest.NamedResource) error {
 	l := p.loader
-
-	record := *recordValue
 	kind := id.KindInfo()
 	// Non-runnable inputs can participate in a selector before their owner publishes them.
-	if kind.TypedLabels && !kind.Runnable {
+	if kind.TypedLabels && !kind.Runnable && l.Options.Session.ComparesDeclarations() {
 		if occurrence, ok := l.catalogOccurrence(id); ok && occurrence.facts.labeled {
 			p.retainProjection(id, inputprojection.Projection{Selector: occurrence.facts.catalog})
 		}
@@ -658,20 +701,17 @@ func (p *substitutionResolution) resolveRecord(
 	if !kind.Structural {
 		return nil
 	}
-	child := l.pathDeclaration(id, new(record))
+	record := l.Index.Records[id]
+	child := l.pathDeclaration(id, &record)
 	if child == nil {
 		return nil
 	}
 	if child.PostBuild != nil && len(child.PostBuild.SubstituteFrom) != 0 {
-		if err := p.projectSubstitutions(ctx, id, child, new(record)); err != nil {
+		if err := p.projectSubstitutions(ctx, id, child, record.ContentRoots); err != nil {
 			return err
 		}
 	}
-	l.Index.Records[id] = record
-	if err := p.resolveInheritedPath(ctx, id, child, new(record)); err != nil {
-		return err
-	}
-	return nil
+	return p.resolveInheritedPath(ctx, id, child, &record)
 }
 
 //nolint:revive // Context and independent projection policies remain explicit without a one-caller options type.
@@ -680,63 +720,46 @@ func (p *projectionInputs) readProjection(
 	input *store.SourceArtifact,
 	file string,
 	active, record bool,
-) (projectionRead, error) {
+) (*projectionInputs, error) {
 	if p != nil && p.payload != nil {
 		data, err := p.payload.read(ctx)
 		if err != nil {
-			return projectionRead{}, err
+			return nil, err
 		}
-		docs, err := manifest.DecodeRender(data)
-		if err != nil {
-			return projectionRead{}, err
+		var names map[string]struct{}
+		if err := json.Unmarshal(data, &names); err != nil {
+			return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("decode substitution names: %w", err), "")
 		}
-		inputs := &projectionInputs{
+		return &projectionInputs{
 			payload:    p.payload,
-			Names:      projectionSubstitutionNames(docs, active),
+			Names:      names,
 			Known:      p.Known,
-			NamesKnown: active,
-		}
-		return projectionRead{inputs: inputs, known: p.Known}, nil
+			NamesKnown: true,
+		}, nil
 	}
 	raw, err := fs.ReadFile(input.FS, file)
 	if err != nil {
-		//nolint:nilerr // Read failures invalidate projection proof and stop only the current source.
-		return projectionRead{stop: true}, nil
+		return nil, nil //nolint:nilerr,nilnil // A missing file invalidates the projection, not the render.
 	}
 	docs, decoded := projectionDocuments(raw)
-	var payload *inputPayload
-	if record {
-		data, encodeErr := manifest.EncodeRender(docs)
-		if encodeErr != nil {
-			return projectionRead{}, encodeErr
-		}
-		payload = &inputPayload{data: data}
-	}
-	inputs := &projectionInputs{
-		payload:    payload,
-		Names:      projectionSubstitutionNames(docs, active),
-		Known:      decoded,
-		NamesKnown: active,
-	}
-	return projectionRead{inputs: inputs, known: decoded}, nil
-}
-
-func mergeProjectionNames(names map[string]struct{}, inputs *projectionInputs, active bool) map[string]struct{} {
+	inputs := &projectionInputs{Known: decoded, NamesKnown: active}
 	if !active {
-		return names
+		return inputs, nil
 	}
-	input := inputs.Names
-	if input == nil {
-		return nil
+	inputs.Names = projectionSubstitutionNames(docs, active)
+	if record {
+		// A null set means unknown syntax. An empty object proves that no variable is used.
+		data, err := json.Marshal(inputs.Names)
+		if err != nil {
+			return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("encode substitution names: %w", err), "")
+		}
+		inputs.payload = &inputPayload{data: data}
 	}
-	if names != nil {
-		maps.Copy(names, input)
-	}
-	return names
+	return inputs, nil
 }
 
 func projectionSubstitutionNames(docs []manifest.DocOccurrence, active bool) map[string]struct{} {
-	names := map[string]struct{}{}
+	var names map[string]struct{}
 	for i := range docs {
 		data, err := values.SubstitutionDocument(docs[i], active)
 		if err != nil {
@@ -749,7 +772,14 @@ func projectionSubstitutionNames(docs []manifest.DocOccurrence, active bool) map
 		if current == nil {
 			return nil
 		}
-		maps.Copy(names, current)
+		if names == nil {
+			names = current
+		} else {
+			maps.Copy(names, current)
+		}
+	}
+	if names == nil {
+		names = map[string]struct{}{}
 	}
 	return names
 }

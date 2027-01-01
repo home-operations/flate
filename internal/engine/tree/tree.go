@@ -86,10 +86,10 @@ func (t *view) lookup(name string) (*node, error) {
 	if t.lower == nil && t.input == nil {
 		return nil, fs.ErrNotExist
 	}
-	if t.masked(name) {
+	if len(t.removed) != 0 && t.masked(name) {
 		return nil, fs.ErrNotExist
 	}
-	if t.input != nil {
+	if t.input != nil && len(t.input.mounts) != 0 {
 		prefix, input := t.mountedInput(name)
 		if input != nil {
 			rel := strings.TrimPrefix(name, prefix+"/")

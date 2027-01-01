@@ -372,7 +372,7 @@ func (p *orderingOwnerIndexes) renamedOwner(
 	}
 	if p[side] == nil {
 		for i, tree := range trees {
-			p[i], err = tree.orderingPackageOwners(ctx, tree.loader.PathObjects())
+			p[i], err = tree.orderingPackageOwners(ctx, tree.loader.PathObjects(nil))
 			if err != nil {
 				return manifest.NamedResource{}, err
 			}

@@ -227,7 +227,7 @@ func (l *Loader) replaceBuiltRecords(
 		}
 		child := &docs[i]
 		id := child.Obj.Named()
-		record, authored := l.builtRecord(input, child.Obj, inputs, batch.builder)
+		record, authored := l.builtRecord(input, child, inputs, batch.builder)
 		declaration := l.reusableBuiltDeclaration(input.Owner, id, &record, child)
 		retained := retainedBuiltChild{authored: authored, reuse: declaration != nil}
 		record.Declaration = cmp.Or(declaration, record.Declaration)
@@ -290,10 +290,11 @@ func (l *Loader) reusableBuiltDeclaration(
 
 func (l *Loader) builtRecord(
 	input *BuiltInput,
-	obj manifest.BaseManifest,
+	child *store.Child,
 	inputs *builtInputs,
 	builder string,
 ) (manifest.DiscoveryRecord, store.Child) {
+	obj := child.Obj
 	id := obj.Named()
 	record := manifest.DiscoveryRecord{
 		Declaration: obj, File: builder, Builder: builder, BuilderOwner: input.Owner, Inputs: inputs.inputs,
@@ -321,7 +322,7 @@ func (l *Loader) builtRecord(
 			same = l.builtInputsUnchanged(&raw, input, inputs)
 		}
 		if !same && original.Obj != nil && input.PrepareDocuments != nil {
-			same = l.stampedBuiltEqual(obj, &original, input)
+			same = l.stampedBuiltEqual(child, &original, input)
 		}
 	}
 	if same {
@@ -370,7 +371,7 @@ func (l *Loader) currentBuilt(
 		}
 		record, ok := l.Index.Lookup(id)
 		if !ok || record.Declaration != child.Obj || record.Builder != builder || record.BuilderOwner != owner ||
-			!selection.Root(l.roots.get(id).view()).Independent &&
+			!l.roots.get(id).independent() &&
 				!slices.ContainsFunc(record.Productions, func(production manifest.Production) bool {
 					return production.Owner == owner && production.Source == input.Source &&
 						production.File == record.File && production.Path == "" &&
@@ -615,13 +616,20 @@ func (l *Loader) retainBuiltDeclaration(
 	}
 }
 
-func (l *Loader) stampedBuiltEqual(obj manifest.BaseManifest, original *store.Child, input *BuiltInput) bool {
+func (l *Loader) stampedBuiltEqual(child, original *store.Child, input *BuiltInput) bool {
+	obj := child.Obj
 	parent := l.CatalogObject(input.Owner)
 	if !manifest.KindOf(parent).Parent {
 		return false
 	}
 	doc := original.Doc
 	if doc == nil {
+		// Output comparison ignores ownership labels. Common metadata still needs the parent's stamp.
+		if policy := parent.EmissionPolicy(); len(policy.Labels) == 0 && len(policy.Annotations) == 0 {
+			if same, _ := manifest.OutputEqual(obj, original.Obj, [2]map[string]any{}); same {
+				return true
+			}
+		}
 		var err error
 		doc, err = manifest.ObjectDocument(original.Obj.Named(), original.Obj)
 		if err != nil {
@@ -630,6 +638,9 @@ func (l *Loader) stampedBuiltEqual(obj manifest.BaseManifest, original *store.Ch
 	}
 	doc = manifest.DeepCopyMap(doc)
 	input.PrepareDocuments(parent, []manifest.DocOccurrence{{Document: doc}})
+	if child.Doc != nil && manifest.DocIdentity(child.Doc) == obj.Named() && manifest.ValueEqual(child.Doc, doc) {
+		return true
+	}
 	parsed, err := manifest.ParseDoc(doc, manifest.ParseDocOptions{})
 	if err != nil {
 		return false
@@ -650,7 +661,7 @@ func (l *Loader) setBuiltProduction(
 	builder := record.Builder
 	input := *inputValue
 	record.Refs = discoveryReferences(nil, obj)
-	if selection.Root(l.roots.get(id).view()).Independent && record.Authored != (manifest.NamedResource{}) {
+	if l.roots.get(id).independent() && record.Authored != (manifest.NamedResource{}) {
 		record.Parent = manifest.NamedResource{}
 		record.Productions = slices.DeleteFunc(record.Productions, func(production manifest.Production) bool {
 			return production.Owner != (manifest.NamedResource{}) && production.Owner != id
@@ -696,7 +707,7 @@ func (l *Loader) publishBuiltRecords(
 		}
 		l.builtRoots[id] = builtRoot{batch: batch, index: i}
 		retained := retainedChildren[id]
-		independent := selection.Root(l.roots.get(id).view()).Independent
+		independent := l.roots.get(id).independent()
 		if !independent && !retained.reuse {
 			if existing := l.Store.GetObject(id); existing != nil &&
 				l.Store.GetArtifact(id, store.ArtifactContent) == nil &&

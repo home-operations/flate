@@ -75,7 +75,7 @@ func TestGit_RepairKeepsBothReaders(t *testing.T) {
 
 func testGitRepairKeepsBothReaders(t *testing.T, failInstall bool) {
 	t.Helper()
-	src, root := t.TempDir(), t.TempDir()
+	src, root := t.TempDir(), testutil.TempDir(t)
 	repo := testutil.GitInit(t, src)
 	for _, name := range []string{"left", "right", "repair"} {
 		testutil.WriteFile(t, src, name, name+"\n")
@@ -639,7 +639,7 @@ type testGitRestartAndInvalidationCaseCompletionInputs struct {
 
 func testGitGenerationReuse(t *testing.T) {
 	t.Helper()
-	src, root := t.TempDir(), t.TempDir()
+	src, root := t.TempDir(), testutil.TempDir(t)
 	repo := testutil.GitInit(t, src)
 	author := &object.Signature{Name: "t", Email: "t@example.invalid"}
 	testutil.WriteFile(t, src, "file", "first")

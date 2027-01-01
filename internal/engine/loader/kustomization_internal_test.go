@@ -739,8 +739,8 @@ func testDocumentReaderSourceViewsAndReuseRemoteLifetime(t *testing.T) {
 				}
 				assert.Equal(t, location.Path, wantPath)
 				for _, name := range []string{"fetched", "replaced", "local-only"} {
-					present := slices.ContainsFunc(l.Kustomizations(), func(child store.Child) bool {
-						return child.Obj.Named().Name == name
+					present := slices.ContainsFunc(l.Kustomizations(), func(ks *manifest.Kustomization) bool {
+						return ks.Name == name
 					})
 					assert.Equal(t, present, artifact != nil && name == state)
 				}

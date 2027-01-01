@@ -76,15 +76,11 @@ func (a *Admission) AddApplication(_ *store.Store, obj manifest.BaseManifest) {
 	if a == nil || obj == nil {
 		return
 	}
-	if a.input != nil {
-		native := manifest.NewEntryKustomization(manifest.BootstrapSourceID, a.entryPath(), manifest.NamedResource{}).
-			Named()
-		if obj.Named() == native {
-			return
-		}
-	}
 	_, application := manifest.ApplicationFor(obj)
 	if !application && !manifest.KindOf(obj).Parent {
+		return
+	}
+	if a.input != nil && obj.Named() == manifest.EntryKustomizationID(manifest.BootstrapSourceID, a.entryPath()) {
 		return
 	}
 	for {
@@ -237,8 +233,7 @@ func (w *qualificationWalk) readApplication(
 }
 
 func (q *entryQualification) published(st *store.Store, a *Admission) iter.Seq[manifest.BaseManifest] {
-	native := manifest.NewEntryKustomization(manifest.BootstrapSourceID, a.entryPath(), manifest.NamedResource{}).
-		Named()
+	native := manifest.EntryKustomizationID(manifest.BootstrapSourceID, a.entryPath())
 	return func(yield func(manifest.BaseManifest) bool) {
 		objects := st.ListObjects("", "")
 		for _, obj := range objects {
@@ -300,7 +295,7 @@ func (q *entryQualification) advance(ctx context.Context, walk *qualificationWal
 }
 
 //nolint:nilnil // Unavailable declarations leave the supported prefix pending.
-func (w *qualificationWalk) root(ctx context.Context, root *selection.OccurrenceFacts) (*applicationEvidence, error) {
+func (w *qualificationWalk) root(ctx context.Context, root *loader.EntryRoot) (*applicationEvidence, error) {
 	object := w.store.GetDeclaration(root.Identity)
 	if root.RequiresBuild && object == nil {
 		return nil, nil
@@ -472,6 +467,9 @@ func (w *qualificationWalk) visit(ctx context.Context, evidence *applicationEvid
 
 func (w *qualificationWalk) continueRoute(ctx context.Context, evidence *applicationEvidence) (bool, error) {
 	object := evidence.object
+	if object.Suspended() {
+		return false, nil
+	}
 	route := applicationRoute{
 		object: object,
 		source: evidence.source.artifact,
@@ -519,9 +517,6 @@ func (w *qualificationWalk) execution(
 	ctx context.Context,
 	evidence *applicationEvidence,
 ) (manifest.BaseManifest, error) {
-	if evidence.object.Suspended() {
-		return nil, nil
-	}
 	application, applies := manifest.ApplicationFor(evidence.object)
 	produces := manifest.KindOf(evidence.object).Parent
 	_, _, renders := evidence.object.SourcePath()
@@ -821,8 +816,7 @@ func (w *qualificationWalk) await(evidence *applicationEvidence, id manifest.Nam
 			return
 		}
 	}
-	if id == manifest.NewEntryKustomization(manifest.BootstrapSourceID, w.entryPath(), manifest.NamedResource{}).
-		Named() {
+	if id == manifest.EntryKustomizationID(manifest.BootstrapSourceID, w.entryPath()) {
 		return
 	}
 	if evidence.owner != (manifest.NamedResource{}) && evidence.builtRoot == "" {

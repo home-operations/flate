@@ -15,10 +15,55 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestProjectionFile_NestedMount(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	nested := filepath.Join(root, "app")
+	parent := &store.SourceArtifact{LocalPath: root, FS: fstest.MapFS{
+		"app/cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "output", map[string]string{"value": "${PARENT}"}),
+		),
+	}}
+	child := &store.SourceArtifact{LocalPath: nested, FS: fstest.MapFS{
+		"cm.yaml": manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "output", map[string]string{"value": "${CHILD}"}),
+		),
+	}}
+	l := New(store.New())
+	l.documents.setSources(map[string]*store.SourceArtifact{root: parent, nested: child})
+	projected, err := l.projectionFile(t.Context(), child, "cm.yaml", true)
+	assert.NoError(t, err)
+	assert.Diff(t, projected.Names, map[string]struct{}{"CHILD": {}})
+	masked, err := l.projectionFile(t.Context(), parent, "app/cm.yaml", true)
+	assert.NoError(t, err)
+	assert.Equal(t, masked == nil, true)
+}
+
+func TestSubstitutionRoots_PreserveFilesAcrossUnknownReach(t *testing.T) {
+	t.Parallel()
+	l := New(store.New())
+	t.Cleanup(l.Close)
+	source := manifest.BootstrapSourceID
+	l.Store.SetArtifact(source, &store.SourceArtifact{LocalPath: t.TempDir(), FS: fstest.MapFS{}})
+	owner := testutil.KustomizationID("apps", "reader")
+	files := [3]string{"app/kustomization.yaml", "app/z.yaml"}
+	roots := map[manifest.NamedResource][]string{source: files[:2]}
+	l.Index.Records[owner] = manifest.DiscoveryRecord{ContentRoots: roots}
+	bound := l.substitutionRoots(owner, roots)
+	assert.FatalIf(t, len(bound) != 1, "expected one source for %s, got %d", owner, len(bound))
+
+	child := authoredOccurrence{source: source, path: "app/child", hasPath: true}
+	l.retainUnknownOccurrenceReach(owner, &child)
+	assert.Diff(t, bound[0].Files, []string{"app/kustomization.yaml", "app/z.yaml"})
+	want := []string{"app/child", "app/kustomization.yaml", "app/z.yaml"}
+	assert.Diff(t, l.Index.Records[owner].ContentRoots[source], want)
+}
 
 func TestFinalizeIndex_EffectiveInputContent(t *testing.T) {
 	t.Parallel()
@@ -42,20 +87,26 @@ func TestFinalizeIndex_EffectiveInputContent(t *testing.T) {
 				_, err := l.Load(t.Context(), filepath.Join(root, "flux"), manifest.NamedResource{}, nil)
 				assert.NoError(t, err)
 				assert.NoError(t, l.FinalizeIndex(t.Context(), root, true))
+				if tc.name == "unproved transform" {
+					// Remounting an ancestor can evict a recipe without replacing its source.
+					l.documents.invalidateSources([]string{filepath.Dir(root)}, l.documents.artifacts)
+				}
 				id := manifest.NamedResource{
 					Group:     manifest.FluxKustomizeDomain,
 					Kind:      manifest.KindKustomization,
 					Namespace: "apps",
 					Name:      "reader",
 				}
-				got, known := l.InputContent[id]
-				assert.Equal(t, known, tc.known)
+				var content any
+				if plan := l.InputContent[id].Substitutions; plan != nil {
+					content, err = l.SubstitutionContent(t.Context(), plan)
+					assert.NoError(t, err)
+				}
+				assert.Equal(t, content != nil, tc.known)
 				if side == 1 && tc.known {
-					assert.Equal(t, manifest.ValueEqual(previous, got.Content), tc.same)
+					assert.Equal(t, manifest.ValueEqual(previous, content), tc.same)
 				}
-				if known {
-					previous = got.Content
-				}
+				previous = content
 			}
 		})
 	}
@@ -306,8 +357,14 @@ func TestFinalizeIndex_InputProjectionLifetime(t *testing.T) {
 	borrowed := l.InputContent
 	first, known := borrowed[reader]
 	assert.Equal(t, known, true)
+	assert.Equal(t, len(first.Inputs), 1)
+	assert.Equal(t, first.Inputs[0].Reference.NamedResource, provider)
+	captured := first.Inputs[0].Facts.Data
+	oldContent, err := l.SubstitutionContent(t.Context(), first.Substitutions)
+	assert.NoError(t, err)
+	assert.Equal(t, oldContent != nil, true)
 	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
-	assert.Equal(t, l.InputContent[reader].Inputs[provider], first.Inputs[provider])
+	assert.Equal(t, l.InputContent[reader].Inputs[0].Facts.Data, captured)
 	files = maps.Clone(files)
 	files["flux/settings.yaml"] = manifesttest.ManifestFile(
 		manifesttest.ConfigMap("apps", "settings", map[string]string{"VALUE": "new"}),
@@ -321,13 +378,19 @@ func TestFinalizeIndex_InputProjectionLifetime(t *testing.T) {
 	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
 	second, known := l.InputContent[reader]
 	assert.Equal(t, known, true)
-	assert.Equal(t, manifest.ValueEqual(first.Content, second.Content), false)
-	valueResult, err := first.Inputs[provider].Value("VALUE")
+	stale, err := l.SubstitutionContent(t.Context(), first.Substitutions)
+	assert.NoError(t, err)
+	assert.Equal(t, stale == nil, true)
+	newContent, err := l.SubstitutionContent(t.Context(), second.Substitutions)
+	assert.NoError(t, err)
+	assert.Equal(t, newContent != nil, true)
+	assert.Equal(t, manifest.ValueEqual(oldContent, newContent), false)
+	valueResult, err := captured.Value("VALUE")
 	value, present := valueResult.Value, valueResult.Found
 	assert.NoError(t, err)
 	assert.Equal(t, present, true)
 	assert.Equal(t, value, "old")
-	assert.Equal(t, borrowed[reader].Inputs[provider], first.Inputs[provider])
+	assert.Equal(t, borrowed[reader].Inputs[0].Facts.Data, captured)
 	files = maps.Clone(files)
 	files["flux/reader.yaml"] = manifesttest.ManifestFile(manifesttest.Kustomization("apps", "reader", "./app"))
 	st.SetArtifact(

@@ -327,10 +327,16 @@ func (a *Admission) syncInScope(
 		containsDeclaration(entry, &occurrence.Declaration, occurrence.Mounted, a.input)
 }
 
+func (d *Session) releasePaths(paths []selection.OccurrenceFacts) {
+	clear(paths)
+	d.pathScratch = paths[:0]
+}
+
 func (d *Session) addPathSources(groups map[manifest.NamedResource]*entrySourceGroup, allowMissing bool) error {
-	childValues := d.loader.PathObjects()
-	for childIndex := range childValues {
-		child := &childValues[childIndex]
+	paths := d.loader.PathObjects(d.pathScratch)
+	defer d.releasePaths(paths)
+	for i := range paths {
+		child := &paths[i]
 		if child.RequiresBuild {
 			continue
 		}

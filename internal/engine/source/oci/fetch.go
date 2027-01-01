@@ -123,40 +123,20 @@ func (f *operation) produceLayer(
 	w cache.ProducerInput,
 ) (cache.ProducerResult, error) {
 	ref := manifest.OCIRepositoryRef(*repo.Reference)
-	tag := cmp.Or(versionTag(ref), latestTag)
-	work := f.work.Scope.Record(manifest.WorkValidation, "")
-	work.Add(&manifest.WorkCounts{Attempts: 1})
-	desc, err := client.Resolve(ctx, tag)
-	work.Finish(err)
-	if err != nil {
-		return cache.ProducerResult{}, fmt.Errorf("resolve %s: %w", tag, orasError(err))
-	}
 	previous, err := w.Previous(ctx)
 	if err != nil {
 		return cache.ProducerResult{}, err
 	}
-	unchanged := previous != nil && previous.Digest == desc.Digest
-	var m ocispec.Manifest
-	if unchanged {
-		desc = *previous
-	} else {
-		work.Add(&manifest.WorkCounts{Attempts: 1})
-		data, err := content.FetchAll(ctx, client, desc)
-		work.Finish(err)
-		if err != nil {
-			return cache.ProducerResult{}, fmt.Errorf("fetch manifest: %w", orasError(err))
-		}
-		if err := json.Unmarshal(data, &m); err != nil {
-			return cache.ProducerResult{}, fmt.Errorf("decode OCI manifest: %w", err)
-		}
-		desc.Annotations = maps.Clone(m.Annotations)
+	desc, m, err := f.fetchManifest(ctx, client, ref, previous)
+	if err != nil {
+		return cache.ProducerResult{}, err
 	}
 	if desc.Annotations == nil {
 		desc.Annotations = make(map[string]string)
 	}
 	desc.Annotations["flate.revision"] = ociRevision(ref, desc.Digest.String())
 	desc.Annotations["flate.resolved-tag"] = ref.Tag
-	if unchanged {
+	if m == nil {
 		return cache.ProducerResult{Descriptor: desc, Unchanged: true}, nil
 	}
 	result := cache.ProducerResult{Descriptor: desc}
@@ -180,6 +160,53 @@ func (f *operation) produceLayer(
 		return result, err
 	}
 	return result, nil
+}
+
+// A nil manifest means the cached layers still match the registry.
+func (f *operation) fetchManifest(
+	ctx context.Context, client *remote.Repository, ref manifest.OCIRepositoryRef, previous *ocispec.Descriptor,
+) (ocispec.Descriptor, *ocispec.Manifest, error) {
+	work := f.work.Scope.Record(manifest.WorkValidation, "")
+	manifests := client.Manifests()
+	tag := cmp.Or(versionTag(ref), latestTag)
+	var desc ocispec.Descriptor
+	var body io.ReadCloser
+	var err error
+	work.Add(&manifest.WorkCounts{Attempts: 1})
+	// Without a digest header, FetchReference computes SHA-256 even for a different pinned digest.
+	resolve := previous != nil || ref.Pinned()
+	if resolve {
+		desc, err = manifests.Resolve(ctx, tag)
+	} else {
+		desc, body, err = manifests.FetchReference(ctx, tag)
+	}
+	if err != nil {
+		work.Finish(err)
+		return ocispec.Descriptor{}, nil, fmt.Errorf("resolve %s: %w", tag, orasError(err))
+	}
+	if resolve {
+		work.Finish(nil)
+		if previous != nil && previous.Digest == desc.Digest {
+			return *previous, nil, nil
+		}
+		work.Add(&manifest.WorkCounts{Attempts: 1})
+		body, err = manifests.Fetch(ctx, desc)
+	}
+	var data []byte
+	if err == nil {
+		data, err = content.ReadAll(body, desc)
+		_ = body.Close()
+	}
+	work.Finish(err)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("fetch manifest: %w", orasError(err))
+	}
+	var m ocispec.Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("decode OCI manifest: %w", err)
+	}
+	desc.Annotations = m.Annotations
+	return desc, &m, nil
 }
 
 type selectedLayer struct {

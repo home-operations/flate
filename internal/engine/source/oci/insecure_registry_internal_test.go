@@ -235,7 +235,7 @@ func testFetcherInsecureRegistryCase(t *testing.T, chart *bool) {
 		}
 		if got.Kind != wantKind ||
 			tags.Load()-beforeTags != 1 ||
-			heads.Load()-beforeHeads != 1 ||
+			heads.Load() != beforeHeads ||
 			manifests.Load()-beforeManifests != 1 ||
 			layers.Load()-beforeLayers != 1 {
 			t.Fatalf(
@@ -258,7 +258,7 @@ func testFetcherInsecureRegistryCase(t *testing.T, chart *bool) {
 			string(manifest.WorkAcquisition): {Attempts: 2, Completed: 1, Failures: 1, RemoteTransfers: 1},
 			string(manifest.WorkCache):       {Attempts: 2, Completed: 1, Failures: 1},
 			string(manifest.WorkPreparation): {RawKeyPrepares: 2},
-			string(manifest.WorkValidation):  {Attempts: 4, Completed: 3, Failures: 1},
+			string(manifest.WorkValidation):  {Attempts: 3, Completed: 2, Failures: 1},
 		})
 		first = got
 		warmWork := manifest.WorkRecorder{Key: key}
@@ -266,7 +266,7 @@ func testFetcherInsecureRegistryCase(t *testing.T, chart *bool) {
 		if err != nil ||
 			warm.Key != got.Key ||
 			tags.Load()-beforeTags != 1 ||
-			heads.Load()-beforeHeads != 1 ||
+			heads.Load() != beforeHeads ||
 			manifests.Load()-beforeManifests != 1 ||
 			layers.Load()-beforeLayers != 1 {
 			t.Fatalf("warm acquisition requested content: artifact=%v error=%v", warm, err)
@@ -422,6 +422,8 @@ func testFetcherInsecureRegistryResponse(
 		if r.Method == http.MethodHead {
 			captures.heads.Add(1)
 		} else {
+			assert.Equal(*captures.t, r.Method, http.MethodGet)
+			assert.Equal(*captures.t, r.URL.Path, "/v2/charts/app/manifests/1.0.0")
 			captures.manifests.Add(1)
 		}
 	case strings.Contains(r.URL.Path, "/blobs/"):

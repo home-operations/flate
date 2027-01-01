@@ -437,10 +437,8 @@ func testPromoteOrphansIndexedEvidenceCase(t *testing.T, testCaseInput testPromo
 		"orphan promotion reread indexed documents",
 	)
 
-	childValues := l.Kustomizations()
-	for childIndex := range childValues {
-		child := childValues[childIndex]
-		assert.FatalIf(t, child.Obj.Named() == supplied.Named(), "%s", "supplied evidence gained producer eligibility")
+	for _, ks := range l.Kustomizations() {
+		assert.FatalIf(t, ks.Named() == supplied.Named(), "%s", "supplied evidence gained producer eligibility")
 	}
 	r := l.Index.Records[supplied.Named()]
 	assert.FatalIf(t, r.Path != "" || r.File != "" || r.Parent != (manifest.NamedResource{}) || len(r.Productions) != 0,

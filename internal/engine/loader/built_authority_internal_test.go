@@ -172,8 +172,8 @@ func TestAdmitBuiltRoot_MountScope(t *testing.T) {
 			assert.Equal(t, scope, want)
 			kustomizations := l.kustomizations()
 			got := make([]manifest.NamedResource, 0, len(kustomizations))
-			for _, child := range kustomizations {
-				got = append(got, child.Obj.Named())
+			for _, ks := range kustomizations {
+				got = append(got, ks.Named())
 			}
 			assert.Diff(t, got, tc.want)
 		})

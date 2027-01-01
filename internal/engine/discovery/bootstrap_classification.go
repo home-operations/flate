@@ -64,7 +64,7 @@ func addEntrySource(
 		group.reference = *reference
 		group.reference.RequiresDeclaration = requiresDeclaration
 	}
-	if requester != (manifest.NamedResource{}) && !slices.Contains(group.refs, requester) {
+	if requester != (manifest.NamedResource{}) {
 		group.refs = append(group.refs, requester)
 	}
 }
@@ -704,7 +704,7 @@ func (d *Session) entrySourceGroups(
 		}
 	}
 	if d.loader != nil {
-		for id := range d.loader.Index.Files() {
+		for id := range d.loader.PathDeclarations() {
 			application, valid := manifest.ApplicationFor(d.loader.CatalogObject(id))
 			if valid && d.admission().reachesEntry(&application) {
 				entrySourceGroupFor(groups, application.Source).entry = true

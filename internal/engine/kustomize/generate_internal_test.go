@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	fluxkustomize "github.com/fluxcd/pkg/kustomize"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +21,7 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 
 	kustomizestate "github.com/home-operations/flate/internal/engine/kustomize/krusty"
+	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
@@ -596,7 +599,7 @@ func TestGenerateManifest_SourceIgnoreFiltersScan(t *testing.T) {
 
 // SkipDir must prune a subpackage from both layers after preflight writes into
 // it. The parent lists the subpackage once, never its kustomization.yaml.
-func TestFindOrGenerate_MemoryPopulatedSubdirNotDescended(t *testing.T) {
+func TestLoadKustomization_MemoryPopulatedSubdirNotDescended(t *testing.T) {
 	t.Parallel()
 	root := testutil.WriteTree(t, map[string]string{
 		// Parent dir intentionally has NO kustomization.yaml -> auto-generate.
@@ -614,26 +617,9 @@ func TestFindOrGenerate_MemoryPopulatedSubdirNotDescended(t *testing.T) {
 		assert.FatalIf(t, err != nil, "seed memory: %v", err)
 	}
 
-	file, err := findOrGenerateKustomization(fsys, root)
-	data, foundExisting := file.data, file.existing
-	assert.FatalIf(t, err != nil, "findOrGenerateKustomization: %v", err)
-	assert.FatalIf(t, foundExisting, "%s", "expected auto-generate (root has no kustomization.yaml)")
-	got := string(data)
-	assert.ErrorIf(
-		t,
-		strings.Contains(got, "kustomization.yaml"),
-		"auto-generated kustomization lists a kustomization.yaml file as a resource:\n%s",
-		got,
-	)
-	for _, want := range []string{"./cnpg", "./other"} {
-		assert.ErrorIf(
-			t,
-			!strings.Contains(got, want),
-			"auto-generated kustomization missing %q resource:\n%s",
-			want,
-			got,
-		)
-	}
+	file, err := loadKustomization(fsys, root)
+	assert.NoError(t, err)
+	assert.Diff(t, file.recipe.Resources, []string{"./cnpg", "./other"})
 }
 
 func testGenerateManifestByteEquivalentToFluxCase(t *testing.T, tc *generateManifestCase) {
@@ -674,6 +660,13 @@ func testGenerateManifestByteEquivalentToFluxCase(t *testing.T, tc *generateMani
 		got.data,
 	)
 	assert.Equal(t, got.path, path)
+	var recipe types.Kustomization
+	assert.NoError(t, recipe.Unmarshal(want))
+	wantRefs := slices.Collect(kustomizeinput.Kustomization(&recipe))
+	gotRefs := slices.Collect(kustomizeinput.Kustomization(got.recipe))
+	if diff := cmp.Diff(wantRefs, gotRefs, cmp.AllowUnexported(kustomizeinput.Reference{})); diff != "" {
+		t.Fatalf("generated input references (-want +got):\n%s", diff)
+	}
 	if tc.blockedWrite {
 		assert.Equal(t, action, fluxkustomize.CreatedAction)
 		assert.FatalIf(t, !input.IsDir(got.path), "generated path %q must be a directory", got.path)

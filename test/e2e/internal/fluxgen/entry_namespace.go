@@ -31,7 +31,7 @@ func (r *entryScope) projectNamespace(tb testing.TB, role uint64) {
 	case nestedUnmatchedPatch, nestedDirectNamespace, nestedNoPatch, nestedMatchingPatch:
 		r.patchedNamespace(tb, role)
 		return
-	case layerPath, layerIdentity, layerSite, layerChart:
+	case layerPath, layerReplacedPath, layerFluxPath, layerIdentity, layerSite, layerChart:
 		r.projectedDeclaration(tb, role)
 		return
 	case applicationLabels:

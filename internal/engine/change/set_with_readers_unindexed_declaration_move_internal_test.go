@@ -112,6 +112,16 @@ func TestSet_WithReadersPreservesDeclarationOwners(t *testing.T) {
 				},
 			}
 			assert.Diff(t, resolved.inputs[child], want)
+			assert.Diff(t, resolved.inputs[driver], InputChange{
+				File:         "entry/root.yaml",
+				Declarations: []string{"app/driver.yaml", "entry/root.yaml"},
+				Productions: []manifest.Production{{
+					Owner: root, Declaration: root, Source: manifest.BootstrapSourceID, File: "app/driver.yaml",
+				}},
+			})
+			assert.Diff(t, resolved.inputs[root], InputChange{
+				File: "entry/root.yaml", Declarations: []string{"entry/root.yaml"},
+			})
 			_, admitted := resolved.inputs[foreign]
 			assert.Equal(t, admitted, false)
 			assert.Equal(t, len(set.inputs), 0)

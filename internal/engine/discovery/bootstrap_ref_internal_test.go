@@ -50,7 +50,7 @@ func TestRun_PinnedArtifactDiscovery(t *testing.T) {
 
 func TestPlan_PinnedRootKeepsEntrySource(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	testutil.WriteFile(
 		t,
@@ -91,7 +91,7 @@ func TestPlan_PinnedRootKeepsEntrySource(t *testing.T) {
 
 func TestPlan_PinnedPathExcludesWorkingTreePackages(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	testutil.WriteManifests(
 		t,

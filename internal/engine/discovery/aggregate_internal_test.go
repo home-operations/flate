@@ -160,7 +160,7 @@ func TestAggregateInput_PackageEvidence(t *testing.T) {
 			assert.NoError(t, err)
 			assert.FatalIf(t, len(entries) != 1 || !entries[0].aggregate, "expected one planned aggregate")
 			a.qualification = nil
-			a.plannedEntry = &entries[0]
+			a.entryCoordinates = &entryCoordinates{plannedInput: entries[0].Input, requestedPath: entries[0].Path}
 			a.loader = loader.New(store.New())
 			t.Cleanup(a.loader.Close)
 			documents, _, err := a.requestedInventory(t.Context(), owner)

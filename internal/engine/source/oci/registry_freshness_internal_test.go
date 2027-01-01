@@ -12,6 +12,7 @@ import (
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"github.com/opencontainers/go-digest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
@@ -35,6 +36,9 @@ func testFetcherFreshnessCase(t *testing.T, tt *struct {
 
 	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})})
 	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v2"})})
+	if tt.pinned {
+		v1.manifestDigest = ""
+	}
 	registry := newMutableFakeRegistry(t, v1, v2)
 
 	var resolves, pulls atomic.Int32
@@ -62,7 +66,7 @@ func testFetcherFreshnessCase(t *testing.T, tt *struct {
 		Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
 	}
 	if tt.pinned {
-		repo.Reference = &sourcev1.OCIRepositoryRef{Digest: v1.manifestDigest}
+		repo.Reference = &sourcev1.OCIRepositoryRef{Digest: digest.SHA512.FromBytes(v1.manifest).String()}
 		if tt.mixed {
 			repo.Reference.Tag = "latest"
 			repo.Reference.SemVer = "1.x"

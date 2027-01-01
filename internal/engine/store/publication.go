@@ -493,44 +493,38 @@ func (s *Store) compactAdmissions(
 	next *Emission,
 	byID map[manifest.NamedResource]int,
 ) ([]admission, bool) {
-	var projections []ArtifactInput
 	prepared := next.entries
 	if !next.entriesOwned || !entriesMatch(next.Children, prepared) {
 		prepared = s.prepareChildren(&next.Children, next.family)
 	}
 	dynamic := false
 	compacted := prepared[:0]
-	{
-		entryValues2 := prepared
-		for i := range entryValues2 {
-			entry := entryValues2[i]
-			child := entry.child
-			if child.Obj.Named() == id {
-				if len(compacted) == i {
-					// ReadSet retains the unfiltered inventory for lazy captures.
-					compacted = make([]admission, i, len(prepared)-1)
-					copy(compacted, prepared[:i])
-				}
-				continue
+	for i := range prepared {
+		entry := prepared[i]
+		child := &entry.child
+		childID := child.Obj.Named()
+		if childID == id {
+			if len(compacted) == i {
+				// ReadSet retains the unfiltered inventory for lazy captures.
+				compacted = make([]admission, i, len(prepared)-1)
+				copy(compacted, prepared[:i])
 			}
-			child.Productions = slices.Clone(child.Productions)
-			entry.child, entry.binding = child, next.childBinding(&child)
-			projections = projectAdmissionInput(&entry, projections, len(prepared), len(compacted))
-			if position, exists := byID[child.Obj.Named()]; exists &&
-				(child.Generated || compacted[position].child.Generated) {
-				previous := compacted[position].child
-				if child.Doc != nil && previous.Generated || previous.Doc == nil && !previous.Generated {
-					compacted[position] = entry
-				}
-				continue
-			}
-			byID[child.Obj.Named()] = len(compacted)
-			compacted = append(compacted, entry)
-			dynamic = dynamic || manifest.ProducerNeedsCandidates(child.Obj)
+			continue
 		}
+		child.Productions = slices.Clone(child.Productions)
+		entry.binding = next.childBinding(child)
+		if position, exists := byID[childID]; exists && (child.Generated || compacted[position].child.Generated) {
+			previous := &compacted[position].child
+			if child.Doc != nil && previous.Generated || previous.Doc == nil && !previous.Generated {
+				compacted[position] = entry
+			}
+			continue
+		}
+		byID[childID] = len(compacted)
+		compacted = append(compacted, entry)
+		dynamic = dynamic || manifest.ProducerNeedsCandidates(child.Obj)
 	}
-	prepared = compacted
-	return prepared, dynamic
+	return compacted, dynamic
 }
 
 func (e *Emission) childBinding(child *Child) sourceBinding {
@@ -559,18 +553,6 @@ func retainAdmissionTargets(entryValue *admission, retain func(manifest.NamedRes
 	for _, target := range entry.targets {
 		retain(entry.child.Obj.Named(), target.NamedResource)
 	}
-}
-
-func projectAdmissionInput(entry *admission, projections []ArtifactInput, preparedCount, position int) []ArtifactInput {
-	child := entry.child
-	if child.payload != nil {
-		if projections == nil {
-			projections = make([]ArtifactInput, preparedCount)
-		}
-		projections[position] = child.payload.Input(ArtifactContent | ArtifactRevision | ArtifactOrigin)
-		entry.input = &projections[position]
-	}
-	return projections
 }
 
 type coverageReferences struct {

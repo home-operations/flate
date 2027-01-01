@@ -34,9 +34,9 @@ func TestSeedBootstrapSource_NoRepository(t *testing.T) {
 	for _, kind := range []string{"absent", "gitfile", "config", "lookup"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			testutil.WriteFile(t, root, "scan.yaml", "admitted\n")
-			input, _, err := baseline.AdmitDirectory(t.Context(), root, "", manifest.WorkScope{})
+			input, _, err := baseline.Directories{}.Admit(t.Context(), root, "", manifest.WorkScope{})
 			assert.NoError(t, err)
 			d := &Session{cfg: Config{Path: root, Input: input, Store: store.New()}}
 			switch kind {
@@ -99,7 +99,7 @@ func testSeedBootstrapSourceExplicitURLsOverrideGitConfigCase(
 		want = "github.com/owner/repo"
 	}
 	if (*testCaseInput) == "retained" {
-		input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+		input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 		assert.Equal(t, err, nil)
 		d.cfg.Store.SetArtifact(manifest.BootstrapSourceID, input)
 		testutil.WriteFile(

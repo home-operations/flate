@@ -188,6 +188,8 @@ func testFetcherProviderAnonymousCaseCallback(
 		return
 	}
 	if r.Header.Get("Authorization") == "" {
+		assert.Equal(*testCaseInput.t, r.Method, http.MethodGet)
+		assert.Equal(*testCaseInput.t, r.URL.Path, "/v2/fixture/manifests/latest")
 		testCaseInput.challenges.
 			Add(1)
 		w.Header().
@@ -195,9 +197,10 @@ func testFetcherProviderAnonymousCaseCallback(
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	if strings.Contains(r.URL.Path, "/manifests/") && r.Method == http.MethodHead {
-		testCaseInput.manifests.
-			Add(1)
+	if strings.Contains(r.URL.Path, "/manifests/") {
+		assert.Equal(*testCaseInput.t, r.Method, http.MethodGet)
+		assert.Equal(*testCaseInput.t, r.URL.Path, "/v2/fixture/manifests/latest")
+		testCaseInput.manifests.Add(1)
 	}
 	(*testCaseInput.upstream).
 		Config.Handler.ServeHTTP(w, r)

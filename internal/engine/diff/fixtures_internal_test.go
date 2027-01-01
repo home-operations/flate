@@ -95,7 +95,7 @@ type fixtureChange struct {
 func publicChanges(p *prepared) []fixtureChange {
 	out := make([]fixtureChange, 0, len(p.Pairs))
 	for pair := range p.changes() {
-		change := pair.jsonChange()
+		change := pair.jsonChange(p.Subjects)
 		change.Old, change.New = nil, nil
 		out = append(out, fixtureChange{
 			Change: change, Old: manifest.DeepCopyMap(pair.Old), New: manifest.DeepCopyMap(pair.New),

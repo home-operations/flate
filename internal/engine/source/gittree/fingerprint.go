@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -25,11 +24,10 @@ import (
 )
 
 type contentFingerprint struct {
-	files atomic.Pointer[map[string]string]
-	types map[string]fs.FileMode
-	once  sync.Once
-	key   string
-	err   error
+	observations atomic.Pointer[InputObservations]
+	once         sync.Once
+	key          string
+	err          error
 }
 
 // ContentFingerprint identifies selected bytes once per stable admitted view.
@@ -53,7 +51,7 @@ func ContentFingerprint(ctx context.Context, input fs.FS) (string, error) {
 		run := false
 		content.once.Do(func() {
 			run = true
-			content.initialize(ctx, g, false, nil)
+			content.initialize(ctx, g)
 		})
 		if errors.Is(content.err, context.Canceled) || errors.Is(content.err, context.DeadlineExceeded) {
 			g.content.CompareAndSwap(content, nil)
@@ -68,65 +66,41 @@ func ContentFingerprint(ctx context.Context, input fs.FS) (string, error) {
 	}
 }
 
-func (g *FS) identifyFiles(ctx context.Context, inventory fingerprintInventory, fresh bool) error {
-	files := inventory.files
-	var v *gitView
-	subdir, origin := ".", "."
-	nodes := map[string]noder.Noder{".": nil}
-	prefix := "."
-	root := ""
-	g.fingerprintOrigin(&v, &subdir, &origin, &root)
-	if !fresh && root != "" && g.location != nil && g.location.Repository != nil && (v == nil || v.identity == "") {
-		idx, err := g.location.Repository.Storer.Index()
+func (g *FS) identifyFiles(ctx context.Context, inventory InputObservations, fresh bool) error {
+	files := inventory.Files
+	selected := g.fingerprintOrigin()
+	selected.fresh = fresh
+	if !fresh && selected.root != "" && g.location != nil && g.location.Repository != nil &&
+		(selected.git == nil || selected.git.identity == "") {
+		reader := g.location.BorrowIndexReader()
+		idx, err := reader.Storer.Index()
+		reader.Release()
 		if err != nil {
 			return fmt.Errorf("read fingerprint index: %w", err)
 		}
-		prefix, err = filepath.Rel(g.location.RepositoryRoot, root)
+		prefix, err := filepath.Rel(g.location.RepositoryRoot, selected.root)
 		if err != nil {
-			return fmt.Errorf("relate fingerprint root %q: %w", root, err)
+			return fmt.Errorf("relate fingerprint root %q: %w", selected.root, err)
 		}
-		prefix = filepath.ToSlash(prefix)
-		nodes["."] = merklefs.NewRootNodeWithOptions(
-			g.memberFilesystem(osfs.New(g.location.RepositoryRoot, osfs.WithBoundOS()), root),
-			nil,
-			merklefs.Options{Index: idx},
-		)
+		selected.prefix = filepath.ToSlash(prefix)
+		selected.nodes = map[string]noder.Noder{
+			".": merklefs.NewRootNodeWithOptions(
+				g.memberFilesystem(osfs.New(g.location.RepositoryRoot, osfs.WithBoundOS()), selected.root),
+				nil,
+				merklefs.Options{Index: idx},
+			),
+		}
 	}
-	var lookup func(string) (noder.Noder, error)
-	lookup = func(name string) (noder.Noder, error) {
-		if node, known := nodes[name]; known {
-			return node, nil
-		}
-		parent, err := lookup(path.Dir(name))
-		if parent == nil || err != nil {
-			return nil, err
-		}
-		children, err := parent.Children()
-		if err != nil {
-			return nil, fmt.Errorf("list fingerprint parent %q: %w", path.Dir(name), err)
-		}
-		for _, child := range children {
-			nodes[path.Join(path.Dir(name), child.Name())] = child
-		}
-		return nodes[name], nil
-	}
-	selected := fileIdentity{
-		git:    v,
-		origin: origin,
-		prefix: prefix,
-		lookup: lookup,
-		types:  inventory.types,
-		fresh:  fresh,
-	}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		identity, err := selected.identify(ctx, g, name)
+	for _, name := range sortedPaths(files) {
+		mode, known := inventory.Types[name]
+		identity, err := selected.identify(ctx, g, name, known && mode.IsRegular())
 		switch {
 		case fresh && errors.Is(err, fs.ErrNotExist):
 			delete(files, name)
 		case err != nil:
 			return err
 		default:
-			files[name] = manifest.Fingerprint([formatcfg.SHA1Size]byte(identity.Bytes()))
+			files[name] = identity
 		}
 	}
 	return nil
@@ -136,8 +110,8 @@ func (g *FS) identifyFiles(ctx context.Context, inventory fingerprintInventory, 
 // Returned maps MUST remain read-only.
 func (g *FS) FileDigests() map[string]string {
 	if content := g.content.Load(); content != nil {
-		if files := content.files.Load(); files != nil {
-			return *files
+		if inventory := content.observations.Load(); inventory != nil {
+			return inventory.Files
 		}
 	}
 	return nil
@@ -179,45 +153,47 @@ func (g *FS) SourcePolicy(ctx context.Context) (*sourceignore.Matcher, error) {
 	return g.sourcePolicy(ctx, "", false)
 }
 
-func (c *contentFingerprint) initialize(ctx context.Context, g *FS, fresh bool, requested []string) {
-	v, native := g.view.(*gitView)
-	inventory, err := g.fingerprintFiles(ctx, v, native, fresh || native && v.identity != "")
-
-	c.err = err
-	if c.err != nil {
+func (c *contentFingerprint) initialize(ctx context.Context, g *FS) {
+	inventory, err := g.observeInputs(ctx, false, nil)
+	if err != nil {
+		c.err = err
 		return
 	}
-
-	if requested != nil {
-		inventory.files = selectFiles(inventory.files, requested)
-	}
-	if c.err = g.identifyFiles(ctx, inventory, fresh); c.err != nil {
-		return
-	}
-	if !fresh {
-		if v, ok := g.view.(*gitView); ok && v.identity != "" {
-			c.key = v.identity
-			if len(g.membership.excluded) != 0 {
-				c.key = manifest.Fingerprint(struct {
-					Content, Excluded string
-					ExcludedPaths     []string
-				}{v.identity, g.membership.excluded.primary(), g.membership.excluded.tail()})
-			}
-		} else {
-			c.key = manifest.Fingerprint(inventory.files)
+	if v, ok := g.view.(*gitView); ok && v.identity != "" {
+		c.key = v.identity
+		if len(g.membership.excluded) != 0 {
+			c.key = manifest.Fingerprint(struct {
+				Content, Excluded string
+				ExcludedPaths     []string
+			}{v.identity, g.membership.excluded.primary(), g.membership.excluded.tail()})
 		}
+	} else {
+		c.key = manifest.Fingerprint(inventory.Files)
 	}
-	files := inventory.files
-	c.types = inventory.types
-	c.files.Store(&files)
+	c.observations.Store(&inventory)
 }
 
-func (g *FS) fingerprintFiles(ctx context.Context, v *gitView, native, observe bool) (fingerprintInventory, error) {
-	inventory := fingerprintInventory{files: map[string]string{}}
-	if observe {
-		inventory.types = map[string]fs.FileMode{}
-	}
+// InputObservations borrows selected identities and node kinds from one admitted view.
+// Both maps MUST remain read-only.
+type InputObservations struct {
+	Files map[string]string
+	Types map[string]fs.FileMode
+}
+
+func (g *FS) observeInputs(ctx context.Context, fresh bool, requested []string) (InputObservations, error) {
+	v, native := g.view.(*gitView)
 	contentParents := native && v.mode == Source
+	var inventory InputObservations
+	size := 0
+	if native {
+		size = len(v.nodes)
+	}
+	if fresh || native && v.identity != "" {
+		inventory.Types = make(map[string]fs.FileMode, size)
+	}
+	if requested == nil {
+		inventory.Files = make(map[string]string, size)
+	}
 	visit := func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -226,7 +202,6 @@ func (g *FS) fingerprintFiles(ctx context.Context, v *gitView, native, observe b
 	}
 	var err error
 	if native {
-		inventory.files = make(map[string]string, len(v.nodes))
 		for name := range v.nodes {
 			if g.excludes(name) {
 				continue
@@ -238,66 +213,101 @@ func (g *FS) fingerprintFiles(ctx context.Context, v *gitView, native, observe b
 	} else {
 		err = fs.WalkDir(g, ".", visit)
 	}
-	if !observe || !contentParents {
-		return inventory, err //nolint:wrapcheck // fingerprintFiles forwards fs.WalkDir PathError fields and callback cancellation with its partial inventory.
+	if err != nil {
+		return InputObservations{}, err //nolint:wrapcheck // Preserve fs.WalkDir path errors and cancellation.
 	}
-	// File observations retain content parents independently of admitted empty directories.
-	inventory.types["."] = fs.ModeDir
-	for name := range inventory.files {
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			inventory.types[parent] = fs.ModeDir
-		}
+	inventory.selectFiles(requested)
+	if err := g.identifyFiles(ctx, inventory, fresh); err != nil {
+		return InputObservations{}, err
 	}
-	//nolint:wrapcheck // fingerprintFiles forwards fs.WalkDir PathError fields and callback cancellation with its partial inventory.
-	return inventory, err
+	return inventory, nil
 }
 
-type fingerprintInventory struct {
-	types map[string]fs.FileMode
-	files map[string]string
-}
-
-func (i *fingerprintInventory) visit(ctx context.Context, name string, entry fs.DirEntry, contentParents bool) error {
-	if i.types != nil && (!contentParents || !entry.IsDir()) {
-		i.types[name] = entry.Type()
-	}
-	if err := ctx.Err(); err != nil || entry.IsDir() {
+func (i *InputObservations) visit(ctx context.Context, name string, entry fs.DirEntry, contentParents bool) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	i.files[name] = ""
+	directory := entry.IsDir()
+	if i.Files != nil && !directory {
+		i.Files[name] = ""
+	}
+	if i.Types == nil || contentParents && directory && name != "." {
+		return nil
+	}
+	i.Types[name] = entry.Type()
+	// Source membership includes parents of every file, even when only one body is requested.
+	if contentParents {
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if _, known := i.Types[parent]; known {
+				break
+			}
+			i.Types[parent] = fs.ModeDir
+		}
+	}
 	return nil
 }
 
-func (g *FS) fingerprintOrigin(v **gitView, subdir, origin, root *string) {
+func (g *FS) fingerprintOrigin() fileIdentity {
+	var selected fileIdentity
+	subdir := "."
 	for input := g; input != nil; {
 		switch current := input.view.(type) {
 		case *localView:
-			(*root) = filepath.Join(current.root, filepath.FromSlash((*subdir)))
-			input = nil
+			selected.root = filepath.Join(current.root, filepath.FromSlash(subdir))
+			return selected
 		case *scopedView:
-			(*subdir) = path.Join(current.path, (*subdir))
+			subdir = path.Join(current.path, subdir)
 			input = current.parent
 		case *gitView:
-			if (*v) == nil && current.commit != plumbing.ZeroHash {
-				(*v), (*origin) = current, (*subdir)
+			if selected.git == nil && current.commit != plumbing.ZeroHash {
+				selected.git, selected.origin = current, subdir
 			}
 			input, _ = current.current.(*FS)
 		default:
-			input = nil
+			return selected
 		}
 	}
+	return selected
 }
 
 type fileIdentity struct {
-	fresh          bool
-	buffer         []byte
-	types          map[string]fs.FileMode
-	git            *gitView
-	origin, prefix string
-	lookup         func(string) (noder.Noder, error)
+	fresh                bool
+	git                  *gitView
+	origin, prefix, root string
+	nodes                map[string]noder.Noder
 }
 
-func (s *fileIdentity) identify(ctx context.Context, g *FS, name string) (plumbing.Hash, error) {
+func (s *fileIdentity) loadNode(name string) error {
+	if _, known := s.nodes[name]; known {
+		return nil
+	}
+	dir := path.Dir(name)
+	if err := s.loadNode(dir); err != nil {
+		return err
+	}
+	parent := s.nodes[dir]
+	if parent == nil {
+		return nil
+	}
+	children, err := parent.Children()
+	if err != nil {
+		return fmt.Errorf("list fingerprint parent %q: %w", dir, err)
+	}
+	for _, child := range children {
+		s.nodes[path.Join(dir, child.Name())] = child
+	}
+	return nil
+}
+
+func (s *fileIdentity) identify(ctx context.Context, g *FS, name string, regular bool) (string, error) {
+	identity, err := s.blob(ctx, g, name, regular)
+	if err != nil {
+		return "", err
+	}
+	return manifest.Fingerprint([formatcfg.SHA1Size]byte(identity.Bytes())), nil
+}
+
+func (s *fileIdentity) blob(ctx context.Context, g *FS, name string, regular bool) (plumbing.Hash, error) {
 	if err := ctx.Err(); err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -309,28 +319,41 @@ func (s *fileIdentity) identify(ctx context.Context, g *FS, name string) (plumbi
 			return hasher.Sum(), nil
 		}
 	}
-	member := path.Join(s.origin, name)
-	if s.git != nil && (s.git.identity != "" || s.git.changes[member]) {
-		identity = s.git.nodes[member].hash
+	if s.git != nil {
+		member := path.Join(s.origin, name)
+		if s.git.identity != "" || s.git.changes[member] {
+			if node := s.git.nodes[member]; node != nil {
+				identity = node.hash
+			}
+		}
 	}
-	if identity == plumbing.ZeroHash {
-		node, err := s.lookup(path.Join(s.prefix, name))
-		if err != nil {
+	if identity == plumbing.ZeroHash && s.nodes != nil {
+		member := path.Join(s.prefix, name)
+		if err := s.loadNode(member); err != nil {
 			return plumbing.ZeroHash, err
 		}
-		if node != nil {
+		if node := s.nodes[member]; node != nil {
 			identity, _ = plumbing.FromBytes(node.Hash()[:formatcfg.SHA1Size])
 		}
 	}
 	if identity != plumbing.ZeroHash {
 		return identity, nil
 	}
-	return s.identifyBody(ctx, g, name)
+	return g.identifyBody(ctx, name, regular)
 }
 
-func (s *fileIdentity) identifyBody(ctx context.Context, g *FS, name string) (plumbing.Hash, error) {
-	mode, observed := s.types[name]
-	if !observed || !mode.IsRegular() {
+type identityBuffer struct {
+	hasher plumbing.Hasher
+	reader identityReader
+	bytes  [32 * 1024]byte
+}
+
+var identityBuffers = sync.Pool{New: func() any {
+	return &identityBuffer{hasher: plumbing.NewHasher(formatcfg.SHA1, plumbing.BlobObject, 0)}
+}}
+
+func (g *FS) identifyBody(ctx context.Context, name string, regular bool) (plumbing.Hash, error) {
+	if !regular {
 		data, err := g.ReadFile(name)
 		if err != nil {
 			return plumbing.ZeroHash, err
@@ -347,19 +370,21 @@ func (s *fileIdentity) identifyBody(ctx context.Context, g *FS, name string) (pl
 	if err != nil {
 		return plumbing.ZeroHash, errors.Join(err, file.Close())
 	}
-	if s.buffer == nil {
-		const bufferSize = 32 * 1024
-		s.buffer = make([]byte, bufferSize)
-	}
-	hasher := plumbing.NewHasher(formatcfg.SHA1, plumbing.BlobObject, info.Size())
-	n, err := io.CopyBuffer(hasher, identityReader{ctx: ctx, input: file}, s.buffer)
+	buffer := identityBuffers.Get().(*identityBuffer) //nolint:errcheck // The pool contains only identity buffers.
+	defer func() {
+		buffer.reader = identityReader{}
+		identityBuffers.Put(buffer)
+	}()
+	buffer.reader = identityReader{ctx: ctx, input: file}
+	buffer.hasher.Reset(plumbing.BlobObject, info.Size())
+	n, err := io.CopyBuffer(&buffer.hasher, &buffer.reader, buffer.bytes[:])
 	if err == nil && n != info.Size() {
 		err = &fs.PathError{Op: "read", Path: name, Err: io.ErrUnexpectedEOF}
 	}
 	if readErr := errors.Join(err, file.Close()); readErr != nil {
 		return plumbing.ZeroHash, readErr
 	}
-	return hasher.Sum(), nil
+	return buffer.hasher.Sum(), nil
 }
 
 //nolint:containedctx // This adapter retains cancellation only for its enclosing file read.
@@ -369,7 +394,7 @@ type identityReader struct {
 }
 
 //nolint:wrapcheck // io.Reader MUST preserve EOF and cancellation identities.
-func (r identityReader) Read(p []byte) (int, error) {
+func (r *identityReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -380,70 +405,62 @@ func (r identityReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// InputObservations borrows selected identities and node kinds from one admitted view.
-// Both maps MUST remain read-only.
-type InputObservations struct {
-	Files map[string]string
-	Types map[string]fs.FileMode
+// FreshRegular MUST use the caller's admitted membership and ignore mutable stat evidence.
+// The caller has already observed a regular file. A missing file has an empty identity.
+func (g *FS) FreshRegular(ctx context.Context, name string) (string, error) {
+	if g.excludes(name) {
+		return "", ctx.Err()
+	}
+	selected := g.fingerprintOrigin()
+	selected.fresh = true
+	identity, err := selected.identify(ctx, g, name, true)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	return identity, ctx.Err()
 }
 
-// FreshInputs MUST observe mutable bytes and membership without prior operation memos or Git stat evidence.
-// A nil observation refreshes membership and policy; captured node kinds retain the caller's admitted selection.
-// A nil request observes every file. An explicit request reads only those bodies while retaining complete node membership.
-func (g *FS) FreshInputs(
-	ctx context.Context,
-	requested []string,
-	observed map[string]fs.FileMode,
-) (InputObservations, error) {
-	if observed != nil {
-		files := make(map[string]string, len(observed))
-		for name, mode := range observed {
-			if mode.IsRegular() && !g.excludes(name) {
-				files[name] = ""
-			}
-		}
-		files = selectFiles(files, requested)
-		inventory := fingerprintInventory{files: files, types: observed}
-		if err := g.identifyFiles(ctx, inventory, true); err != nil {
-			return InputObservations{}, err
-		}
-		return InputObservations{
-			Files: files,
-			Types: observed,
-		}, ctx.Err()
+// AdmittedInputs checks file bodies against the same path set available to discovery.
+// Publication must independently recheck both membership and content with FreshInputs.
+func (g *FS) AdmittedInputs(ctx context.Context) (InputObservations, error) {
+	if v, ok := g.view.(*gitView); ok && v.identity == "" {
+		return g.observeInputs(ctx, true, nil)
 	}
+	return g.FreshInputs(ctx, nil)
+}
+
+// FreshInputs MUST observe mutable bytes, membership and policy without prior operation memos or Git stat evidence.
+// A nil request observes every file. An explicit request reads only those bodies while retaining complete node membership.
+func (g *FS) FreshInputs(ctx context.Context, requested []string) (InputObservations, error) {
 	if view, ok := g.view.(*gitView); ok && view.identity != "" {
 		if _, err := ContentFingerprint(ctx, g); err != nil {
 			return InputObservations{}, err
 		}
-		evidence := g.content.Load()
-		files := g.FileDigests()
-		files = selectFiles(files, requested)
-		return InputObservations{Files: files, Types: evidence.types}, nil
+		inventory := *g.content.Load().observations.Load()
+		inventory.selectFiles(requested)
+		return inventory, nil
 	}
 	input, err := g.freshInput(ctx, "")
 	if err != nil {
 		return InputObservations{}, err
 	}
-	var evidence contentFingerprint
-	evidence.initialize(ctx, input, true, requested)
-	if evidence.err != nil {
-		return InputObservations{}, evidence.err
-	}
-	return InputObservations{Files: *evidence.files.Load(), Types: evidence.types}, nil
+	return input.observeInputs(ctx, true, requested)
 }
 
-func selectFiles(files map[string]string, requested []string) map[string]string {
+func (i *InputObservations) selectFiles(requested []string) {
 	if requested == nil {
-		return files
+		return
 	}
 	selected := make(map[string]string, len(requested))
 	for _, name := range requested {
-		if digest, known := files[name]; known {
-			selected[name] = digest
+		if mode, known := i.Types[name]; known && !mode.IsDir() {
+			selected[name] = i.Files[name]
 		}
 	}
-	return selected
+	i.Files = selected
 }
 
 func (g *FS) freshInput(ctx context.Context, directory string) (*FS, error) {
@@ -454,11 +471,13 @@ func (g *FS) freshInput(ctx context.Context, directory string) (*FS, error) {
 		if err != nil {
 			return nil, err
 		}
-		captured := admission.membership
-		_ = admission.Close()
 		input := newLocal(v.root, true, &localPolicy{})
 		input.location = g.location
-		input.membership = captured
+		input.membership = admission.membership
+		// Only this freshness pass may reuse the detached Git directory listings.
+		local := input.view.(*localView) //nolint:errcheck // newLocal installs a localView.
+		local.repositoryRoot, local.directories = g.location.RepositoryRoot, admission.observed.directories
+		_ = admission.Close()
 		return input, nil
 	case *scopedView:
 		parentDirectory := ""
@@ -484,11 +503,13 @@ func (g *FS) freshInput(ctx context.Context, directory string) (*FS, error) {
 		opts.membership.captured = false
 		opts.policy = nil
 		if current, ok := opts.Current.(*FS); ok {
-			var err error
-			opts.Current, err = current.freshInput(ctx, directory)
+			fresh, err := current.freshInput(ctx, directory)
 			if err != nil {
 				return nil, err
 			}
+			opts.Current = fresh
+			opts.CurrentObserved = v.commit.IsZero() &&
+				slices.Equal(fresh.membership.excluded, opts.membership.excluded)
 		}
 		input, _, err := New(ctx, v.backing, v.commit, opts)
 		return input, err

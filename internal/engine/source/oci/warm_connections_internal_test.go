@@ -35,6 +35,7 @@ func TestFetcher_Freshness_WarmConnections(t *testing.T) {
 			w,
 			r,
 			testFetcherFreshnessWarmConnectionsCallbackInputs{
+				t:         t,
 				heads:     &heads,
 				manifests: &manifests,
 				layers:    &layers,
@@ -85,21 +86,22 @@ func TestFetcher_Freshness_WarmConnections(t *testing.T) {
 				l,
 				connections.Load()-beforeConnections,
 			)
-			wantLayers := int32(0)
+			wantHeads, wantContent := int32(1), int32(0)
 			if invocation == "cold" && operation == 0 {
-				wantLayers = 1
+				wantHeads, wantContent = 0, 1
 			}
 			assert.ErrorIf(
 				t,
-				h != 1 || m != wantLayers || l != wantLayers,
-				"%s operation=%d: HEAD/manifest GET/layer GET=%d/%d/%d, want 1/%d/%d",
+				h != wantHeads || m != wantContent || l != wantContent,
+				"%s operation=%d: HEAD/manifest GET/layer GET=%d/%d/%d, want %d/%d/%d",
 				invocation,
 				operation,
 				h,
 				m,
 				l,
-				wantLayers,
-				wantLayers,
+				wantHeads,
+				wantContent,
+				wantContent,
 			)
 		}
 		{
@@ -120,6 +122,7 @@ func TestFetcher_Freshness_WarmConnections(t *testing.T) {
 }
 
 type testFetcherFreshnessWarmConnectionsCallbackInputs struct {
+	t         *testing.T
 	heads     *atomic.Int32
 	manifests *atomic.Int32
 	layers    *atomic.Int32
@@ -132,15 +135,17 @@ func testFetcherFreshnessWarmConnectionsCallback(
 	testCaseInput testFetcherFreshnessWarmConnectionsCallbackInputs,
 ) {
 	switch {
-	case strings.Contains(r.URL.Path, "/manifests/") && r.Method == http.MethodHead:
-		testCaseInput.heads.
-			Add(1)
 	case strings.Contains(r.URL.Path, "/manifests/"):
-		testCaseInput.manifests.
-			Add(1)
+		assert.Equal(testCaseInput.t, r.URL.Path, "/v2/app/manifests/latest")
+		if r.Method == http.MethodHead {
+			testCaseInput.heads.Add(1)
+		} else {
+			assert.Equal(testCaseInput.t, r.Method, http.MethodGet)
+			testCaseInput.manifests.Add(1)
+		}
 	case strings.Contains(r.URL.Path, "/blobs/"):
-		testCaseInput.layers.
-			Add(1)
+		assert.Equal(testCaseInput.t, r.Method, http.MethodGet)
+		testCaseInput.layers.Add(1)
 	}
 	(*testCaseInput.handler).
 		ServeHTTP(w, r)

@@ -452,7 +452,7 @@ func TestAdmission_ChangedSourceProducerWithoutOutputEvidence(t *testing.T) {
 			c.identities = []admissionIdentity{{id: id}}
 			c.states[id] = admissionState{listed: true, changed: tc.changed, affectedKnown: true}
 
-			c.demandPendingSources()
+			c.demandPendingSources(nil)
 
 			var want []Demand
 			if tc.changed && !tc.render {

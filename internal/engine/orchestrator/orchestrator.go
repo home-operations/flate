@@ -4,7 +4,6 @@ import (
 	"context"
 	"iter"
 	"log/slog"
-	"maps"
 	"sync"
 
 	"github.com/home-operations/flate/internal/engine/controllers/artifactgenerator"
@@ -156,7 +155,7 @@ type Orchestrator struct {
 	orphans map[manifest.NamedResource]string
 
 	// Store publication MUST follow cycle replacement after releasing preflightMu.
-	preflightMu       sync.RWMutex
+	preflightMu       sync.Mutex
 	preflightFailures map[manifest.NamedResource]string
 
 	controllers base.Controllers
@@ -365,25 +364,6 @@ func (o *Orchestrator) completeBootstrap(ctx context.Context) error {
 	o.rsc.Inputs = ociFetcher
 	o.rsc.Retry = o.cfg.SourceRetry
 	return nil
-}
-
-// replacePreflightFailures replaces the current preflight-failure map
-// with failures and returns the IDs that were previously failing but
-// are no longer present in the new set (cleared entries). Must be
-// called while holding preflightMu for writing.
-func (o *Orchestrator) replacePreflightFailures(failures map[manifest.NamedResource]string) []manifest.NamedResource {
-	cleared := make([]manifest.NamedResource, 0, len(o.preflightFailures))
-	for id := range o.preflightFailures {
-		if _, stillFailed := failures[id]; !stillFailed {
-			cleared = append(cleared, id)
-		}
-	}
-	if len(failures) == 0 {
-		o.preflightFailures = nil
-		return cleared
-	}
-	o.preflightFailures = maps.Clone(failures)
-	return cleared
 }
 
 func configureSourceFetchers(controller *sourcectrl.Controller, cfg *Config, trees *kustomize.TreeCache) {

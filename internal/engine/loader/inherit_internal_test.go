@@ -39,7 +39,9 @@ func TestAdmit_UnchangedInputs(t *testing.T) {
 	assert.NoError(t, l.Admit(t.Context(), root))
 	before := l.Kustomizations()
 	assert.Equal(t, len(before), 4)
-	for _, child := range before {
+	for _, owner := range before {
+		id := owner.Named()
+		child := l.IndexedObject(id, l.Index.Records[id])
 		assert.FatalIf(
 			t,
 			child.Doc == nil || child.Doc["spec"].(map[string]any)["path"] != "./app",
@@ -53,7 +55,7 @@ func TestAdmit_UnchangedInputs(t *testing.T) {
 	assert.FatalIf(t, allocs > 3, "unchanged admission repeated scope work: %.0f allocations", allocs)
 	assert.FatalIf(
 		t,
-		!slices.EqualFunc(l.Kustomizations(), before, func(a, b store.Child) bool { return a.Obj == b.Obj }),
+		!slices.Equal(l.Kustomizations(), before),
 		"%v",
 		"unchanged admission replaced peer identities",
 	)
@@ -187,9 +189,9 @@ func TestAdmit_ContextualNamespaceReusesOwners(t *testing.T) {
 	assert.NoError(t, l.Admit(t.Context(), root))
 	assert.Equal(t, l.construction, generation)
 	after := l.kustomizations()
-	assert.Equal(t, slices.EqualFunc(before, after, func(a, b store.Child) bool { return a.Obj == b.Obj }), true)
+	assert.Equal(t, slices.Equal(before, after), true)
 	for _, child := range after {
-		assert.Equal(t, child.Obj.Named().Namespace, "apps")
-		assert.Equal(t, st.GetDeclaration(child.Obj.Named()) == nil, true)
+		assert.Equal(t, child.Namespace, "apps")
+		assert.Equal(t, st.GetDeclaration(child.Named()) == nil, true)
 	}
 }

@@ -156,7 +156,6 @@ type RootOwnerFacts struct {
 
 // RootSourceSupport captures authority from one source generation.
 type RootSourceSupport struct {
-	Source    manifest.NamedResource
 	Allowed   bool
 	Available bool
 	Path      string
@@ -199,14 +198,24 @@ func RootRecordFrom(record *manifest.DiscoveryRecord) RootRecord {
 
 // RootEvidence combines immutable discovery facts with captured current support.
 type RootEvidence struct {
+	rootSupport
+
 	Native            *NativeRootFacts
 	Identity          manifest.NamedResource
-	Record            RootRecord
 	StaticRecord      *RootRecord
 	Occurrence        OccurrenceFacts
-	Scope             RootScopeFacts
 	InitialScope      *RootScopeFacts
 	InitialOccurrence *OccurrenceFacts
+	PreparedRoot      string
+	EntryScope        *EntryScope
+	BuiltChild        store.Child
+	BuiltCurrent      bool
+}
+
+// Only these fields can change when selection enriches the physical evidence.
+type rootSupport struct {
+	Record            RootRecord
+	Scope             RootScopeFacts
 	Productions       []manifest.Production
 	LiveProductions   []manifest.Production
 	Declaration       manifest.BaseManifest
@@ -219,10 +228,6 @@ type RootEvidence struct {
 	DeclarationSource string
 	Captured          bool
 	Stale             bool
-	PreparedRoot      string
-	EntryScope        *EntryScope
-	BuiltChild        store.Child
-	BuiltCurrent      bool
 }
 
 // References yields the occurrence's references in its effective namespace.

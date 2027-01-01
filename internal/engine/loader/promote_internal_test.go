@@ -404,7 +404,7 @@ func TestRegisterBuilt_SharedInputs(t *testing.T) {
 			docs := builtObjectsForTest(t, manifesttest.YAML(generator))
 			record, _ := l.builtRecord(
 				&BuiltInput{Root: root, Source: manifest.BootstrapSourceID},
-				docs[0].Obj,
+				&docs[0],
 				&builtInputs{
 					inputs: []string{"generator.yaml", "value.txt"},
 					shared: []string{"value.txt"},

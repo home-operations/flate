@@ -33,8 +33,7 @@ func (l *Loader) buildProductions(
 	var generators []generatorRecord
 	incomplete := map[manifest.NamedResource][]string{}
 	var declarations productionDeclarations
-	prepared := map[string][]store.Child{}
-	preparedOwners := map[manifest.NamedResource]manifest.NamedResource{}
+	prepared := map[string][]manifest.BaseManifest{}
 	pinned := l.pinnedProductionOwners()
 	remaining := map[string]struct{}{}
 	l.scanRemainingGenerators(b, remaining)
@@ -52,7 +51,7 @@ func (l *Loader) buildProductions(
 			return nil
 		}
 		if l.documents.cache[v.file].selected {
-			l.recordPreparedProductions(b, &v, prepared[v.coordinate], preparedOwners)
+			l.recordPreparedProductions(b, &v, prepared[v.coordinate])
 			return nil
 		}
 		if v.document != nil {
@@ -61,7 +60,7 @@ func (l *Loader) buildProductions(
 		}
 		return declarations.recordVisit(ctx, l, b, new(v))
 	}
-	l.prepareBuiltProductions(b, repoRoot, prepared, preparedOwners)
+	l.prepareBuiltProductions(b, repoRoot, prepared)
 	if err := declarations.recordContributions(ctx, l, b, record); err != nil {
 		return err
 	}
@@ -167,6 +166,7 @@ type graphVisit struct {
 	document           *types.Kustomization
 	readable           bool
 	membershipOnly     bool
+	qualifyData        bool
 }
 
 func (v *graphVisit) resourceAt(file string) bool {
@@ -506,8 +506,7 @@ func (b *selfProduceBuilder) recordApplication(l *Loader, declaration *producerD
 		return
 	}
 	relative, _ := filepath.Rel(l.SourceRoot, l.entryPath)
-	entry := manifest.NewEntryKustomization(manifest.BootstrapSourceID, filepath.ToSlash(relative), manifest.NamedResource{}).
-		Named()
+	entry := manifest.EntryKustomizationID(manifest.BootstrapSourceID, filepath.ToSlash(relative))
 	production := manifest.Production{
 		Owner:       declaration.visit.owner,
 		Declaration: declaration.identity,

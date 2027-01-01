@@ -13,9 +13,12 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// AdmitDirectory resolves disk coordinates before constructing a direct reader.
+// Directories shares one checkout admission across the scan paths of a single invocation.
+type Directories map[string]*store.SourceArtifact
+
+// Admit resolves disk coordinates before constructing a direct reader.
 // Synthetic labels belong to already admitted inputs and MUST bypass this path.
-func AdmitDirectory(
+func (d Directories) Admit(
 	ctx context.Context,
 	path, root string,
 	scope manifest.WorkScope,
@@ -31,12 +34,38 @@ func AdmitDirectory(
 	if err != nil {
 		return nil, "", err
 	}
-	directory, err := admitLocation(ctx, location, scope)
+	input, err := d.input(ctx, location, scope)
 	if err != nil {
 		return nil, "", err
 	}
+	return input, location.ScanPath, nil
+}
+
+func (d Directories) input(
+	ctx context.Context,
+	location *gitrepo.Location,
+	scope manifest.WorkScope,
+) (*store.SourceArtifact, error) {
+	if input := d[location.ContentRoot]; input != nil && location.LookupErr == nil {
+		if err := checkScanRoot(location); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := statScanPath(location.ScanPath); err != nil {
+			return nil, err
+		}
+		return input, nil
+	}
+	directory, err := admitLocation(ctx, location, scope)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = directory.Close() }()
-	return directory.Artifact(), location.ScanPath, nil
+	input := directory.Artifact()
+	d[location.ContentRoot] = input
+	return input, nil
 }
 
 func admitLocation(
@@ -44,12 +73,8 @@ func admitLocation(
 	location *gitrepo.Location,
 	scope manifest.WorkScope,
 ) (*gittree.Directory, error) {
-	if !safepath.Contains(location.ContentRoot, location.ScanPath) {
-		return nil, manifest.NewError(
-			manifest.ErrInput,
-			nil,
-			fmt.Sprintf("input path %q is outside the source root at %q", location.ScanPath, location.ContentRoot),
-		)
+	if err := checkScanRoot(location); err != nil {
+		return nil, err
 	}
 	work := scope.Record(manifest.WorkAcquisition, location.ContentRoot)
 	work.Add(&manifest.WorkCounts{Attempts: 1, LocalAcquisitions: 1})
@@ -61,9 +86,27 @@ func admitLocation(
 		}
 		return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("input path %q: %w", location.ScanPath, err), "")
 	}
-	if _, err := os.Stat(location.ScanPath); err != nil {
+	if err := statScanPath(location.ScanPath); err != nil {
 		_ = directory.Close()
-		return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("input path %q: %w", location.ScanPath, err), "")
+		return nil, err
 	}
 	return directory, nil
+}
+
+func checkScanRoot(location *gitrepo.Location) error {
+	if !safepath.Contains(location.ContentRoot, location.ScanPath) {
+		return manifest.NewError(
+			manifest.ErrInput,
+			nil,
+			fmt.Sprintf("input path %q is outside the source root at %q", location.ScanPath, location.ContentRoot),
+		)
+	}
+	return nil
+}
+
+func statScanPath(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return manifest.NewError(manifest.ErrInput, fmt.Errorf("input path %q: %w", path, err), "")
+	}
+	return nil
 }

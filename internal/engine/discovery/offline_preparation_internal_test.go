@@ -322,7 +322,7 @@ func preparationFailure(t *testing.T, session *Session, owner *manifest.Kustomiz
 
 func TestAdvance_RestrictedLookupWaitsForSubstitution(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	entry := filepath.Join(root, "package", "leaf", "selected")
 	testutil.WriteFile(t, root, "package/kustomization.yaml",
 		manifesttest.Resources("leaf/selected/inside.yaml", "leaf/outside.yaml"))

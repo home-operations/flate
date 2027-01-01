@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -41,13 +42,22 @@ func comparisonInputs(delta *change.Set, slot comparisonSlot) iter.Seq2[manifest
 
 func (c *admissionClosure) sources(id manifest.NamedResource) iter.Seq[manifest.NamedResource] {
 	return func(yield func(manifest.NamedResource) bool) {
+		incoming := c.incoming(id).Obj != nil
 		var record manifest.DiscoveryRecord
-		if c.incoming(id).Obj != nil {
+		switch {
+		case incoming:
 			record = c.record(id)
-		} else {
+		case len(c.accepted) != 0:
 			record = c.contentRecord(id)
+		default:
+			var indexed bool
+			record, indexed = c.indexedRecord(id)
+			if roots := c.recordRoots(id, &record, indexed); len(roots.paths) != 0 {
+				yield(roots.source)
+				return
+			}
 		}
-		if len(record.ContentRoots) != 0 && c.incoming(id).Obj == nil {
+		if !incoming && len(record.ContentRoots) != 0 {
 			for source := range record.ContentRoots {
 				if !yield(source) {
 					return
@@ -59,32 +69,30 @@ func (c *admissionClosure) sources(id manifest.NamedResource) iter.Seq[manifest.
 	}
 }
 
-func (c *admissionClosure) sourceFiles(source manifest.NamedResource) iter.Seq[string] {
+func (f *SourceFacts) indexedFiles(work *manifest.WorkRecord) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		evidence := c.boundSource(source)
-		if evidence.Delta == nil {
+		if f.Delta == nil {
 			return
 		}
-		for _, file := range evidence.Files {
-			c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{FileEntries: 1})
-			if file.Indexed == "" {
-				continue
-			}
-			if !yield(file.Indexed) {
+		for _, file := range f.Files {
+			work.Add(&manifest.WorkCounts{FileEntries: 1})
+			if file.Indexed != "" && !yield(file.Indexed) {
 				return
 			}
 		}
 	}
 }
 
-func (c *admissionClosure) seedChangedReaders(file string) {
+func (c *admissionClosure) seedChangedReaders(file string, work *manifest.WorkRecord) {
 	index := c.facts.SelectionIndex()
 	direct := index.Readers[file]
 	for i := range direct {
+		work.Add(&manifest.WorkCounts{ReaderEdges: 1})
 		c.seedChangedReader(&direct[i], file, true)
 	}
 	for reader := range index.ReadersOfFile(path.Dir(file)) {
 		if !reader.Exact {
+			work.Add(&manifest.WorkCounts{ReaderEdges: 1})
 			c.seedChangedReader(&reader, file, false)
 		}
 	}
@@ -183,7 +191,6 @@ func (c *admissionClosure) demandMaterialization(id manifest.NamedResource) {
 }
 
 func (c *admissionClosure) seedChangedReader(reader *manifest.FileReader, file string, exactFile bool) {
-	c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{ReaderEdges: 1})
 	if !c.changedClaim(reader, file, exactFile) {
 		return
 	}
@@ -230,60 +237,89 @@ func (c *admissionClosure) boundReaderSource(reader *manifest.FileReader, indexe
 	return evidence
 }
 
-func (c *admissionClosure) changedClaim(readerValue *manifest.FileReader, file string, indexed bool) bool {
-	reader := *readerValue
-
-	evidence := c.boundReaderSource(&reader, indexed)
-	delta, input, paired := evidence.Delta, evidence.Input, evidence.Paired
-	if delta == nil {
+func (c *admissionClosure) changedClaim(reader *manifest.FileReader, file string, indexed bool) bool {
+	evidence := c.boundReaderSource(reader, indexed)
+	if evidence.Delta == nil || !evidence.Paired && c.record(reader.Reader).Pinned {
 		return false
 	}
-	if !paired && c.record(reader.Reader).Pinned {
+	comparison := c.fileChanged(evidence, file)
+	if !comparison.changed || !c.readerContentChanged(reader) {
 		return false
 	}
-	if !c.fileChanged(evidence, file).changed {
-		return false
+	if indexed || c.directReaderChanged(reader.Reader, file, evidence.Delta) {
+		return true
 	}
-	contentChanged := func(reader manifest.FileReader) bool {
-		if reader.Declaration == (manifest.NamedResource{}) {
-			return true
-		}
-		if comparison := c.declarationChanged(
-			reader.Declaration,
-			c.object(reader.Declaration),
-			false,
-		); comparison.Known &&
-			!comparison.Changed {
+	record := c.contentRecord(reader.Reader)
+	roots, known := record.ContentRoots[reader.Source]
+	if !known {
+		return true
+	}
+	relative := comparison.path
+	if !evidence.Paired && evidence.Input != nil {
+		relative, known = evidence.Input.SourcePath(c.context.Root, file)
+		if !known {
 			return false
 		}
-		object := c.object(reader.Reader)
-		matched := false
-		for ref := range c.references(reader.Reader, object) {
-			if ref.Ordering || ref.NamedResource != reader.Declaration ||
-				!c.reverse(reader.Reader, object, &ref) {
-				continue
-			}
-			matched = true
-			if comparison := c.outputChanged(reader.Reader, new(ref), object); !comparison.Known || comparison.Changed {
-				return true
-			}
-		}
-		return !matched
 	}
-	return c.completeChangedClaim(
-		&completeChangedClaimState{
-			reader:         &reader,
-			file:           &file,
-			delta:          &delta,
-			input:          &input,
-			contentChanged: &contentChanged,
-			indexed:        indexed,
-		},
-	)
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return root == "." || root == "" || manifest.HasEnvsubstReference(root) || relative == root ||
+			strings.HasPrefix(relative, strings.TrimSuffix(root, "/")+"/")
+	})
+}
+
+func (c *admissionClosure) readerContentChanged(reader *manifest.FileReader) bool {
+	if reader.Declaration == (manifest.NamedResource{}) {
+		return true
+	}
+	comparison := c.declarationChanged(reader.Declaration, c.object(reader.Declaration), false)
+	if comparison.Known && !comparison.Changed {
+		return false
+	}
+	object := c.object(reader.Reader)
+	matched := false
+	for ref := range c.references(reader.Reader, object) {
+		if ref.Ordering || ref.NamedResource != reader.Declaration || !c.reverse(reader.Reader, object, &ref) {
+			continue
+		}
+		matched = true
+		if comparison := c.outputChanged(reader.Reader, &ref, object); !comparison.Known || comparison.Changed {
+			return true
+		}
+	}
+	return !matched
+}
+
+func (c *admissionClosure) directReaderChanged(id manifest.NamedResource, file string, delta *change.Set) bool {
+	readers := c.facts.SelectionIndex().Readers[file]
+	if len(readers) == 0 {
+		return false
+	}
+	work := c.objects.WorkScope().Admission()
+	if len(readers) > 1 {
+		first := sort.Search(len(readers), func(i int) bool {
+			work.Add(&manifest.WorkCounts{ReaderEdges: 1})
+			return readers[i].Reader.Compare(id) >= 0
+		})
+		readers = readers[first:]
+	}
+	for i := range readers {
+		actual := &readers[i]
+		work.Add(&manifest.WorkCounts{ReaderEdges: 1})
+		if actual.Reader != id {
+			break
+		}
+		if c.readerContentChanged(actual) && c.boundReaderSource(actual, true).Delta == delta {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *admissionClosure) changedInput(consumer, dependency manifest.NamedResource) bool {
 	changes := c.proposal.Request.Changes
+	if changes == nil {
+		return false
+	}
 	slot := c.comparisonSlot(dependency)
 	for source := range changes.InputSources(slot.id) {
 		if c.comparisonInputChanged(consumer, dependency, c.boundSource(source), slot) {
@@ -378,52 +414,6 @@ func (c *admissionClosure) reverse(
 		}
 	}
 	return false
-}
-
-type completeChangedClaimState struct {
-	reader         *manifest.FileReader
-	file           *string
-	delta          **change.Set
-	input          **store.SourceArtifact
-	contentChanged *func(reader manifest.FileReader) bool
-	indexed        bool
-}
-
-func (c *admissionClosure) completeChangedClaim(scope *completeChangedClaimState) bool {
-	if !(*scope.contentChanged)((*scope.reader)) {
-		return false
-	}
-	if scope.indexed {
-		return true
-	}
-	readers := c.facts.SelectionIndex().Readers[*scope.file]
-	for i := range readers {
-		actual := &readers[i]
-		c.objects.WorkScope().Admission().Add(&manifest.WorkCounts{ReaderEdges: 1})
-		if actual.Reader == scope.reader.Reader {
-			if !(*scope.contentChanged)(*actual) {
-				continue
-			}
-			if c.boundReaderSource(actual, true).Delta == (*scope.delta) {
-				return true
-			}
-		}
-	}
-	record := c.contentRecord(scope.reader.Reader)
-	if roots, known := record.ContentRoots[scope.reader.Source]; known {
-		if (*scope.input) != nil {
-			relative, known := (*scope.input).SourcePath(c.context.Root, *scope.file)
-			if !known {
-				return false
-			}
-			(*scope.file) = relative
-		}
-		return slices.ContainsFunc(roots, func(root string) bool {
-			return root == "." || root == "" || manifest.HasEnvsubstReference(root) || (*scope.file) == root ||
-				strings.HasPrefix((*scope.file), strings.TrimSuffix(root, "/")+"/")
-		})
-	}
-	return true
 }
 
 func (*admissionClosure) objectSource(

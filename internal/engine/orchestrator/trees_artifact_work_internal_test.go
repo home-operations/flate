@@ -83,12 +83,7 @@ func TestQualifyReaders_StandaloneCommitSource(t *testing.T) {
 
 func TestRenderTrees_ArtifactInputCurrentSelection(t *testing.T) {
 	t.Parallel()
-	generator := manifest.NamedResource{
-		Group:     watcherv1.GroupVersion.Group,
-		Kind:      watcherv1.ArtifactGeneratorKind,
-		Namespace: "apps",
-		Name:      "generator",
-	}
+	generator := artifactWorkGeneratorID()
 	artifact := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
 		Kind:      manifest.KindExternalArtifact,
@@ -169,14 +164,130 @@ func TestRenderTrees_ArtifactInputCurrentSelection(t *testing.T) {
 	}
 }
 
+type generatedReaderCase struct {
+	name                                              string
+	siblingOutput, providerNamespace, targetNamespace string
+	sole                                              bool
+}
+
+func TestRenderTrees_NamedGeneratedSourceReader(t *testing.T) {
+	t.Parallel()
+	consumer := testutil.KustomizationID("apps", "consumer")
+	for _, tc := range []generatedReaderCase{
+		{name: "direct"},
+		{name: "generated input", siblingOutput: "relay", providerNamespace: "infra"},
+		{name: "competing generator", siblingOutput: "generated", providerNamespace: "apps"},
+		{name: "provider in another namespace", siblingOutput: "generated", providerNamespace: "infra"},
+		{
+			name: "generator targeting another namespace", siblingOutput: "generated",
+			providerNamespace: "infra", targetNamespace: "infra",
+		},
+		{name: "patched generator", siblingOutput: "unpatched", providerNamespace: "apps"},
+		{name: "competing template", siblingOutput: "{workload}", providerNamespace: "infra", targetNamespace: "infra"},
+		{name: "sole template", siblingOutput: "{workload}", providerNamespace: "infra", targetNamespace: "infra", sole: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values := []string{"old", "new"}
+			trees := make([]Tree, len(values))
+			for side, value := range values {
+				direct := value
+				if tc.siblingOutput != "" {
+					direct = "unchanged"
+				}
+				tree := artifactWorkTree(t, direct, manifest.TreeSide(side))
+				bootstrap := manifesttest.KustomizationFrom(
+					"apps", "bootstrap", "./flux", manifesttest.GitSource("", "missing"),
+				)
+				testutil.WriteManifests(t, tree.RepoRoot, "flux/bootstrap.yaml", bootstrap)
+				resources := []string{"bootstrap.yaml", "generator.yaml", "consumer.yaml"}
+				if tc.siblingOutput != "" {
+					tc.writeCompetingGenerator(t, tree.RepoRoot, value)
+					resources = append(resources, "sibling.yaml")
+				}
+				testutil.WriteFile(t, tree.RepoRoot, "flux/kustomization.yaml", manifesttest.Resources(resources...))
+				trees[side] = tree
+			}
+			for _, inputs := range [][]Tree{trees[1:], trees} {
+				runs, err := renderTreesForTest(t.Context(), t, inputs, Config{
+					Concurrency: 2,
+					Selection: selection.Request{
+						Changed: len(inputs) == 2,
+						Roots:   []manifest.NamedResource{consumer},
+					},
+				})
+				assert.NoError(t, err)
+				assert.Equal(t, len(runs), len(inputs))
+				for _, run := range runs {
+					assert.NoError(t, run.Err)
+					docs := outputByParent(run.Result.Manifests)[consumer]
+					assert.FatalIf(t, len(docs) != 1, "got %d generated documents, want one", len(docs))
+					assert.Diff(t, docs[0]["data"], map[string]any{"value": values[run.ID.Side]})
+				}
+			}
+		})
+	}
+}
+
+func (tc *generatedReaderCase) writeCompetingGenerator(t *testing.T, root, value string) {
+	t.Helper()
+	sibling := artifactWorkGenerator("sibling")
+	sibling.Name = "sibling"
+	if tc.sole {
+		testutil.WriteManifests(t, root, "flux/generator.yaml", artifactWorkGenerator("unrelated"))
+	}
+	if tc.siblingOutput == "relay" {
+		generator := artifactWorkGenerator("generated")
+		generator.Spec.Sources[0].Name = tc.siblingOutput
+		generator.Spec.Sources[0].Kind = sourcev1.ExternalArtifactKind
+		generator.Spec.OutputArtifacts[0].Copy = []watcherv1.CopyOperation{{From: "@repo/**", To: "@artifact/"}}
+		first := generator.DeepCopy()
+		first.Name = "bridge"
+		first.Spec.OutputArtifacts[0].Name = "middle"
+		generator.Spec.Sources[0].Name = "middle"
+		testutil.WriteManifests(t, root, "flux/generator.yaml", first, generator)
+	}
+	if tc.siblingOutput == "{workload}" {
+		sibling.Spec.PathPattern = "@repo/parents/{sibling}"
+		sibling.Spec.OutputArtifacts[0].Name = "{sibling}"
+		testutil.WriteFile(t, root, "parents/sibling/marker", "sibling")
+	}
+	sibling.Spec.OutputArtifacts[0].Copy = []watcherv1.CopyOperation{
+		{From: "@repo/sibling/**", To: "@artifact/"},
+	}
+	owner := manifesttest.KustomizationFrom(
+		tc.providerNamespace, "provider", "./producer", kustomizev1.CrossNamespaceSourceReference{
+			Kind: sourcev1.ExternalArtifactKind, Name: sibling.Name, Namespace: sibling.Namespace,
+		},
+	)
+	owner.Spec.TargetNamespace = tc.targetNamespace
+	testutil.WriteManifests(t, root, "flux/sibling.yaml", sibling, owner)
+	output := tc.siblingOutput
+	winner := artifactWorkGenerator(output)
+	winner.Name = "winner"
+	if output == "{workload}" {
+		winner.Spec.PathPattern = "@repo/pattern/{workload}"
+		testutil.WriteFile(t, root, "pattern/generated/marker", "generated")
+	}
+	winner.Spec.Sources[0].Namespace = "apps"
+	winner.Spec.OutputArtifacts[0].Namespace = "apps"
+	winner.Spec.OutputArtifacts[0].Copy = []watcherv1.CopyOperation{{From: "@repo/winner/**", To: "@artifact/"}}
+	testutil.WriteManifests(t, root, "sibling/producer/generator.yaml", winner)
+	recipe := types.Kustomization{Resources: []string{"generator.yaml"}}
+	if output == "unpatched" {
+		winner.Spec.OutputArtifacts[0].Name = "generated"
+		recipe.Patches = []types.Patch{{Patch: manifesttest.YAML(winner)}}
+	}
+	testutil.WriteFile(t, root, "sibling/producer/kustomization.yaml", manifesttest.YAML(recipe))
+	testutil.WriteFile(t, root, "winner/app/app/package/kustomization.yaml", manifesttest.Resources("cm.yaml"))
+	testutil.WriteManifests(t, root, "winner/app/app/package/cm.yaml", manifesttest.ConfigMap(
+		"apps", "generated-output", map[string]string{"value": value},
+	))
+}
+
 func TestRenderTrees_ArtifactInputUnreadCopy(t *testing.T) {
 	t.Parallel()
-	generator := manifest.NamedResource{
-		Group:     watcherv1.GroupVersion.Group,
-		Kind:      watcherv1.ArtifactGeneratorKind,
-		Namespace: "apps",
-		Name:      "generator",
-	}
+	generator := artifactWorkGeneratorID()
 	trees := make([]Tree, 2)
 	for side, value := range []string{"old", "new"} {
 		trees[side] = artifactWorkTree(t, "old", manifest.TreeSide(side))
@@ -296,12 +407,9 @@ func assertArtifactRemoval(
 		want := manifest.WorkCounts{Attempts: 1, Completed: 1}
 		docs := outputByParent(run.Result.Manifests)[consumer]
 		status, _ := r.stores[side].GetStatus(consumer)
+		assert.Equal(t, workCounts(run.Result.Work, generator, manifest.WorkEvaluation), want)
 		if manifest.TreeSide(side) == missing {
 			assert.Equal(t, run.Err != nil, true)
-			assert.Equal(
-				t, workCounts(run.Result.Work, generator, manifest.WorkEvaluation),
-				manifest.WorkCounts{Attempts: 2, Completed: 2},
-			)
 			assert.Equal(t, workCounts(run.Result.Work, consumer, manifest.WorkKustomize), manifest.WorkCounts{})
 			assert.Equal(t, len(docs), 0)
 			assert.Equal(t, status.Outcome(), store.OutcomeBlocked)
@@ -309,7 +417,6 @@ func assertArtifactRemoval(
 			continue
 		}
 		assert.NoError(t, run.Err)
-		assert.Equal(t, workCounts(run.Result.Work, generator, manifest.WorkEvaluation), want)
 		assert.Equal(t, workCounts(run.Result.Work, consumer, manifest.WorkKustomize), want)
 		assert.Equal(t, len(docs), 1)
 		assert.Diff(t, docs[0]["data"], map[string]any{"value": "old"})
@@ -333,6 +440,15 @@ func (c *artifactInventoryControl) ReconcileNode(
 		c.before(ctx)
 	})
 	return c.reconcileController.ReconcileNode(ctx, id, level, previous)
+}
+
+func artifactWorkGeneratorID() manifest.NamedResource {
+	return manifest.NamedResource{
+		Group:     watcherv1.GroupVersion.Group,
+		Kind:      watcherv1.ArtifactGeneratorKind,
+		Namespace: "apps",
+		Name:      "generator",
+	}
 }
 
 func artifactWorkGenerator(output string) *watcherv1.ArtifactGenerator {
@@ -422,12 +538,7 @@ func assertArtifactSelection(t *testing.T, trees []Tree, full [2]*Result) {
 	consumer := testutil.KustomizationID("apps", "consumer")
 	second := testutil.KustomizationID("apps", "second")
 	unrelated := testutil.KustomizationID("apps", "unrelated")
-	generator := manifest.NamedResource{
-		Group:     watcherv1.GroupVersion.Group,
-		Kind:      watcherv1.ArtifactGeneratorKind,
-		Namespace: "apps",
-		Name:      "generator",
-	}
+	generator := artifactWorkGeneratorID()
 	artifact := manifest.NamedResource{
 		Group:     manifest.SourceDomain,
 		Kind:      manifest.KindExternalArtifact,

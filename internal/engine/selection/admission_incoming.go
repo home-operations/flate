@@ -184,7 +184,7 @@ func (c *admissionClosure) sourceRole(id manifest.NamedResource, role admissionR
 		targetRole := c.role(target)
 		needed := targetRole.needed && !targetRole.evaluationOnly(c.decision.changedOnly)
 		if !needed || record.BuilderOwner != (manifest.NamedResource{}) ||
-			!c.coversDeclaration(new(rootOwnerFact(incoming.Obj, c.rootReader())), target, targetedClaimScope) {
+			!c.coversDeclaration(new(c.prospectiveOwner(incoming.Obj)), target, targetedClaimScope) {
 			continue
 		}
 		evidence := c.declarationEvidence(target, nil)
@@ -327,20 +327,37 @@ func (c *admissionClosure) namespaceProductionDemand(id manifest.NamedResource) 
 	if _, _, applies := object.SourcePath(); !applies {
 		return false
 	}
-	namespaceSelected := manifest.KindOf(object).Parent &&
-		slices.ContainsFunc(c.session.request.Roots, func(root manifest.NamedResource) bool {
-			return root.Name == "" && root.Namespace != "" && object.EmissionPolicy().MatchesNamespace(root)
-		})
-	if !namespaceSelected {
+	if !manifest.KindOf(object).Parent {
 		return false
 	}
 	neededProducer := slices.ContainsFunc(c.productions(id), func(p manifest.Production) bool {
 		return p.Owner != (manifest.NamedResource{}) && c.role(p.Owner).needed
 	})
-	if !neededProducer {
+	if !neededProducer || !slices.ContainsFunc(c.session.request.Roots, func(root manifest.NamedResource) bool {
+		return root.Name == "" && root.Namespace != "" && object.EmissionPolicy().MatchesNamespace(root) &&
+			(!root.KindInfo().Runnable || c.mayProduceRunnable(id, nil))
+	}) {
 		return false
 	}
-	return !c.session.request.Changed || c.affected(id, c.object(id)) || c.changedInput(id, id)
+	return !c.session.request.Changed || c.affected(id, object) || c.changedInput(id, id)
+}
+
+func (c *admissionClosure) initialDeclarations() iter.Seq2[manifest.NamedResource, manifest.DiscoveryRecord] {
+	index := c.facts.SelectionIndex()
+	if c.decision.execution || index == nil || len(c.states) >= len(index.Records) {
+		return index.Files()
+	}
+	// Before execution only the current admission can demand a declaration.
+	return func(yield func(manifest.NamedResource, manifest.DiscoveryRecord) bool) {
+		for id := range c.states {
+			if !c.states[id].role.needed {
+				continue
+			}
+			if record := index.Records[id]; record.File != "" && !yield(id, record) {
+				return
+			}
+		}
+	}
 }
 
 func (c *admissionClosure) coveredDeclarations(
@@ -348,7 +365,7 @@ func (c *admissionClosure) coveredDeclarations(
 	path string,
 ) iter.Seq2[manifest.NamedResource, manifest.DiscoveryRecord] {
 	if c.catalog == nil {
-		return c.facts.SelectionIndex().Files()
+		return c.initialDeclarations()
 	}
 	return func(yield func(manifest.NamedResource, manifest.DiscoveryRecord) bool) {
 		delta, input, _ := c.delta(source)

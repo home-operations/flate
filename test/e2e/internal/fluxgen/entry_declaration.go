@@ -7,6 +7,7 @@ import (
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
 	"github.com/go-git/go-git/v6/plumbing"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	corev1 "k8s.io/api/core/v1"
@@ -66,10 +67,13 @@ func (r *entryScope) projectedDeclaration(tb testing.TB, role uint64) {
 			r.build(nil, "", &CLIProperty{Stdout: new(documentStream(tb, current.documents))})
 		}
 		r.invoke(cmd.diff(route, ""), &CLIProperty{Stdout: delta})
-		if role == layerPath {
+		if role == layerPath || role == layerReplacedPath || role == layerFluxPath {
 			ks := *cmd
 			ks.Target = "ks"
 			r.invoke(ks.diff(route, ""), &CLIProperty{Stdout: delta})
+			if role != layerPath {
+				return
+			}
 			r.invoke(
 				ks.step(testVerb, cliScope{}),
 				&CLIProperty{Stdout: passedTests(e.owner.identity(), r.app.identity(), r.peer.identity())},
@@ -82,13 +86,13 @@ func (e *entryTree) layer(tb testing.TB, role uint64, side Side) packageState {
 	tb.Helper()
 	parent, child := &e.app, &e.peer
 	input := child.Name + ".yaml"
+	owner := fluxKustomization(parent, e.source)
 	leaf := fluxKustomization(child, e.source)
 	full := parent.ownedDocument(tb, leaf)
-	files := map[string]string{
-		path.Join(e.anchor, parent.Name+".yaml"): manifesttest.YAML(fluxKustomization(parent, e.source)),
-		path.Join(e.value, kustFile):             manifesttest.Resources(input),
-	}
-	if role != layerSite {
+	files := map[string]string{path.Join(e.value, kustFile): manifesttest.Resources(input)}
+	if role == layerReplacedPath || role == layerFluxPath {
+		files[path.Join(e.anchor, input)] = manifesttest.YAML(localGitRepository(e.source))
+	} else if role != layerSite {
 		dir := e.anchor
 		if role == layerPath {
 			dir = path.Join(e.anchor, e.owner.Name)
@@ -107,6 +111,20 @@ func (e *entryTree) layer(tb testing.TB, role uint64, side Side) packageState {
 	case layerChart:
 		delete(files, path.Join(e.value, kustFile))
 		index.Resources[0] = path.Join(index.Resources[0], input)
+	case layerReplacedPath, layerFluxPath:
+		patch := recipePatch(leaf.Kind, leaf.Name, replaceOperation("/spec/path", leaf.Spec.Path))
+		if role == layerFluxPath {
+			owner.Spec.Patches = []fluxpatch.Patch{{
+				Target: &fluxpatch.Selector{Kind: leaf.Kind, Name: leaf.Name},
+				Patch:  patch.Patch,
+			}}
+		} else {
+			index.Patches = []types.Patch{patch}
+		}
+		leaf.Spec.Path += "-base"
+		files[path.Join(leaf.Spec.Path, kustFile)] = manifesttest.Resources(input)
+		base := manifesttest.ConfigMap(corev1.NamespaceDefault, e.value, nil)
+		files[path.Join(leaf.Spec.Path, input)] = manifesttest.YAML(base)
 	default:
 		index.Patches = []types.Patch{{Patch: manifesttest.YAML(leaf)}}
 		if role == layerSite {
@@ -114,6 +132,7 @@ func (e *entryTree) layer(tb testing.TB, role uint64, side Side) packageState {
 		}
 		leaf.Spec.Path = ""
 	}
+	files[path.Join(e.anchor, parent.Name+".yaml")] = manifesttest.YAML(owner)
 	files[path.Join(parent.Path, kustFile)] = manifesttest.YAML(index)
 	files[path.Join(e.value, input)] = manifesttest.YAML(leaf)
 	state := packageState{files: files}
@@ -150,7 +169,7 @@ func (e *entryTree) layer(tb testing.TB, role uint64, side Side) packageState {
 	} else {
 		cm := manifesttest.ConfigMap(corev1.NamespaceDefault, e.value, data)
 		files[file] = manifesttest.YAML(cm)
-		if role == layerPath {
+		if role == layerPath || role == layerReplacedPath || role == layerFluxPath {
 			files[path.Join(child.Path, kustFile)] = manifesttest.Resources(input)
 		}
 		state.docs = []map[string]any{child.ownedDocument(tb, cm), full}

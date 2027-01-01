@@ -404,7 +404,7 @@ func testSweepGitGenerationsCase(t *testing.T, scenario *string,
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	c := cachetest.New(t, root, New)
 	first, _, _ := sweepGit(t, c, "source-git-sweep", "1")
 	second, desc, key := sweepGit(t, c, "source-git-sweep", "2")
@@ -622,7 +622,7 @@ func testSweepAgeUsesPayloadLastUseCase(t *testing.T, maxAge *time.Duration,
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	c := cachetest.New(t, root, New)
 	stale := time.Now().Add(-24 * time.Hour)
 	var retired, generations []string

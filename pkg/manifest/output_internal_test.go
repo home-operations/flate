@@ -59,6 +59,7 @@ func TestDocumentBatch_IdentityAccessor(t *testing.T) {
 			}
 			before, err := json.Marshal(batch)
 			assert.NoError(t, err)
+			assert.Equal(t, errors.Is(batch.Validate(), ErrInput), tc.invalid)
 			identity, err := batch.IdentityAccessor()
 			if tc.invalid {
 				assert.FatalIf(t, err == nil, "malformed batch accepted")

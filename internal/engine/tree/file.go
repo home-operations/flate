@@ -22,15 +22,30 @@ func (f *file) Stat() (fs.FileInfo, error) {
 	return f.node, nil
 }
 
-func (f *file) Read(p []byte) (int, error) {
+func (f *file) checkRead() error {
 	if f.closed {
-		return 0, &fs.PathError{Op: "read", Path: f.name, Err: fs.ErrClosed}
+		return &fs.PathError{Op: "read", Path: f.name, Err: fs.ErrClosed}
 	}
 	if f.node.IsDir() {
-		return 0, &fs.PathError{Op: "read", Path: f.name, Err: fs.ErrInvalid}
+		return &fs.PathError{Op: "read", Path: f.name, Err: fs.ErrInvalid}
+	}
+	return nil
+}
+
+func (f *file) Read(p []byte) (int, error) {
+	if err := f.checkRead(); err != nil {
+		return 0, err
 	}
 	//nolint:wrapcheck // io.Reader requires the unchanged EOF sentinel.
 	return f.reader.Read(p)
+}
+
+func (f *file) WriteTo(w io.Writer) (int64, error) {
+	if err := f.checkRead(); err != nil {
+		return 0, err
+	}
+	//nolint:wrapcheck // Preserve the destination's write error.
+	return f.reader.WriteTo(w)
 }
 
 func (f *file) ReadDir(n int) ([]fs.DirEntry, error) {

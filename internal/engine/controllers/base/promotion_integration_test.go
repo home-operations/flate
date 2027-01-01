@@ -112,7 +112,7 @@ func TestLoaderPromotion_PreservesSelectedContent(t *testing.T) {
 		}
 		index.Records[id] = record
 	}
-	input, _, err := baseline.AdmitDirectory(t.Context(), dir, dir, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), dir, dir, manifest.WorkScope{})
 	assert.NoError(t, err)
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	controller := base.New(st, nil)

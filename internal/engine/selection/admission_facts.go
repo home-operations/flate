@@ -33,7 +33,7 @@ func (s *Session) catalogSnapshot(roots []NativeRootFacts) *admissionCatalog {
 	nativeDisposition := make(map[manifest.NamedResource]bool, len(roots))
 	for i := range roots {
 		root := &roots[i]
-		id := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
+		id := manifest.EntryKustomizationID(manifest.BootstrapSourceID, root.Path)
 		nativeDisposition[id] = !Root(RootEvidence{Native: root}).Construction
 	}
 	snapshot := &admissionCatalog{

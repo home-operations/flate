@@ -14,19 +14,20 @@ func (c *admissionClosure) rootEvidence(id manifest.NamedResource) RootResult {
 }
 
 func (c *admissionClosure) rootSupport(id manifest.NamedResource) RootEvidence {
-	physical := c.capturedRoot(id)
+	facts := *c.capturedRoot(id)
 	captured := c.capturedRoots[id]
-	if !captured.supported {
-		facts := *physical
+	if captured.supported {
+		facts.rootSupport = captured.support
+	} else {
 		record := c.record(id)
 		facts.Record = RootRecordFrom(&record)
-		facts.Incoming = c.incoming(id).Obj != nil
+		object := c.incoming(id).Obj
+		facts.Incoming = object != nil
 		facts.Productions = c.productions(id)
 		facts.StaticOwner = c.states[id].staticOwner
 		facts.DeclarationSource = c.declarationSource(id)
-		object := c.catalogObject(id)
-		if child := c.incoming(id); child.Obj != nil {
-			object = child.Obj
+		if object == nil {
+			object = c.catalogObject(id)
 		}
 		c.captureRootApplication(&facts, object)
 		facts = CaptureRoot(
@@ -34,10 +35,8 @@ func (c *admissionClosure) rootSupport(id manifest.NamedResource) RootEvidence {
 			c.rootReader(),
 			c.facts.SelectionIndex(),
 		)
-		captured.support, captured.supported = facts, true
+		captured.support, captured.supported = facts.rootSupport, true
 	}
-	facts := captured.support
-	facts.Stale = facts.Stale || !c.proposal.reads.Valid()
 	return facts
 }
 
@@ -148,26 +147,34 @@ func (c *admissionClosure) bootstrapClaimRoot() string {
 
 func (c *admissionClosure) fullOwnerClaims(root string) []RootCoveringOwner {
 	c.collectOwners()
-	captureOwnerClaims(c.ownerCandidates, c.facts.SelectionIndex(), root, &c.ownerClaims)
+	captureOwnerClaims(c.ownerCandidates, c.facts.SelectionIndex(), root)
 	return c.ownerCandidates
 }
 
-func (c *admissionClosure) rootOwnerClaims(
-	owner *RootCoveringOwner,
-	root string,
-	scope ownerClaimScope,
-) *manifest.DiscoveryIndex {
-	if scope == fullClaimScope {
-		c.fullOwnerClaims(root)
-		return owner.claims
+func (c *admissionClosure) ownerClaimsFile(
+	owner *RootCoveringOwner, root, coordinate string, id manifest.NamedResource,
+) bool {
+	claim := c.ownerClaims[owner.Object]
+	if claim == nil || claim.owner.Input != owner.Input || claim.owner.Path != owner.Path || claim.root != root {
+		index := c.facts.SelectionIndex()
+		input, ok := owner.claimInput(index, root)
+		if !ok {
+			return claimContains(index, coordinate, id, owner)
+		}
+		claim = &ownerClaim{owner: *owner, root: root, match: index.ClaimMatcher(&input)}
+		if c.ownerClaims == nil {
+			c.ownerClaims = make(ownerClaimCache)
+		}
+		c.ownerClaims[owner.Object] = claim
 	}
-	key := owner.claimKey(root)
-	if claims := c.ownerClaims[key]; claims != nil {
-		return claims
+	return claim.match(coordinate, owner.Input.ClaimSource(owner.Source), id)
+}
+
+func (c *admissionClosure) prospectiveOwner(object manifest.BaseManifest) RootCoveringOwner {
+	if claim := c.ownerClaims[object]; claim != nil && c.boundSource(claim.owner.Source).Input == claim.owner.Input {
+		return claim.owner
 	}
-	owners := [1]RootCoveringOwner{*owner}
-	captureOwnerClaims(owners[:], c.facts.SelectionIndex(), root, &c.ownerClaims)
-	return owners[0].claims
+	return rootOwnerFact(object, c.rootReader())
 }
 
 func (c *admissionClosure) collectOwners() {

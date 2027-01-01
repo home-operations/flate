@@ -12,7 +12,7 @@ import (
 
 // Run classifies the objects and reporting statuses prepared by orchestrator.Select.
 func Run(result *selection.Result) output.TestReport {
-	var rep output.TestReport
+	rep := output.TestReport{Cases: make([]output.Case, 0, len(result.Statuses))}
 	add := func(id manifest.NamedResource, info store.StatusInfo) {
 		c := classify(id, info)
 		switch c.Outcome {
@@ -30,11 +30,13 @@ func Run(result *selection.Result) output.TestReport {
 		}
 		rep.Cases = append(rep.Cases, c)
 	}
-	seen := make(map[manifest.NamedResource]bool, len(result.Objects))
+	seenFailures := make(map[manifest.NamedResource]bool, min(len(result.Objects), len(result.Failed)))
 	for _, obj := range result.Objects {
 		id := obj.Named()
 		if info, ok := result.Statuses[id]; ok {
-			seen[id] = true
+			if info.Status == store.StatusFailed {
+				seenFailures[id] = true
+			}
 			rep.Matched++
 			add(id, info)
 		}
@@ -42,7 +44,7 @@ func Run(result *selection.Result) output.TestReport {
 
 	extra := make([]manifest.NamedResource, 0)
 	for id, info := range result.Statuses {
-		if info.Status != store.StatusFailed || seen[id] {
+		if info.Status != store.StatusFailed || seenFailures[id] {
 			continue
 		}
 		extra = append(extra, id)

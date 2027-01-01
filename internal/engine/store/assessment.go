@@ -15,9 +15,7 @@ func (r *ReadSet) ReleaseCapture() {
 	for _, first := range [3]*Input{r.inputs, r.spare, &r.local} {
 		for input := first; input != nil; input = input.next {
 			input.view.capturePayload = capturePayload{}
-			if productions := input.productions.Load(); productions != nil {
-				*productions = productionCapture{}
-			}
+			input.productions = productionCapture{}
 			if details := input.details.Load(); details != nil {
 				details.inputPayload = inputPayload{}
 				details.binding.ReleaseCapture()

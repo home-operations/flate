@@ -238,6 +238,51 @@ func TestCaptureClaims_BorrowsUnchangedGroups(t *testing.T) {
 	assert.Equal(t, captured.Records[owner.Named()].Declaration, BaseManifest(&replacement))
 }
 
+func TestClaimMatcher_Replacement(t *testing.T) {
+	t.Parallel()
+	owner := &Kustomization{Name: "owner", Namespace: "blue", Path: "app", TargetNamespace: "red"}
+	subject := (&Kustomization{Name: "subject", Namespace: "red"}).Named()
+	projected := subject
+	projected.Name = "projected"
+	data := NamedResource{Kind: KindConfigMap, Namespace: "red", Name: "settings"}
+	outside := data
+	outside.Namespace = "blue"
+	checkout := NamedResource{Kind: KindGitRepository}
+	index := DiscoveryIndex{
+		Records: map[NamedResource]DiscoveryRecord{projected: {Authored: subject}},
+		Claims:  map[string][]NamedResource{"old/": {owner.Named()}, "app/": {subject}},
+	}
+	for _, tc := range []struct {
+		name, file   string
+		subject      NamedResource
+		pinned, want bool
+	}{
+		{name: "replacement", file: "app/cm.yaml", subject: data, want: true},
+		{name: "previous path", file: "old/cm.yaml", subject: data},
+		{name: "component", file: "shared/cm.yaml", subject: data, want: true},
+		{name: "other namespace", file: "app/cm.yaml", subject: outside},
+		{name: "pinned", file: "app/cm.yaml", subject: data, pinned: true},
+		{name: "structural peer", file: "app/ks.yaml", subject: subject},
+		{name: "projected peer", file: "app/ks.yaml", subject: projected},
+		{name: "peer outside its own prefix", file: "shared/ks.yaml", subject: projected, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := ClaimInput{
+				Declaration: owner, Base: owner.Path, Components: []string{"../shared"}, Pinned: tc.pinned,
+			}
+			matches := index.ClaimMatcher(&input)
+			assert.Equal(t, matches(tc.file, checkout, tc.subject), tc.want)
+			captured := index.CaptureClaims([]ClaimInput{input})
+			held := false
+			for group := range captured.ClaimOwners(tc.file, checkout, tc.subject, nil) {
+				held = held || slices.Contains(group, owner.Named())
+			}
+			assert.Equal(t, held, tc.want)
+		})
+	}
+}
+
 func TestClaimOwners_SourceQualifiedGroups(t *testing.T) {
 	t.Parallel()
 	parent := NamedResource{Group: FluxKustomizeDomain, Kind: KindKustomization, Namespace: "apps", Name: "parent"}

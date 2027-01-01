@@ -747,7 +747,7 @@ func TestRun_DeclaredSyncAliasWarning(t *testing.T) {
 
 func testDeclaredSyncAliasWarning(t *testing.T, scenario *syncAliasWarningCase, declared *syncAliasWarningSource) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	kind := declared.kind
 	sync := &fluxopv1.Sync{Kind: kind, URL: declared.url, Ref: declared.ref, Path: "./entry"}
 	if scenario.sync != scenario.namespace {

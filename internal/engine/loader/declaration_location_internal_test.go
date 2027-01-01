@@ -68,7 +68,8 @@ func TestDeclarationLocation_LoaderMount(t *testing.T) {
 			assert.Equal(t, known, true)
 			assert.Equal(t, facts.Source, source)
 			assert.Equal(t, facts.Mounted, mounted)
-			assert.Equal(t, l.declarationLocated(child), tc.want)
+			record, _ := l.Index.Lookup(child)
+			assert.Equal(t, l.declarationLocated(child, &record), tc.want)
 
 			var reads store.ReadSet
 			reads.Init(st, child, nil)

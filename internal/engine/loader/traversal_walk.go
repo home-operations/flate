@@ -53,6 +53,14 @@ func (w *traversal) walk(ctx context.Context, v graphVisit, yield func(graphVisi
 		}
 		return true
 	}
+	if v.qualifyData && input.body == nil {
+		readable := cached.pathState == pathFile && !v.deferDecode
+		if readable && v.edge == kustomizeinput.Resource && w.documents.dataOnly(ctx, abs) {
+			return true
+		}
+		v.requiresBuild = true
+		return yield(v)
+	}
 	return w.walkInputs(ctx, &v, input, yield)
 }
 
@@ -390,7 +398,14 @@ func (w *traversal) publishScope(
 	visit.namePrefix += d.NamePrefix
 	visit.nameSuffix = d.NameSuffix + visit.nameSuffix
 	if w.qualify {
-		visit.requiresBuild = visit.requiresBuild || input.recipe&recipeResourceOnly == 0
+		allowed := recipeResourceOnly | recipeMetadataOnly
+		if w.sourceOwner != nil {
+			allowed = recipeKnownKinds
+		}
+		visit.requiresBuild = visit.requiresBuild || input.recipe&allowed == 0 ||
+			(visit.edge == kustomizeinput.Component) != isKustomizeComponent(d)
+		// Metadata may affect application behavior. Only data resources can rule out an application here.
+		visit.qualifyData = visit.qualifyData || w.sourceOwner == nil && input.recipe&recipeMetadataOnly != 0
 	} else {
 		// Authored scope must retain projected declarations and reader edges before construction.
 		visit.requiresBuild = visit.requiresBuild ||
@@ -405,6 +420,12 @@ func (w *traversal) publishScope(
 		return false
 	}
 	input.body = w.documents.cache[input.abs].body
+	if owner := w.sourceOwner; owner != nil && w.depth == 0 && len(owner.Components) > 0 {
+		// The owner's components apply only at the root, and the cached recipe is shared.
+		root := *input.body
+		root.Components = slices.Concat(root.Components, owner.Components)
+		input.body = &root
+	}
 	if visit.role == kustomizeinput.Configuration && input.recipe&(recipeOpaquePluginInputs|recipeConfigurations) != 0 {
 		if !w.uncertain(new(*visit), "configuration transformations may rewrite plugin file operands", yield) {
 			return false

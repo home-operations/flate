@@ -5,13 +5,54 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/format/index"
 
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
+
+func TestLocation_OverlappingIndexReaders(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repo := testutil.GitInit(t, root)
+	testutil.WriteFile(t, root, "file", "content")
+	worktree, err := repo.Worktree()
+	assert.NoError(t, err)
+	_, err = worktree.Add("file")
+	assert.NoError(t, err)
+	location, err := Locate(t.Context(), root, root)
+	assert.NoError(t, err)
+
+	var readers [2]IndexReader
+	var indexes [2]*index.Index
+	var failures [2]error
+	var ready, done sync.WaitGroup
+	ready.Add(len(readers))
+	for i := range readers {
+		done.Go(func() {
+			reader := location.BorrowIndexReader()
+			defer reader.Release()
+			readers[i] = reader
+			ready.Done()
+			ready.Wait()
+			indexes[i], failures[i] = reader.Storer.Index()
+		})
+	}
+	done.Wait()
+	for i, idx := range indexes {
+		assert.NoError(t, failures[i])
+		assert.FatalIf(t, len(idx.Entries) != 1, "index contains %d entries", len(idx.Entries))
+		assert.Equal(t, idx.Entries[0].Name, "file")
+	}
+	assert.Equal(t, readers[0].Storer != readers[1].Storer, true)
+	reused := location.BorrowIndexReader()
+	defer reused.Release()
+	assert.Equal(t, reused.Storer == location.Repository.Storer, true)
+}
 
 func TestLocate_RepositorySelection(t *testing.T) {
 	t.Parallel()
@@ -58,7 +99,7 @@ func testLocateRepositorySelectionCase(t *testing.T, tc *struct {
 ) {
 	t.Helper()
 
-	parent := t.TempDir()
+	parent := testutil.TempDir(t)
 	if tc.ancestor || tc.linked {
 		testutil.GitInit(t, parent)
 	}
@@ -151,7 +192,7 @@ func testLocateRepositorySelectionMetadataErrorBoundary(t *testing.T) {
 func testLocateRepositorySelectionRetainedCoordinatesAndConfiguration(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, ".git/config", "[remote \"origin\"]\nurl = https://host/original\n")
 	content := filepath.Join(root, "content")
@@ -173,7 +214,7 @@ func testLocateRepositorySelectionRetainedCoordinatesAndConfiguration(t *testing
 func testLocateRepositorySelectionExplicitRootOwnsNestedRepositories(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, ".git/config", "[remote \"origin\"]\nurl = https://host/outer\n")
 	nested := filepath.Join(root, "nested")

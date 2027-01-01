@@ -201,6 +201,33 @@ func TestKindInfo_Rosters(t *testing.T) {
 	assert.Equal(t, (NamedResource{Kind: "Unknown"}).KindInfo(), KindInfo{Kind: "Unknown"})
 }
 
+func TestEntryKustomizationID_SourceAndPath(t *testing.T) {
+	t.Parallel()
+	external := (&GitRepository{Namespace: "apps", Name: "configs"}).Named()
+	for _, tc := range []struct {
+		source     NamedResource
+		path, name string
+	}{
+		{BootstrapSourceID, "./", "."},
+		{BootstrapSourceID, "./apps//red/", "apps/red"},
+		{external, "./apps/red", SourceDomain + "/GitRepository/apps/configs/apps/red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := NamedResource{
+				Group:     FluxKustomizeDomain,
+				Kind:      KindKustomization,
+				Namespace: internalKustomizationNamespace,
+				Name:      tc.name,
+			}
+			assert.Equal(t, EntryKustomizationID(tc.source, tc.path), want)
+			entry := NewEntryKustomization(tc.source, tc.path, external)
+			assert.Equal(t, entry.Named(), want)
+			assert.Equal(t, entry.Path, tc.path)
+		})
+	}
+}
+
 func TestNamedResource_ReportHidden(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -209,7 +236,7 @@ func TestNamedResource_ReportHidden(t *testing.T) {
 		want bool
 	}{
 		{"bootstrap", BootstrapSourceID, true},
-		{"internal entry", NewEntryKustomization(BootstrapSourceID, ".", NamedResource{}).Named(), true},
+		{"internal entry", EntryKustomizationID(BootstrapSourceID, "."), true},
 		{"authored entry label", NamedResource{Group: FluxKustomizeDomain, Kind: KindKustomization, Name: "entry"}, false},
 		{"chart", NamedResource{Group: SourceDomain, Kind: KindHelmChart, Namespace: "apps", Name: "chart"}, false},
 		{"foreign chart", NamedResource{Group: "foreign.example", Kind: KindHelmChart, Namespace: "apps", Name: "chart"}, false},

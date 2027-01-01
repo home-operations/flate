@@ -29,7 +29,7 @@ import (
 func TestFetcher_LayerDigestMismatchPublishesNothing(t *testing.T) {
 	t.Parallel()
 	for _, backing := range []string{"memory", "disk"} {
-		for _, corruption := range []string{"digest", "gzip header", "gzip trailer"} {
+		for _, corruption := range []string{"manifest digest", "digest", "gzip header", "gzip trailer"} {
 			t.Run(backing+"/"+corruption, func(t *testing.T) {
 				t.Parallel()
 				testFetcherLayerDigestMismatchPublishesNothingCase(
@@ -61,8 +61,13 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 		0o644,
 		gzip.DefaultCompression,
 	)
-	if (*corruption) != "digest" {
-		if (*corruption) == "gzip header" {
+	switch *corruption {
+	case "manifest digest":
+		broken.manifestDigest = honest.layerDigest
+	case "digest":
+		assert.FatalIf(t, len(payload) != len(honest.layer), "%s", "fixture lengths differ")
+	case "gzip header", "gzip trailer":
+		if *corruption == "gzip header" {
 			payload = []byte{0x1f, 0x8b}
 		} else {
 			payload = honest.layer[:len(honest.layer)-4]
@@ -73,8 +78,6 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 			manifestBlob{data: payload, mediaType: "application/vnd.cncf.flux.content.v1.tar+gzip"},
 		)
 		broken.manifestDigest = sha256Digest(broken.manifest)
-	} else {
-		assert.FatalIf(t, len(payload) != len(honest.layer), "%s", "fixture lengths differ")
 	}
 
 	var repaired atomic.Bool
@@ -134,7 +137,11 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 			nil,
 		)
 		terminal, _ := errors.AsType[*sourcecache.TerminalError](fetchErr)
-		if fetchErr == nil || terminal != nil && !terminal.Attempted || layers.Load() != int32(attempt+1) {
+		wantLayers := int32(attempt + 1)
+		if *corruption == "manifest digest" {
+			wantLayers = 0
+		}
+		if fetchErr == nil || terminal != nil && !terminal.Attempted || layers.Load() != wantLayers {
 			t.Fatalf(
 				"integrity failure suppressed: layers=%d terminal=%+v error=%v",
 				layers.Load(),
@@ -142,17 +149,18 @@ func testFetcherLayerDigestMismatchPublishesNothingCase(
 				fetchErr,
 			)
 		}
-		if *corruption == "digest" {
+		switch *corruption {
+		case "manifest digest":
+			assert.FatalIf(t, !errors.Is(fetchErr, content.ErrMismatchedDigest),
+				"lost manifest digest cause: %v", fetchErr)
+		case "digest":
 			assert.FatalIf(t, !strings.Contains(manifest.ErrorDetails(fetchErr), "verify layer content: "),
 				"lost verification context: %v", fetchErr)
 			assert.FatalIf(t, !errors.Is(fetchErr, content.ErrMismatchedDigest),
 				"lost digest cause: %v", fetchErr)
+		case "gzip header", "gzip trailer":
+			assert.FatalIf(t, !errors.Is(fetchErr, io.ErrUnexpectedEOF), "lost gzip cause: %v", fetchErr)
 		}
-		assert.FatalIf(
-			t, (*corruption) !=
-				"digest" && !errors.Is(fetchErr, io.ErrUnexpectedEOF), "lost gzip cause: %v",
-			fetchErr,
-		)
 	}
 	repaired.Store(true)
 	art, err := fetchtest.Fetch(

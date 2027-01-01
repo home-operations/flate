@@ -29,6 +29,7 @@ type Decision struct {
 	buckets              [decisionBuckets]map[manifest.NamedResource]uint8
 	revision             uint64
 	ordering             map[manifest.NamedResource][]store.OrderingEdge
+	dataOnly             map[dataPackage]bool
 	orderingDeclarations map[manifest.NamedResource]orderingDeclaration
 	execution            bool
 	unrestricted         bool
@@ -242,15 +243,16 @@ func (d *Decision) include(update *Admission, execution bool) (*Decision, []mani
 			continue
 		}
 		for _, id := range axis.ids {
-			if id == (manifest.NamedResource{}) {
-				continue
-			}
 			updated, admitted := d.includeRole(&next, &copied, id, axis.role, execution)
 			changed = changed || updated
 			if admitted {
 				included = append(included, id)
 			}
 		}
+	}
+	// Construction can still have unassessed ordering edges when roles are unchanged.
+	if execution && !changed && len(update.ordering) == 0 && len(update.orderingDeclarations) == 0 {
+		return d, nil
 	}
 	orderingChanged, included := d.updateOrdering(&next, update, &copied, included)
 	declarationsChanged, included := d.updateOrderingDeclarations(&next, update.orderingDeclarations, included)
@@ -266,6 +268,9 @@ func (d *Decision) include(update *Admission, execution bool) (*Decision, []mani
 func (d *Decision) includeRole(
 	next *Decision, copied *[decisionBuckets]bool, id manifest.NamedResource, role uint8, execution bool,
 ) (bool, bool) {
+	if id == (manifest.NamedResource{}) {
+		return false, false
+	}
 	bucket := maphash.Comparable(d.seed, id) % decisionBuckets
 	previous := next.buckets[bucket][id]
 	roles := previous | (role &^ promoted)
@@ -277,7 +282,7 @@ func (d *Decision) includeRole(
 	}
 	var committed uint8
 	if d.execution {
-		committed = d.roles(id)
+		committed = d.buckets[bucket][id]
 	}
 	addsOrdinaryDemand := committed&ordinary == 0 && roles&ordinary != 0
 	promotesNeeded := execution && committed&needed != 0 && addsOrdinaryDemand
@@ -366,7 +371,9 @@ func (d *Decision) updateOrdering(
 		return false, included
 	}
 	changed := next.replaceOrdering(update.ordering)
-	if !changed && len(included) == 0 && len(update.Fatal) == 0 {
+	// Roles grow during execution. An added reader with no gates cannot change the readiness graph.
+	if !changed && d.execution == next.execution && len(update.Fatal) == 0 &&
+		!slices.ContainsFunc(included, d.HasOrderingFor) {
 		return false, included
 	}
 	targets := next.orderingTargets()
@@ -394,7 +401,10 @@ func (d *Decision) withdrawReadiness(
 	for _, bucket := range d.buckets {
 		for id, roles := range bucket {
 			if roles&fatal != 0 {
-				targets[id] = true
+				if roles&readiness == 0 {
+					targets[id] = true
+				}
+				continue
 			}
 			if roles&readiness != 0 && !targets[id] {
 				included = d.publishReadiness(copied, id, roles&^readiness, included)
@@ -481,19 +491,25 @@ func (d *Decision) replaceOrderingDeclarations(changes map[manifest.NamedResourc
 }
 
 func (d *Decision) orderingTargets() map[manifest.NamedResource]bool {
-	var work []manifest.NamedResource
+	var work [][]store.OrderingEdge
 	needed := make(map[manifest.NamedResource]bool)
-	for reader := range d.ordering {
-		if reader == (manifest.NamedResource{}) || d.roles(reader)&(ordinary|fatal) != 0 {
-			work = append(work, reader)
+	for reader, edges := range d.ordering {
+		if len(edges) != 0 && (reader == (manifest.NamedResource{}) || d.roles(reader)&(ordinary|fatal) != 0) {
+			work = append(work, edges)
 		}
 	}
-	for i := 0; i < len(work); i++ {
-		for _, edge := range d.ordering[work[i]] {
+	for len(work) != 0 {
+		last := len(work) - 1
+		edges := work[last]
+		work = work[:last]
+		for _, edge := range edges {
 			target := edge.Target
-			if !needed[target] {
-				needed[target] = true
-				work = append(work, target)
+			if needed[target] {
+				continue
+			}
+			needed[target] = true
+			if next := d.ordering[target]; len(next) != 0 {
+				work = append(work, next)
 			}
 		}
 	}

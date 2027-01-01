@@ -48,7 +48,7 @@ type DiscoveryRecord struct {
 	File          string                     `json:"File"`          // Diff coordinate; generator records use the declaration file.
 	BuilderOwner  NamedResource              `json:"BuilderOwner"`  // Actual owner of the immutable prepared declaration.
 	Builder       string                     `json:"Builder"`       // Authoritative package coordinate; empty for file-seeded objects.
-	Inputs        []string                   `json:"Inputs"`        // Additional declaration inputs; these do not establish render ownership.
+	Inputs        []string                   `json:"Inputs"`        // Sorted declaration inputs that do not establish render ownership.
 	Refs          []NamedResource            `json:"Refs"`          // Authored chart/source references under the discovery identity.
 	Parent        NamedResource              `json:"Parent"`        // Strict structural parent, excluding peers with the same claimed path.
 	Productions   []Production               `json:"Productions"`   // Immutable source-qualified contributor evidence.
@@ -110,7 +110,7 @@ type DiscoveryIndex struct {
 	Records         map[NamedResource]DiscoveryRecord // Authored and projected identities.
 	Claims          map[string][]NamedResource        // Local-tree path claimants by slash-terminated prefix.
 	Components      map[string][]string               // Native component references by physical package path.
-	Readers         map[string][]FileReader           // Graph and declared source-input readers by file or missing directory.
+	Readers         map[string][]FileReader           // Readers of a file or missing directory, sorted by Reader, Source and Declaration.
 	CompleteSources map[NamedResource]bool            // Sources whose declared-object census completed without missing input.
 	Visibility      []InputVisibility                 // Completed and incomplete observations of physical input availability.
 }
@@ -161,12 +161,33 @@ type FileOwners struct {
 }
 
 type claimSubject struct {
-	owner, authored NamedResource
-	excludePinned   bool
+	owner, authored             NamedResource
+	excludePinned               bool
+	allowRoot, includeDirectory bool
 }
 
-func (s *claimSubject) excludes(record *DiscoveryRecord) bool {
-	return s.excludePinned && record.Pinned
+func (i *DiscoveryIndex) claimSubject(file string, source, subject NamedResource) claimSubject {
+	checkout := source.Kind != "" && source.Name == ""
+	local := filepath.IsLocal(file)
+	return claimSubject{
+		owner: subject, authored: i.Records[subject].Authored, excludePinned: checkout && local,
+		allowRoot:        checkout || file == "/" || local,
+		includeDirectory: source == (NamedResource{}) && subject == (NamedResource{}),
+	}
+}
+
+func (s *claimSubject) matchPrefix(file string, match func(string) bool) bool {
+	for end := len(file); end > 0; {
+		if match(file[:end]) {
+			return true
+		}
+		end = strings.LastIndexByte(file[:end-1], '/') + 1
+	}
+	return s.allowRoot && match("")
+}
+
+func (s *claimSubject) allows(record *DiscoveryRecord) bool {
+	return (!s.excludePinned || !record.Pinned) && claimMatchesNamespace(record, s)
 }
 
 // ClaimOwners requires an artifact index coordinate, never an unqualified source-relative path.
@@ -181,38 +202,20 @@ func (i *DiscoveryIndex) ClaimOwners(
 		if i == nil {
 			return
 		}
-		unqualified := source == (NamedResource{})
-		checkout := source.Kind != "" && source.Name == ""
-		local := filepath.IsLocal(file)
-		allowRoot := checkout || file == "/" || local
-		query := claimSubject{owner: subject, authored: i.Records[subject].Authored, excludePinned: checkout && local}
-		if unqualified && subject == (NamedResource{}) && !i.visitClaimGroup(file+"/", &query, eligible, yield) {
+		query := i.claimSubject(file, source, subject)
+		visit := func(prefix string) bool {
+			group := i.Claims[prefix]
+			if len(group) == 0 {
+				return false
+			}
+			owners := i.eligibleClaims(group, &query, eligible)
+			return len(owners) != 0 && !yield(owners)
+		}
+		if query.includeDirectory && visit(file+"/") {
 			return
 		}
-		for end := len(file); ; {
-			if end == 0 && !allowRoot {
-				return
-			}
-			if !i.visitClaimGroup(file[:end], &query, eligible, yield) || end == 0 {
-				return
-			}
-			end = strings.LastIndexByte(file[:end-1], '/') + 1
-		}
+		query.matchPrefix(file, visit)
 	}
-}
-
-func (i *DiscoveryIndex) visitClaimGroup(
-	prefix string,
-	subject *claimSubject,
-	eligible func(NamedResource) bool,
-	yield func([]NamedResource) bool,
-) bool {
-	group := i.Claims[prefix]
-	if len(group) == 0 {
-		return true
-	}
-	owners := i.eligibleClaims(group, subject, eligible)
-	return len(owners) == 0 || yield(owners)
 }
 
 func ownsClaim(id NamedResource, r *DiscoveryRecord, subject *claimSubject) bool {
@@ -235,7 +238,7 @@ func (i *DiscoveryIndex) eligibleClaims(
 	filtered := false
 	for n, id := range group {
 		record, _ := i.Lookup(id)
-		allowed := !subject.excludes(&record) && claimMatchesNamespace(&record, subject) &&
+		allowed := subject.allows(&record) &&
 			(eligible == nil || eligible(id))
 		own := ownsClaim(id, &record, subject)
 		if allowed && own && subject.owner.KindInfo().Structural {

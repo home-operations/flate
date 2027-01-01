@@ -191,12 +191,7 @@ func assertGeneratedSourcePhases(
 			caches[owner] = manifest.WorkCounts{Attempts: 1, Completed: 1}
 		}
 	case manifest.KindExternalArtifact:
-		generator := manifest.NamedResource{
-			Group:     watcherv1.GroupVersion.Group,
-			Kind:      watcherv1.ArtifactGeneratorKind,
-			Namespace: "apps",
-			Name:      "generator",
-		}
+		generator := artifactWorkGeneratorID()
 		evaluations[generator] = 1
 		acquisitions[generator] = manifest.WorkCounts{Attempts: 1, Completed: 1, LocalAcquisitions: 1}
 		caches[generator] = manifest.WorkCounts{Attempts: 1, Completed: 1}
@@ -348,6 +343,125 @@ type generatedChartWitness struct {
 	runs          int
 }
 
+func TestRenderTrees_ScopedLookupSkipsDataPackages(t *testing.T) {
+	t.Parallel()
+	generator := artifactWorkGenerator("generated")
+	generator.Spec.OutputArtifacts[0].Copy = []watcherv1.CopyOperation{{From: "@repo/app/**", To: "@artifact/"}}
+	repo := manifesttest.GitSource("", "missing")
+	generated := repo
+	generated.Kind, generated.Name = sourcev1.ExternalArtifactKind, "generated"
+	checkout := manifesttest.GitSource("apps", "missing")
+	picked := artifactWorkGenerator("picked")
+	picked.Name = "picked"
+	picked.Spec.OutputArtifacts[0].Copy = []watcherv1.CopyOperation{{From: "@repo/selected/**", To: "@artifact/"}}
+	input := generated
+	input.Name, input.Namespace = "picked", "apps"
+	files := map[string]string{
+		"flux/kustomization.yaml": manifesttest.Resources(
+			"bootstrap.yaml",
+			"generator.yaml",
+			"picked.yaml",
+			"selected.yaml",
+			"other.yaml",
+			"local.yaml",
+		),
+		"flux/bootstrap.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("apps", "bootstrap", "./flux", repo),
+		),
+		"flux/generator.yaml": manifesttest.YAML(generator),
+		"flux/picked.yaml":    manifesttest.YAML(picked),
+		"flux/selected.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("team", "selected", ".", input),
+		),
+		"flux/local.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("other", "local", "./local", checkout),
+		),
+		"local/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"local/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("other", "local", nil)),
+		"flux/other.yaml": manifesttest.YAML(
+			manifesttest.KustomizationFrom("apps", "other", "./other", generated),
+		),
+		"app/other/kustomization.yaml": manifesttest.Resources("cm.yaml"),
+		"app/other/cm.yaml":            manifesttest.YAML(manifesttest.ConfigMap("apps", "other", nil)),
+		"selected/kustomization.yaml":  manifesttest.Resources("cm.yaml"),
+		"selected/cm.yaml":             manifesttest.YAML(manifesttest.ConfigMap("team", "selected", nil)),
+	}
+	selected := testutil.KustomizationID("team", "selected")
+	for _, tc := range []struct {
+		name    string
+		root    manifest.NamedResource
+		outputs int
+	}{
+		{name: "named", root: selected, outputs: 1},
+		{name: "namespace", root: testutil.KustomizationID("team", ""), outputs: 1},
+		{name: "different kind", root: testutil.HelmReleaseID("apps", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := testutil.WriteTree(t, files)
+			tree := Tree{
+				ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeHead},
+				RepoRoot: root,
+				Path:     filepath.Join(root, "flux"),
+			}
+			runs, err := renderTreesForTest(t.Context(), t, []Tree{tree}, Config{
+				RecordWork:  true,
+				Concurrency: 2,
+				Selection:   selection.Request{Roots: []manifest.NamedResource{tc.root}},
+			})
+			assert.NoError(t, err)
+			assert.NoError(t, runs[0].Err)
+			result := runs[0].Result
+			assert.Equal(t, len(outputByParent(result.Manifests)[selected]), tc.outputs)
+			local := testutil.KustomizationID("other", "local")
+			assert.Equal(t, workCounts(result.Work, local, manifest.WorkKustomize), manifest.WorkCounts{})
+			other := testutil.KustomizationID("apps", "other")
+			assert.Equal(t, workCounts(result.Work, other, manifest.WorkKustomize), manifest.WorkCounts{})
+			id := artifactWorkGeneratorID()
+			assert.Equal(t, workCounts(result.Work, id, manifest.WorkAcquisition), manifest.WorkCounts{})
+		})
+	}
+}
+
+func TestRenderTrees_GeneratorSharesBootstrapSource(t *testing.T) {
+	t.Parallel()
+	const origin = "https://fixture.invalid/source.git"
+	values := []string{"old", "new"}
+	trees := make([]Tree, len(values))
+	for side, value := range values {
+		tree := artifactWorkTree(t, value, manifest.TreeSide(side))
+		tree.SelfURLs = []string{origin}
+		repo := manifesttest.GitRepository("apps", "missing", origin)
+		bootstrap := manifesttest.KustomizationFrom(
+			"apps", "bootstrap", "./flux", manifesttest.GitSource("", repo.Name),
+		)
+		testutil.WriteManifests(t, tree.RepoRoot, "flux/source.yaml", repo)
+		testutil.WriteManifests(t, tree.RepoRoot, "flux/bootstrap.yaml", bootstrap)
+		testutil.WriteFile(t, tree.RepoRoot, "flux/kustomization.yaml",
+			manifesttest.Resources("bootstrap.yaml", "source.yaml", "generator.yaml", "consumer.yaml"))
+		trees[side] = tree
+	}
+	invocation := prepareOrderingTrees(t, trees, &Config{RecordWork: true, Concurrency: 2, CacheDir: t.TempDir()})
+	assert.Equal(t, len(invocation.results), 2)
+	generator := artifactWorkGeneratorID()
+	for _, run := range invocation.results {
+		assert.NoError(t, run.Err)
+		work := run.cfg.work.Scope().Snapshot(0)
+		assert.Equal(t, workCounts(work, generator, manifest.WorkAcquisition).LocalAcquisitions, uint64(1))
+	}
+	invocation.renderTrees(t.Context())
+	consumer := testutil.KustomizationID("apps", "consumer")
+	for _, run := range invocation.results {
+		assert.NoError(t, run.Err)
+		want := manifesttest.ConfigMap("apps", "generated-output", map[string]string{"value": values[run.ID.Side]})
+		want.Labels = map[string]string{
+			manifest.FluxKustomizeDomain + "/name":      consumer.Name,
+			manifest.FluxKustomizeDomain + "/namespace": consumer.Namespace,
+		}
+		assert.Diff(t, outputByParent(run.Result.Manifests)[consumer], []map[string]any{manifesttest.Document(want)})
+	}
+}
+
 func TestRenderTrees_GeneratedSourceSelectionWork(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{manifest.KindHelmChart, manifest.KindOCIRepository, manifest.KindExternalArtifact} {
@@ -366,14 +480,9 @@ func TestRenderTrees_GeneratedSourceSelectionWork(t *testing.T) {
 					published := make(chan struct{})
 					o.controllers.ArtifactGenerator = &orderedPublisherController{
 						reconcileController: o.agc,
-						publisher: manifest.NamedResource{
-							Group:     watcherv1.GroupVersion.Group,
-							Kind:      watcherv1.ArtifactGeneratorKind,
-							Namespace: "apps",
-							Name:      "generator",
-						},
-						published: published,
-						t:         t,
+						publisher:           artifactWorkGeneratorID(),
+						published:           published,
+						t:                   t,
 					}
 					o.controllers.Source = &afterPublicationController{
 						reconcileController: o.src, published: published, only: sourceID, tasks: o.tasks,
@@ -500,12 +609,7 @@ func assertGeneratedSourcePreparation(t *testing.T, run Rendered, treeValue *Tre
 	acquisition, cache := manifest.WorkCounts{}, manifest.WorkCounts{}
 	switch kind {
 	case manifest.KindExternalArtifact:
-		generator := manifest.NamedResource{
-			Group:     watcherv1.GroupVersion.Group,
-			Kind:      watcherv1.ArtifactGeneratorKind,
-			Namespace: "apps",
-			Name:      "generator",
-		}
+		generator := artifactWorkGeneratorID()
 		assert.Equal(t, run.store.EmissionOwner(sourceID), generator)
 		assert.Equal(
 			t,

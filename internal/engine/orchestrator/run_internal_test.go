@@ -74,7 +74,7 @@ func TestOrchestratorExistence_PromotionDoesNotAdmitControllerSiblings(t *testin
 	}
 	st := store.New()
 	idx.Store = st
-	input, _, err := baseline.AdmitDirectory(t.Context(), dir, dir, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), dir, dir, manifest.WorkScope{})
 	assert.NoError(t, err)
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	e := &orchestratorExistence{DiscoveryIndex: idx.Index, o: &Orchestrator{
@@ -166,7 +166,7 @@ func TestOrchestratorExistence_PromotionPreservesSelectedContent(t *testing.T) {
 		},
 	)
 	admissiontest.Commit(t, session, nil)
-	input, _, err := baseline.AdmitDirectory(t.Context(), dir, dir, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), dir, dir, manifest.WorkScope{})
 	assert.NoError(t, err)
 	st.SetArtifact(manifest.BootstrapSourceID, input)
 	testutil.WriteFile(
@@ -270,7 +270,7 @@ func TestOrchestratorExistence_ExistingDataUsesNewSourceEvidence(t *testing.T) {
 		"%v",
 		"unavailable source evidence must not admit existing data",
 	)
-	input, _, err := baseline.AdmitDirectory(t.Context(), dir, dir, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), dir, dir, manifest.WorkScope{})
 	assert.NoError(t, err)
 	st.SetArtifact(source.Named(), input)
 	controller := base.New(st, nil)
@@ -732,7 +732,7 @@ func TestOrchestratorExistence_PromotionRejectsIndexedController(t *testing.T) {
 		manifesttest.ConfigMap("apps", "sibling", map[string]string{"value": "retained"}),
 	)
 	testutil.WriteFile(t, root, file, bundle)
-	input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	counted := &countedProducerFS{FS: input.FS}
 	input.FS = counted

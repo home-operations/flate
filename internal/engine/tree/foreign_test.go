@@ -102,6 +102,7 @@ func rootMountFixture(t *testing.T, indexed bool) (*tree.Tree, mountContract) {
 		{name: "sub/override", data: "indexed override", mode: 0o604},
 	}}
 	if indexed {
+		must(t, b.Mount("sub", fstest.MapFS{"g": {Data: []byte("replaced"), Mode: 0o644}}))
 		for _, name := range []string{"old", "old-sub/gone", "d2/keep"} {
 			must(t, b.AddFile(name, []byte("replaced"), 0o644))
 		}

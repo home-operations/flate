@@ -97,25 +97,18 @@ func stripObjectMetadata(parent map[string]any, attrs []string) {
 // spec-field analogue of StripResourceAttributes (metadata keys); the
 // diff layer applies both before handing docs to the diff backend.
 func StripResourceFields(resource map[string]any, paths []string) {
-	for _, p := range paths {
-		if p == "" {
+	for _, path := range paths {
+		if path == "" {
 			continue
 		}
-		deleteFieldPath(resource, strings.Split(p, "."))
+		for parent := resource; parent != nil; {
+			key, rest, nested := strings.Cut(path, ".")
+			if !nested {
+				delete(parent, key)
+				break
+			}
+			parent, _ = parent[key].(map[string]any)
+			path = rest
+		}
 	}
-}
-
-// deleteFieldPath removes the leaf named by segs from the nested map m,
-// walking map-typed segments only. No-op when a segment is missing or
-// not a map.
-func deleteFieldPath(m map[string]any, segs []string) {
-	if len(segs) == 1 {
-		delete(m, segs[0])
-		return
-	}
-	child, ok := m[segs[0]].(map[string]any)
-	if !ok {
-		return
-	}
-	deleteFieldPath(child, segs[1:])
 }

@@ -150,7 +150,7 @@ func (d *Session) admitBootstrapInput(ctx context.Context) (*store.SourceArtifac
 	admitted := store.BootstrapInput(d.cfg.Input, d.cfg.Store.GetArtifact)
 	if admitted == nil {
 		var err error
-		admitted, d.cfg.Path, err = baseline.AdmitDirectory(ctx, d.cfg.Path, d.cfg.RepoRoot, d.cfg.Work)
+		admitted, d.cfg.Path, err = baseline.Directories{}.Admit(ctx, d.cfg.Path, d.cfg.RepoRoot, d.cfg.Work)
 		if err != nil {
 			return nil, err
 		}
@@ -431,7 +431,6 @@ type Admission struct {
 	aliasViews     sourceViews
 	entryDemand    bool
 	entryDemandErr error
-	plannedEntry   *Entry
 	qualification  *entryQualification
 	store          *store.Store
 	acceptedEntry  *selection.EntryRoute
@@ -476,7 +475,6 @@ func (d *Session) admission() *Admission {
 		loader:            d.loader,
 		trees:             d.cfg.Trees,
 		session:           d,
-		plannedEntry:      d.plannedEntry,
 	}
 	admission.requestedEntry = manifest.EntryApplication{
 		Source: manifest.BootstrapSourceID, Path: admission.relativeInventoryPath(d.cfg.Path),
@@ -488,7 +486,6 @@ func (d *Session) admission() *Admission {
 		trees:       d.cfg.Trees,
 		session:     d,
 	}
-	d.plannedEntry = nil
 	admission.entryDemand, admission.entryDemandErr = d.requiresEntry()
 	d.entryState.closed = !admission.entryDemand
 	admission.qualification = &d.entryState

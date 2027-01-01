@@ -10,8 +10,7 @@ func NewPackageClaimIndex(
 	ids := make([]manifest.NamedResource, size)
 	owners := make(map[manifest.NamedResource]int, size)
 	for i := range ids {
-		ids[i] = manifest.NewEntryKustomization(manifest.BootstrapSourceID, coordinate(i), manifest.NamedResource{}).
-			Named()
+		ids[i] = manifest.EntryKustomizationID(manifest.BootstrapSourceID, coordinate(i))
 	}
 	prefixes(func(owner int, prefix string) {
 		id := ids[owner]

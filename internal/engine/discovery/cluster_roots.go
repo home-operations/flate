@@ -88,7 +88,8 @@ func (d *Session) clusterRoots(ctx context.Context) ([]clusterRoot, error) {
 			planner.started = false
 			continue
 		}
-		if planner.parsed == nil {
+		// Only siblings need isolated snapshots before Plan publishes the input cache.
+		if len(planner.roots) > 1 && planner.parsed == nil {
 			planner.parsed = d.loader.ParsedInputs()
 		}
 		root.parsed = planner.parsed
@@ -162,6 +163,9 @@ func (p *entryPlanner) provisionalApplicationTarget(
 }
 
 func (d *Session) unpinnedRoots(pending []clusterRoot) []clusterRoot {
+	if len(pending) == 1 {
+		return pending
+	}
 	slices.SortFunc(pending, func(a, b clusterRoot) int { return strings.Compare(a.Path, b.Path) })
 	claims, _, owners := loader.NewPackageClaimIndex(len(pending), func(i int) string { return pending[i].Path },
 		func(add func(int, string)) {
@@ -211,7 +215,7 @@ type rootApplication struct {
 	visit       *rootVisit
 	object      manifest.BaseManifest
 	application manifest.EntryApplication
-	state       *rootVisitState
+	state       rootVisitState
 	origin      *selection.OccurrenceFacts
 }
 
@@ -373,7 +377,7 @@ func (p *entryPlanner) prepareScope(ctx context.Context, scope *rootScope) error
 		}
 	}
 	if len(generated) != 0 {
-		scope.occurrences = append(slices.Clone(scope.occurrences), generated...)
+		scope.occurrences = slices.Concat(scope.occurrences, generated)
 	}
 	return nil
 }
@@ -527,6 +531,16 @@ func physicalDeclaration(occurrence *selection.OccurrenceFacts) selection.Occurr
 }
 
 func (s *rootScope) source(id manifest.NamedResource) (*selection.OccurrenceFacts, sourceProducers) {
+	matches := func(target manifest.ProducerTarget) bool { return target.NamedResource == id }
+	templateMatches := func(object manifest.BaseManifest) bool {
+		if _, applies := manifest.ApplicationFor(object); !applies {
+			return false
+		}
+		generated, _ := manifest.GeneratedTargets(object)
+		return slices.ContainsFunc(generated, matches) ||
+			manifest.ProducerNeedsCandidates(object) &&
+				slices.ContainsFunc(manifest.ProducerTargets(object, id), matches)
+	}
 	var selected *selection.OccurrenceFacts
 	var producers sourceProducers
 	seen := make(map[occurrenceKey]struct{})
@@ -534,23 +548,10 @@ func (s *rootScope) source(id manifest.NamedResource) (*selection.OccurrenceFact
 		if candidate.Identity == id {
 			selected = candidate
 		}
-		targets := candidate.Targets
-		if candidate.NeedsCandidates {
-			targets = append(slices.Clone(targets), manifest.ProducerTargets(candidate.EffectiveObject(), id)...)
-		}
-		matches := func(target manifest.ProducerTarget) bool { return target.NamedResource == id }
-		if slices.ContainsFunc(targets, matches) || slices.ContainsFunc(
-			candidate.TemplateObjects,
-			func(object manifest.BaseManifest) bool {
-				if _, applies := manifest.ApplicationFor(object); !applies {
-					return false
-				}
-				generated, _ := manifest.GeneratedTargets(object)
-				return slices.ContainsFunc(generated, matches) ||
-					manifest.ProducerNeedsCandidates(object) &&
-						slices.ContainsFunc(manifest.ProducerTargets(object, id), matches)
-			},
-		) {
+		if slices.ContainsFunc(candidate.Targets, matches) ||
+			candidate.NeedsCandidates &&
+				slices.ContainsFunc(manifest.ProducerTargets(candidate.EffectiveObject(), id), matches) ||
+			slices.ContainsFunc(candidate.TemplateObjects, templateMatches) {
 			key := occurrenceIdentity(candidate)
 			if _, exists := seen[key]; !exists {
 				seen[key] = struct{}{}

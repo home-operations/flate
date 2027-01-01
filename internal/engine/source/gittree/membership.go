@@ -80,6 +80,12 @@ func sourceOrigin(previous *FS, mode ViewMode, commit plumbing.Hash) *FS {
 	return nil
 }
 
+// AdmittedCheckout excludes arbitrary filesystems wrapped by New without directory admission.
+func AdmittedCheckout(input fs.FS) bool {
+	g, ok := input.(*FS)
+	return ok && g.membership.captured
+}
+
 // PreservesFiles reports whether admission retained the same files at the same path.
 func PreservesFiles(before, after *store.SourceArtifact) bool {
 	if before == after {
@@ -145,10 +151,7 @@ func ExcludeDirectory(input *store.SourceArtifact, directory string) *store.Sour
 	root := cmp.Or(input.LocalRoot, input.LocalPath)
 	g, native := input.FS.(*FS)
 	if native {
-		var view *gitView
-		subdir, origin, physical := ".", ".", ""
-		g.fingerprintOrigin(&view, &subdir, &origin, &physical)
-		root = cmp.Or(physical, root)
+		root = cmp.Or(g.fingerprintOrigin().root, root)
 	}
 	rel, err := filepath.Rel(root, directory)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

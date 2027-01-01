@@ -35,9 +35,6 @@ type cachedGraphContext struct {
 type cachedWalk struct {
 	dictionary    []cachedVisit
 	Context       cachedGraphContext `json:"Context"`
-	SourceRoot    string             `json:"SourceRoot,omitempty"`
-	Prefix        string             `json:"Prefix,omitempty"`
-	LocalBase     string             `json:"LocalBase,omitempty"`
 	Visits        []cachedVisit      `json:"-"`
 	VisitIDs      []int              `json:"Visits,omitempty"`
 	Inputs        []string           `json:"Inputs,omitempty"`
@@ -48,9 +45,6 @@ type cachedWalk struct {
 type cachedVisit struct {
 	Context    cachedGraphContext `json:"Context"`
 	File       string             `json:"File,omitempty"`
-	Prefix     string             `json:"Prefix,omitempty"`
-	Coordinate string             `json:"Coordinate,omitempty"`
-	LocalBase  string             `json:"LocalBase,omitempty"`
 	Incomplete string             `json:"Incomplete,omitempty"`
 	Document   bool               `json:"Document,omitempty"`
 	Readable   bool               `json:"Readable,omitempty"`
@@ -78,26 +72,21 @@ func (c *cachedGraphContext) restore(root string) graphContext {
 	}
 }
 
-func cacheWalk(state *inputCache, key *physicalContext, walk physicalWalk) (cachedWalk, bool) {
+func cacheWalk(state *inputCache, key *graphContext, walk *physicalWalk) (cachedWalk, bool) {
 	if walk.cached != nil {
 		return *walk.cached, true
 	}
 	root := state.input.LocalPath
-	context, valid := cacheGraphContext(root, &key.graphContext)
+	context, valid := cacheGraphContext(root, key)
 	if !valid || len(walk.inputs) == 0 {
 		return cachedWalk{}, false
 	}
-	saved := cachedWalk{
-		Context: context, SourceRoot: key.sourceRoot, Prefix: key.prefix, LocalBase: key.localBase,
-		UnknownRecipe: walk.unknownRecipe,
-	}
-	if key.sourceRoot == root {
-		saved.SourceRoot = ""
-	}
+	saved := cachedWalk{Context: context, UnknownRecipe: walk.unknownRecipe}
 	if !saved.captureInputs(state, walk.inputs) {
 		return cachedWalk{}, false
 	}
 
+	saved.Visits = make([]cachedVisit, 0, len(walk.visits))
 	for visitIndex := range walk.visits {
 		visit := &walk.visits[visitIndex]
 		context, valid := cacheGraphContext(root, &visit.graphContext)
@@ -108,9 +97,6 @@ func cacheWalk(state *inputCache, key *physicalContext, walk physicalWalk) (cach
 		saved.Visits = append(saved.Visits, cachedVisit{
 			Context:    context,
 			File:       file,
-			Prefix:     visit.prefix,
-			Coordinate: visit.coordinate,
-			LocalBase:  visit.localBase,
 			Incomplete: visit.incomplete,
 			Document:   visit.document != nil,
 			Readable:   visit.readable,
@@ -151,39 +137,33 @@ func (w *cachedWalk) matches(changed inputChanges) bool {
 	return true
 }
 
-func (w *cachedWalk) key(root string) physicalContext {
-	source := w.SourceRoot
-	if source == "" {
-		source = root
-	}
-	return physicalContext{
-		graphContext: w.Context.restore(root),
-		sourceRoot:   source,
-		prefix:       w.Prefix,
-		localBase:    w.LocalBase,
-	}
-}
-
-func (l *Loader) restoreWalk(root string, saved *cachedWalk) (physicalWalk, bool) {
+func (l *Loader) restoreWalk(mount *graphVisit, saved *cachedWalk) (physicalWalk, bool) {
+	root := new(l.documents).mountedRoot(mount.root)
 	walk := physicalWalk{
-		imported: true, unknownRecipe: saved.UnknownRecipe,
+		sourceRoot: l.SourceRoot,
+		imported:   true, unknownRecipe: saved.UnknownRecipe,
+		cached: saved,
 		visits: make([]graphVisit, 0, max(len(saved.Visits), len(saved.VisitIDs))),
-	}
-	for _, name := range saved.Inputs {
-		walk.inputs = append(walk.inputs, walkInput{path: filepath.Join(root, filepath.FromSlash(name))})
-	}
-	for _, name := range saved.Listed {
-		walk.inputs = append(walk.inputs, walkInput{path: filepath.Join(root, filepath.FromSlash(name)), listed: true})
 	}
 	for v := range saved.visits() {
 		visit := graphVisit{
 			graphContext: v.Context.restore(root),
 			file:         filepath.Join(root, filepath.FromSlash(v.File)),
-			prefix:       v.Prefix,
-			coordinate:   v.Coordinate,
-			localBase:    v.LocalBase,
-			incomplete:   v.Incomplete,
-			readable:     v.Readable,
+			prefix:       mount.prefix, localBase: mount.localBase,
+			incomplete: v.Incomplete,
+			readable:   v.Readable,
+		}
+		// A shared walk belongs to the source. Only the current mount supplies checkout coordinates.
+		coordinate, valid := inputRelative(visit.root, visit.file)
+		if !valid {
+			return physicalWalk{}, false
+		}
+		visit.coordinate = coordinate
+		if visit.prefix != "" {
+			visit.coordinate = path.Join(visit.prefix, coordinate)
+		}
+		if local := visit.localCoordinate(); local != "" {
+			visit.localFile = filepath.Join(l.SourceRoot, filepath.FromSlash(local))
 		}
 		if v.Document {
 			visit.document = l.documents.cache[filepath.Join(visit.root, visit.dir)].body
@@ -194,9 +174,6 @@ func (l *Loader) restoreWalk(root string, saved *cachedWalk) (physicalWalk, bool
 		if origin := new(l.documents).localPath(visit.file); origin != visit.file {
 			visit.origin = origin
 		}
-		if local := visit.localCoordinate(); local != "" {
-			visit.localFile = filepath.Join(saved.key(root).sourceRoot, filepath.FromSlash(local))
-		}
 		walk.visits = append(walk.visits, visit)
 	}
 	return walk, true
@@ -204,18 +181,21 @@ func (l *Loader) restoreWalk(root string, saved *cachedWalk) (physicalWalk, bool
 
 func (l *Loader) cacheWalks(state *inputCache, force bool) ([]cachedWalk, bool) {
 	facts := l.sourceFacts(state.input.LocalPath)
-	pending := force
-	for key, entry := range facts.walks.entries() {
-		_, known := state.walks[key]
-		pending = pending || !known && (entry.value.cached != nil || len(entry.value.inputs) != 0)
+	if !force {
+		for key, entry := range facts.walks.entries() {
+			if _, known := state.walks[key]; !known && (entry.value.cached != nil || len(entry.value.inputs) != 0) {
+				force = true
+				break
+			}
+		}
 	}
-	if !pending {
+	if !force {
 		return nil, false
 	}
-	var walks []cachedWalk
+	walks := make([]cachedWalk, 0, max(len(facts.walks.values), len(state.walks)))
 	changed := false
 	for key, entry := range facts.walks.entries() {
-		saved, valid := cacheWalk(state, &key, entry.value)
+		saved, valid := cacheWalk(state, &key, &entry.value)
 		if !valid {
 			continue
 		}
@@ -254,7 +234,7 @@ func (w *cachedWalk) captureInputs(state *inputCache, observations []walkInput) 
 	inputs, listed := map[string]bool{}, map[string]bool{}
 	for _, input := range observations {
 		name, valid := inputRelative(root, input.path)
-		if !valid {
+		if input.mountDependent || !valid {
 			return false
 		}
 		for parent := name; ; parent = path.Dir(parent) {
@@ -290,9 +270,6 @@ func compareCachedWalks(a, b cachedWalk) int {
 		a.Context.NamePrefix,
 		a.Context.NameSuffix,
 		a.Context.PluginRoot,
-		a.SourceRoot,
-		a.Prefix,
-		a.LocalBase,
 	}
 	right := [...]string{
 		b.Context.Root,
@@ -302,9 +279,6 @@ func compareCachedWalks(a, b cachedWalk) int {
 		b.Context.NamePrefix,
 		b.Context.NameSuffix,
 		b.Context.PluginRoot,
-		b.SourceRoot,
-		b.Prefix,
-		b.LocalBase,
 	}
 	for i, value := range left {
 		if order := strings.Compare(value, right[i]); order != 0 {

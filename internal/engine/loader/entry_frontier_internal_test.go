@@ -82,9 +82,9 @@ func TestEntryFrontier_ApplicationEvidence(t *testing.T) {
 			}
 			l := New(store.New())
 			input := &store.SourceArtifact{LocalPath: t.TempDir(), FS: files}
-			possible, err := l.EntryFrontier(t.Context(), input, ".", nil)
+			match, err := l.EntryFrontier(t.Context(), input, ".", selection.EntryFilter{})
 			assert.NoError(t, err)
-			assert.Equal(t, possible, tc.possible)
+			assert.Equal(t, match == selection.EntryPossible, tc.possible)
 			if _, exists := tc.files["object.yaml"]; exists {
 				physical := New(store.New())
 				physical.documents.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
@@ -95,9 +95,9 @@ func TestEntryFrontier_ApplicationEvidence(t *testing.T) {
 					manifest.ParseDocOptions{},
 				)
 				assert.NoError(t, err)
-				possible, err = physical.EntryFrontier(t.Context(), input, ".", nil)
+				match, err = physical.EntryFrontier(t.Context(), input, ".", selection.EntryFilter{})
 				assert.NoError(t, err)
-				assert.Equal(t, possible, tc.possible)
+				assert.Equal(t, match == selection.EntryPossible, tc.possible)
 			}
 		})
 	}
@@ -268,9 +268,9 @@ func TestEntryFrontier_ReadIntentReuse(t *testing.T) {
 			}
 			count := reads["objects.yaml"].Load()
 			listings := directories.Load()
-			possible, err := l.EntryFrontier(t.Context(), input, ".", nil)
+			match, err := l.EntryFrontier(t.Context(), input, ".", selection.EntryFilter{})
 			assert.NoError(t, err)
-			assert.Equal(t, possible, true)
+			assert.Equal(t, match, selection.EntryPossible)
 			load()
 			assert.Equal(t, reads["objects.yaml"].Load(), count)
 			assert.Equal(t, directories.Load(), listings)
@@ -334,9 +334,9 @@ func TestEntryFrontier_RequiredDocumentCoverage(t *testing.T) {
 	_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
 	assert.NoError(t, err)
 	before := reads.Load()
-	possible, err := l.EntryFrontier(t.Context(), input, ".", nil)
+	match, err := l.EntryFrontier(t.Context(), input, ".", selection.EntryFilter{})
 	assert.NoError(t, err)
-	assert.Equal(t, possible, true)
+	assert.Equal(t, match, selection.EntryPossible)
 	assert.Equal(t, reads.Load(), before)
 	cached := l.documents.cache[filepath.Join(root, "objects.yaml")]
 	assert.Equal(t, cached.coverage, manifest.RequiredDocuments)
@@ -379,47 +379,78 @@ func TestEntryFrontier_ChangedInputs(t *testing.T) {
 			}
 			input := &store.SourceArtifact{Provider: store.ProviderGenerator, LocalPath: t.TempDir(), FS: files}
 			changed := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "settings"}
-			query := &selection.EntryFilter{Inputs: []manifest.NamedResource{changed}}
+			query := selection.EntryFilter{Inputs: []manifest.NamedResource{changed}}
 			l := New(store.New())
-			possible, err := l.EntryFrontier(t.Context(), input, ".", query)
+			match, err := l.EntryFrontier(t.Context(), input, ".", query)
 			assert.NoError(t, err)
-			assert.Equal(t, possible, tc.want)
-			possible, err = l.EntryFrontier(t.Context(), input, ".", nil)
+			want := selection.EntryNoMatch
+			if tc.want {
+				want = selection.EntryPossible
+			}
+			assert.Equal(t, match, want)
+			match, err = l.EntryFrontier(t.Context(), input, ".", selection.EntryFilter{})
 			assert.NoError(t, err)
-			assert.Equal(t, possible, true)
+			assert.Equal(t, match, selection.EntryPossible)
 		})
 	}
 }
 
 func TestEntryFrontier_SourceLifetime(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	var reads atomic.Int64
-	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: parsedReadFS{
-		FS: fstest.MapFS{
-			"kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
-			"object.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "ordinary", nil)),
-		},
-		reads: map[string]*atomic.Int64{"object.yaml": &reads},
-	}}
-	l := New(store.New())
-	for range 2 {
-		possible, err := l.EntryFrontier(t.Context(), input, ".", nil)
-		assert.NoError(t, err)
-		assert.Equal(t, possible, false)
+	for _, tc := range []struct {
+		name      string
+		provider  store.SourceProvider
+		filter    selection.EntryFilter
+		wantReads int64
+	}{
+		{name: "mounted", provider: store.ProviderInput, wantReads: 2},
+		{name: "generated", provider: store.ProviderGenerator, wantReads: 1, filter: selection.EntryFilter{
+			SourceOwner: &manifest.Kustomization{Name: "owner", Namespace: "apps"},
+			Inputs:      []manifest.NamedResource{{Kind: manifest.KindExternalArtifact, Namespace: "apps", Name: "target"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			var reads atomic.Int64
+			input := &store.SourceArtifact{Provider: tc.provider, LocalPath: root, FS: parsedReadFS{
+				FS: fstest.MapFS{
+					"kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
+					"object.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "ordinary", nil)),
+				},
+				reads: map[string]*atomic.Int64{"object.yaml": &reads},
+			}}
+			l := New(store.New())
+			defer l.Close()
+			l.ensureScopes()
+			dispatchPair(l, func() {
+				match, err := l.EntryFrontier(t.Context(), input, ".", tc.filter)
+				assert.ErrorIf(t, err != nil, "entry frontier: %v", err)
+				assert.Equal(t, match, selection.EntryNoMatch)
+			})
+			assert.Equal(t, reads.Swap(0), int64(2))
+			for range 2 {
+				match, err := l.EntryFrontier(t.Context(), input, ".", tc.filter)
+				assert.NoError(t, err)
+				assert.Equal(t, match, selection.EntryNoMatch)
+				l.refreshSources(input)
+			}
+			assert.Equal(t, reads.Load(), int64(1))
+			replacement := &store.SourceArtifact{Provider: tc.provider, LocalPath: root, FS: fstest.MapFS{
+				"kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
+				"object.yaml": manifesttest.ManifestFile(
+					manifesttest.Kustomization("apps", "applier", "./entry"),
+				),
+			}}
+			match, err := l.EntryFrontier(t.Context(), replacement, ".", tc.filter)
+			assert.NoError(t, err)
+			assert.Equal(t, match, selection.EntryPossible)
+			match, err = l.EntryFrontier(t.Context(), input, ".", tc.filter)
+			assert.NoError(t, err)
+			assert.Equal(t, match, selection.EntryNoMatch)
+			assert.Equal(t, reads.Load(), tc.wantReads)
+		})
 	}
-	assert.Equal(t, reads.Load(), int64(1))
-	replacement := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
-		"kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
-		"object.yaml":        manifesttest.ManifestFile(manifesttest.Kustomization("apps", "applier", "./entry")),
-	}}
-	possible, err := l.EntryFrontier(t.Context(), replacement, ".", nil)
-	assert.NoError(t, err)
-	assert.Equal(t, possible, true)
-	possible, err = l.EntryFrontier(t.Context(), input, ".", nil)
-	assert.NoError(t, err)
-	assert.Equal(t, possible, false)
-	assert.Equal(t, reads.Load(), int64(2))
 }
 
 func TestEntryFrontier_FrozenOwnership(t *testing.T) {
@@ -448,9 +479,9 @@ func TestEntryFrontier_FrozenOwnership(t *testing.T) {
 		},
 	}
 
-	possible, err := l.EntryFrontier(t.Context(), replacement, ".", nil)
+	match, err := l.EntryFrontier(t.Context(), replacement, ".", selection.EntryFilter{})
 	assert.NoError(t, err)
-	assert.Equal(t, possible, true)
+	assert.Equal(t, match, selection.EntryPossible)
 	assert.Equal(t, l.documents.artifacts[root], input)
 	frozen := l.documents.cache[file]
 	assert.Equal(t, frozen.eligible, selection.RootEligible)
@@ -594,7 +625,8 @@ func TestEnclosingApplications_ResourceMembership(t *testing.T) {
 				files[name] = &fstest.MapFile{Data: []byte(body)}
 			}
 			input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: files}
-			standalone, recipes, err := ApplicationPackages(t.Context(), input, ApplicationPackageScope{
+			l := New(store.New())
+			standalone, recipes, err := l.ApplicationPackages(t.Context(), input, ApplicationPackageScope{
 				Root: ".", Exclude: entry, IncludeStandalone: true,
 			})
 			assert.NoError(t, err)
@@ -608,6 +640,73 @@ func TestEnclosingApplications_ResourceMembership(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one occurrence does not cover the whole file", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("owners.yaml"))},
+			"owners.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("apps", "first", "./entry"),
+				manifesttest.Kustomization("apps", "second", "./other"),
+			),
+		}}
+		l := New(store.New())
+		l.documents.setSources(map[string]*store.SourceArtifact{root: input})
+		second := testutil.KustomizationID("apps", "second")
+		child, err := l.OccurrenceObject(t.Context(), &selection.OccurrenceFacts{
+			Declaration: selection.OccurrenceID{Source: root, File: "owners.yaml", Document: 1},
+			Identity:    second, Authored: second,
+		}, input)
+		assert.NoError(t, err)
+		assert.FatalIf(t, child.Obj == nil || child.Obj.Named() != second, "selected owner = %v", child.Obj)
+
+		_, packages, err := l.ApplicationPackages(t.Context(), input, ApplicationPackageScope{Root: "."})
+		assert.NoError(t, err)
+		assert.FatalIf(t, len(packages) != 1 || len(packages[0].Owners) != 2, "packages = %v", packages)
+		assert.Equal(t, packages[0].Owners[0].Obj.Named(), testutil.KustomizationID("apps", "first"))
+		assert.Equal(t, packages[0].Owners[1].Obj.Named(), second)
+	})
+	t.Run("reuse only complete owners from the same source", func(t *testing.T) {
+		t.Parallel()
+		var reads atomic.Int64
+		root := t.TempDir()
+		files := fstest.MapFS{
+			"kustomization.yaml": {Data: []byte(manifesttest.Resources("owners.yaml"))},
+			"owners.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("apps", "listed", "./entry"),
+				manifesttest.Kustomization("apps", "${NAME}", "./entry"),
+				manifesttest.List(manifesttest.Kustomization("apps", "nested", "./entry")),
+			),
+		}
+		input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: parsedReadFS{
+			FS: files, reads: map[string]*atomic.Int64{"owners.yaml": &reads},
+		}}
+		st := store.New()
+		st.SetArtifact(manifest.BootstrapSourceID, input)
+		l := New(st)
+		l.SourceRoot = root
+		configureSelection(t, l, selection.Request{Changed: true})
+		_, err := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+		assert.NoError(t, err)
+
+		owner := func(input *store.SourceArtifact) manifest.NamedResource {
+			t.Helper()
+			_, packages, err := l.ApplicationPackages(t.Context(), input, ApplicationPackageScope{Root: "."})
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(packages) != 1 || len(packages[0].Owners) != 1, "packages = %v", packages)
+			return packages[0].Owners[0].Obj.Named()
+		}
+		before := reads.Load()
+		assert.Equal(t, owner(input), testutil.KustomizationID("apps", "listed"))
+		assert.Equal(t, reads.Load(), before)
+		replacement := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
+			"kustomization.yaml": files["kustomization.yaml"],
+			"owners.yaml": manifesttest.ManifestFile(
+				manifesttest.Kustomization("apps", "replacement", "./entry"),
+			),
+		}}
+		assert.Equal(t, owner(replacement), testutil.KustomizationID("apps", "replacement"))
+	})
 	t.Run("standalone declarations only when requested", func(t *testing.T) {
 		t.Parallel()
 		files := &declarationReadFS{FS: fstest.MapFS{
@@ -621,14 +720,15 @@ func TestEnclosingApplications_ResourceMembership(t *testing.T) {
 		}}
 		input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: files}
 		scope := ApplicationPackageScope{Root: ".", Exclude: entry, IncludeStandalone: true}
-		children, _, err := ApplicationPackages(t.Context(), input, scope)
+		l := New(store.New())
+		children, _, err := l.ApplicationPackages(t.Context(), input, scope)
 		assert.NoError(t, err)
 		assert.FatalIf(t, len(children) != 1, "standalone applications = %v", children)
 		assert.Equal(t, children[0].Obj.Named(), testutil.KustomizationID("flux-system", "standalone"))
 
 		lookupReads := files.opens.Swap(0)
 		scope.IncludeStandalone = false
-		children, _, err = ApplicationPackages(t.Context(), input, scope)
+		children, _, err = l.ApplicationPackages(t.Context(), input, scope)
 		assert.NoError(t, err)
 		assert.Equal(t, len(children), 0)
 		assert.Equal(t, files.opens.Load() < lookupReads, true)

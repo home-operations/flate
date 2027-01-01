@@ -123,7 +123,7 @@ func TestBegin_RepositoryIgnoreExcludesBootstrapDeclaration(t *testing.T) {
 
 func TestResolveEntrySources_EvidenceAfterRemoval(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "entry/kustomization.yaml", manifesttest.Resources("source.yaml", "child.yaml"))
 	testutil.WriteFile(
 		t,
@@ -271,7 +271,7 @@ func TestResolveEntrySources_IndexedRoots(t *testing.T) {
 
 func TestRun_IndexedRootPreparedProjection(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(
 		t,
 		root,
@@ -343,7 +343,7 @@ func testResolveEntrySourcesIndexedRootsCase(
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	id := testutil.HelmReleaseID("apps", "orphan")
 	declaration := manifesttest.YAML(
 		&helmv2.HelmRelease{

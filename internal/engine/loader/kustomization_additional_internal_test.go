@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	corev1 "k8s.io/api/core/v1"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"sigs.k8s.io/kustomize/api/types"
@@ -188,11 +189,18 @@ func TestDocumentReader_ClassifiesBuilderFields(t *testing.T) {
 	generator := duplicate.Field("configMapGenerator").Value.YNode().Content[0]
 	generator.Content = append(generator.Content, generator.Content[0], kyaml.NewScalarRNode("second").YNode())
 	for _, tc := range []struct {
-		name string
-		yaml string
-		want recipeClass
+		name      string
+		yaml      string
+		want      recipeClass
+		resources []string
 	}{
-		{name: "resources", yaml: manifesttest.Resources("object.yaml"), want: recipeResourceOnly},
+		{name: "resources", yaml: manifesttest.Resources("object.yaml"), want: recipeResourceOnly, resources: []string{"object.yaml"}},
+		{
+			name:      "numeric and boolean resources",
+			yaml:      manifesttest.YAML(map[string][]any{"resources": {42, true}}),
+			want:      recipeResourceOnly,
+			resources: []string{"42", "true"},
+		},
 		{
 			name: "data generators",
 			yaml: manifesttest.YAML(types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{{Name: "settings", LiteralSources: []string{"key=value"}}}}),
@@ -210,6 +218,41 @@ func TestDocumentReader_ClassifiesBuilderFields(t *testing.T) {
 			builder := reader.read(root)
 			assert.FatalIf(t, builder.body == nil, "builder did not decode")
 			assert.Equal(t, builder.recipe, tc.want)
+			if tc.resources != nil {
+				assert.Diff(t, builder.body.Resources, tc.resources)
+			}
+		})
+	}
+}
+
+func TestDocumentReader_RecipeMount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		patches        []types.Patch
+		local, outside recipeClass
+	}{
+		{name: "resources", local: recipeResourceOnly},
+		{
+			name: "patched service",
+			patches: []types.Patch{{
+				Target: &types.Selector{Kind: "Service"},
+				Patch:  manifesttest.YAML(&corev1.Service{Name: "status"}),
+			}},
+			local:   recipePreservesKinds | recipeOpaquePluginInputs,
+			outside: recipeOpaquePluginInputs,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			recipe := manifesttest.YAML(types.Kustomization{Resources: []string{"../object.yaml"}, Patches: tc.patches})
+			testutil.WriteFile(t, root, "nested/kustomization.yaml", recipe)
+			testutil.WriteFile(t, root, "kustomization.yaml", recipe)
+			reader := readerForTest(root)
+			reader.recipes = make(map[string]builderDocument)
+			assert.Equal(t, reader.read(filepath.Join(root, "nested")).recipe, tc.local)
+			assert.Equal(t, reader.read(root).recipe, tc.outside)
 		})
 	}
 }
@@ -377,8 +420,8 @@ func TestLoader_ReplacedProjectedEvidence(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NoError(t, l.Admit(t.Context(), root))
 		owners := l.Kustomizations()
-		assert.FatalIf(t, len(owners) != 1 || owners[0].Obj.(*manifest.Kustomization).Namespace != "apps" ||
-			owners[0].Obj.(*manifest.Kustomization).Path != "./"+version, "replacement kept stale owner: %+v", owners)
+		assert.FatalIf(t, len(owners) != 1 || owners[0].Namespace != "apps" ||
+			owners[0].Path != "./"+version, "replacement kept stale owner: %+v", owners)
 		sources := 0
 		for source := range l.Sources(t.Context()) {
 			sources++

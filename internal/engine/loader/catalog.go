@@ -183,11 +183,8 @@ func (v *physicalView) evidence(
 	if objects != nil {
 		v.applicationScope(&evidence, objects)
 	}
-	if live != nil {
+	if live != nil && evidence.Record.Builder != "" {
 		evidence.BuiltChild, evidence.BuiltCurrent = live.PreparedObject(id, reads)
-	}
-	if reads != nil {
-		evidence.Stale = !reads.Valid()
 	}
 	return evidence
 }
@@ -278,9 +275,10 @@ func (v *physicalView) rootScope(live *Loader, input *rootScopeInput) rootEviden
 	}
 	var occurrence authoredOccurrence
 	if record.Path != "" {
-		occurrence, _ = catalogOccurrence(v.locations, id)
 		if live != nil {
 			occurrence = live.initialOccurrence(id, record)
+		} else {
+			occurrence, _ = catalogOccurrence(v.locations, id)
 		}
 	}
 	terminal, native, prepared := doc.terminal, doc.rootNative, v.roots.prepared[id]
@@ -320,7 +318,7 @@ func (v *physicalView) rootScope(live *Loader, input *rootScopeInput) rootEviden
 	case !doc.initial:
 		evidence.initialScope = new(previous.scope)
 		evidence.initialOccurrence = new(occurrenceView(previous.currentOccurrence()))
-		if selection.Root(previous.view()).Independent {
+		if previous.independent() {
 			evidence.current = new(evidence.occurrence)
 			evidence.occurrence = previous.occurrence
 		}

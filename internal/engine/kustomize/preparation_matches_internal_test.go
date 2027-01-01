@@ -94,23 +94,21 @@ func TestPreparation_ExplicitAggregateDoesNotScan(t *testing.T) {
 	const root = "/virtual/explicit-aggregate"
 	lower := fstest.MapFS{"plain.yaml": {Data: []byte(cmYAML("plain"))}}
 	overlay := tree.NewBuilder(lower)
-	resources := manifesttest.YAML(
-		types.Kustomization{
-			APIVersion: types.KustomizationVersion,
-			Kind:       types.KustomizationKind,
-			Resources:  []string{"plain.yaml"},
-		},
-	)
+	want := types.Kustomization{
+		APIVersion: types.KustomizationVersion,
+		Kind:       types.KustomizationKind,
+		Resources:  []string{"plain.yaml"},
+	}
+	resources := manifesttest.YAML(want)
 	assert.NoError(t, overlay.AddFile("kustomization.yaml", []byte(resources), 0o644))
 	input, err := overlay.Build()
 	assert.NoError(t, err)
-	file, err := findOrGenerateKustomization(
+	file, err := loadKustomization(
 		aggregateNativeFS{newTreeFS(input, root, nil)},
 		root,
 	)
 	assert.NoError(t, err)
-	assert.Equal(t, file.existing, true)
-	assert.Equal(t, string(file.data), resources)
+	assert.Diff(t, file.recipe, &want)
 	_, err = fs.Stat(lower, "kustomization.yaml")
 	assert.Equal(t, err != nil, true)
 }

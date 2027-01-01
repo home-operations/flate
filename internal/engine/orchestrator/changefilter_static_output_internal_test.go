@@ -101,10 +101,17 @@ func TestPrepareNeededHistory_StaticOutput(t *testing.T) {
 type historyProbeController struct {
 	reconcileController
 
-	calls int
+	calls   int
+	history base.History
 }
 
 func (*historyProbeController) Owns(manifest.NamedResource) bool { return true }
+
+func (*historyProbeController) ReconcileNode(
+	context.Context, manifest.NamedResource, manifest.DrainLevel, schedule.Result,
+) *base.Execution {
+	return nil
+}
 
 func (c *historyProbeController) PreviousRender(
 	context.Context,
@@ -112,5 +119,5 @@ func (c *historyProbeController) PreviousRender(
 	schedule.Result,
 ) base.History {
 	c.calls++
-	return base.History{Records: nil, Complete: false}
+	return c.history
 }

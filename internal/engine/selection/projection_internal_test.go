@@ -360,6 +360,50 @@ func TestProject_UnresolvedLookupDoesNotPairDocuments(t *testing.T) {
 	}
 }
 
+func TestProject_RootCandidates(t *testing.T) {
+	t.Parallel()
+	live := &manifest.HelmRelease{Name: "target", Namespace: "apps"}
+	indexed := &manifest.HelmRelease{Name: "target", Namespace: "ops"}
+	other := &manifest.HelmRelease{Name: "other", Namespace: "ops"}
+	projected := &manifest.HelmRelease{Name: "projected", Namespace: "apps"}
+	key := projected.Named()
+	key.Namespace = "ops"
+	owner := testutil.KustomizationID("ops", "owner")
+	st := store.New()
+	st.AddObject(live)
+	st.AddObject(&manifest.HelmRelease{Name: "other", Namespace: "apps"})
+	st.UpdateStatus(owner, store.StatusInfo{Status: store.StatusReady, Reason: store.ReasonUnchanged})
+	index := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		indexed.Named(): {File: "target.yaml", Parent: owner, Declaration: indexed},
+		other.Named():   {File: "other.yaml", Parent: owner, Declaration: other},
+		key:             {File: "projected.yaml", Parent: owner, Declaration: projected},
+	}}
+	c := selectionCollection{side: &selectionSide{run: Snapshot{Store: st, Index: index}}}
+	for _, tc := range []struct {
+		name, namespace string
+		want            []manifest.NamedResource
+	}{
+		{"target", "", []manifest.NamedResource{live.Named(), indexed.Named()}},
+		{"target", "apps", []manifest.NamedResource{live.Named()}},
+		{"target", "ops", []manifest.NamedResource{indexed.Named()}},
+		{"target", "absent", []manifest.NamedResource{}},
+		{"", "apps", []manifest.NamedResource{testutil.HelmReleaseID("apps", "other"), projected.Named(), live.Named()}},
+		{"", "ops", []manifest.NamedResource{other.Named(), indexed.Named()}},
+	} {
+		t.Run("name="+tc.name+"/namespace="+tc.namespace, func(t *testing.T) {
+			t.Parallel()
+			root := live.Named()
+			root.Name, root.Namespace = tc.name, tc.namespace
+			objects := c.rootObjects(root)
+			got := make([]manifest.NamedResource, len(objects))
+			for i, obj := range objects {
+				got[i] = obj.Named()
+			}
+			assert.Diff(t, got, tc.want)
+		})
+	}
+}
+
 func TestProject_NamedLookupProofBeforeOutput(t *testing.T) {
 	t.Parallel()
 	target := &manifest.HelmRelease{Name: "target", Namespace: "apps"}

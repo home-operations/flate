@@ -553,7 +553,7 @@ func testAutoResolveLazyBaseReadsCase(t *testing.T, testCaseInput *struct {
 		assert.NoError(t, localErr)
 		t.Cleanup(func() { _ = directory.Close() })
 		input := directory.Artifact()
-		entries, comparison, localErr := treeEntries(t.Context(), repo.Storer, tree.Hash)
+		entries, comparison, localErr := treeEntries(t.Context(), repo.Storer, tree.Hash, nil)
 		assert.NoError(t, localErr)
 		s := selection{
 			repo:     repo,

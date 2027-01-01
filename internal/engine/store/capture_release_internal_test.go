@@ -490,6 +490,7 @@ func TestReadSet_ObjectCaptureDefersOtherFacets(t *testing.T) {
 	reads.Init(st, ownerID("reader"), nil)
 	defer reads.Close()
 	reads.GetObject(ownerID("inline"))
+	assert.Equal(t, reads.local.details.Load() == nil, true)
 	for i := range 16 {
 		object := &manifest.OCIRepository{Name: fmt.Sprintf("source-%d", i), Namespace: "apps"}
 		id := object.Named()
@@ -501,7 +502,7 @@ func TestReadSet_ObjectCaptureDefersOtherFacets(t *testing.T) {
 	input := &SourceArtifact{Content: "before"}
 	st.SetArtifact(source, input)
 	assert.Equal(t, reads.GetArtifact(source, ArtifactContent), Artifact(input))
-	assert.Equal(t, reads.input(source).details.Load() != nil, true)
+	assert.Equal(t, reads.input(source).details.Load() == &reads.localDetails, true)
 	assert.Equal(t, reads.Valid(), true)
 	st.SetArtifact(source, &SourceArtifact{Content: "after"})
 	assert.Equal(t, reads.Valid(), false)
@@ -557,6 +558,28 @@ func TestReadSet_FrozenEvidenceReleasesDiscoveryIndex(t *testing.T) {
 	defer replay.Close()
 	assert.Equal(t, replay.Matches(frozen), true)
 	assert.Equal(t, frozen.Valid(), true)
+}
+
+func TestReadSet_FrozenReplacementKeepsEmptyProductions(t *testing.T) {
+	t.Parallel()
+	st := New()
+	child := emissionChild("input", "value").Obj.Named()
+	var reads, replay ReadSet
+	reads.Init(st, ownerID("reader"), nil)
+	defer reads.Close()
+	first := Input{Ref: manifest.DependencyRef{NamedResource: child}}
+	replacement := Input{Ref: first.Ref}
+	reads.Capture(&first)
+	reads.Capture(&replacement)
+	assert.Equal(t, len(reads.UnsettledProducers(child)), 0)
+	frozen := reads.freezeEvidence()
+	replay.Init(st, ownerID("replay"), nil)
+	defer replay.Close()
+	assert.Equal(t, replay.Matches(frozen), true)
+	index := &manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+		child: {Productions: []manifest.Production{{Owner: ownerID("later")}}},
+	}}
+	assert.Equal(t, len(replay.Productions(child, index)), 0)
 }
 
 func TestReadSet_RegistersOnlyConsumedFacets(t *testing.T) {

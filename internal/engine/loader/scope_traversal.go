@@ -37,6 +37,53 @@ func (s *scopeContribution) appliesToResources() bool {
 	return s.active && s.applies && !s.membershipOnly
 }
 
+func (l *Loader) reuseWalk(source *parsedSource, root *graphVisit) (physicalWalk, bool) {
+	key := root.graphContext
+	walk, known := source.walk(&key)
+	entry := !known && key.entryResources
+	if entry {
+		key.entryResources = false
+		walk, known = source.walk(&key)
+	}
+	if !known {
+		return physicalWalk{}, false
+	}
+	if walk.cached != nil && walk.visits == nil {
+		walk, known = l.restoreWalk(root, walk.cached)
+		if !known {
+			return physicalWalk{}, false
+		}
+		source.walks.values[key] = walk
+	} else if len(walk.visits) != 0 {
+		first := &walk.visits[0]
+		if walk.sourceRoot != l.SourceRoot || first.prefix != root.prefix || first.localBase != root.localBase {
+			return physicalWalk{}, false
+		}
+	}
+	return walk, !entry || l.entryWalkReady(&walk)
+}
+
+// Entry walks skip nested directories and must restore documents before checking failures.
+func (l *Loader) entryWalkReady(walk *physicalWalk) bool {
+	if walk.cached != nil {
+		if len(walk.cached.Listed) != 0 {
+			return false
+		}
+	} else if len(walk.inputs) == 0 || slices.ContainsFunc(walk.inputs, func(i walkInput) bool { return i.listed }) {
+		return false
+	}
+	for i := range walk.visits {
+		visit := &walk.visits[i]
+		if visit.document == nil {
+			doc := l.documents.cache[visit.file]
+			if doc.deferred != nil || doc.objects == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (l *Loader) scopeWalk(rootArg *graphVisit) []graphVisit {
 	root := *rootArg
 
@@ -45,20 +92,8 @@ func (l *Loader) scopeWalk(rootArg *graphVisit) []graphVisit {
 		return walk.visits
 	}
 	source := l.sourceFacts(root.root)
-	key := physicalContext{
-		graphContext: root.graphContext,
-		sourceRoot:   l.SourceRoot,
-		prefix:       root.prefix,
-		localBase:    root.localBase,
-	}
-	physical, known := source.walk(&key)
-	if physical.cached != nil {
-		physical, known = l.restoreWalk(new(l.documents).mountedRoot(root.root), physical.cached)
-		if known {
-			source.walks.values[key] = physical
-		}
-	}
-	if known {
+	key := root.graphContext
+	if physical, known := l.reuseWalk(&source, &root); known {
 		walk.visits, walk.unknownRecipe = physical.visits, physical.unknownRecipe
 		l.scopes.walks[root.graphContext] = walk
 		return walk.visits
@@ -88,7 +123,9 @@ func (l *Loader) scopeWalk(rootArg *graphVisit) []graphVisit {
 	physicalRoot.owner, physicalRoot.source, physicalRoot.input, physicalRoot.membershipOnly = manifest.NamedResource{}, manifest.NamedResource{}, 0, false
 	w.walk(context.TODO(), physicalRoot, collect)
 	walk.visits, walk.unknownRecipe = visits, w.unknownRecipes != 0
-	source.walks.values[key] = physicalWalk{visits: visits, inputs: inputs, unknownRecipe: walk.unknownRecipe}
+	source.walks.values[key] = physicalWalk{
+		sourceRoot: l.SourceRoot, visits: visits, inputs: inputs, unknownRecipe: walk.unknownRecipe,
+	}
 	l.scopes.walks[root.graphContext] = walk
 
 	return walk.visits

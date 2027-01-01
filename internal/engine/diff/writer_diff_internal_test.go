@@ -14,44 +14,83 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func TestEncoderDiffGroups_Bytes(t *testing.T) {
+func TestCompare_JSONGroupBytes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		groups []diffGroup
+		groups []Group
 		want   string
 	}{
 		{name: "empty", want: "[]\n"},
-		{name: "singleton", groups: []diffGroup{{Cluster: "a", Body: []byte("existing\n")}}, want: "existing\n"},
-		{name: "added singleton", groups: []diffGroup{{Cluster: "a", Added: true, Body: []byte(`{"changes":[],"suppressed":[]}`)}}, want: "[\n  {\n    \"added\": true,\n    \"changes\": [],\n    \"cluster\": \"a\",\n    \"suppressed\": []\n  }\n]\n"},
-		{name: "removed singleton", groups: []diffGroup{{Cluster: "a", Removed: true, Body: []byte(`{"changes":[],"suppressed":[]}`)}}, want: "[\n  {\n    \"changes\": [],\n    \"cluster\": \"a\",\n    \"removed\": true,\n    \"suppressed\": []\n  }\n]\n"},
-		{name: "json", groups: []diffGroup{{Cluster: "a", Removed: true, Body: []byte(`{"changes":[],"suppressed":[{"count":1}]}`)}, {Cluster: "b", Added: true, Body: []byte(`{"changes":[{"status":"added"}],"suppressed":[]}`)}}, want: "[\n  {\n    \"changes\": [],\n    \"cluster\": \"a\",\n    \"removed\": true,\n    \"suppressed\": [\n      {\n        \"count\": 1\n      }\n    ]\n  },\n  {\n    \"added\": true,\n    \"changes\": [\n      {\n        \"status\": \"added\"\n      }\n    ],\n    \"cluster\": \"b\",\n    \"suppressed\": []\n  }\n]\n"},
+		{name: "singleton", groups: []Group{{Cluster: "a"}}, want: `{
+  "changes": [],
+  "suppressed": []
+}
+`},
+		{name: "added singleton", groups: []Group{{Cluster: "a", Added: true}}, want: `[
+  {
+    "added": true,
+    "changes": [],
+    "cluster": "a",
+    "suppressed": []
+  }
+]
+`},
+		{name: "removed singleton", groups: []Group{{Cluster: "a", Removed: true}}, want: `[
+  {
+    "changes": [],
+    "cluster": "a",
+    "removed": true,
+    "suppressed": []
+  }
+]
+`},
+		{name: "multiple", groups: []Group{{Cluster: "a", Removed: true}, {Added: true}}, want: `[
+  {
+    "changes": [],
+    "cluster": "a",
+    "removed": true,
+    "suppressed": []
+  },
+  {
+    "added": true,
+    "changes": [],
+    "cluster": "",
+    "suppressed": []
+  }
+]
+`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			comparison, err := Compare(tc.groups, Options{Format: FormatJSON})
+			assert.NoError(t, err)
 			var b bytes.Buffer
-			assert.NoError(t, (encoder{Writer: &b, Format: FormatJSON}).diffGroups(tc.groups))
+			assert.NoError(t, comparison.Write(&b, nil))
 			assert.Diff(t, b.String(), tc.want)
 		})
 	}
 }
 
-func TestEncoderDiffGroups_ReturnsErrors(t *testing.T) {
+func TestCompare_JSONWriteErrors(t *testing.T) {
 	t.Parallel()
 	want := errors.New("write failed")
-	groups := []diffGroup{{Cluster: "a", Body: []byte(`{"changes":[],"suppressed":[]}`)}, {Cluster: "b"}}
-	{
-		err := (encoder{Writer: writerError{want}, Format: FormatJSON}).diffGroups(groups)
-		assert.FatalIf(t, !errors.Is(err, want), "DiffGroups = %v, want %v", err, want)
-	}
+	single, err := Compare([]Group{{Cluster: "a"}}, Options{Format: FormatJSON})
+	assert.NoError(t, err)
+	err = single.Write(writerError{want}, nil)
+	assert.FatalIf(t, !errors.Is(err, want), "Write = %v, want %v", err, want)
+	assert.Equal(t, err.Error(), "write cluster diff: write failed")
+
+	comparison, err := Compare([]Group{{Cluster: "a"}, {Cluster: "b"}}, Options{Format: FormatJSON})
+	assert.NoError(t, err)
+	err = comparison.Write(writerError{want}, nil)
+	assert.FatalIf(t, !errors.Is(err, want), "Write = %v, want %v", err, want)
+	assert.Equal(t, err.Error(), "write output: write failed")
+
+	comparison.output[1].changes = []Change{{New: json.RawMessage("invalid")}}
 	var b bytes.Buffer
-	{
-		err := (encoder{Writer: &b, Format: FormatJSON}).diffGroups(
-			[]diffGroup{{Cluster: "a", Body: []byte("invalid")}, {Cluster: "b"}},
-		)
-		assert.FatalIf(t, err == nil ||
-			b.Len() != 0, "invalid JSON body = %q, %v", b.String(), err)
-	}
+	err = comparison.Write(&b, nil)
+	assert.FatalIf(t, err == nil || b.Len() != 0, "invalid JSON body = %q, %v", b.String(), err)
 }
 
 func TestEncoderLines_ReturnsErrors(t *testing.T) {

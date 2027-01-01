@@ -120,12 +120,13 @@ func TestOccurrenceObject_CompleteFileCollectionCoordinate(t *testing.T) {
 			FS: fstest.MapFS{
 				"input.yaml": {
 					Data: []byte(
-						"{}\n---\n" + manifesttest.YAML(
+						"{}\n---\n" + manifesttest.Manifests(
 							manifesttest.List(
 								manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "first"}),
 								manifesttest.ConfigMap("apps", "same", map[string]string{"VALUE": "second"}),
 								&fluxopv1.FluxInstance{Name: "cluster", Namespace: "flux-system"},
 							),
+							manifesttest.ConfigMap("apps", "last", nil),
 						),
 					),
 				},
@@ -134,12 +135,13 @@ func TestOccurrenceObject_CompleteFileCollectionCoordinate(t *testing.T) {
 	})
 	complete, err := reader.fileObjects(t.Context(), file, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
-	assert.Equal(t, len(complete), 3)
+	assert.Equal(t, len(complete), 4)
 	reader.coordinate = &occurrenceID{Document: 1, item: 1}
 	children, err := reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
 	assert.FatalIf(t, len(children) != 1, "exact children=%d, want 1", len(children))
 	assert.Equal(t, children[0].Obj.(*manifest.ConfigMap).Data["VALUE"], "second")
+	children[0].Obj = nil
 	reader.coordinate = &occurrenceID{Document: 1, item: 2}
 	children, err = reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
 	assert.NoError(t, err)
@@ -147,7 +149,17 @@ func TestOccurrenceObject_CompleteFileCollectionCoordinate(t *testing.T) {
 	assert.Equal(t, children[0].Obj.Named(), manifest.NamedResource{
 		Group: fluxopv1.GroupVersion.Group, Kind: fluxopv1.FluxInstanceKind, Namespace: "flux-system", Name: "cluster",
 	})
-	assert.Equal(t, len(reader.cache[file].objects), 3)
+	reader.coordinate = &occurrenceID{Document: 1, item: 3}
+	children, err = reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
+	assert.NoError(t, err)
+	assert.Equal(t, len(children), 0)
+	reader.coordinate = &occurrenceID{Document: 2}
+	children, err = reader.parseFile(t.Context(), file, manifest.ParseDocOptions{})
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(children) != 1, "exact children=%d, want 1", len(children))
+	assert.Equal(t, children[0].Obj.Named().Name, "last")
+	assert.Equal(t, len(reader.cache[file].objects), 4)
+	assert.Equal(t, reader.cache[file].objects[1].Obj.(*manifest.ConfigMap).Data["VALUE"], "second")
 }
 
 func TestPrepare_DeclarationContent(t *testing.T) {
@@ -199,4 +211,44 @@ func TestPrepare_DeclarationContent(t *testing.T) {
 	}
 	child, _, _ := Prepare(manifest.DocOccurrence{}, manifest.ParseDocOptions{})
 	assert.Equal(t, new(Loader).DeclarationContents()(child.Doc), store.DeclarationContent{})
+}
+
+func TestPathObjects_SkipsUnrelatedDocuments(t *testing.T) {
+	t.Parallel()
+	l := New(store.New())
+	l.SourceRoot = t.TempDir()
+	l.ensureScopes()
+	l.scopes.complete = true
+	file := filepath.Join(l.SourceRoot, "data.yaml")
+	data := &manifest.ConfigMap{Name: "data"}
+	l.documents.cache[file] = document{objects: []parsedObject{
+		{Obj: data},
+		{Obj: &manifest.ConfigMap{Name: "other"}},
+	}}
+	l.Index.Records[data.Named()] = manifest.DiscoveryRecord{
+		Authored: data.Named(), Path: file, File: "data.yaml",
+	}
+	instance, err := manifest.ParseDoc(manifesttest.Document(&fluxopv1.FluxInstance{
+		Name: "cluster", Namespace: "flux-system",
+		Spec: fluxopv1.FluxInstanceSpec{Sync: &fluxopv1.Sync{
+			Kind: manifest.KindGitRepository, URL: "https://example.invalid/repo", Ref: "main", Path: "./sync",
+		}},
+	}), manifest.ParseDocOptions{})
+	assert.NoError(t, err)
+	anonymous := &manifest.Kustomization{Path: "./local"}
+	for _, obj := range []manifest.BaseManifest{instance.Object, anonymous} {
+		l.Index.Records[obj.Named()] = manifest.DiscoveryRecord{
+			Authored:    obj.Named(),
+			Path:        filepath.Join(l.SourceRoot, "roots.yaml"),
+			File:        "roots.yaml",
+			Declaration: obj,
+		}
+	}
+	objects := l.PathObjects(nil)
+	assert.FatalIf(t, len(objects) != 2, "got %d path objects, want 2", len(objects))
+	assert.Equal(t, objects[0].Identity, instance.Object.Named())
+	assert.Equal(t, objects[0].Path, "./sync")
+	assert.Equal(t, objects[1].Identity, anonymous.Named())
+	assert.Equal(t, objects[1].Path, "./local")
+	assert.Equal(t, l.documents.cache[file].lookup == nil, true)
 }

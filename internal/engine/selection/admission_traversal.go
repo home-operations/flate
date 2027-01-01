@@ -207,13 +207,13 @@ func (c *admissionClosure) productionOwner(
 ) manifest.NamedResource {
 	p := *pValue
 	owner := p.Materializer(id)
-	if evidence.independent && owner.ReportHidden() && owner == record.BuilderOwner {
+	if owner.ReportHidden() && owner == record.BuilderOwner && c.independentDeclaration(id, evidence) {
 		owner = manifest.NamedResource{}
 	}
-	unmaterialized := owner == (manifest.NamedResource{}) && !evidence.independent &&
+	unmaterialized := owner == (manifest.NamedResource{}) &&
 		p.Declaration == (manifest.NamedResource{}) && p.Authored != (manifest.NamedResource{})
-	if unmaterialized && (c.incoming(id).Obj == nil) &&
-		!c.objects.HasDeclaration(id) {
+	if unmaterialized && c.incoming(id).Obj == nil && !c.objects.HasDeclaration(id) &&
+		!c.independentDeclaration(id, evidence) {
 		owner = p.Owner
 	}
 	return owner
@@ -230,7 +230,7 @@ func (c *admissionClosure) productionMaterialized(
 	if owned || declared {
 		return true
 	}
-	if !evidence.independent || c.incoming(id).Obj == nil {
+	if c.incoming(id).Obj == nil {
 		return false
 	}
 	_, known := c.states[id]
@@ -240,7 +240,8 @@ func (c *admissionClosure) productionMaterialized(
 		return false
 	}
 	located := production.Path == record.Path && production.File == record.File && production.Source == c.source(id)
-	return located && manifest.Resolve(production.Authored, id.Namespace, "") == id
+	return located && manifest.Resolve(production.Authored, id.Namespace, "") == id &&
+		c.independentDeclaration(id, evidence)
 }
 
 func (c *admissionClosure) walkObject(
@@ -263,9 +264,8 @@ func (c *admissionClosure) walkObject(
 	record := c.record(id)
 	root := c.rootEvidence(id)
 	evidence := c.declarationEvidence(id, &root)
-	evidence.independent = root.Independent || c.bootstrapPrerequisite(id)
 	evidence.qualification = !role.ordinary && !role.readiness
-	bootstrap := evidence.independent && Root(*c.capturedRoot(id)).InitialIndependent
+	evidence.bootstrap = Root(*c.capturedRoot(id)).InitialIndependent && c.independentDeclaration(id, &evidence)
 	parent := record.Parent
 	var materializeParent bool
 	if !evidence.known() {
@@ -274,23 +274,19 @@ func (c *admissionClosure) walkObject(
 	}
 	evidence.selectorPending = state.selectorInput && len(record.Productions) != 0 &&
 		!c.objects.HasDeclaration(id)
-	if !evidence.selectorPending && !bootstrap && evidence.allowsOwner(parent) {
+	if !evidence.selectorPending && !evidence.bootstrap && evidence.allowsOwner(parent) {
 		c.requireDeclarationParent(parent, materializeParent)
 	}
 	applicationSource, pathBearing := c.catalogApplicationSource(id)
 	materialized := c.selectProductions(id, &record, role, &evidence)
 	c.selectIncomingProducers(id, role, &evidence)
 
-	needsOwner := (!bootstrap || !state.requested) && !materialized
+	needsOwner := (!evidence.bootstrap || !state.requested) && !materialized
 	pending := needsOwner && c.declarationNeedsOwner(id, obj, &record, &evidence) &&
 		materializers(materializerDemand{target: id, source: c.declarationSource(id)}, id)
 	if !pending && role.selected && pathBearing {
 		pending = c.demandEntryPath(id, applicationSource, &record)
 	}
-	if pending && pathBearing {
-		evidence.independent = false
-	}
-
 	ordering, prepared := c.orderingDeclaration(id)
 	if !pending && !prepared && !c.retainsStoredDeclaration(id, ordering) {
 		obj = c.hydrateDeclaration(ctx, id, obj, &evidence)
@@ -312,10 +308,7 @@ func (c *admissionClosure) walkOrderingObject(
 	}
 	root := c.rootEvidence(id)
 	evidence := c.declarationEvidence(id, &root)
-	evidence.independent = root.Independent || c.bootstrapPrerequisite(id)
-	if evidence.authored || evidence.independent || evidence.built {
-		obj = cmp.Or(c.hydrateDeclaration(ctx, id, nil, &evidence), obj)
-	}
+	obj = cmp.Or(c.hydrateDeclaration(ctx, id, nil, &evidence), obj)
 	if obj != nil {
 		return c.walkReferences(id, obj, obj, materializers)
 	}
@@ -388,7 +381,7 @@ func (c *admissionClosure) declarationNeedsOwner(
 	if c.selectedDeclarationFileChanged(id, object, record, selected) {
 		return true
 	}
-	return (selected || pathBearing) && !evidence.independent && !c.objects.HasDeclaration(id)
+	return (selected || pathBearing) && !c.objects.HasDeclaration(id) && !c.independentDeclaration(id, evidence)
 }
 
 func (c *admissionClosure) catalogApplicationSource(id manifest.NamedResource) (manifest.NamedResource, bool) {
@@ -574,6 +567,11 @@ func (c *admissionClosure) prepareReferenceInput(
 		return false
 	}
 	state := c.states[ref.NamedResource]
+	// A readiness walk may precede the request that authorizes a prepared declaration.
+	if ref.Ordering && !state.requested && state.walked.evaluationOnly(c.decision.changedOnly) {
+		state.walked = admissionRole{}
+		c.queue = append(c.queue, ref.NamedResource)
+	}
 	state.requested = true
 	c.states[ref.NamedResource] = state
 	return true
@@ -633,11 +631,11 @@ func (c *admissionClosure) selectProductionReaders(
 }
 
 type productionWalk struct {
-	link                    declarationLink
-	record                  *manifest.DiscoveryRecord
-	evidence                *declarationEvidence
-	dirty                   bool
-	bootstrap, materialized bool
+	record       *manifest.DiscoveryRecord
+	evidence     *declarationEvidence
+	dirty        bool
+	visible      bool
+	materialized bool
 }
 
 func (c *admissionClosure) selectProductions(
@@ -652,28 +650,33 @@ func (c *admissionClosure) selectProductions(
 		return true
 	}
 	walk := productionWalk{
-		link: declarationLink{id: id}, record: record, evidence: evidence, dirty: role.dirty,
-		bootstrap:    evidence.independent && Root(*c.capturedRoot(id)).InitialIndependent,
-		materialized: materialized,
+		record: record, evidence: evidence, dirty: role.dirty, materialized: materialized,
 	}
 	visible := c.productions(id)
 	var indexed []manifest.Production
-	if evidence.selectorPending && HasPhysicalDeclaration(record.Path, record.Builder) {
-		// Hidden package edges can supply a physical selector input only at its mounted declaration.
-		indexed = record.Productions
-		occurrence, _ := c.catalogOccurrence(id)
-		walk.link.input = &declarationMount{mounted: occurrence.Mounted, configuredInput: c.configuredInput}
+	// Recursive selector lookup must not retain the walk's record and evidence.
+	var selector *declarationLink
+	if evidence.selectorPending {
+		selector = &declarationLink{id: id}
+		if HasPhysicalDeclaration(record.Path, record.Builder) {
+			// Hidden package edges can supply a physical selector input only at its mounted declaration.
+			indexed = record.Productions
+			occurrence, _ := c.catalogOccurrence(id)
+			selector.input = &declarationMount{mounted: occurrence.Mounted, configuredInput: c.configuredInput}
+		}
 	}
 	var readerProductions [4]*manifest.Production
 	visited := readerProductions[:0]
 	for list, productions := range [2][]manifest.Production{visible, indexed} {
+		walk.visible = list == 0
 		for i := range productions {
 			p := &productions[i]
-			if list == 0 || !slices.Contains(visible, *p) {
-				owner := c.selectProduction(&walk, p, list == 0)
-				if owner != (manifest.NamedResource{}) && c.selectProductionReaders(id, p, owner, visited) {
-					visited = append(visited, p)
-				}
+			if !walk.visible && slices.Contains(visible, *p) {
+				continue
+			}
+			owner := c.selectProduction(id, &walk, selector, p)
+			if owner != (manifest.NamedResource{}) && c.selectProductionReaders(id, p, owner, visited) {
+				visited = append(visited, p)
 			}
 		}
 	}
@@ -681,20 +684,19 @@ func (c *admissionClosure) selectProductions(
 }
 
 func (c *admissionClosure) selectProduction(
-	walk *productionWalk, p *manifest.Production, visible bool,
+	id manifest.NamedResource, walk *productionWalk, selector *declarationLink, p *manifest.Production,
 ) manifest.NamedResource {
-	id := walk.link.id
-	ordinary := visible && (!walk.bootstrap || p.Owner == (manifest.NamedResource{}) || p.Owner == id)
-	if !ordinary && !walk.evidence.selectorPending {
+	ordinary := walk.visible && (!walk.evidence.bootstrap || p.Owner == (manifest.NamedResource{}) || p.Owner == id)
+	if !ordinary && selector == nil {
 		return manifest.NamedResource{}
 	}
 	owner := c.productionOwner(id, p, walk.record, walk.evidence)
 	ordinary = ordinary && walk.evidence.allowsOwner(owner)
-	pending := walk.evidence.selectorPending && owner != (manifest.NamedResource{}) && owner != id &&
+	pending := selector != nil && owner != (manifest.NamedResource{}) && owner != id &&
 		!slices.Contains(c.accepted[p.Owner][id].Productions, *p)
 	if pending {
 		location := c.declarationLocation()
-		if !location.followsProduction(&walk.link, walk.record, p, owner) ||
+		if !location.followsProduction(selector, walk.record, p, owner) ||
 			!c.readerEmissionAllowed(id, owner) || !c.materializerOutputMatches(owner, id).include {
 			return manifest.NamedResource{}
 		}
@@ -767,14 +769,13 @@ func (c *admissionClosure) hydrateDeclaration(
 	if evidence.built {
 		return obj
 	}
-	record := c.record(id)
-	if !evidence.independent {
-		role := c.role(id)
-		demandsHydration := role.readiness || (role.needed && role.ordinary)
-		if !demandsHydration || !evidence.authored || evidence.awaitingPublication {
-			return obj
-		}
+	role := c.role(id)
+	demanded := role.readiness || role.needed && role.ordinary
+	authored := demanded && evidence.authored && !evidence.awaitingPublication
+	if !authored && !c.independentDeclaration(id, evidence) {
+		return obj
 	}
+	record := c.record(id)
 	return c.completeHydrate(ctx, id, evidence.owner, &record)
 }
 
@@ -795,6 +796,14 @@ func (c *admissionClosure) awaitsEntryPublication(id manifest.NamedResource) boo
 
 func (c *admissionClosure) hydrateBuilt(id manifest.NamedResource, child *store.Child) bool {
 	role := c.role(id)
+	// A source must not invalidate its own checkout just to add ownership labels during construction.
+	if c.proposal.Request.construction && !role.selected && child.SourceSupport == id && len(child.Warnings) == 0 &&
+		c.boundSource(id).CurrentSnapshot && c.stableWorkingTreeBinding(id) {
+		_, doc := c.objects.DeclarationDocument(id)
+		if doc != nil && manifest.ValueEqual(doc, manifest.WithoutOwnershipLabels(child.Doc)) {
+			return false
+		}
+	}
 	qualification := !role.selected || c.proposal.Request.construction &&
 		slices.ContainsFunc(c.proposal.demands, func(demand Demand) bool {
 			return demand.Identity == id && demand.Materialize

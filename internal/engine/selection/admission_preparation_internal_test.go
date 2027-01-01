@@ -2,12 +2,14 @@ package selection
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
 	"testing/fstest"
 
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
@@ -564,4 +566,71 @@ func TestAdmission_UnrelatedSourcePublicationPreservesProof(t *testing.T) {
 	assert.Equal(t, fresh.Valid(), true)
 	assert.Equal(t, before, uint64(1))
 	assert.Equal(t, work.Scope().Admission().Counts.OwnerPrepares, before)
+}
+
+func TestAdmission_InvalidatedWhileCapturingRoots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		invalid, replace bool
+	}{
+		{name: "invalid selector", invalid: true},
+		{name: "replaced selector", invalid: true, replace: true},
+		{name: "replaced input", replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			set := &manifest.ResourceSet{Name: "matrix", Namespace: "apps"}
+			if tc.invalid {
+				selector := &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "role", Operator: "invalid"}},
+				}
+				set.InputsFrom = []fluxopv1.InputProviderReference{{Selector: selector}}
+			}
+			st.AddObject(set)
+			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: t.TempDir(), FS: fstest.MapFS{},
+			})
+			session := newSolverSession(t, st, nil, Request{Roots: []manifest.NamedResource{set.Named()}})
+			before := session.Snapshot()
+			var preparation *Preparation
+			defer func() { preparation.Retire() }()
+			if tc.replace {
+				facts := &countedAdmissionFacts{census: session.facts, roots: map[manifest.NamedResource]int{}}
+				facts.onRoot = func() {
+					proposal := preparation.closure.proposal
+					if tc.invalid {
+						proposal.reads.GetObject(set.Named())
+						st.AddObject(&manifest.ResourceSet{Name: set.Name, Namespace: set.Namespace})
+						return
+					}
+					input := &manifest.ConfigMap{Namespace: "apps", Name: "values"}
+					proposal.reads.GetObject(input.Named())
+					st.AddObject(input)
+				}
+				session.facts = facts
+			}
+			request := PrepareRequest{Invocation: true, Preparation: &preparation}
+			proposal, err := session.prepareTest(t.Context(), request)
+			if !tc.replace {
+				assert.Equal(t, errors.Is(err, manifest.ErrInput), true)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, session.guardCurrent(proposal), false)
+			_, current := proposal.EntryPrerequisites()
+			assert.Equal(t, current, false)
+			_, committed, err := session.publishProposal(t.Context(), proposal, Execution)
+			assert.NoError(t, err)
+			assert.Equal(t, committed, false)
+			assert.Equal(t, session.Snapshot() == before, true)
+			proposal, err = session.prepareTest(t.Context(), request)
+			assert.NoError(t, err)
+			_, committed, err = session.publishProposal(t.Context(), proposal, Execution)
+			assert.NoError(t, err)
+			assert.Equal(t, committed, true)
+			assert.Equal(t, session.Snapshot().Output(set.Named()), true)
+		})
+	}
 }

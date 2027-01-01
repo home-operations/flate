@@ -15,7 +15,6 @@ import (
 	"time"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 
@@ -37,6 +36,7 @@ func TestFetcher_FailureSourceAndOperation(t *testing.T) {
 		}{
 			{"list tags", 400, 1, false},
 			{"resolve", 400, 1, false},
+			{"fetch tag", 400, 1, false},
 			{"fetch manifest", 400, 1, false},
 			{"fetch layer", 400, 1, false},
 			{"manifest body", 400, 1, false},
@@ -46,9 +46,11 @@ func TestFetcher_FailureSourceAndOperation(t *testing.T) {
 			{"canceled body", 400, 1, false},
 			{"list tags", 429, 3, true},
 			{"resolve", 500, 3, true},
+			{"fetch tag", 500, 3, true},
 			{"fetch manifest", 599, 3, true},
 			{"fetch layer", 600, 1, false},
 			{"resolve", 404, 1, false},
+			{"fetch tag", 404, 1, false},
 		} {
 			stage := tc.stage
 			if stage == "layer header" && layerOperation == sourcev1.OCILayerCopy {
@@ -83,22 +85,38 @@ func testFetcherFailureSourceAndOperationCase(
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	art := newFakeOCIArtifact(t, map[string]string{"file": "x"})
+	var method, path string
+	switch tc.stage {
+	case "list tags":
+		method, path = http.MethodGet, "/v2/chart/tags/list"
+	case "resolve":
+		method, path = http.MethodHead, "/v2/chart/manifests/latest"
+	case "fetch tag":
+		method, path = http.MethodGet, "/v2/chart/manifests/latest"
+	case "fetch manifest":
+		method, path = http.MethodGet, "/v2/chart/manifests/"+art.manifestDigest
+	case "fetch layer":
+		method, path = http.MethodGet, "/v2/chart/blobs/"+art.layerDigest
+	}
+	revalidate := tc.stage == "resolve" || tc.stage == "fetch manifest"
+	var artifacts []fakeOCIArtifact
+	if revalidate {
+		artifacts = append(artifacts, newFakeOCIArtifact(t, map[string]string{"file": "previous"}))
+	}
+	registry := newMutableFakeRegistry(t, append(artifacts, art)...)
+	srv := registry.server
+	handler := srv.Config.Handler
 	var requests, failures atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		testFetcherFailureSourceAndOperationCaseCallback(
-			w,
-			r,
-			testFetcherFailureSourceAndOperationCaseCallbackInputs{
-				tc:       &tc,
-				stage:    &stage,
-				art:      &art,
-				requests: &requests,
-				failures: &failures,
-			},
-		)
-	},
-	))
-	t.Cleanup(srv.Close)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method == method && r.URL.Path == path {
+			failures.Add(1)
+			http.Error(w, "registry failure", tc.status)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	srv.StartTLS()
 	repo := &manifest.OCIRepository{
 		Name: "failure", Namespace: "test", URL: "oci://" + mustURL(t, srv.URL).Host + "/chart",
 		Insecure: true, Reference: &sourcev1.OCIRepositoryRef{Tag: "latest"},
@@ -119,6 +137,11 @@ func testFetcherFailureSourceAndOperationCase(
 	})
 	request, err := (&operation{Fetcher: f}).resolvedRepository(ctx, new(repo.RegistryAccess()))
 	assert.NoError(t, err)
+	if revalidate {
+		_, err = (&operation{Fetcher: f}).fetchLayer(ctx, repo, new(request), &sourcecache.Policy{})
+		assert.NoError(t, err)
+		registry.setArtifact(1)
+	}
 
 	var original error
 	if strings.HasSuffix((*stage), "body") || (*stage) == "layer header" {
@@ -168,6 +191,8 @@ func testFetcherFailureSourceAndOperationCase(
 	switch *stage {
 	case "list tags":
 		prefix = "semver: list tags:"
+	case "fetch tag":
+		prefix = "resolve latest:"
 	case "manifest body":
 		prefix = "fetch manifest:"
 	case "layer header":
@@ -302,54 +327,6 @@ func testFetcherFailureSourceAndOperationCaseCompletion(
 			Load(), neutral.StatusCode,
 		neutral.Op,
 	)
-}
-
-type testFetcherFailureSourceAndOperationCaseCallbackInputs struct {
-	tc **struct {
-		stage    string
-		status   int
-		attempts int32
-		replay   bool
-	}
-	stage    **string
-	art      *fakeOCIArtifact
-	requests *atomic.Int32
-	failures *atomic.Int32
-}
-
-func testFetcherFailureSourceAndOperationCaseCallback(
-	w http.ResponseWriter,
-	r *http.Request,
-	testCaseInput testFetcherFailureSourceAndOperationCaseCallbackInputs,
-) {
-	testCaseInput.requests.
-		Add(1)
-	switch {
-	case strings.HasSuffix(r.URL.Path, "/tags/list"):
-		testCaseInput.failures.
-			Add(1)
-		http.Error(w, "registry failure", (*testCaseInput.tc).status)
-	case strings.Contains(r.URL.Path, "/manifests/"):
-		if (*(*testCaseInput.stage)) == "resolve" || (*(*testCaseInput.stage)) ==
-			"fetch manifest" && strings.HasSuffix(r.URL.Path, testCaseInput.art.manifestDigest) &&
-			r.Method == http.MethodGet {
-			testCaseInput.failures.
-				Add(1)
-			http.Error(w, "registry failure", (*testCaseInput.tc).status)
-			return
-		}
-		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
-		w.Header().Set("Docker-Content-Digest", testCaseInput.art.manifestDigest)
-		_, _ = w.Write(testCaseInput.art.manifest)
-	case strings.HasSuffix(r.URL.Path, testCaseInput.art.layerDigest):
-		if (*(*testCaseInput.stage)) == "fetch layer" {
-			testCaseInput.failures.
-				Add(1)
-			http.Error(w, "registry failure", (*testCaseInput.tc).status)
-			return
-		}
-		_, _ = w.Write(testCaseInput.art.layer)
-	}
 }
 
 type testFetcherFailureSourceAndOperationCaseCallback2Inputs struct {

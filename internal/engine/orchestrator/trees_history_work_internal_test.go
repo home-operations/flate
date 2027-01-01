@@ -19,6 +19,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
+	"github.com/home-operations/flate/internal/engine/selection"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
@@ -275,6 +276,48 @@ func historyWorkTrees(resolved *baseline.Result, cluster manifest.ClusterID, sel
 			ExternalChanges: resolved.Changes,
 			SelfURLs:        selfURLs,
 		},
+	}
+}
+
+func TestRenderTrees_PlainEntryReleaseHistory(t *testing.T) {
+	t.Parallel()
+	idle := witnessRelease()
+	idle.Name = "idle"
+	root, _ := testutil.TaggedTree(t, "https://fixture.invalid/repo.git", "start", map[string]string{
+		"flux/release.yaml":      manifesttest.YAML(witnessRelease()),
+		"flux/idle.yaml":         manifesttest.YAML(idle),
+		"charts/demo/Chart.yaml": manifesttest.ChartMetadata("demo", "1.0.0"),
+		"charts/demo/templates/cm.yaml": manifesttest.YAML(
+			manifesttest.ConfigMap("apps", "{{ .Release.Name }}", map[string]string{"value": "{{ .Values.value }}"}),
+		),
+	})
+	tree := witnessTree(root, manifest.TreeHead)
+	cfg := Config{CacheDir: t.TempDir(), RecordWork: true, Concurrency: 2}
+	prime, err := renderTreesForTest(t.Context(), t, []Tree{tree}, cfg)
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(prime) != 1, "got %d full builds", len(prime))
+	assert.NoError(t, prime[0].Err)
+	idleID := testutil.HelmReleaseID("apps", "idle")
+	assert.Equal(t, len(outputByParent(prime[0].Result.Manifests)[idleID]), 1)
+	testutil.WriteFile(t, root, "flux/release.yaml", editedWitnessRelease())
+	cache := cachetest.New(t, "", sourcecache.New)
+	resolved, err := baseline.AutoResolve(t.Context(), baseline.Config{
+		Network: networktest.New(t), Path: tree.Path, Base: "HEAD", Cache: cache,
+	})
+	assert.NoError(t, err)
+	cfg.Selection = selection.Request{Changed: true}
+	runs, err := renderTreesForTest(t.Context(), t, historyWorkTrees(resolved, ".", nil), cfg)
+	assert.NoError(t, err)
+	assert.Equal(t, len(runs), 2)
+	for i := range runs {
+		run := &runs[i]
+		assert.NoError(t, run.Err)
+		release := testutil.HelmReleaseID("apps", "release")
+		docs := outputByParent(run.Result.Manifests)[release]
+		assert.FatalIf(t, len(docs) != 1, "got %d release documents", len(docs))
+		assert.Diff(t, docs[0]["data"], map[string]any{"value": []string{"old", "new"}[run.ID.Side]})
+		assert.Equal(t, workCounts(run.Result.Work, idleID, manifest.WorkAdmission), manifest.WorkCounts{})
+		assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkKustomize), map[manifest.NamedResource]uint64{})
 	}
 }
 

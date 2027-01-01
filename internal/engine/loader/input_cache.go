@@ -15,6 +15,7 @@ import (
 	"oras.land/oras-go/v2/errdef"
 	"sigs.k8s.io/kustomize/api/types"
 
+	"github.com/home-operations/flate/internal/core/kustpath"
 	"github.com/home-operations/flate/internal/core/referencerole"
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/kustomize/kustomizeinput"
@@ -31,7 +32,7 @@ type inputCache struct {
 	types   map[string]fs.FileMode
 	files   map[inputCoordinate]inputEvidence
 	loads   map[loadContext]manifest.DocumentRole
-	walks   map[physicalContext]struct{}
+	walks   map[graphContext]struct{}
 }
 
 type inputCoordinate struct {
@@ -120,6 +121,7 @@ func (l *Loader) restoreCachedInputs(ctx context.Context) error {
 	maps.DeleteFunc(l.inputCaches, func(root string, _ *inputCache) bool {
 		return l.documents.artifacts[root] == nil
 	})
+	pass := newInputPass(len(l.documents.artifacts))
 	for _, root := range slices.Sorted(maps.Keys(l.documents.artifacts)) {
 		input := inputprojection.Authored(l.documents.artifacts[root])
 		if input == nil {
@@ -137,7 +139,7 @@ func (l *Loader) restoreCachedInputs(ctx context.Context) error {
 			continue
 		}
 		delete(l.inputCaches, root)
-		if prepared := l.Options.ParsedInputs; prepared != nil {
+		if prepared := l.documents.parsed; prepared != nil {
 			if state := prepared.sources[root].cache; state.matches(&binding, &lookup) {
 				if l.inputCaches == nil {
 					l.inputCaches = map[string]*inputCache{}
@@ -146,7 +148,8 @@ func (l *Loader) restoreCachedInputs(ctx context.Context) error {
 				continue
 			}
 		}
-		if err := l.restoreSourceInputs(ctx, input, view, lookup); err != nil {
+		state := &inputCache{lookup: lookup, input: input}
+		if err := l.restoreSourceInputs(ctx, state, view, pass); err != nil {
 			return err
 		}
 	}
@@ -258,17 +261,19 @@ func (l *Loader) PersistInputs(ctx context.Context) error {
 	states := slices.SortedFunc(maps.Values(l.inputCaches), func(a, b *inputCache) int {
 		return strings.Compare(a.input.LocalPath, b.input.LocalPath)
 	})
+	pass := newInputPass(len(states))
 	for _, state := range states {
-		if err := l.persistSourceInputs(ctx, state); err != nil {
+		if err := l.persistSourceInputs(ctx, state, pass); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (l *Loader) persistSourceInputs(ctx context.Context, state *inputCache) error {
+func (l *Loader) persistSourceInputs(ctx context.Context, state *inputCache, pass inputPass) error {
 	input := inputprojection.Authored(l.documents.artifacts[state.input.LocalPath])
-	if input == nil {
+	// A child mount can hide files that belong in a different view of this checkout.
+	if input == nil || !l.documents.unshadowed(input.LocalPath) {
 		return nil
 	}
 	origin := input.OriginPath(input.LocalPath)
@@ -284,7 +289,7 @@ func (l *Loader) persistSourceInputs(ctx context.Context, state *inputCache) err
 	if frame == nil {
 		return nil
 	}
-	if certifyErr := state.certify(ctx, frame); certifyErr != nil {
+	if certifyErr := state.certify(ctx, frame, pass); certifyErr != nil {
 		return certifyErr
 	}
 
@@ -314,20 +319,21 @@ func (l *Loader) persistSourceInputs(ctx context.Context, state *inputCache) err
 	err = cache.RecordInventory(ctx, l.Options.Cache, cache.AcceptedInventory[*cache.FramePublication]{
 		Key: lookupKey, Acceptance: publication.Identity(), Content: publication,
 	})
-	if err != nil {
+	// Only ongoing construction needs the published evidence for the next parsed input snapshot.
+	if err != nil || l.frozen || !l.documents.recordInputs {
 		return err
 	}
-	state.walks = map[physicalContext]struct{}{}
+	state.walks = make(map[graphContext]struct{}, len(frame.Walks))
 	for walkIndex := range frame.Walks {
 		walk := &frame.Walks[walkIndex]
-		state.walks[walk.key(input.LocalPath)] = struct{}{}
+		state.walks[walk.Context.restore(input.LocalPath)] = struct{}{}
 	}
-	state.loads = map[loadContext]manifest.DocumentRole{}
+	state.loads = make(map[loadContext]manifest.DocumentRole, len(frame.Loads))
 	for loadIndex := range frame.Loads {
 		load := &frame.Loads[loadIndex]
 		state.loads[load.context(input.LocalPath)] = load.Coverage
 	}
-	state.files = map[inputCoordinate]inputEvidence{}
+	state.files = make(map[inputCoordinate]inputEvidence, len(frame.Files))
 	for i := range frame.Files {
 		file := &frame.Files[i]
 		state.files[inputCoordinate{name: file.Name, builder: file.Builder != ""}] = inputEvidence{
@@ -338,36 +344,38 @@ func (l *Loader) persistSourceInputs(ctx context.Context, state *inputCache) err
 }
 
 func cacheInput(name, digest string, doc *document) (cachedInput, bool, error) {
+	var projection *cachedProjection
+	if doc.projection != nil && doc.projection.payload != nil {
+		projection = &cachedProjection{Known: doc.projection.Known, payload: doc.projection.payload}
+	} else if doc.deferred != nil && doc.deferred.Projection != nil {
+		projection = new(*doc.deferred.Projection)
+	}
 	if doc.deferred != nil {
 		saved := *doc.deferred
 		saved.Objects = slices.Clone(saved.Objects)
-		if saved.Projection != nil {
-			saved.Projection = new(*saved.Projection)
-		}
+		saved.Projection = projection
 		return saved, true, nil
 	}
 	saved := cachedInput{
-		Name:     name,
-		Digest:   digest,
-		Body:     doc.body,
-		Recipe:   doc.recipe,
-		Coverage: doc.coverage,
-		Possible: doc.possible,
-		Parsed:   doc.objects != nil,
+		Name:       name,
+		Digest:     digest,
+		Body:       doc.body,
+		Recipe:     doc.recipe,
+		Coverage:   doc.coverage,
+		Possible:   doc.possible,
+		Parsed:     doc.objects != nil,
+		Projection: projection,
 	}
 	if doc.declarations != nil {
 		saved.declarations = &doc.declarations.payload
 	} else if doc.declarationsData != nil {
 		saved.declarations = &inputPayload{data: doc.declarationsData}
 	}
-	if doc.projection != nil && doc.projection.payload != nil {
-		saved.Projection = &cachedProjection{Known: doc.projection.Known, payload: doc.projection.payload}
-	}
 	switch {
 	case doc.body != nil:
 		saved.Builder = filepath.Base(name)
 		return saved, true, nil
-	case doc.decodeErr != nil, doc.objects == nil && doc.projection == nil &&
+	case doc.decodeErr != nil, doc.objects == nil && saved.Projection == nil &&
 		doc.declarations == nil && doc.declarationsData == nil:
 		return cachedInput{}, false, nil //nolint:nilerr // Incomplete or failed facts remain ordinary construction work.
 	case doc.unprepared:
@@ -385,7 +393,10 @@ func cacheInput(name, digest string, doc *document) (cachedInput, bool, error) {
 		if err != nil {
 			return cachedInput{}, false, err
 		}
-		saved.Objects = append(saved.Objects, cachedOccurrence{
+		if i == 0 {
+			saved.Objects = make([]cachedOccurrence, len(doc.objects))
+		}
+		saved.Objects[i] = cachedOccurrence{
 			Ordinal: object.outcome.Ordinal, Item: object.item, Version: object.version,
 			Identity: occurrence.Identity, Authored: occurrence.Authored, RequiresBuild: occurrence.requiresBuild,
 			Catalog: catalog, payload: object.payload,
@@ -408,53 +419,40 @@ func cacheInput(name, digest string, doc *document) (cachedInput, bool, error) {
 				Labels:  facts.labels,
 				Labeled: facts.labeled,
 			},
-		})
+		}
 		if facts.hasImplicitGate {
-			saved.Objects[len(saved.Objects)-1].Facts.ImplicitGate = &facts.implicitGate
+			saved.Objects[i].Facts.ImplicitGate = &facts.implicitGate
 		}
 	}
 	return saved, true, nil
 }
 
 func (l *Loader) restoreSourceInputs(
-	ctx context.Context, input *store.SourceArtifact, view *gittree.FS, lookup cache.BlobKey,
+	ctx context.Context, state *inputCache, view *gittree.FS, pass inputPass,
 ) error {
-	observation, err := view.FreshInputs(ctx, nil, nil)
+	observation, err := pass.observe(ctx, view, nil)
 	if err != nil {
 		return err
 	}
-	state := &inputCache{
-		lookup:  lookup,
-		input:   input,
-		digests: observation.Files,
-		types:   observation.Types,
-		files:   map[inputCoordinate]inputEvidence{},
-		loads:   map[loadContext]manifest.DocumentRole{},
-		walks:   map[physicalContext]struct{}{},
-	}
+	state.digests, state.types = observation.Files, observation.Types
+	input := state.input
 	if l.inputCaches == nil {
 		l.inputCaches = map[string]*inputCache{}
 	}
 	l.inputCaches[input.LocalPath] = state
-	generation, _, _, err := l.Options.Cache.Blob(
-		ctx,
-		state.lookup,
-		&cache.Policy{MaxAge: cache.Forever},
-		nil,
-	)
-	if errors.Is(err, errdef.ErrNotFound) {
-		return nil
+	read := pass[view]
+	if read.lookup != state.lookup.Content {
+		read.frame, err = state.readFrame(ctx, l.Options.Cache)
+		if err != nil {
+			return err
+		}
+		if pass != nil {
+			read.lookup = state.lookup.Content
+			pass[view] = read
+		}
 	}
-	if err != nil {
-		return err
-	}
-	frame, err := readInputFrame(ctx, generation)
-	if err != nil {
-		return err
-	}
-	if _, complete := frame.frame.History(manifest.BootstrapSourceID, inputFrameContent{
-		Origin: input.OriginPath(input.LocalPath), URL: input.URL, Content: frame.frame.ContentIdentity(),
-	}); !complete {
+	frame := read.frame
+	if frame == nil {
 		return nil
 	}
 	if err := l.restoreFrameFiles(state, frame); err != nil {
@@ -463,20 +461,67 @@ func (l *Loader) restoreSourceInputs(
 	return l.restoreFrameTraversal(state, frame)
 }
 
+//nolint:nilnil // An absent or incomplete frame leaves discovery to the current source.
+func (s *inputCache) readFrame(ctx context.Context, owner *cache.Cache) (*inputFrame, error) {
+	generation, _, _, err := owner.Blob(
+		ctx,
+		s.lookup,
+		&cache.Policy{MaxAge: cache.Forever},
+		nil,
+	)
+	if errors.Is(err, errdef.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	frame, err := readInputFrame(ctx, generation)
+	if err != nil {
+		return nil, err
+	}
+	input := s.input
+	if _, complete := frame.frame.History(manifest.BootstrapSourceID, inputFrameContent{
+		Origin: input.OriginPath(input.LocalPath), URL: input.URL, Content: frame.frame.ContentIdentity(),
+	}); !complete {
+		return nil, nil
+	}
+	return frame, nil
+}
+
+// An absolute path or a path that exits and reenters the source can bind to a different file under an alias.
+func portableReference(dir, ref string) bool {
+	return filepath.IsLocal(ref) || !filepath.IsAbs(ref) && filepath.IsLocal(filepath.Join(dir, ref))
+}
+
+func (r *documentReader) unshadowed(root string) bool {
+	if r.views[root] == nil {
+		return false
+	}
+	for mount := range r.views {
+		if mount != root && kustpath.RelateHost(root, mount).Contains() {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *Loader) restoreFrameFiles(state *inputCache, frame *inputFrame) error {
+	unshadowed := l.documents.unshadowed(state.input.LocalPath)
+	state.files = make(map[inputCoordinate]inputEvidence, len(frame.Files))
 	for i := range frame.Files {
 		file := &frame.Files[i]
 		if !fs.ValidPath(file.Name) || file.Name == "." || file.Digest == "" {
 			return manifest.NewError(manifest.ErrFlux, nil, "decode discovery inputs: invalid file coordinate")
 		}
-		mode, present := state.types[file.Name]
-		if !present || !mode.IsRegular() || file.Digest != state.digests[file.Name] {
+		if !frame.matchesFile(file, state.digests, state.types) {
 			continue
 		}
 		absolute := filepath.Join(state.input.LocalPath, filepath.FromSlash(file.Name))
+		if !unshadowed && l.documents.mountedRoot(absolute) != state.input.LocalPath {
+			continue
+		}
 		builder := file.Builder != ""
-		sameBuilder := !builder || frame.matchesBuilderFiles(file.Name, state.types)
-		if !sameBuilder || new(l.documents).mountedRoot(absolute) != state.input.LocalPath {
+		if !unshadowed && file.Body != nil && !l.documents.localRecipe(filepath.Dir(absolute), file.Body) {
 			continue
 		}
 		if builder {
@@ -496,6 +541,8 @@ func (l *Loader) restoreFrameFiles(state *inputCache, frame *inputFrame) error {
 }
 
 func (l *Loader) restoreFrameTraversal(state *inputCache, frame *inputFrame) error {
+	state.loads = make(map[loadContext]manifest.DocumentRole, len(frame.Loads))
+	state.walks = make(map[graphContext]struct{}, len(frame.Walks))
 	facts := l.sourceFacts(state.input.LocalPath)
 	changed := frame.changes(state.digests, state.types)
 	for root := range l.documents.views {
@@ -505,11 +552,13 @@ func (l *Loader) restoreFrameTraversal(state *inputCache, frame *inputFrame) err
 			changed.directories[path.Dir(name)] = true
 		}
 	}
-	for name := range state.types {
-		absolute := filepath.Join(state.input.LocalPath, filepath.FromSlash(name))
-		if new(l.documents).mountedRoot(absolute) != state.input.LocalPath {
-			changed.paths[name] = true
-			changed.directories[path.Dir(name)] = true
+	if !l.documents.unshadowed(state.input.LocalPath) {
+		for name := range state.types {
+			absolute := filepath.Join(state.input.LocalPath, filepath.FromSlash(name))
+			if l.documents.mountedRoot(absolute) != state.input.LocalPath {
+				changed.paths[name] = true
+				changed.directories[path.Dir(name)] = true
+			}
 		}
 	}
 	for i := range frame.Loads {
@@ -534,7 +583,7 @@ func (l *Loader) restoreFrameTraversal(state *inputCache, frame *inputFrame) err
 			return manifest.NewError(manifest.ErrFlux, nil, "decode discovery inputs: invalid walk coordinate")
 		}
 		if walk.matches(changed) {
-			key := walk.key(state.input.LocalPath)
+			key := walk.Context.restore(state.input.LocalPath)
 			facts.walks.values[key] = physicalWalk{cached: walk, imported: true}
 			state.walks[key] = struct{}{}
 		}
@@ -561,7 +610,8 @@ func (l *Loader) cacheSourceInputs(state *inputCache) (*inputFrame, error) {
 		return nil, err
 	}
 
-	files := slices.SortedFunc(maps.Values(updated), func(a, b cachedInput) int {
+	files := slices.AppendSeq(make([]cachedInput, 0, len(updated)), maps.Values(updated))
+	slices.SortFunc(files, func(a, b cachedInput) int {
 		if a.Name != b.Name {
 			return strings.Compare(a.Name, b.Name)
 		}
@@ -574,21 +624,33 @@ func (l *Loader) cacheSourceInputs(state *inputCache) (*inputFrame, error) {
 		Digests: map[string]string{},
 		Types:   map[string]fs.FileMode{},
 	}
-	for i := range files {
-		file := &files[i]
+	if !frame.captureBuilders(state) {
+		return nil, nil
+	}
+	frame.captureEvidence(state)
+	return frame, nil
+}
+
+func (f *inputFrame) captureBuilders(state *inputCache) bool {
+	for i := range f.Files {
+		file := &f.Files[i]
 		if file.Builder == "" {
 			continue
 		}
 		dir := path.Dir(file.Name)
+		for ref := range kustomizeinput.Kustomization(file.Body) {
+			if !ref.Inline && !portableReference(dir, ref.Path) {
+				return false
+			}
+		}
 		for _, name := range manifest.KustomizeBuilderFilenames {
 			candidate := path.Join(dir, name)
 			if mode, present := state.types[candidate]; present {
-				frame.Types[candidate] = mode
+				f.Types[candidate] = mode
 			}
 		}
 	}
-	frame.captureEvidence(state)
-	return frame, nil
+	return true
 }
 
 func (l *Loader) restoreCachedBuilder(root string, file *cachedInput, absolute string) error {
@@ -605,6 +667,7 @@ func (l *Loader) restoreCachedBuilder(root string, file *cachedInput, absolute s
 
 func (l *Loader) restoreCachedDocument(root string, file *cachedInput, absolute string) bool {
 	doc := l.documents.cache[absolute]
+	doc.pathState = pathFile
 	if projection := file.Projection; projection != nil {
 		doc.projection = &projectionInputs{Known: projection.Known, payload: projection.payload}
 	}
@@ -626,13 +689,13 @@ func (l *Loader) restoreCachedDocument(root string, file *cachedInput, absolute 
 
 func (l *Loader) restoreLoadDirectories(state *inputCache, load *cachedLoad) {
 	root := state.input.LocalPath
-	reader := new(l.documents)
+	unshadowed := l.documents.unshadowed(root)
 	for _, directory := range load.Directories {
 		if !state.types[directory.Path].IsDir() {
 			continue
 		}
 		absolute := filepath.Join(root, filepath.FromSlash(directory.Path))
-		if reader.mountedRoot(absolute) != root {
+		if !unshadowed && l.documents.mountedRoot(absolute) != root {
 			continue
 		}
 		doc := l.documents.cache[absolute]
@@ -640,7 +703,7 @@ func (l *Loader) restoreLoadDirectories(state *inputCache, load *cachedLoad) {
 		if !doc.searched {
 			doc.searched = true
 			for range kustomizeinput.Builders(directory.Path, func(file string) (bool, bool) {
-				if reader.mountedRoot(filepath.Join(root, file)) != root {
+				if !unshadowed && l.documents.mountedRoot(filepath.Join(root, file)) != root {
 					return true, false
 				}
 				// Only a known directory can rule out a present candidate from cached type bits.
@@ -658,8 +721,8 @@ func (l *Loader) restoreLoadDirectories(state *inputCache, load *cachedLoad) {
 func (l *Loader) changedInputFiles(state *inputCache) (map[inputCoordinate]cachedInput, error) {
 	input := state.input
 	updated := map[inputCoordinate]cachedInput{}
-	for _, absolute := range slices.Sorted(maps.Keys(l.documents.cache)) {
-		if new(l.documents).mountedRoot(absolute) != input.LocalPath {
+	for _, absolute := range l.documents.sortedFiles() {
+		if l.documents.mountedRoot(absolute) != input.LocalPath {
 			continue
 		}
 		doc := l.documents.cache[absolute]
@@ -737,6 +800,9 @@ func (f *inputFrame) captureEvidence(state *inputCache) {
 		for _, name := range walk.Listed {
 			listed[name] = true
 		}
+	}
+	if len(listed) == 0 {
+		return
 	}
 	for name, mode := range state.types {
 		if listed[path.Dir(name)] {

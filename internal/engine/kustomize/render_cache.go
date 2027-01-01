@@ -155,14 +155,15 @@ func collectRenderSources(
 	if sources == nil {
 		return nil
 	}
-	sources = slices.Clone(sources)
+	out := make([]manifest.SourceEvidence, len(sources), len(sources)+len(reads.Files))
+	copy(out, sources)
 	for _, file := range reads.Files {
-		sources = append(sources, manifest.SourceEvidence{Source: source, Path: file.Path})
+		out = append(out, manifest.SourceEvidence{Source: source, Path: file.Path})
 	}
 	for _, node := range reads.Nodes {
 		if node.Kind == kindFile {
-			sources = append(sources, manifest.SourceEvidence{Source: source, Path: node.Path})
+			out = append(out, manifest.SourceEvidence{Source: source, Path: node.Path})
 		}
 	}
-	return sources
+	return out
 }

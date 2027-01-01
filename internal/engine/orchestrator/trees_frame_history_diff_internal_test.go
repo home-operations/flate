@@ -107,7 +107,7 @@ func assertFrameHistoryDiff(t *testing.T, trees []Tree, changed bool, status dif
 
 func frameHistoryDiffRoots(t *testing.T) [2]string {
 	t.Helper()
-	roots := [2]string{t.TempDir(), t.TempDir()}
+	roots := [2]string{testutil.TempDir(t), testutil.TempDir(t)}
 	for side, root := range roots {
 		writeCluster(t, root, "unchanged", "same")
 		testutil.WriteManifests(

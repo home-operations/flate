@@ -35,9 +35,8 @@ func (r *ReadSet) MatchesContent(previous *ReadSet, id manifest.NamedResource) b
 		return false
 	}
 	if required&capturedProductions != 0 {
-		productions, previousProductions := current.productions.Load(), before.productions.Load()
-		if productions.index != previousProductions.index ||
-			!slices.Equal(productions.items, previousProductions.items) {
+		if current.productions.index != before.productions.index ||
+			!slices.Equal(current.productions.items, before.productions.items) {
 			return false
 		}
 	}

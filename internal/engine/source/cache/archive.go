@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -25,10 +26,10 @@ import (
 
 type tarFS struct {
 	root     *os.Root
-	memory   *tree.Tree
 	identity string
-	digest   digest.Digest
+	name     string
 	nodes    map[string]*tarNode
+	files    map[string][]byte
 	denied   map[string]bool
 }
 type tarNode struct {
@@ -43,27 +44,36 @@ type tarNode struct {
 
 func (n *tarNode) Type() fs.FileMode          { return n.Mode().Type() }
 func (n *tarNode) Info() (fs.FileInfo, error) { return n, nil }
+func (n *tarNode) Stat() (fs.FileInfo, error) { return n, nil }
+
+type memoryFile struct {
+	*tarNode
+	bytes.Reader
+}
+
+func (*memoryFile) Close() error { return nil }
 
 type tarFile struct {
 	*tarNode
 	io.Reader
 
-	file   *os.File
+	file *os.File
+}
+
+func (f *tarFile) Close() error {
+	return f.file.Close() //nolint:wrapcheck // Preserve the backing file's PathError.
+}
+
+type tarDirectory struct {
+	*tarNode
+
 	cursor int
 }
 
-func (f *tarFile) Stat() (fs.FileInfo, error) { return f.tarNode, nil }
-func (f *tarFile) Close() error {
-	if f.file != nil {
-		return f.file.Close() //nolint:wrapcheck // tarFile.Close forwards the backing file Close PathError.
-	}
-	return nil
-}
+func (*tarDirectory) Read([]byte) (int, error) { return 0, fs.ErrInvalid }
+func (*tarDirectory) Close() error             { return nil }
 
-func (f *tarFile) ReadDir(n int) ([]fs.DirEntry, error) {
-	if !f.IsDir() {
-		return nil, fs.ErrInvalid
-	}
+func (f *tarDirectory) ReadDir(n int) ([]fs.DirEntry, error) {
 	if n > 0 && f.cursor == len(f.children) {
 		return nil, io.EOF
 	}
@@ -85,8 +95,8 @@ func (t *tarFS) identify(content digest.Digest, key ArchiveKey) {
 	}{content, key.Ignore, key.Policy, key.shapeVersion()})
 }
 
-func (t *tarFS) Open(name string) (fs.File, error) {
-	if (t.memory == nil || t.nodes != nil || len(t.denied) != 0) && !fs.ValidPath(name) {
+func (t *tarFS) lookup(name string) (*tarNode, error) {
+	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrInvalid}
 	}
 	for parent := name; len(t.denied) > 0 && parent != "."; parent = path.Dir(parent) {
@@ -94,26 +104,37 @@ func (t *tarFS) Open(name string) (fs.File, error) {
 			return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrPermission}
 		}
 	}
-	if t.memory != nil && t.nodes == nil {
-		return t.memory.Open(name)
-	}
 	node := t.nodes[name]
 	if node == nil {
 		return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}
 	}
-	f := &tarFile{tarNode: node, Reader: bytes.NewReader(nil)}
+	return node, nil
+}
+
+func (t *tarFS) Stat(name string) (fs.FileInfo, error) {
+	node, err := t.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+func (t *tarFS) Open(name string) (fs.File, error) {
+	node, err := t.lookup(name)
+	if err != nil {
+		return nil, err
+	}
 	if node.IsDir() {
-		return f, nil
+		return &tarDirectory{tarNode: node}, nil
 	}
-	if t.memory != nil {
-		return t.memory.Open(name)
+	if t.root == nil {
+		return &memoryFile{tarNode: node, Reader: *bytes.NewReader(t.files[name])}, nil
 	}
-	var err error
-	f.file, err = t.root.Open(blobPath(t.digest))
+	file, err := t.root.Open(t.name)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // tarFS.Open forwards the rooted blob Open PathError.
 	}
-	f.Reader = io.NewSectionReader(f.file, node.offset, node.Size())
+	f := &tarFile{tarNode: node, file: file, Reader: io.NewSectionReader(file, node.offset, node.Size())}
 	if node.sparse {
 		tr := tar.NewReader(io.NewSectionReader(f.file, node.header, 1<<63-1-node.header))
 		if _, err := tr.Next(); err != nil {
@@ -156,16 +177,12 @@ type archiveReader struct {
 	reader            *tar.Reader
 	key               ArchiveKey
 	index             *tarFS
-	builder           *tree.Builder
 	total, nextHeader int64
 }
 
 func readArchive(r io.Reader, key ArchiveKey, index *tarFS) (*tarFS, error) {
 	pos := &positionReader{Reader: r}
 	a := archiveReader{position: pos, reader: tar.NewReader(pos), key: key, index: index}
-	if index.root == nil {
-		a.builder = tree.NewBuilder(nil)
-	}
 	index.nodes = map[string]*tarNode{
 		".": {FileInfo: (&tar.Header{Name: ".", Mode: cacheDirectoryMode, Typeflag: tar.TypeDir}).FileInfo()},
 	}
@@ -182,7 +199,13 @@ func readArchive(r io.Reader, key ArchiveKey, index *tarFS) (*tarFS, error) {
 			return nil, err
 		}
 	}
-	return a.finish()
+	// Disk-backed archives cannot read ignore files until the blob has a name.
+	if index.root == nil || index.name != "" {
+		if err := index.finish(key); err != nil {
+			return nil, err
+		}
+	}
+	return index, nil
 }
 
 func (a *archiveReader) readEntry(h *tar.Header, header int64) error {
@@ -223,29 +246,46 @@ func (a *archiveReader) readEntry(h *tar.Header, header int64) error {
 	for k := range h.PAXRecords {
 		sparse = sparse || strings.HasPrefix(k, "GNU.sparse.")
 	}
-	copyHeader := a.copyHeader(name, h, old)
+	a.normalizeHeader(name, h, old)
 	a.index.nodes[name] = &tarNode{
-		FileInfo: copyHeader.FileInfo(),
+		FileInfo: h.FileInfo(),
 		offset:   a.position.offset,
 		header:   header,
 		sparse:   sparse,
 		explicit: h.Typeflag == tar.TypeDir,
 	}
 	if h.Typeflag == tar.TypeDir {
-		return a.mountDirectory(name)
-	}
-	if sparse && a.builder == nil {
-		return a.discardBody()
-	}
-	if a.builder == nil {
 		return nil
 	}
-	data, err := io.ReadAll(a.reader)
+	if a.index.root == nil {
+		return a.readBody(name, h.Size)
+	}
+	if sparse {
+		return a.discardBody()
+	}
+	return nil
+}
+
+func (a *archiveReader) readBody(name string, size int64) error {
+	// Only trust a bounded size before the archive supplies the bytes.
+	const preallocateLimit = 1 << 20
+	var err error
+	var data []byte
+	if size <= preallocateLimit {
+		data = make([]byte, size)
+		_, err = io.ReadFull(a.reader, data)
+	} else {
+		data, err = io.ReadAll(a.reader)
+	}
 	if err != nil {
 		return fmt.Errorf("read tar body: %w", err)
 	}
+	if a.index.files == nil {
+		a.index.files = make(map[string][]byte)
+	}
+	a.index.files[name] = data
 	a.nextHeader = alignNext(a.position.offset)
-	return a.builder.AddFile(name, data, copyHeader.FileInfo().Mode())
+	return nil
 }
 
 func (a *archiveReader) discardBody() error {
@@ -261,16 +301,20 @@ func (a *archiveReader) discardBody() error {
 }
 
 func (a *archiveReader) admitParents(name string, directory, link bool) error {
+	if !fs.ValidPath(name) {
+		return &fs.PathError{Op: "archive", Path: name, Err: fs.ErrInvalid}
+	}
 	old := a.index.nodes[name]
 	if old != nil && (old.IsDir() != directory || (old.Mode()&fs.ModeSymlink != 0) != link) {
 		return tree.ErrConflict
 	}
 	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-		if n := a.index.nodes[parent]; n != nil && !n.IsDir() {
-			return tree.ErrConflict
-		}
-		if a.index.nodes[parent] != nil {
-			continue
+		if n := a.index.nodes[parent]; n != nil {
+			if !n.IsDir() {
+				return tree.ErrConflict
+			}
+			// Every indexed directory already has an unbroken chain to the root.
+			break
 		}
 		mode := int64(cacheDirectoryMode)
 		if a.key.Policy == extractPolicy {
@@ -283,85 +327,56 @@ func (a *archiveReader) admitParents(name string, directory, link bool) error {
 	return nil
 }
 
-func (a *archiveReader) copyHeader(name string, h *tar.Header, old *tarNode) tar.Header {
-	copyHeader := *h
-	copyHeader.Name = path.Base(name)
-	copyHeader.Mode = privateFileMode
-	if h.Typeflag == tar.TypeDir {
-		copyHeader.Mode = cacheDirectoryMode
-	}
-	if a.key.Policy == extractPolicy {
-		copyHeader.Mode = h.Mode & unixPermissionMask
+func (a *archiveReader) normalizeHeader(name string, h *tar.Header, old *tarNode) {
+	h.Name = path.Base(name)
+	switch {
+	case a.key.Policy == extractPolicy:
+		h.Mode &= unixPermissionMask
 		if old != nil {
-			copyHeader.Mode = int64(old.Mode().Perm())
+			h.Mode = int64(old.Mode().Perm())
 		}
+	case h.Typeflag == tar.TypeDir:
+		h.Mode = cacheDirectoryMode
+	case h.Mode&0o111 != 0:
+		h.Mode = 0o700
+	default:
+		h.Mode = privateFileMode
 	}
-	if a.key.Policy != extractPolicy && h.Typeflag != tar.TypeDir && h.Mode&0o111 != 0 {
-		copyHeader.Mode = 0o700
-	}
-	copyHeader.ModTime = time.Time{}
+	h.ModTime = time.Time{}
 	if a.key.Policy == fixedPolicy {
-		copyHeader.Uid, copyHeader.Gid, copyHeader.Uname, copyHeader.Gname = 0, 0, "", ""
-		copyHeader.AccessTime, copyHeader.ChangeTime = time.Time{}, time.Time{}
+		h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
+		h.AccessTime, h.ChangeTime = time.Time{}, time.Time{}
 	}
-	return copyHeader
 }
 
-func (a *archiveReader) mountDirectory(name string) error {
-	if a.builder == nil {
-		return nil
-	}
-	_, err := fs.Stat(a.builder, name)
-	if errors.Is(err, fs.ErrNotExist) {
-		empty, _ := tree.NewBuilder(nil).Build()
-		return a.builder.Mount(name, empty)
-	}
-	if err != nil {
-		return fmt.Errorf("stat tar directory: %w", err)
-	}
-	return nil
-}
-
-func (a *archiveReader) finish() (*tarFS, error) {
-	if a.builder == nil {
-		a.index.list()
-		if a.index.digest != "" {
-			if err := pruneArchive(a.index, a.index.nodes, a.key); err != nil {
-				return nil, err
-			}
-			a.index.list()
-		}
-		return a.index, nil
-	}
-	if err := pruneArchive(a.builder, a.index.nodes, a.key); err != nil {
-		return nil, err
-	}
-	memory, err := a.builder.Build()
-	if err != nil {
-		return nil, err
-	}
-	a.index.memory = memory
-	a.index.list()
-	return a.index, nil
-}
-
-func pruneArchive(raw fs.FS, nodes map[string]*tarNode, key ArchiveKey) error {
+func (t *tarFS) finish(key ArchiveKey) error {
+	t.list()
 	if key.Policy == extractPolicy || key.Policy == "bucket" || key.Policy == fixedPolicy {
 		return nil
 	}
-	matcher, err := sourceignore.NewFS(raw, nil, key.Ignore, key.Policy == "source")
+	matcher, err := sourceignore.NewFS(t, nil, key.Ignore, key.Policy == "source")
 	if err != nil {
 		return err
 	}
 	kept := map[string]bool{".": true}
-	for name, node := range nodes {
+	for name, node := range t.nodes {
 		retainDirectory := node.IsDir() && node.explicit
 		if name == "." || !node.Mode().IsRegular() && !retainDirectory {
 			continue
 		}
 		matcher.Admit(kept, name, node.IsDir())
 	}
-	return pruneNodes(raw, nodes, kept)
+	original := len(t.nodes)
+	for name := range t.nodes {
+		if !kept[name] {
+			delete(t.nodes, name)
+			delete(t.files, name)
+		}
+	}
+	if len(t.nodes) != original {
+		t.list()
+	}
+	return nil
 }
 
 func (t *tarFS) list() {
@@ -386,51 +401,59 @@ func (t *tarFS) treeIdentity(ctx context.Context) (string, error) {
 		Size    int64
 		Content string
 	}
+	var backing *os.File
+	var err error
+	if t.root != nil {
+		backing, err = t.root.Open(t.name)
+		if err != nil {
+			return "", fmt.Errorf("open cached tree: %w", err)
+		}
+		defer func() { _ = backing.Close() }()
+	}
+	// Empty files need a non-nil slice for stable JSON framing.
+	data := []byte{}
 	records := make([]record, 0, len(t.nodes))
-	for _, name := range slices.Sorted(maps.Keys(t.nodes)) {
-		if err := ctx.Err(); err != nil {
-			return "", err
+	names := slices.AppendSeq(make([]string, 0, len(t.nodes)), maps.Keys(t.nodes))
+	slices.Sort(names)
+	for _, name := range names {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
 		}
 		if name == "." {
 			continue
 		}
 		node := t.nodes[name]
-		r := record{Path: name, Mode: node.Mode(), Size: node.Size()}
-		if node.Mode().IsRegular() {
-			data, err := fs.ReadFile(t, name)
-			if err != nil {
-				return "", fmt.Errorf("read cached tree content: %w", err)
-			}
-			r.Content = manifest.Fingerprint(data)
-			if r.Content == "" {
-				return "", manifest.NewError(manifest.ErrInput, nil, fmt.Sprintf("cannot hash file %q", name))
-			}
+		records = append(records, record{Path: name, Mode: node.Mode(), Size: node.Size()})
+		r := &records[len(records)-1]
+		if !r.Mode.IsRegular() {
+			continue
 		}
-		records = append(records, r)
+		switch {
+		case r.Size > int64(math.MaxInt):
+			return "", manifest.NewError(
+				manifest.ErrInput,
+				nil,
+				fmt.Sprintf("file %q exceeds addressable memory", name),
+			)
+		case backing == nil:
+			data = t.files[name]
+		case node.sparse:
+			data, err = fs.ReadFile(t, name)
+		default:
+			data = slices.Grow(data[:0], int(r.Size))[:r.Size]
+			_, err = backing.ReadAt(data, node.offset)
+		}
+		if err != nil {
+			return "", fmt.Errorf("read cached tree content: %w", err)
+		}
+		r.Content = manifest.Fingerprint(data)
+		if r.Content == "" {
+			return "", manifest.NewError(manifest.ErrInput, nil, fmt.Sprintf("cannot hash file %q", name))
+		}
 	}
 	fingerprint := manifest.Fingerprint(records)
 	if fingerprint == "" {
 		return "", manifest.NewError(manifest.ErrInput, nil, "cannot hash tree")
 	}
 	return fingerprint, nil
-}
-
-func pruneNodes(raw fs.FS, nodes map[string]*tarNode, kept map[string]bool) error {
-	names := make([]string, 0, len(nodes))
-	for name := range nodes {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if kept[name] {
-			continue
-		}
-		delete(nodes, name)
-		if builder, ok := raw.(*tree.Builder); ok {
-			if err := builder.RemoveAll(name); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

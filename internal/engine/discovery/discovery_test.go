@@ -403,7 +403,7 @@ func TestRun_BootstrapOCIArtifactRoot(t *testing.T) {
 	for _, kind := range []string{manifest.KindGitRepository, manifest.KindOCIRepository, manifest.KindBucket} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			dir := testutil.TempDir(t)
 			testutil.WriteManifests(
 				t,
 				dir,

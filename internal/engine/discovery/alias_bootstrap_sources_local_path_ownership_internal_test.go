@@ -73,7 +73,7 @@ func TestAliasBootstrapSources_PreservesCanonicalSource(t *testing.T) {
 		)
 	}
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	st := store.New()
 	repository := &manifest.GitRepository{Name: "flux-system", Namespace: "flux-system"}
 	repository.URL = "git://fixture.invalid/cluster"
@@ -89,7 +89,7 @@ func TestAliasBootstrapSources_PreservesCanonicalSource(t *testing.T) {
 		assert.Equal(t, d.admission().Input().LocalPath, root)
 	}
 
-	root = t.TempDir()
+	root = testutil.TempDir(t)
 	st = store.New()
 	d = Session{cfg: Config{Path: root, RepoRoot: root, Store: st, SelfURLs: []string{repository.URL}}}
 	repository.Reference = nil
@@ -112,7 +112,7 @@ func TestAliasBootstrapSources_PreservesCanonicalSource(t *testing.T) {
 
 func discoveryRefFixture(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	for i, value := range []string{"A", "B"} {
 		testutil.WriteFile(t, root, "value.txt", value)
@@ -276,7 +276,7 @@ func testAliasBootstrapSourcesLocalPathOwnershipCase(
 			"authored/source.yaml",
 			declaredSource(id, testCaseInput.url, &sourcev1.GitRepositoryRef{Tag: "v1.0.0"}),
 		)
-		latest, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+		latest, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 		assert.NoError(t, err)
 		st.SetArtifact(manifest.BootstrapSourceID, latest)
 		l := loader.New(st)

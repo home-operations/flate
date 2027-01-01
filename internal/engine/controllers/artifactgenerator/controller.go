@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"time"
 
-	"github.com/home-operations/flate/internal/engine/schedule"
-
+	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/controllers/base"
 	"github.com/home-operations/flate/internal/engine/depwait"
+	"github.com/home-operations/flate/internal/engine/schedule"
 	"github.com/home-operations/flate/internal/engine/source/cache"
+	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/task"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -59,20 +59,22 @@ func (c *Controller) ReconcileNode(
 }
 
 type inputIdentity struct {
-	Alias  string                 `json:"Alias"`
-	Source manifest.NamedResource `json:"Source"`
-	Input  store.ArtifactInput    `json:"Input"`
+	Alias      string                 `json:"Alias"`
+	Source     manifest.NamedResource `json:"Source"`
+	Input      store.ArtifactInput    `json:"Input"`
+	Generation uint64                 `json:"Generation,omitempty"`
 }
 
 type evaluation struct {
-	inputs    map[string]fs.FS
-	identity  []inputIdentity
-	maxAge    time.Duration
-	selectors *selectorResults
-	copyModes map[string]cache.CopyMode
+	inputs     map[string]fs.FS
+	identity   []inputIdentity
+	replayable bool
+	selectors  *selectorResults
+	copyModes  map[string]cache.CopyMode
 	// Projections are borrowed only until Compose returns; outputs reconcile serially.
 	projectedInputs []cache.CompositionInput
 	projectedCopies []cache.Copy
+	repeated        map[[2]string]*cache.StagedCopy
 }
 
 func (c *execution) reconcile(ctx context.Context, obj *manifest.RawObject, level manifest.DrainLevel) error {
@@ -119,30 +121,26 @@ func (c *execution) reconcile(ctx context.Context, obj *manifest.RawObject, leve
 	if err != nil {
 		return err
 	}
-	content := struct {
-		Generator manifest.NamedResource
-		Spec      manifest.ArtifactGeneratorSpec
-		UID       string
-		Disabled  bool
-		Inputs    []inputIdentity
-	}{id, spec, uid, disabled, localEvaluation.identity}
-	var replayContent any = content
-	if localEvaluation.maxAge == 0 {
-		replayContent = nil
+	var content any
+	if localEvaluation.replayable {
+		content = struct {
+			Generator manifest.NamedResource
+			Spec      manifest.ArtifactGeneratorSpec
+			UID       string
+			Disabled  bool
+			Inputs    []inputIdentity
+		}{id, spec, uid, disabled, localEvaluation.identity}
 	}
-	fingerprintDedupResult1, fingerprintDedupResult1Err := c.run.FingerprintDedup(
-		ctx,
-		id,
-		replayContent,
-		&store.Emission{},
-	)
-	fingerprint, handled, err := fingerprintDedupResult1.Fingerprint, fingerprintDedupResult1.Reused, fingerprintDedupResult1Err
-	if handled || err != nil {
+	dedup, err := c.run.FingerprintDedup(ctx, id, content, &store.Emission{})
+	if dedup.Reused || err != nil {
 		return err
 	}
 	requests, err := prepared.expand(ctx, id.Namespace, localEvaluation.inputs)
 	if err != nil {
 		return manifest.NewError(manifest.ErrInput, fmt.Errorf("expand outputs: %w", err), "")
+	}
+	if localEvaluation.replayable && len(requests) > len(spec.OutputArtifacts) {
+		localEvaluation.repeated = make(map[[2]string]*cache.StagedCopy)
 	}
 	publication := generatorPublication{
 		execution:   c,
@@ -151,7 +149,7 @@ func (c *execution) reconcile(ctx context.Context, obj *manifest.RawObject, leve
 		spec:        &prepared,
 		policies:    policies,
 		uid:         uid,
-		fingerprint: fingerprint,
+		fingerprint: dedup.Fingerprint,
 		evaluation:  &localEvaluation,
 		attempt:     &attempt,
 	}
@@ -193,10 +191,10 @@ func validateGenerator(
 func (c *execution) generatorInputs(raw *manifest.RawObject, prepared *generatorSpec) (evaluation, error) {
 	spec := &prepared.declaration
 	localEvaluation := evaluation{
-		inputs:    make(map[string]fs.FS, len(spec.Sources)),
-		maxAge:    cache.Forever,
-		selectors: &prepared.selectors,
-		copyModes: prepared.copyModes,
+		inputs:     make(map[string]fs.FS, len(spec.Sources)),
+		replayable: true,
+		selectors:  &prepared.selectors,
+		copyModes:  prepared.copyModes,
 	}
 	selections := prepared.readSelections()
 	for ref := range manifest.References(raw, manifest.ReferenceRelations) {
@@ -211,13 +209,16 @@ func (c *execution) generatorInputs(raw *manifest.RawObject, prepared *generator
 			c.run.Reads.GetArtifact(ref.NamedResource, read)
 		}
 		localEvaluation.inputs[alias] = artifact.FS
-		localEvaluation.identity = append(
-			localEvaluation.identity,
-			inputIdentity{Alias: alias, Source: ref.NamedResource, Input: artifact.Input(read)},
-		)
+		identity := inputIdentity{Alias: alias, Source: ref.NamedResource, Input: artifact.Input(read)}
 		if artifact.Content == "" {
-			localEvaluation.maxAge = 0
+			// An admitted checkout is stable only within its source view. A new
+			// projection of the same checkout must have its own generation.
+			if artifact.CheckoutView() && gittree.AdmittedCheckout(inputprojection.Authored(artifact).FS) {
+				identity.Generation = c.run.Reads.ContentGeneration(ref.NamedResource)
+			}
+			localEvaluation.replayable = localEvaluation.replayable && identity.Generation != 0
 		}
+		localEvaluation.identity = append(localEvaluation.identity, identity)
 	}
 	return localEvaluation, nil
 }

@@ -1,7 +1,6 @@
 package diff
 
 import (
-	"bytes"
 	"cmp"
 	"fmt"
 	"slices"
@@ -15,11 +14,18 @@ import (
 
 func (p *prepared) native() (dyff.Report, error) {
 	paired := p.Pairs
-	from, err := nativeInput(nativeFrom, paired)
+	var fromSize, toSize int
+	for i := range paired {
+		fromSize += nativeDocumentSize(paired[i].Serialized[0])
+		toSize += nativeDocumentSize(paired[i].Serialized[1])
+	}
+	// The YAML decoder owns its nodes, so the two streams can share scratch space.
+	scratch := make([]byte, 0, max(fromSize, toSize))
+	from, err := nativeInput(nativeFrom, paired, scratch)
 	if err != nil {
 		return dyff.Report{}, err
 	}
-	to, err := nativeInput(nativeTo, paired)
+	to, err := nativeInput(nativeTo, paired, scratch)
 	if err != nil {
 		return dyff.Report{}, err
 	}
@@ -80,14 +86,21 @@ func nativeWrapped(node *yamlv3.Node) ytbx.InputFile {
 	}}}
 }
 
-func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
+func nativeDocumentSize(raw []byte) int {
+	if raw == nil {
+		return 0
+	}
+	return len(nativeSeparator) + len(raw)
+}
+
+func nativeInput(location string, paired []pair, scratch []byte) (ytbx.InputFile, error) {
 	slices.SortFunc(paired, func(a, b pair) int {
 		if location == nativeFrom {
 			return cmp.Compare(a.OldPos, b.OldPos)
 		}
 		return cmp.Compare(a.NewPos, b.NewPos)
 	})
-	var buf bytes.Buffer
+	stream := scratch[:0]
 	input := ytbx.InputFile{Location: location}
 	for i := range paired {
 		p := &paired[i]
@@ -98,8 +111,8 @@ func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 		if m == nil {
 			continue
 		}
-		buf.WriteString("---\n")
-		buf.Write(raw)
+		stream = append(stream, nativeSeparator...)
+		stream = append(stream, raw...)
 		*pos = len(input.Names)
 		id := manifest.DocIdentity(m)
 		label := manifest.DocAPIVersion(m) + "/" + id.Kind + "/"
@@ -112,8 +125,8 @@ func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 		}
 		input.Names = append(input.Names, label+id.Name)
 	}
-	if buf.Len() != 0 {
-		parsed, err := ytbx.LoadDocuments(buf.Bytes())
+	if len(stream) != 0 {
+		parsed, err := ytbx.LoadYAMLDocuments(stream)
 		if err != nil {
 			return ytbx.InputFile{}, fmt.Errorf("load %s: %w", location, err)
 		}
@@ -123,8 +136,9 @@ func nativeInput(location string, paired []pair) (ytbx.InputFile, error) {
 }
 
 const (
-	nativeFrom = "from"
-	nativeTo   = "to"
+	nativeFrom      = "from"
+	nativeTo        = "to"
+	nativeSeparator = "---\n"
 
 	nativeAddedRank   = 2
 	nativeRemovedRank = 1

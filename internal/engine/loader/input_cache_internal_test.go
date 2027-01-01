@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -35,6 +36,45 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestInputPass_SharesOnlyMatchingAliasReads(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{
+		"a": {Data: []byte("first")},
+		"b": {Data: []byte("second")},
+	}
+	var reads atomic.Int64
+	input := parsedReadFS{FS: files, reads: map[string]*atomic.Int64{"a": &reads, "b": &reads}}
+	view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash,
+		gittree.ViewOptions{Mode: gittree.Direct, Current: input})
+	assert.NoError(t, err)
+	pass := newInputPass(2)
+	observe := func(requested []string) map[string]string {
+		t.Helper()
+		current, observeErr := pass.observe(t.Context(), view, requested)
+		assert.NoError(t, observeErr)
+		return current.Files
+	}
+	before := observe(nil)
+	assert.Equal(t, len(before), 2)
+	assert.Diff(t, observe(nil), before)
+	assert.Equal(t, reads.Load(), int64(2))
+	assert.Equal(t, len(observe([]string{})), 0)
+
+	files["a"].Data = []byte("changed")
+	pass = newInputPass(2)
+	after := observe([]string{"b", "a"})
+	assert.Equal(t, after["a"] != before["a"], true)
+	assert.Diff(t, observe([]string{"a", "b"}), after)
+	assert.Equal(t, reads.Load(), int64(4))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = pass.observe(ctx, view, []string{"a", "b"})
+	assert.Equal(t, errors.Is(err, context.Canceled), true)
+	assert.Diff(t, observe([]string{"a"}), map[string]string{"a": after["a"]})
+	assert.Diff(t, observe([]string{"b"}), map[string]string{"b": after["b"]})
+	assert.Equal(t, reads.Load(), int64(6))
+}
 
 func TestInputCache_ParsesOnlyEditedFile(t *testing.T) {
 	t.Parallel()
@@ -189,9 +229,8 @@ func (f *inputCacheFixture) run(t *testing.T, want int, persistent bool) {
 	for name := range f.files {
 		projection, err := l.projectionFile(t.Context(), input, name, true)
 		assert.NoError(t, err)
-		assert.Equal(t, projection.known, true)
-		assert.Equal(t, projection.stop, false)
-		assert.Diff(t, projection.inputs.Names, map[string]struct{}{})
+		assert.FatalIf(t, projection == nil || !projection.Known, "unknown projection for %s", name)
+		assert.Diff(t, projection.Names, map[string]struct{}{})
 	}
 	projected := 0
 	for _, read := range f.reads {
@@ -207,16 +246,58 @@ func (f *inputCacheFixture) run(t *testing.T, want int, persistent bool) {
 	}
 }
 
+func TestInputCache_AdmittedMembership(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	owner, err := cache.New(t.Context(), t.TempDir())
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, owner.Close()) }()
+	files := fstest.MapFS{"object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "object", nil))}
+	open := func() *gittree.FS {
+		t.Helper()
+		view, _, openErr := gittree.New(t.Context(), nil, plumbing.ZeroHash,
+			gittree.ViewOptions{Mode: gittree.Source, Current: files})
+		assert.NoError(t, openErr)
+		return view
+	}
+	load := func(view *gittree.FS, names ...string) {
+		t.Helper()
+		st := store.New()
+		st.SetArtifact(manifest.BootstrapSourceID,
+			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: view})
+		l := New(st)
+		defer l.Close()
+		l.SourceRoot, l.Options.Cache = root, owner
+		configureSelection(t, l, selection.Request{Changed: true})
+		_, loadErr := l.Load(t.Context(), root, manifest.NamedResource{}, nil)
+		assert.NoError(t, loadErr)
+		assert.Equal(t, len(l.Index.Records), len(names))
+		for _, name := range names {
+			_, found := l.Index.Records[manifest.NamedResource{Kind: "ConfigMap", Namespace: "apps", Name: name}]
+			assert.Equal(t, found, true)
+		}
+		assert.NoError(t, l.PersistInputs(t.Context()))
+	}
+	load(open(), "object")
+	admitted := open()
+	files["added.yaml"] = manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "added", nil))
+	load(admitted, "object")
+	load(open(), "object", "added")
+}
+
 func TestInputCache_RejectsChangedPublication(t *testing.T) {
 	t.Parallel()
 	reason := cache.RenderPersistenceDisabledReason()
 	t.Logf("render persistence reason=%q backing=disk", reason)
 	for _, tc := range []struct {
 		name        string
+		mode        gittree.ViewMode
 		builderOnly bool
 	}{
-		{name: "file digest"},
-		{name: "alternate builder", builderOnly: true},
+		{name: "direct file", mode: gittree.Direct},
+		{name: "source file", mode: gittree.Source},
+		{name: "direct alternate builder", mode: gittree.Direct, builderOnly: true},
+		{name: "source alternate builder", mode: gittree.Source, builderOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -234,7 +315,7 @@ func TestInputCache_RejectsChangedPublication(t *testing.T) {
 				files[builder] = &fstest.MapFile{Data: []byte(manifesttest.Resources("object.yaml"))}
 			}
 			view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash,
-				gittree.ViewOptions{Mode: gittree.Direct, Current: files})
+				gittree.ViewOptions{Mode: tc.mode, Current: files})
 			assert.NoError(t, err)
 			st := store.New()
 			st.SetArtifact(manifest.BootstrapSourceID,
@@ -302,23 +383,58 @@ func TestInputCache_SubstitutionNamesFollowContent(t *testing.T) {
 	defer func() { assert.NoError(t, owner.Close()) }()
 	assert.Equal(t, owner.CanPersistRenders(), persistent)
 	files := fstest.MapFS{}
-	for _, variable := range []string{"RED", "RED", "BLUE"} {
-		files["object.yaml"] = &fstest.MapFile{
-			Data: []byte(
-				manifesttest.YAML(
-					manifesttest.ConfigMap("", "object", map[string]string{"value": "${" + variable + "}"}),
-				),
-			),
+	for _, tc := range []struct {
+		value string
+		names map[string]struct{}
+	}{
+		{"${RED}", map[string]struct{}{"RED": {}}},
+		{"${BLUE}", map[string]struct{}{"BLUE": {}}},
+		{"literal", map[string]struct{}{}},
+		{"${ARR[@]}", nil},
+	} {
+		files["object.yaml"] = manifesttest.ManifestFile(
+			manifesttest.ConfigMap("", "object", map[string]string{"value": tc.value}),
+		)
+		// Inactive discovery must not certify an empty name set for later active substitutions.
+		for _, active := range []bool{false, true, true} {
+			l := cachedFixtureLoader(t, root, files, owner)
+			input := l.documents.artifacts[root]
+			projection, err := l.projectionFile(t.Context(), input, "object.yaml", active)
+			assert.NoError(t, err)
+			assert.FatalIf(t, projection == nil || !projection.Known, "unknown projection for %s", tc.value)
+			if active {
+				assert.Diff(t, projection.Names, tc.names)
+			}
+			assert.NoError(t, l.PersistInputs(t.Context()))
+			l.Close()
 		}
-		l := cachedFixtureLoader(t, root, files, owner)
-		input := l.documents.artifacts[root]
-		projection, err := l.projectionFile(t.Context(), input, "object.yaml", true)
-		assert.NoError(t, err)
-		assert.Equal(t, projection.known, true)
-		assert.Diff(t, projection.inputs.Names, map[string]struct{}{variable: {}})
-		assert.NoError(t, l.PersistInputs(t.Context()))
-		l.Close()
 	}
+}
+
+func TestInputCache_DeferredSubstitutions(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	owner, err := cache.New(t.Context(), t.TempDir())
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, owner.Close()) }()
+	fixture := effectiveInputCase{expression: "${OTHER}"}
+	files := fixture.files(0)
+	l := cachedFixtureLoader(t, root, files, owner)
+	defer l.Close()
+	assert.NoError(t, l.FinalizeIndex(t.Context(), root, false))
+	assert.NoError(t, l.FinalizeIndex(t.Context(), root, true))
+	file := filepath.Join(root, "app", "payload.yaml")
+	assert.Equal(t, l.documents.cache[file].projection == nil, true)
+	plan := l.InputContent[testutil.KustomizationID("apps", "reader")].Substitutions
+	assert.FatalIf(t, plan == nil, "missing substitution evidence")
+	content, err := l.SubstitutionContent(t.Context(), plan)
+	assert.NoError(t, err)
+	assert.Equal(t, content != nil, true)
+	assert.NoError(t, l.FinishInputComparisons(t.Context()))
+	assert.Equal(t, l.documents.cache[file].projection == nil, true)
+	restored := cachedFixtureLoader(t, root, files, owner)
+	defer restored.Close()
+	assert.Equal(t, restored.documents.cache[file].projection != nil, owner.CanPersistRenders())
 }
 
 func TestInputCache_SubstitutionExclusions(t *testing.T) {
@@ -406,14 +522,13 @@ func TestInputCache_ParsedHandoffPublishesNewFacts(t *testing.T) {
 	if persistent {
 		assert.Equal(t, facts.Names == nil, true)
 	}
-	projection, err := restored.projectionFile(
+	facts, err = restored.projectionFile(
 		t.Context(),
 		restored.documents.artifacts[root],
 		"object.yaml",
 		true,
 	)
 	assert.NoError(t, err)
-	facts = projection.inputs
 	assert.Diff(t, facts.Names, map[string]struct{}{"COLOR": {}})
 	captured := restored.ParsedInputs()
 	file := filepath.Join(root, "object.yaml")
@@ -431,6 +546,8 @@ func TestInputCache_LoadEvidenceKeepsPathBoundaries(t *testing.T) {
 	state := &inputCache{
 		input: &store.SourceArtifact{LocalPath: root},
 		types: map[string]fs.FileMode{
+			"-extra":                   fs.ModeDir,
+			"-extra/other.yaml":        0,
 			".":                        fs.ModeDir,
 			"app":                      fs.ModeDir,
 			"app-before":               fs.ModeDir,
@@ -444,6 +561,7 @@ func TestInputCache_LoadEvidenceKeepsPathBoundaries(t *testing.T) {
 			"app2/other.yaml":          0,
 		},
 		digests: map[string]string{
+			"-extra/other.yaml":        "first",
 			"app-before/other.yaml":    "sibling-before",
 			"app/.hidden/ignored.yaml": "hidden",
 			"app/object.yaml":          "object",
@@ -479,8 +597,17 @@ func TestInputCache_LoadEvidenceKeepsPathBoundaries(t *testing.T) {
 				"app/part/child.yaml",
 			}
 			if name == "." {
-				inputs = append(inputs, "app-before/other.yaml", "app2/other.yaml")
-				typePaths = append(typePaths, ".", "app-before", "app-before/other.yaml", "app2", "app2/other.yaml")
+				inputs = append(inputs, "-extra/other.yaml", "app-before/other.yaml", "app2/other.yaml")
+				typePaths = append(
+					typePaths,
+					"-extra",
+					"-extra/other.yaml",
+					".",
+					"app-before",
+					"app-before/other.yaml",
+					"app2",
+					"app2/other.yaml",
+				)
 			}
 			slices.Sort(inputs)
 			slices.Sort(typePaths)
@@ -500,19 +627,19 @@ func TestInputCache_NestedMountOverridesParentFrame(t *testing.T) {
 	defer func() { assert.NoError(t, owner.Close()) }()
 	assert.Equal(t, owner.CanPersistRenders(), persistent)
 	parentFiles := fstest.MapFS{
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("nested/object.yaml"))},
 		"nested/object.yaml": manifesttest.ManifestFile(manifesttest.ConfigMap("", "parent", nil)),
 	}
 	first := cachedFixtureLoader(t, root, parentFiles, owner)
+	first.ensureScopes()
+	mount := &graphVisit{root: root, dir: ".", role: kustomizeinput.Resource}
+	assert.Equal(t, len(first.scopeWalk(mount)), 2)
 	assert.NoError(t, first.PersistInputs(t.Context()))
+	prepared := first.ParsedInputs()
+	parent := first.documents.artifacts[root]
 	first.Close()
-	load := func(cached bool) *Loader {
-		parent, _, err := gittree.New(
-			t.Context(),
-			nil,
-			plumbing.ZeroHash,
-			gittree.ViewOptions{Mode: gittree.Direct, Current: parentFiles},
-		)
-		assert.NoError(t, err)
+	load := func(cached bool, inputs *ParsedInputs) *Loader {
+		t.Helper()
 		child, _, err := gittree.New(
 			t.Context(),
 			nil,
@@ -523,31 +650,40 @@ func TestInputCache_NestedMountOverridesParentFrame(t *testing.T) {
 		)
 		assert.NoError(t, err)
 		st := store.New()
-		st.SetArtifact(
-			manifest.BootstrapSourceID,
-			&store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: parent},
-		)
+		st.SetArtifact(manifest.BootstrapSourceID, parent)
 		source := &manifest.GitRepository{Name: "nested", Namespace: "apps"}
 		st.AddObject(source)
 		st.SetArtifact(source.Named(), &store.SourceArtifact{LocalPath: nested, FS: child})
 		l := New(st)
-		l.SourceRoot = root
+		l.SourceRoot, l.Options.ParsedInputs = root, inputs
 		if cached {
 			l.Options.Cache = owner
 		}
 		configureSelection(t, l, selection.Request{Changed: true})
 		_, err = l.Load(t.Context(), nested, manifest.NamedResource{}, nil)
 		assert.NoError(t, err)
+		l.ensureScopes()
+		assert.Equal(t, l.documents.read(root).recipe, recipeClass(0))
+		assert.Equal(t, len(l.scopeWalk(mount)), 1)
 		return l
 	}
-	cold := load(false)
+	cold := load(false, nil)
 	defer cold.Close()
-	warm := load(true)
+	warm := load(true, nil)
 	defer warm.Close()
 	assert.Diff(t, warm.Index, cold.Index)
+	handoff := load(true, prepared)
+	defer handoff.Close()
+	assert.Diff(t, handoff.Index, cold.Index)
+	assert.Equal(t, handoff.ParsedInputs().Matches(parent), false)
+	assert.NoError(t, handoff.PersistInputs(t.Context()))
+	restored := cachedFixtureLoader(t, root, parentFiles, owner)
+	defer restored.Close()
+	restored.ensureScopes()
+	assert.Equal(t, len(restored.scopeWalk(mount)), 2)
 }
 
-func TestInputCache_HelmCatalogMatchesCold(t *testing.T) {
+func TestInputCache_OrderingCatalogMatchesCold(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	owner, err := cache.New(t.Context(), t.TempDir())
@@ -561,8 +697,13 @@ func TestInputCache_HelmCatalogMatchesCold(t *testing.T) {
 	)
 	app.Spec.Interval.Duration = 0
 	app.Spec.Chart.Spec.Version = "1.2.3"
+	ks := manifesttest.KustomizationFrom("apps", "site", "./site", manifesttest.GitSource("flux", "cluster"))
+	ks.Labels = map[string]string{"version": "v2"}
+	ks.Annotations = map[string]string{"owner": "site"}
+	ks.Spec.PostBuild = manifesttest.SubstituteFrom(manifest.KindConfigMap, "values")
 	files := fstest.MapFS{
 		"release.yaml": manifesttest.ManifestFile(app),
+		"site.yaml":    manifesttest.ManifestFile(ks),
 	}
 	cold := cachedFixtureLoader(t, root, files, owner)
 	defer cold.Close()
@@ -579,18 +720,21 @@ func TestInputCache_HelmCatalogMatchesCold(t *testing.T) {
 	assert.Equal(t, known, true)
 	after, known := warm.Occurrence(id)
 	assert.Equal(t, known, true)
-	beforeSource, beforePath, beforeHasPath := before.Catalog.SourcePath()
-	afterSource, afterPath, afterHasPath := after.Catalog.SourcePath()
-	t.Logf(
-		"cold catalog source=%s path=%q hasPath=%t; warm catalog source=%s path=%q hasPath=%t",
-		beforeSource,
-		beforePath,
-		beforeHasPath,
-		afterSource,
-		afterPath,
-		afterHasPath,
-	)
 	assert.Equal(t, manifest.Equal(before.Catalog, after.Catalog), true)
+	assert.Equal(t, after.Parsed == nil, true)
+
+	id = testutil.KustomizationID("apps", "site")
+	before, known = cold.Occurrence(id)
+	assert.Equal(t, known, true)
+	after, known = warm.Occurrence(id)
+	assert.Equal(t, known, true)
+	assert.Equal(t, after.Object == nil, true)
+	assert.Equal(t, after.Parsed != nil && after.Parsed == after.Catalog, true)
+	want, err := manifest.ObjectDocument(id, before.Parsed)
+	assert.NoError(t, err)
+	got, err := manifest.ObjectDocument(id, after.Parsed)
+	assert.NoError(t, err)
+	assert.Diff(t, got, want)
 }
 
 func TestInputCache_NestedMountInvalidatesTraversals(t *testing.T) {
@@ -613,11 +757,11 @@ func TestInputCache_NestedMountInvalidatesTraversals(t *testing.T) {
 	}
 	first := cachedFixtureLoader(t, root, files, owner)
 	first.ensureScopes()
-	key := func(side string) physicalContext {
-		return physicalContext{root: root, dir: side, role: kustomizeinput.Resource, sourceRoot: root}
+	key := func(side string) graphContext {
+		return graphContext{root: root, dir: side, role: kustomizeinput.Resource}
 	}
 	for _, side := range []string{"nested", "right"} {
-		first.scopeWalk(&graphVisit{graphContext: key(side).graphContext})
+		first.scopeWalk(&graphVisit{graphContext: key(side)})
 	}
 	assert.NoError(t, first.PersistInputs(t.Context()))
 	first.Close()

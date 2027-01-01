@@ -34,15 +34,26 @@ type Kustomization struct {
 	Annotations map[string]string `json:"-" yaml:"-"`
 }
 
-// NewEntryKustomization constructs an internal producer for an admitted literal entry.
-func NewEntryKustomization(source NamedResource, path string, applier NamedResource) *Kustomization {
+// EntryKustomizationID identifies a literal entry by its source and normalized path.
+func EntryKustomizationID(source NamedResource, path string) NamedResource {
 	name := cmp.Or(NormalizeClaimBase(path), ".")
 	if source != BootstrapSourceID {
 		name = source.Group + "/" + source.Kind + "/" + source.Namespace + "/" + source.Name + "/" + name
 	}
+	return NamedResource{
+		Group:     kindTable[kindKustomization].Group,
+		Kind:      KindKustomization,
+		Namespace: internalKustomizationNamespace,
+		Name:      name,
+	}
+}
+
+// NewEntryKustomization constructs an internal producer for an admitted literal entry.
+func NewEntryKustomization(source NamedResource, path string, applier NamedResource) *Kustomization {
+	id := EntryKustomizationID(source, path)
 	return &Kustomization{
-		Name:            name,
-		Namespace:       internalKustomizationNamespace,
+		Name:            id.Name,
+		Namespace:       id.Namespace,
 		Path:            path,
 		diagnosticOwner: applier,
 		diagnosticPath:  path,
@@ -101,16 +112,18 @@ func (k *Kustomization) Clone() *Kustomization {
 }
 
 func (k *Kustomization) equal(other *Kustomization) bool {
-	if k == other {
-		return true
-	}
-	return k != nil && other != nil && k.Name == other.Name && k.Namespace == other.Namespace &&
+	return k == other || k != nil && other != nil &&
+		(k.Labels == nil) == (other.Labels == nil) && maps.Equal(k.Labels, other.Labels) &&
+		k.equalExceptLabels(other)
+}
+
+func (k *Kustomization) equalExceptLabels(other *Kustomization) bool {
+	return k.Name == other.Name && k.Namespace == other.Namespace &&
 		k.diagnosticOwner == other.diagnosticOwner &&
 		k.diagnosticPath == other.diagnosticPath &&
 		k.hasDiagnostic == other.hasDiagnostic &&
-		reflect.DeepEqual(&k.KustomizationSpec, &other.KustomizationSpec) &&
-		reflect.DeepEqual(k.Labels, other.Labels) &&
-		reflect.DeepEqual(k.Annotations, other.Annotations)
+		(k.Annotations == nil) == (other.Annotations == nil) && maps.Equal(k.Annotations, other.Annotations) &&
+		reflect.DeepEqual(&k.KustomizationSpec, &other.KustomizationSpec)
 }
 
 func parseKustomization(doc map[string]any) (*Kustomization, error) {

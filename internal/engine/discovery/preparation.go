@@ -335,10 +335,10 @@ func (d *Session) Close() {
 	d.generatorPackages = nil
 	d.publicOperands = nil
 	d.entryBuilder = entryBuilderLookup{}
-	d.plannedEntry = nil
 	d.pendingSources = nil
 	d.lookupSources = nil
 	d.sourceGroups = nil
+	d.pathScratch = nil
 	if d.result != nil {
 		d.result.Close()
 		d.prepared = nil

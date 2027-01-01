@@ -12,6 +12,8 @@ import (
 // scopeConstruction is confined to sequential discovery. Physical walks are
 // shared by equal contexts; each owner retains its own visits and claims.
 type scopeConstruction struct {
+	recipes       map[string]builderDocument
+	frontiers     map[*store.SourceArtifact]map[string]document
 	contextual    map[occurrenceContext]authoredOccurrence
 	authored      []authoredRecord
 	projections   [2]map[identityProjection]manifest.NamedResource
@@ -103,7 +105,7 @@ func (l *Loader) ensureScopes() {
 	}
 }
 
-func (l *Loader) refreshClaims(repoRoot string, kss []store.Child) {
+func (l *Loader) refreshClaims(repoRoot string, kss []*manifest.Kustomization) {
 	l.ensureScopes()
 	if !l.scopesMatch(kss, repoRoot) {
 		l.prepareClaimInputs(repoRoot, kss)
@@ -111,25 +113,21 @@ func (l *Loader) refreshClaims(repoRoot string, kss []store.Child) {
 	l.publishScopeClaims(repoRoot)
 }
 
-func (l *Loader) prepareClaimInputs(repoRoot string, kss []store.Child) {
+func (l *Loader) prepareClaimInputs(repoRoot string, kss []*manifest.Kustomization) {
 	l.scopes.complete = false
 	previous := l.scopes.inputs
 	inputs := previous
 	if len(inputs) != len(kss) {
 		inputs = make([]scopeInput, len(kss))
 	} else {
-		for i := range kss {
-			child := &kss[i]
-			if inputs[i].owner.Named() != child.Obj.Named() {
+		for i, ks := range kss {
+			if inputs[i].owner.Named() != ks.Named() {
 				inputs = make([]scopeInput, len(kss))
 				break
 			}
 		}
 	}
-	for i := range kss {
-		child := &kss[i]
-		//nolint:errcheck // Kustomization-only inputs must panic on an invalid object type.
-		ks := child.Obj.(*manifest.Kustomization)
+	for i, ks := range kss {
 		view := l.scopeSource(new(l.sourceState(ks.EffectiveSourceID(), repoRoot)))
 		published := l.Store.GetObject(ks.Named()) != nil
 		input := scopeInput{owner: ks, source: view, scanRequired: ks.SourceRef.Name != "", published: published}
@@ -175,16 +173,13 @@ func (l *Loader) claimView(repoRoot string, eligible func(scopeInput) bool) ([]m
 	})
 }
 
-func (l *Loader) scopesMatch(kss []store.Child, repoRoot string) bool {
+func (l *Loader) scopesMatch(kss []*manifest.Kustomization, repoRoot string) bool {
 	if len(kss) != len(l.scopes.inputs) {
 		return false
 	}
 	var previous manifest.NamedResource
 	indexed := len(l.Index.Records) != 0
-	for i := range kss {
-		child := &kss[i]
-		//nolint:errcheck // Kustomization-only inputs must panic on an invalid object type.
-		ks := child.Obj.(*manifest.Kustomization)
+	for i, ks := range kss {
 		input := &l.scopes.inputs[i]
 		if ks != input.owner {
 			return false

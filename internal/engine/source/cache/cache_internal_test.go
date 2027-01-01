@@ -349,7 +349,8 @@ func TestAcquire_SparseReplayMatchesMemory(t *testing.T) {
 	assert.NoError(t, err)
 
 	inputs := make([]fs.FS, 0, 2)
-	for _, root := range []string{"", t.TempDir()} {
+	var identities [2]string
+	for i, root := range []string{"", t.TempDir()} {
 		c := cachetest.New(t, root, New)
 		input, _, _, err := c.Acquire(
 			t.Context(),
@@ -360,7 +361,16 @@ func TestAcquire_SparseReplayMatchesMemory(t *testing.T) {
 		assert.NoError(t, err)
 
 		inputs = append(inputs, input)
+		_, descriptor, _, err := c.Acquire(
+			t.Context(),
+			ArchiveKey{Content: "generated-sparse", Policy: fixedPolicy},
+			&Policy{MaxAge: Forever},
+			producer(data, &ocispec.Descriptor{}),
+		)
+		assert.NoError(t, err)
+		identities[i] = descriptor.Annotations["flate.tree-digest"]
 	}
+	assert.Equal(t, identities[1], identities[0])
 	for _, name := range []string{"sparse-posix-0.0", "sparse-posix-0.1", "sparse-posix-1.0"} {
 		want, err := fs.ReadFile(inputs[0], name)
 		assert.NoError(t, err)

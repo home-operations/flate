@@ -19,6 +19,23 @@ const (
 	metadataCapture = "namespace-metadata"
 )
 
+func (e *evaluation) stagedCopy(from, to string) *cache.StagedCopy {
+	key := [2]string{from, to}
+	if staged := e.repeated[key]; staged != nil {
+		return staged
+	}
+	// Only authored selectors can recur without retaining a copy of every expansion.
+	if _, known := e.selectors.lookup(from, copySourceSelector); !known {
+		return nil
+	}
+	if _, known := e.selectors.lookup(to, destinationSelector); !known {
+		return nil
+	}
+	stage := &cache.StagedCopy{}
+	e.repeated[key] = stage
+	return stage
+}
+
 func (e *evaluation) composition(req *request) (cache.Composition, error) {
 	e.projectedInputs = slices.Grow(e.projectedInputs[:0], len(e.identity))[:len(e.identity)]
 	e.projectedCopies = slices.Grow(e.projectedCopies[:0], len(req.Output.Copy))[:len(req.Output.Copy)]
@@ -58,6 +75,9 @@ func (e *evaluation) composition(req *request) (cache.Composition, error) {
 			Exclude:  op.Exclude,
 			Optional: op.Optional,
 			Mode:     e.copyModes[op.Strategy],
+		}
+		if e.repeated != nil && result.Copies[i].Mode == cache.CopyFiles {
+			result.Copies[i].Staged = e.stagedCopy(op.From, op.To)
 		}
 	}
 	return result, nil
@@ -102,7 +122,7 @@ func (p *generatorPublication) generatedSource(
 	input, descriptor, _, composeErr := p.execution.cache.Compose(
 		ctx,
 		composition,
-		&cache.Policy{MaxAge: p.evaluation.maxAge, Work: &req.work},
+		&cache.Policy{MaxAge: cache.Forever, Work: &req.work},
 	)
 	if composeErr != nil {
 		if _, deferred := errors.AsType[*namespaceMetadataReadError](composeErr); !deferred || ctx.Err() != nil {

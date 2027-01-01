@@ -58,7 +58,7 @@ func TestAutoResolve_LocalBaseMissingObjects(t *testing.T) {
 func testAutoResolveLocalBaseMissingObjectsCase(t *testing.T, missing string) {
 	t.Helper()
 
-	root, origin := t.TempDir(), t.TempDir()
+	root, origin := testutil.TempDir(t), t.TempDir()
 	pin := initRepoWithFile(t, root, "apps/file.yaml", "base")
 	headPath, headBody, currentBody := "apps/file.yaml", "head", "head"
 	switch missing {
@@ -116,7 +116,7 @@ func testAutoResolveLocalBaseMissingObjectsCase(t *testing.T, missing string) {
 		assert.NoError(t, localErr)
 		t.Cleanup(func() { _ = directory.Close() })
 		input := directory.Artifact()
-		entries, comparison, localErr := treeEntries(t.Context(), repo.Storer, tree.Hash)
+		entries, comparison, localErr := treeEntries(t.Context(), repo.Storer, tree.Hash, nil)
 		assert.NoError(t, localErr)
 		s := selection{
 			repo:     repo,
@@ -456,7 +456,7 @@ func TestWalkBaseTree_Guards(t *testing.T) {
 				ctx,
 				storer,
 				tc.start,
-				func(name string, _ object.TreeEntry, _ plumbing.EncodedObject) error {
+				func(name string, _ object.TreeEntry, _ plumbing.EncodedObject, _ []object.TreeEntry) error {
 					visited = append(visited, name)
 					if tc.cancel && name == "leaf" {
 						cancel()
@@ -481,7 +481,7 @@ func TestSelection_AcquireBodiesCacheKeys(t *testing.T) {
 	assert.NoError(t, err)
 	tree, err := commit.Tree()
 	assert.NoError(t, err)
-	entries, _, err := treeEntries(t.Context(), origin.Storer, tree.Hash)
+	entries, _, err := treeEntries(t.Context(), origin.Storer, tree.Hash, nil)
 	assert.NoError(t, err)
 	partial := memory.NewStorage()
 	assert.NoError(t, copyMetadata(t.Context(), origin.Storer, partial, pin))

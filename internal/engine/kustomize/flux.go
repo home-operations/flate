@@ -89,6 +89,9 @@ func Render(
 			blobKey,
 			&sourcecache.Policy{MaxAge: sourcecache.Forever, Work: req.Work.Pending(), HistoryWork: req.Work.History()},
 			func(ctx context.Context, w sourcecache.ProducerInput) (sourcecache.ProducerResult, error) {
+				if valid, replayErr := prepared.replayLocal(ctx, cache, &result); valid || replayErr != nil {
+					return sourcecache.ProducerResult{}, replayErr
+				}
 				return prepared.produce(ctx, cache, &result, w)
 			},
 		)
@@ -137,7 +140,7 @@ func (p *Preparation) Matches(cache *TreeCache, request *RenderRequest) bool {
 	if p == nil || !p.complete {
 		return false
 	}
-	owner := samePreparationDeclaration(p.spec, request.Spec)
+	owner := kustomizeinput.SamePreparationDeclaration(p.spec, request.Spec)
 	policy := p.binding.Policy.Strict == request.StrictSubstitutions &&
 		slices.Equal(p.binding.Policy.Skip, request.SkipKinds)
 	location := p.label == request.Label && p.subPath == request.SubPath
@@ -145,19 +148,6 @@ func (p *Preparation) Matches(cache *TreeCache, request *RenderRequest) bool {
 		location = location && p.policyKey == gittree.PolicyKey(inputprojection.Authored(request.Source).FS)
 	}
 	return cache != nil && p.cache == cache.owner && owner && policy && location
-}
-
-func samePreparationDeclaration(previous, current *manifest.Kustomization) bool {
-	if manifest.Equal(previous, current) {
-		return true
-	}
-	if previous == nil || current == nil ||
-		!manifest.LabelsEqual(previous, current, [2]map[string]any{}, manifest.IsOwnershipLabel) {
-		return false
-	}
-	declaration := *current
-	declaration.Labels = previous.Labels
-	return manifest.Equal(previous, &declaration)
 }
 
 type renderRequest struct {
@@ -348,6 +338,17 @@ func (r *renderRequest) validate(
 	if readFileErr != nil || !decoded {
 		return false, readFileErr
 	}
+	valid, err := r.validateFrame(ctx, cache, result, &frame)
+	// A rejected generation can also be the one retained by this preparation.
+	if !valid && r.decoded != nil && r.decoded.identity == sourcecache.AcquisitionIdentity(generation) {
+		r.decoded = nil
+	}
+	return valid, err
+}
+
+func (r *renderRequest) validateFrame(
+	ctx context.Context, cache *TreeCache, result *renderResult, frame *renderFrame,
+) (bool, error) {
 	read := func(header renderHeader) (bool, error) {
 		return header.Reads.stillValid(
 			ctx,
@@ -356,7 +357,7 @@ func (r *renderRequest) validate(
 			r.immutable(),
 		)
 	}
-	validated, err := renderDomain.Validate(ctx, &frame, &r.binding, sourcecache.RenderCheck[renderHeader]{
+	validated, err := renderDomain.Validate(ctx, frame, &r.binding, sourcecache.RenderCheck[renderHeader]{
 		Header: read,
 	})
 	if err != nil || !validated.Valid {
@@ -364,8 +365,24 @@ func (r *renderRequest) validate(
 	}
 	result.docs = validated.Documents
 	frame.Lookup = r.addresses.Accepted(r.key)
-	result.receipt = renderDomain.Receipt(frame)
+	result.receipt = renderDomain.Receipt(*frame)
 	return true, nil
+}
+
+// Paired trees can displace a local frame under the same mutable key.
+func (r *renderRequest) replayLocal(ctx context.Context, cache *TreeCache, result *renderResult) (bool, error) {
+	if r.decoded == nil || len(r.decoded.frame.Header.Reads.Remotes) != 0 {
+		return false, nil
+	}
+	frame := r.decoded.frame
+	work := r.request.Work.Pending().Validate()
+	work.Add(&manifest.WorkCounts{Attempts: 1})
+	valid, err := r.validateFrame(ctx, cache, result, &frame)
+	work.Finish(err)
+	if valid {
+		r.request.Preparation.decoded = r.decoded
+	}
+	return valid, err
 }
 
 func (r *renderRequest) produce(
@@ -548,7 +565,8 @@ func isDuplicateIDError(err error) bool {
 }
 
 func normalizeRenderedLabels(rm resmap.ResMap) error {
-	for _, r := range rm.Resources() {
+	for i := range rm.Size() {
+		r := rm.GetByIndex(i)
 		if setLabelsErr := r.SetLabels(r.GetLabels()); setLabelsErr != nil {
 			return manifest.NewError(
 				manifest.ErrInput,

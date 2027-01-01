@@ -16,13 +16,12 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// Shaping owns private documents and temporary YAML for one render attempt.
+// Shaping owns private documents and borrows immutable substitution inputs.
 type Shaping struct {
 	preparation *Preparation
 	spec        *manifest.Kustomization
 	docs        []manifest.DocOccurrence
 	inputs      []substitutionDocument
-	active      bool
 	content     renderContent
 	unreadable  map[string]manifest.Reference
 }
@@ -50,31 +49,30 @@ func PrepareShape(request *RenderRequest, docs []manifest.DocOccurrence) *Shapin
 	}
 	p := &Shaping{
 		spec: ks, docs: docs, preparation: request.Preparation,
-		active:     values.SubstitutionActive(ks, request.UncertainSubstitutionInputs),
 		unreadable: request.UnreadableSubstitutions,
 	}
+	active := values.SubstitutionActive(ks, request.UncertainSubstitutionInputs)
 	output := manifest.Fingerprint(docs)
 	var prepared *preparedShaping
 	if request.Preparation != nil {
 		prepared = request.Preparation.shaping
 	}
 	var names map[string]struct{}
-	if prepared != nil && output != "" && prepared.output == output && prepared.active == p.active {
-		p.inputs, names = slices.Clone(prepared.inputs), prepared.names
+	if prepared != nil && output != "" && prepared.output == output && prepared.active == active {
+		p.inputs, names = prepared.inputs, prepared.names
 	} else {
-		names = p.prepareInputs()
+		names = p.prepareInputs(active)
 		if request.Preparation != nil && output != "" {
 			request.Preparation.shaping = &preparedShaping{
 				output: output,
-				active: p.active,
+				active: active,
 				inputs: p.inputs,
 				names:  names,
 			}
-			p.inputs = slices.Clone(p.inputs)
 		}
 	}
 	if names == nil {
-		names = make(map[string]struct{})
+		names = make(map[string]struct{}, len(vars))
 		for name := range vars {
 			names[name] = struct{}{}
 		}
@@ -88,28 +86,33 @@ func PrepareShape(request *RenderRequest, docs []manifest.DocOccurrence) *Shapin
 		request.Source.Input(store.ArtifactContent), output,
 		request.StrictSubstitutions, request.SkipKinds,
 	}
-	p.content = renderContent{Manifest: ks.Content(source, names, p.active)}
+	p.content = renderContent{Manifest: ks.Content(source, names, active)}
 	return p
 }
 
-func (p *Shaping) prepareInputs() map[string]struct{} {
+func (p *Shaping) prepareInputs(active bool) map[string]struct{} {
 	names := map[string]struct{}{}
-	if !p.active {
+	if !active {
 		return names
 	}
-	p.inputs = make([]substitutionDocument, len(p.docs))
 	for i := range p.docs {
-		input := &p.inputs[i]
-		input.data, input.err = values.SubstitutionDocument(p.docs[i], true)
-		if names == nil || input.data == nil && input.err == nil {
+		data, err := values.SubstitutionDocument(p.docs[i], true)
+		if data == nil && err == nil {
 			continue
 		}
-		current := values.SubstitutionNames(input.data)
-		input.names = current
-		if input.err != nil || current == nil {
+		if p.inputs == nil {
+			p.inputs = make([]substitutionDocument, len(p.docs))
+		}
+		input := &p.inputs[i]
+		input.data, input.err = data, err
+		if names == nil {
+			continue
+		}
+		input.names = values.SubstitutionNames(data)
+		if err != nil || input.names == nil {
 			names = nil
 		} else {
-			maps.Copy(names, current)
+			maps.Copy(names, input.names)
 		}
 	}
 	return names
@@ -129,24 +132,25 @@ func (p *Shaping) Retire() {
 // Apply MUST retain every document failure while returning the first substitution error.
 func (p *Shaping) Apply(_ context.Context, options ShapeOptions) error {
 	defer p.Retire()
-	for i := range p.docs {
-		var changed bool
-		p.docs[i], changed = manifest.SanitizeDocument(p.docs[i])
-		if p.active && changed {
-			p.inputs[i].data, p.inputs[i].err = values.SubstitutionDocument(p.docs[i], true)
-			p.inputs[i].names = values.SubstitutionNames(p.inputs[i].data)
-		}
-	}
-	if !p.active {
-		return nil
-	}
 	var vars map[string]string
-	if p.spec.PostBuild != nil {
+	if p.inputs != nil && p.spec.PostBuild != nil {
 		vars = manifest.VarsMap(p.spec.PostBuild.Substitute)
 	}
 	var firstErr error
 	for i := range p.docs {
-		input := &p.inputs[i]
+		var changed bool
+		p.docs[i], changed = manifest.SanitizeDocument(p.docs[i])
+		// Removing SOPS metadata can discard expressions but cannot introduce any.
+		if p.inputs == nil {
+			continue
+		}
+		input := p.inputs[i]
+		if changed {
+			input.data, input.err = values.SubstitutionDocument(p.docs[i], true)
+			if len(p.unreadable) != 0 {
+				input.names = values.SubstitutionNames(input.data)
+			}
+		}
 		substituted, err := input.apply(&p.docs[i], vars, options, p.unreadable)
 		if err != nil {
 			p.docs[i].Err = manifest.NewError(manifest.ErrInvalidSubstituteReference, err, "")

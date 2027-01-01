@@ -1,28 +1,34 @@
 package orchestrator
 
-import "github.com/home-operations/flate/pkg/manifest"
+import (
+	"slices"
 
+	"github.com/home-operations/flate/pkg/manifest"
+)
+
+// Expanded trees are sorted and each cluster has at most one tree per side.
 func pairTreeSides(trees []Tree) []Tree {
-	byID := make(map[manifest.TreeID]Tree, len(trees))
-	sides := make(map[manifest.TreeSide]bool)
-	for _, tree := range trees {
-		byID[tree.ID] = tree
-		sides[tree.ID.Side] = true
+	var sides [2]bool
+	for i := range trees {
+		sides[trees[i].ID.Side] = true
 	}
-	if sides[manifest.TreeBase] && sides[manifest.TreeHead] {
-		for _, tree := range trees {
-			other := tree.ID
-			other.Side = manifest.TreeHead - other.Side
-			if _, present := byID[other]; !present {
-				byID[other] = Tree{ID: other}
-				tree.BaseInput, tree.ExternalChanges = nil, nil
-				byID[tree.ID] = tree
-			}
+	if !sides[manifest.TreeBase] || !sides[manifest.TreeHead] {
+		return trees
+	}
+
+	n := len(trees)
+	for i := 0; i < n; i++ {
+		other := trees[i].ID
+		if i+1 < n && trees[i+1].ID.Cluster == other.Cluster {
+			i++
+			continue
 		}
+		trees[i].BaseInput, trees[i].ExternalChanges = nil, nil
+		other.Side = manifest.TreeHead - other.Side
+		trees = append(trees, Tree{ID: other})
 	}
-	trees = trees[:0]
-	for _, tree := range byID {
-		trees = append(trees, tree)
+	if len(trees) != n {
+		slices.SortFunc(trees, func(a, b Tree) int { return a.ID.Compare(b.ID) })
 	}
 	return trees
 }

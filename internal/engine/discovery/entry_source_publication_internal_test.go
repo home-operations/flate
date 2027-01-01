@@ -32,7 +32,7 @@ func TestAdmission_Publish(t *testing.T) {
 	for _, phase := range []string{"construction", "runtime"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			testutil.WriteFile(t, root, "apps/file", "working tree")
 			st := store.New()
 			d := Session{cfg: Config{Path: root, Store: st}, loader: loader.New(st)}
@@ -176,7 +176,7 @@ func TestAdmission_ResolvedSourcesFreeze(t *testing.T) {
 	for _, mode := range []string{"run", "freeze"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			testutil.WriteFile(t, root, "apps/file", "working tree")
 			st := store.New()
 			cfg := Config{Path: root, Store: st}
@@ -335,7 +335,7 @@ func TestAdmission_PublishConcurrent(t *testing.T) {
 
 func testAdmissionPublishConcurrent(t *testing.T, duplicate bool) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "apps/file", "working tree")
 	st := store.New()
 	result, err := Run(t.Context(), testConfig(t, Config{Path: root, Store: st}))
@@ -508,7 +508,7 @@ func TestAdmission_SingleAliasWarning(t *testing.T) {
 
 func TestAdmission_Warnings(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	st := store.New()
 	url := "https://example.test/cluster"
 	first := &manifest.GitRepository{Name: "alpha", Namespace: "sources", URL: url}
@@ -585,7 +585,7 @@ func TestAdmission_Warnings(t *testing.T) {
 
 func testDiscardPinnedWorkingTreeFilesPreservesSourcesRuntimeAlias(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteManifests(t, root, "nested/dirty.yaml", manifesttest.ConfigMap("", "dirty", nil))
 	st := store.New()
 	d := Session{cfg: Config{Path: root, Store: st}, loader: loader.New(st)}
@@ -650,12 +650,12 @@ func testDiscardPinnedWorkingTreeFilesPreservesSourcesRuntimeAlias(t *testing.T)
 		File: filepath.ToSlash(outsideRelative), Path: outsideFile,
 	}
 	assert.NoError(t, d.loader.Admit(t.Context(), root))
-	claims := d.pinnedWorkingTreeClaims(root, d.loader.PathObjects())
+	claims := d.pinnedWorkingTreeClaims(root, d.loader.PathObjects(nil))
 	assert.FatalIf(
 		t,
 		len(claims.index.Claims) == 0,
 		"overlapping pinned claims are absent: %+v",
-		d.loader.PathObjects(),
+		d.loader.PathObjects(nil),
 	)
 	assert.Equal(
 		t,

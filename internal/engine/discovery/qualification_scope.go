@@ -49,7 +49,8 @@ func (w *qualificationWalk) applicationContinuation(object manifest.BaseManifest
 }
 
 func (w *qualificationWalk) entryFrontier(ctx context.Context, input *store.SourceArtifact, path string) (bool, error) {
-	return w.q.loader.EntryFrontier(ctx, input, path, &selection.EntryFilter{Projected: w.applicationProjection})
+	match, err := w.q.loader.EntryFrontier(ctx, input, path, selection.EntryFilter{Projected: w.applicationProjection})
+	return match == selection.EntryPossible, err
 }
 
 func (a *Admission) applicationReach(evidence *applicationEvidence, inventory string) bool {
@@ -597,9 +598,12 @@ func (d *Session) entryApplicationProjections(patches bool) selection.EntryAppli
 	}
 	for _, id := range slices.SortedFunc(maps.Keys(projections), manifest.NamedResource.Compare) {
 		for _, object := range projections[id].Objects {
-			if _, application := manifest.ApplicationFor(object); application && !manifest.KindOf(object).Runnable {
+			if app, applies := manifest.ApplicationFor(object); applies && !manifest.KindOf(object).Runnable {
 				evidence.Applications = append(evidence.Applications, selection.ProjectedEntryApplication{
-					Owner: id, Object: object, Patched: patches && projectedPatch(object).patches,
+					Owner:         id,
+					Object:        object,
+					GeneratedPath: app.Path,
+					Patched:       patches && projectedPatch(object).patches,
 				})
 			}
 		}

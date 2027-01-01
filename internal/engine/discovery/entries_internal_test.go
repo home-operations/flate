@@ -385,7 +385,7 @@ func testPlanOccurrenceBoundariesCase(t *testing.T, testCaseInput *struct {
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, side := range []struct {
 		dir        string
 		projection *types.Kustomization

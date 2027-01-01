@@ -47,6 +47,9 @@ const (
 	Checkout
 )
 
+// TreeEntries borrows decoded entries from one immutable backing for view construction.
+type TreeEntries map[plumbing.Hash][]object.TreeEntry
+
 // ViewOptions shapes a commit view without changing its object backing.
 type ViewOptions struct {
 	policy     *localPolicy
@@ -72,6 +75,7 @@ type ViewOptions struct {
 	CurrentContent string
 	// Changes routes complete, unfiltered differences to commit bodies.
 	Changes []string
+	Trees   TreeEntries
 }
 
 // NormalizeSparsePaths removes one leading ./ from each sparse selection.
@@ -309,7 +313,7 @@ func newTree(ctx context.Context, backing billy.Filesystem, commit plumbing.Hash
 			return warningOnly(&combined.FS), err
 		}
 	} else {
-		warnings, err := input.walk(ctx, commit)
+		warnings, err := input.walk(ctx, opts.Trees)
 		combined.Warnings = warnings
 		if err != nil {
 			return warningOnly(&combined.FS), err
@@ -340,37 +344,51 @@ func (g *gitView) releaseStorer(borrowed *borrowedStorer) {
 	runtime.KeepAlive(borrowed)
 }
 
-func (g *gitView) walk(ctx context.Context, commit plumbing.Hash) ([]manifest.Warning, error) {
+func (g *gitView) walk(ctx context.Context, trees TreeEntries) ([]manifest.Warning, error) {
 	if g.worktree != nil && g.current == nil {
 		return nil, g.walkWorktree(ctx, ".")
 	}
 	borrowed := g.borrowStorer()
 	defer g.releaseStorer(borrowed)
 	objectStore := borrowed.storage
-	c, err := object.GetCommit(objectStore, commit)
+	c, err := object.GetCommit(objectStore, g.commit)
 	if err != nil {
-		return nil, fmt.Errorf("read commit %s: %w", commit, err)
+		return nil, fmt.Errorf("read commit %s: %w", g.commit, err)
 	}
-	return g.walkCommit(ctx, objectStore, c.TreeHash, ".")
+	return g.walkCommit(ctx, commitTrees{objects: objectStore, decoded: trees}, c.TreeHash, ".")
+}
+
+type commitTrees struct {
+	objects storer.EncodedObjectStorer
+	decoded TreeEntries
+}
+
+func (t commitTrees) read(hash plumbing.Hash) ([]object.TreeEntry, error) {
+	if entries, ok := t.decoded[hash]; ok {
+		return entries, nil
+	}
+	tree, err := object.GetTree(t.objects, hash)
+	if err != nil {
+		return nil, fmt.Errorf("read tree %s: %w", hash, err)
+	}
+	return tree.Entries, nil
 }
 
 func (g *gitView) walkCommit(
 	ctx context.Context,
-	objectStore storer.EncodedObjectStorer,
+	trees commitTrees,
 	hash plumbing.Hash,
 	prefix string,
 ) ([]manifest.Warning, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	t, err := object.GetTree(objectStore, hash)
+	entries, err := trees.read(hash)
 	if err != nil {
-		return nil, fmt.Errorf("read tree %s: %w", hash, err)
+		return nil, err
 	}
-	parent := g.nodes[prefix]
-	parent.children = slices.Grow(parent.children, len(t.Entries))
 	var warnings []manifest.Warning
-	for _, entry := range t.Entries {
+	for _, entry := range entries {
 		if entry.Name == "" || entry.Name == "." || entry.Name == ".." || strings.ContainsAny(entry.Name, "/\x00") {
 			return warnings, fmt.Errorf("malformed tree entry name %q", entry.Name)
 		}
@@ -390,16 +408,14 @@ func (g *gitView) walkCommit(
 			continue
 		}
 		g.nodes[name] = &gitNode{name: entry.Name, hash: entry.Hash, mode: mode}
-		parent.children = append(parent.children, gitEntry{g, name})
 		if mode.IsDir() {
-			nested, err := g.walkCommit(ctx, objectStore, entry.Hash, name)
+			nested, err := g.walkCommit(ctx, trees, entry.Hash, name)
 			warnings = append(warnings, nested...)
 			if err != nil {
 				return warnings, err
 			}
 		}
 	}
-	slices.SortFunc(parent.children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return warnings, nil
 }
 
@@ -431,7 +447,6 @@ func (g *gitView) walkWorktree(ctx context.Context, prefix string) error {
 			continue
 		}
 		g.nodes[name] = &gitNode{name: entry.Name(), mode: mode}
-		g.nodes[prefix].children = append(g.nodes[prefix].children, gitEntry{g, name})
 		if mode.IsDir() {
 			if err := g.walkWorktree(ctx, name); err != nil {
 				return err
@@ -441,19 +456,19 @@ func (g *gitView) walkWorktree(ctx context.Context, prefix string) error {
 	return nil
 }
 
-func (g *gitView) list() {
+// Sorting full paths once also orders each directory's children.
+func (g *gitView) list(names []string) {
 	for _, node := range g.nodes {
 		node.children = nil
 	}
-	for name := range g.nodes {
-		if name == "." {
+	entries := make([]gitEntry, 0, len(g.nodes)-1)
+	for _, name := range names {
+		if name == "." || g.nodes[name] == nil {
 			continue
 		}
 		parent := g.nodes[path.Dir(name)]
-		parent.children = append(parent.children, gitEntry{g, name})
-	}
-	for _, node := range g.nodes {
-		slices.SortFunc(node.children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+		entries = append(entries, gitEntry{g, name})
+		parent.children = append(parent.children, &entries[len(entries)-1])
 	}
 }
 
@@ -803,8 +818,9 @@ func (g *gitView) populateCurrent(ctx context.Context, current *gitView, native 
 	} else {
 		// Omitted links have no corresponding nodes to select again.
 		g.denied = current.denied
+		g.nodes = make(map[string]*gitNode, len(current.nodes))
 		for name, node := range current.nodes {
-			g.nodes[name] = &gitNode{name: node.name, hash: node.hash, mode: node.mode, children: node.children}
+			g.nodes[name] = &gitNode{name: node.name, hash: node.hash, mode: node.mode}
 		}
 	}
 	return nil
@@ -835,10 +851,6 @@ func (g *gitView) walkCurrent(ctx context.Context, prefix string) error {
 			return nil
 		}
 		g.nodes[name] = &gitNode{name: entry.Name(), mode: mode}
-		if name != prefix {
-			parent := g.nodes[path.Dir(name)]
-			parent.children = append(parent.children, gitEntry{g, name})
-		}
 		return nil
 	})
 }

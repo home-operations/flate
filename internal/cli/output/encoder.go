@@ -4,6 +4,8 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"iter"
@@ -239,7 +241,7 @@ func (e Encoder) YAML(value any) error {
 
 // JSON emits a 2-space-indented JSON document.
 func (e Encoder) JSON(value any) error {
-	out, err := json.MarshalIndent(value, "", "  ")
+	out, err := jsonv2.Marshal(value, json.DefaultOptionsV1(), jsontext.WithIndent("  "))
 	if err != nil {
 		return fmt.Errorf("encode output: %w", err)
 	}

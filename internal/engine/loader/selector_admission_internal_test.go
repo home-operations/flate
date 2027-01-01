@@ -648,7 +648,7 @@ func testSelectorVisibilityCase(t *testing.T, incoming bool, visibleSide manifes
 	for side, l := range loaders {
 		l.Options.Changes = changes
 		l.ensureScopes()
-		l.freezeConstruction()
+		assert.NoError(t, l.freezeConstruction(t.Context()))
 		if manifest.TreeSide(side) != visibleSide {
 			assert.Equal(t, stores[side].GetObject(provider.Named()), nil)
 			_, located := l.locations[provider.Named()]

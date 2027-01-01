@@ -55,7 +55,7 @@ func TestParsedInputs_OverlayUsesEffectiveMaterial(t *testing.T) {
 	}
 	prior, err := l.projectionFile(t.Context(), authored, file, true)
 	assert.NoError(t, err)
-	assert.Diff(t, prior.inputs.Names, map[string]struct{}{"AUTHORED": {}})
+	assert.Diff(t, prior.Names, map[string]struct{}{"AUTHORED": {}})
 
 	opens.Store(0)
 	child, err := l.OccurrenceObject(t.Context(), &occurrence, authored)
@@ -71,10 +71,21 @@ func TestParsedInputs_OverlayUsesEffectiveMaterial(t *testing.T) {
 
 	projection, err := l.projectionFile(t.Context(), overlay, file, true)
 	assert.NoError(t, err)
-	assert.Diff(t, projection.inputs.Names, map[string]struct{}{"PROJECTED": {}})
+	assert.Diff(t, projection.Names, map[string]struct{}{"PROJECTED": {}})
 	again, err := l.projectionFile(t.Context(), authored, file, true)
 	assert.NoError(t, err)
-	assert.Equal(t, again.inputs, prior.inputs)
+	assert.Equal(t, again, prior)
+
+	l.documents.parsed = l.ParsedInputs()
+	l.documents.setSources(map[string]*store.SourceArtifact{root: overlay})
+	opens.Store(0)
+	projection, err = l.projectionFile(t.Context(), overlay, file, true)
+	assert.NoError(t, err)
+	assert.Diff(t, projection.Names, map[string]struct{}{"PROJECTED": {}})
+	again, err = l.projectionFile(t.Context(), authored, file, true)
+	assert.NoError(t, err)
+	assert.Equal(t, again, prior)
+	assert.Equal(t, opens.Load(), int64(0))
 }
 
 func TestInputCache_RestoreUsesAuthoredMaterial(t *testing.T) {

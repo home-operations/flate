@@ -94,7 +94,6 @@ func (r *editWitnessRun) assertRun(t *testing.T, run Rendered, side int) editWit
 	}
 	assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkAdmission), admissions)
 	assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkEvaluation), evaluation)
-	assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkAcquisition), map[manifest.NamedResource]uint64{{}: 1})
 
 	templates := r.assertCachedWork(t, run, side, active)
 	encoded := make(map[string][]map[string]any, len(got))
@@ -133,6 +132,12 @@ func (r *editWitnessRun) render(t *testing.T) []byte {
 	var joint manifest.WorkSummary
 
 	for side, run := range runs {
+		acquisitions := map[manifest.NamedResource]uint64{}
+		if regime != "hot" || side == 0 {
+			acquisitions[manifest.NamedResource{}] = 1
+		}
+		assert.Diff(t, witnessWork(run.Result.Work, manifest.WorkAcquisition), acquisitions)
+
 		assertRunResult := r.assertRun(t, run, side)
 		encoded, count := assertRunResult.encoded, assertRunResult.templates
 		outputs = append(outputs, encoded)

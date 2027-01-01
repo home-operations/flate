@@ -19,6 +19,7 @@ const (
 	immutableFileMode        = 0o444
 	unixPermissionMask       = 0o777
 	tarBlockSize             = 512
+	archiveBufferSize        = 16 << 10
 	storeLockInterval        = 100 * time.Millisecond
 	defaultMaximumBackoff    = 15 * time.Minute
 	defaultMinimumBackoff    = 750 * time.Millisecond

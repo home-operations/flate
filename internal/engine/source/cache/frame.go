@@ -24,38 +24,59 @@ const (
 	frameHeaderLimit    = 16 << 20
 	frameIdentityBuffer = 4 << 10
 	inputFrameDomain    = "loader-inputs"
-	inputFrameVersion   = 9
+	inputFrameVersion   = 10
 )
 
-type frameEnvelope struct {
-	Domain   string        `json:"Domain"`
-	Metadata frameMetadata `json:"Metadata"`
-	Size     int64         `json:"Size"`
-	Payload  string        `json:"Payload"`
+type frameEnvelope[M any] struct {
+	Domain       string `json:"Domain"`
+	Metadata     M      `json:"Metadata"`
+	framePayload        //nolint:embeddedstructfieldcheck // The frame identity includes the serialized field order.
 }
 
-type frameMetadata struct {
-	json.RawMessage
+type framePayload struct {
+	Size    int64  `json:"Size"`
+	Payload string `json:"Payload"`
+}
 
+type frameMetadataEncoder struct {
+	value any
+	err   error
+}
+
+func (m *frameMetadataEncoder) MarshalJSONTo(out *jsontext.Encoder) error {
+	// Zero omission applies only to metadata. The envelope MUST include a zero payload size.
+	m.err = jsonv2.MarshalEncode(out, m.value, jsonv2.OmitZeroStructFields(true))
+	return m.err
+}
+
+type frameMetadataDecoder struct {
 	// header MUST be the immutable decoder input before unmarshaling.
 	header []byte
+	raw    []byte
 }
 
-func (m *frameMetadata) UnmarshalJSONFrom(input *jsontext.Decoder) error {
+func (m *frameMetadataDecoder) UnmarshalJSONFrom(input *jsontext.Decoder) error {
 	value, err := input.ReadValue()
 	if err != nil {
 		return fmt.Errorf("read cache metadata: %w", err)
 	}
 	end := input.InputOffset()
-	m.RawMessage = m.header[end-int64(len(value)) : end]
+	m.raw = m.header[end-int64(len(value)) : end]
 	return nil
 }
+
+type frameHeader struct {
+	prefix [framePrefixSize]byte
+	data   []byte
+}
+
+func (h *frameHeader) size() int { return len(h.prefix) + len(h.data) }
 
 // Frame retains immutable metadata and the acquired generation, never a mutable lookup.
 // It MUST NOT be copied after payload access.
 type Frame struct {
-	envelope     frameEnvelope
-	header       []byte
+	envelope     framePayload
+	header       frameHeader
 	payload      []byte
 	hydrated     atomic.Pointer[[]byte]
 	generation   fs.FS
@@ -71,33 +92,33 @@ func NewFrame(domain string, metadata any, payload []byte) (*Frame, error) {
 	if domain == "" {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "empty cache frame domain")
 	}
-	data, err := jsonv2.Marshal(metadata, json.DefaultOptionsV1(), jsonv2.OmitZeroStructFields(true))
-	if err != nil {
-		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("encode cache metadata: %w", err), "")
-	}
 	if payload == nil {
 		payload = []byte{}
 	}
-	envelope := frameEnvelope{
-		Domain: domain, Metadata: frameMetadata{RawMessage: data}, Size: int64(len(payload)),
-		Payload: manifest.Fingerprint(payload),
+	envelope := frameEnvelope[frameMetadataEncoder]{
+		Domain:   domain,
+		Metadata: frameMetadataEncoder{value: metadata},
+		Size:     int64(len(payload)),
+		Payload:  manifest.Fingerprint(payload),
 	}
-	data, err = json.Marshal(&envelope)
+	data, err := json.Marshal(&envelope)
 	if err != nil {
+		if cause := envelope.Metadata.err; cause != nil {
+			return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("encode cache metadata: %w", cause), "")
+		}
 		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("encode cache frame: %w", err), "")
 	}
 	if len(data) > frameHeaderLimit {
 		return nil, nil //nolint:nilnil // Oversized metadata disables optional persistence without failing valid output.
 	}
-	header := make([]byte, framePrefixSize+len(data))
-	copy(header, framePrefix)
+	header := frameHeader{data: data}
+	copy(header.prefix[:], framePrefix)
 	binary.BigEndian.PutUint32(
-		header[8:framePrefixSize],
+		header.prefix[len(framePrefix):],
 		uint32(len(data)), //nolint:gosec // frameHeaderLimit bounds this length.
 	)
-	copy(header[framePrefixSize:], data)
 	return &Frame{
-		envelope: envelope, header: header, payload: bytes.Clone(payload), available: true,
+		envelope: envelope.framePayload, header: header, payload: bytes.Clone(payload), available: true,
 		raw: frameIdentity(data),
 	}, nil
 }
@@ -116,46 +137,45 @@ func OpenFrame(ctx context.Context, domain string, generation fs.FS, metadata an
 	if err != nil {
 		return nil, &Error{err}
 	}
-	var prefix [framePrefixSize]byte
-	if _, err := io.ReadFull(input, prefix[:]); err != nil {
+	frame := &Frame{generation: generation}
+	prefix := frame.header.prefix[:]
+	if _, err := io.ReadFull(input, prefix); err != nil {
 		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, &Error{err}
 		}
 		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("read cache frame: %w", err), "")
 	}
-	if string(prefix[:8]) != framePrefix {
+	if string(prefix[:len(framePrefix)]) != framePrefix {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "invalid cache frame version")
 	}
-	size := int64(binary.BigEndian.Uint32(prefix[8:]))
+	size := int64(binary.BigEndian.Uint32(prefix[len(framePrefix):]))
 	if size > frameHeaderLimit || size > info.Size()-framePrefixSize {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "invalid cache envelope length")
 	}
-	header := make([]byte, framePrefixSize+size)
-	copy(header, prefix[:])
-	data := header[framePrefixSize:]
+	data := make([]byte, size)
+	frame.header.data = data
 	if _, err := io.ReadFull(input, data); err != nil {
 		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, &Error{err}
 		}
 		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("read cache envelope: %w", err), "")
 	}
-	envelope := frameEnvelope{Metadata: frameMetadata{header: data}}
+	envelope := frameEnvelope[frameMetadataDecoder]{Metadata: frameMetadataDecoder{header: data}}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("decode cache envelope: %w", err), "")
 	}
 	if domain == "" || envelope.Domain != domain {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "invalid cache frame domain")
 	}
-	if envelope.Size < 0 || envelope.Size > math.MaxInt64-int64(len(header)) || envelope.Payload == "" {
+	if envelope.Size < 0 || envelope.Size > math.MaxInt64-int64(frame.header.size()) || envelope.Payload == "" {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "invalid cache payload length or identity")
 	}
-	if err := json.Unmarshal(envelope.Metadata.RawMessage, metadata); err != nil {
+	if err := json.Unmarshal(envelope.Metadata.raw, metadata); err != nil {
 		return nil, manifest.NewError(manifest.ErrFlux, fmt.Errorf("decode cache metadata: %w", err), "")
 	}
-	frame := &Frame{
-		envelope: envelope, header: header, generation: generation, raw: frameIdentity(data),
-		available: envelope.Size <= info.Size()-int64(len(header)),
-	}
+	frame.envelope = envelope.framePayload
+	frame.raw = frameIdentity(data)
+	frame.available = envelope.Size <= info.Size()-int64(frame.header.size())
 	return frame.readAccepted(input, info.Size())
 }
 
@@ -163,7 +183,7 @@ func (f *Frame) readAccepted(input fs.File, size int64) (*Frame, error) {
 	if !f.available {
 		return f, nil
 	}
-	end := int64(len(f.header)) + f.envelope.Size
+	end := int64(f.header.size()) + f.envelope.Size
 	tailSize := size - end
 	if tailSize == 0 || tailSize > frameHeaderLimit {
 		return f, nil
@@ -249,7 +269,7 @@ func (f *Frame) readPayload(offset int64, size int) ([]byte, error) {
 		return nil, manifest.NewError(manifest.ErrFlux, nil, "cache payload requires positioned reads")
 	}
 	data := make([]byte, size)
-	if _, err := positioned.ReadAt(data, int64(len(f.header))+offset); err != nil {
+	if _, err := positioned.ReadAt(data, int64(f.header.size())+offset); err != nil {
 		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, &Error{err}
 		}
@@ -289,10 +309,10 @@ type frameIdentityTokens jsontext.Encoder
 func (o *frameIdentityTokens) UnmarshalJSONFrom(input *jsontext.Decoder) error {
 	for {
 		token, err := input.ReadToken()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
 			return fmt.Errorf("read cache envelope token: %w", err)
 		}
 		if err := (*jsontext.Encoder)(o).WriteToken(token); err != nil {
@@ -329,8 +349,13 @@ func (p *FramePublication) WriteTo(w io.Writer) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if output, ok := w.(ProducerInput); ok {
+		if err := output.payload.reserveRender(p.frame.header.size() + len(payload) + len(p.tail)); err != nil {
+			return 0, &Error{err}
+		}
+	}
 	var written int64
-	for _, data := range [...][]byte{p.frame.header, payload, p.tail} {
+	for _, data := range [...][]byte{p.frame.header.prefix[:], p.frame.header.data, payload, p.tail} {
 		n, writeErr := bytes.NewReader(data).WriteTo(w)
 		written += n
 		if writeErr != nil {

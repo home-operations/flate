@@ -92,7 +92,7 @@ func TestInputCache_RejectsFrameWithoutRecipe(t *testing.T) {
 	assert.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, owner.Close()) })
 	visit := graphVisit{root: root, dir: "plain"}
-	walkKey := physicalContext{graphContext: visit.graphContext, sourceRoot: root}
+	walkKey := visit.graphContext
 	walk := func(l *Loader) physicalWalk {
 		l.ensureScopes()
 		l.scopeWalk(&visit)
@@ -107,7 +107,7 @@ func TestInputCache_RejectsFrameWithoutRecipe(t *testing.T) {
 	origin, url := state.input.OriginPath(root), state.input.URL
 	current := cache.InputFrameLookup(origin, url)
 	policy := &cache.Policy{MaxAge: cache.Forever}
-	for _, version := range []int{4, 5, 7, 8} {
+	for _, version := range []int{4, 5, 7, 8, 9} {
 		previous := publishPreviousInputFrame(t, seed, builder, version)
 		_, _, _, err = owner.Blob(t.Context(), current, policy, nil)
 		assert.ErrorIf(t, !errors.Is(err, errdef.ErrNotFound),
@@ -255,7 +255,7 @@ func publishVersionedInputFrame(t *testing.T, l *Loader, frame *inputFrame, vers
 		Version             int
 		Domain, Origin, URL string
 	}{Version: version, Domain: "loader-inputs", Origin: origin, URL: url})
-	assert.NoError(t, state.certify(t.Context(), frame))
+	assert.NoError(t, state.certify(t.Context(), frame, nil))
 	content, err := frame.prepare(t.Context())
 	assert.NoError(t, err)
 	binding := inputFrameContent{Origin: origin, URL: url, Content: content.ContentIdentity()}
@@ -352,6 +352,12 @@ func TestRestoreFrameFiles_PreservesBootstrapCensus(t *testing.T) {
 			l.documents.setSources(map[string]*store.SourceArtifact{root: &revised})
 			state.input = &revised
 			assert.NoError(t, l.restoreFrameFiles(state, &frame))
+			reader := l.documents
+			reader.borrowed, reader.cache = l.documents.cache, map[string]document{}
+			reader.read(absolute)
+			assert.Equal(t, reader.cache[absolute].declarations, observation)
+			assert.Equal(t, l.documents.cache[absolute].deferred != nil, true)
+
 			l.documents.read(absolute)
 			got = l.documents.cache[absolute]
 			assert.Equal(t, got.declarations, observation)
@@ -412,7 +418,8 @@ func TestInputFrame_LazyPayload(t *testing.T) {
 	saved.Projection = &cachedProjection{}
 	frame := inputFrame{Files: []cachedInput{saved}}
 	visit := cachedVisit{Context: cachedGraphContext{Root: "."}, File: "object.yaml"}
-	frame.Walks = []cachedWalk{{Visits: []cachedVisit{visit}}, {Visits: []cachedVisit{visit}}}
+	other := cachedVisit{Context: cachedGraphContext{Root: "."}, File: "another.yaml"}
+	frame.Walks = []cachedWalk{{Visits: []cachedVisit{visit, other}}, {Visits: []cachedVisit{other, visit}}}
 	encoded := encodeInputFrame(t, &frame)
 	for _, complete := range []bool{false, true} {
 		t.Run(strconv.FormatBool(complete), func(t *testing.T) {
@@ -471,7 +478,9 @@ func TestInputFrame_LazyPayload(t *testing.T) {
 			assert.Equal(t, relations[1].Namespace, "projected")
 			assert.Equal(t, relations[2].Name, "explicit")
 			assert.Equal(t, relations[2].Namespace, "fixed")
-			assert.Equal(t, len(restored.Visits), 1)
+			assert.Diff(t, restored.Visits, []cachedVisit{visit, other})
+			assert.Diff(t, restored.Walks[0].VisitIDs, []int{0, 1})
+			assert.Diff(t, restored.Walks[1].VisitIDs, []int{1, 0})
 			assert.Equal(t, len(restored.Walks[0].Visits), 0)
 			assert.Equal(t, &restored.Walks[0].dictionary[0] == &restored.Walks[1].dictionary[0], true)
 			lazy := inputPayload{
@@ -679,7 +688,7 @@ func TestInputFrame_RejectsInvalidCoordinates(t *testing.T) {
 			state := &inputCache{
 				input: l.documents.artifacts[root], digests: map[string]string{"object.yaml": "digest"},
 				types: map[string]fs.FileMode{"object.yaml": 0}, files: map[inputCoordinate]inputEvidence{},
-				loads: map[loadContext]manifest.DocumentRole{}, walks: map[physicalContext]struct{}{},
+				loads: map[loadContext]manifest.DocumentRole{}, walks: map[graphContext]struct{}{},
 			}
 			frame := inputFrame{
 				Files: []cachedInput{{Name: "object.yaml", Digest: "digest"}},

@@ -102,6 +102,10 @@ func (c *admissionClosure) producerPending(id manifest.NamedResource) bool {
 	if c.objects.HasDeclaration(id) {
 		return false
 	}
+	record, _ := c.facts.SelectionIndex().Lookup(id)
+	if record.Builder == "" {
+		return true
+	}
 	facts := c.capturedRoot(id)
 	return !facts.BuiltCurrent || facts.BuiltChild.Obj == nil
 }
@@ -131,7 +135,7 @@ func (s *Session) RefreshProducers(
 		stale:         true, // Physical acquisition frontiers MUST never publish membership.
 	}
 	proposal.reads = &proposal.owned
-	proposal.reads.Init(s.store, manifest.NamedResource{}, nil)
+	proposal.reads.Init(s.store, manifest.NamedResource{}, proposal.inputStorage[:])
 	closure := admissionClosure{session: s, facts: s.facts, objects: proposal.reads, proposal: proposal}
 	defer func() {
 		if closure.deriving {

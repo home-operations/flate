@@ -28,15 +28,21 @@ func (l *Loader) applyAdmittedObjects(
 	if l.admitted == nil {
 		l.admitted = map[manifest.NamedResource]manifest.BaseManifest{}
 	}
-	for _, id := range slices.SortedFunc(maps.Keys(objects), manifest.NamedResource.Compare) {
-		child := objects[id]
-		obj := child.Obj
-		evidence := allowed.get(id).view()
+	var publish []manifest.NamedResource
+	for id := range objects {
 		deferred := l.documents.compact && next[id].Path != "" &&
 			(!l.documents.eager || l.locations[id].requiresBuild)
-		if !l.admitsDeclaration(&evidence) || !manifest.KindOf(obj).Discovery || deferred {
+		if deferred || !manifest.KindOf(objects[id].Obj).Discovery {
 			continue
 		}
+		evidence := allowed.get(id).view()
+		if l.admitsDeclaration(&evidence) {
+			publish = append(publish, id)
+		}
+	}
+	slices.SortFunc(publish, manifest.NamedResource.Compare)
+	for _, id := range publish {
+		child := objects[id]
 		changed = l.publishAdmittedObject(&child) || changed
 	}
 	return changed
@@ -61,43 +67,20 @@ func (l *Loader) publishAdmittedObject(child *store.Child) bool {
 	return true
 }
 
-func (l *Loader) allowAuthoredObjects(
-	next map[manifest.NamedResource]manifest.DiscoveryRecord,
-	objects map[manifest.NamedResource]store.Child,
-	allowed *rootInventory,
-	scopes map[string]rootAdmission,
-) {
-	for id := range objects {
-		child := objects[id]
-		r := next[id]
-		view := l.physicalView()
-		evidence := view.rootScope(l, &rootScopeInput{
-			identity: id, record: r, admission: scopes[r.Path], declaration: child.Obj, candidate: true, records: next,
-		})
-		allowed.set(id, &evidence)
-	}
-}
-
-func (l *Loader) allowAuthoredRecords(
-	next map[manifest.NamedResource]manifest.DiscoveryRecord,
-	objects map[manifest.NamedResource]store.Child,
-	allowed *rootInventory,
-	scopes map[string]rootAdmission,
-) {
+func (l *Loader) allowAuthoredRecords(state *authoredState, scopes map[string]rootAdmission) {
+	view := l.physicalView()
 	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
-	for id, record := range next {
-		if _, known := objects[id]; known {
-			continue
-		}
+	for id, record := range state.records {
+		child, candidate := state.objects[id]
 		scope, known := scopes[record.Path]
-		if !known {
+		if !candidate && !known {
 			scope = l.rootAdmission(record.Path, record.File, id.KindInfo().Structural)
 		}
-		view := l.physicalView()
 		evidence := view.rootScope(l, &rootScopeInput{
-			identity: id, record: record, admission: scope, records: next,
+			identity: id, record: record, admission: scope, records: state.records,
+			declaration: child.Obj, candidate: candidate,
 		})
-		allowed.set(id, &evidence)
+		l.roots.set(id, &evidence)
 	}
 }
 

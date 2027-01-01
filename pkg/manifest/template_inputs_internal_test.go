@@ -21,6 +21,24 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
 
+func TestVisitValuesSyncSpecs_NestedOrder(t *testing.T) {
+	t.Parallel()
+	values := map[string]any{
+		"sync":    map[string]any{"name": "root"},
+		"service": map[string]any{"enabled": true, "sync": map[string]any{"name": "last"}},
+		"apps": []any{
+			map[string]any{"sync": map[string]any{"name": "first"}},
+			"scalar",
+			map[string]any{"sync": map[string]any{"name": "second"}},
+		},
+	}
+	var names []any
+	visitValuesSyncSpecs(values, func(_, sync map[string]any) {
+		names = append(names, sync["name"])
+	})
+	assert.Diff(t, names, []any{"root", "first", "second", "last"})
+}
+
 func TestTemplateInputs_StaticReferences(t *testing.T) {
 	t.Parallel()
 	owner := &kustomizev1.Kustomization{

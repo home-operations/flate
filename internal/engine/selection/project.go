@@ -3,6 +3,7 @@ package selection
 import (
 	"cmp"
 	"errors"
+	"iter"
 	"maps"
 	"slices"
 
@@ -14,11 +15,12 @@ const comparisonSides = 2
 
 type selectionSide struct {
 	run              Snapshot
+	batches          batchIndex
 	request          Request
 	reads            store.ReadSet
 	result           *Result
 	namespaces       map[string]struct{}
-	roots            []manifest.NamedResource
+	hiddenRoots      []manifest.NamedResource
 	lookupFailures   []LookupFailure
 	outputIdentities map[manifest.NamedResource]struct{}
 }
@@ -172,24 +174,22 @@ func (s *selectionSide) unchangedDeclaration(
 	id manifest.NamedResource,
 	record *manifest.DiscoveryRecord,
 ) manifest.BaseManifest {
-	if s.run.Store.GetObject(id) != nil {
-		return nil
-	}
-	restricted := s.run.Decision.restricted()
-	if restricted {
+	if s.run.Decision.restricted() {
 		if s.run.Decision.Reconcile(id) || !s.request.Matches(id) ||
 			!Root(s.run.captureRoot(id, &s.reads)).Admitted {
 			return nil
 		}
-	} else if record.Declaration == nil {
-		return nil
-	}
-	if restricted {
 		return s.catalogObject(id)
 	}
+	if record.Declaration == nil {
+		return nil
+	}
 	parent, ok := s.run.Store.Parent(id, s.run.Index)
+	if !ok {
+		return nil
+	}
 	status, known := s.run.Store.GetStatus(parent)
-	if !ok || !known || status.Outcome() != store.OutcomeUnchanged {
+	if !known || status.Outcome() != store.OutcomeUnchanged {
 		return nil
 	}
 	return record.Declaration
@@ -316,23 +316,33 @@ func (s *selectionSide) includesProjectedIdentity(id manifest.NamedResource) boo
 	return included
 }
 
+// Labels and hidden producers affect output, but not failure scope or paired availability.
+func (s *selectionSide) roots() iter.Seq[manifest.NamedResource] {
+	return func(yield func(manifest.NamedResource) bool) {
+		for _, obj := range s.result.Objects {
+			if !yield(obj.Named()) {
+				return
+			}
+		}
+		for _, id := range s.hiddenRoots {
+			if !yield(id) {
+				return
+			}
+		}
+	}
+}
+
 func selectionCandidates(sides []selectionSide) []manifest.NamedResource {
-	if len(sides) != comparisonSides {
+	if len(sides) != comparisonSides || sides[0].run.Absent || sides[1].run.Absent {
 		return nil
 	}
-	producers := make(map[manifest.NamedResource]struct{})
+	size := max(len(sides[0].result.Manifests), len(sides[1].result.Manifests))
+	producers := make(map[manifest.NamedResource]struct{}, size)
 	for i := range sides {
 		side := &sides[i]
 		bindings := store.Bindings(side.run.Index)
-		for _, id := range side.roots {
+		for id := range side.roots() {
 			if id.KindInfo().Render {
-				key, _ := bindings.Slot(id)
-				producers[key] = struct{}{}
-			}
-		}
-		for _, obj := range side.result.Objects {
-			id := obj.Named()
-			if manifest.KindOf(obj).Render {
 				key, _ := bindings.Slot(id)
 				producers[key] = struct{}{}
 			}
@@ -344,7 +354,9 @@ func selectionCandidates(sides []selectionSide) []manifest.NamedResource {
 			}
 		}
 	}
-	return slices.SortedFunc(maps.Keys(producers), manifest.NamedResource.Compare)
+	candidates := slices.AppendSeq(make([]manifest.NamedResource, 0, len(producers)), maps.Keys(producers))
+	slices.SortFunc(candidates, manifest.NamedResource.Compare)
+	return candidates
 }
 
 func (s *selectionSide) includes(namespace string) bool {

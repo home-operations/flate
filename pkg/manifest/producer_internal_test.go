@@ -395,6 +395,8 @@ func TestArtifactMatch_Budget(t *testing.T) {
 		{"capture_attempt_exhausted", "{a}", "a", 1, false},
 		{"acceptance_exhausted", "{a}", "a", 2, false},
 		{"sufficient", "{a}", "a", 3, true},
+		{"last_capture", "{a}", "a-b", 3, true},
+		{"following_literal", "{a}-{b}", "abc-end", 8, true},
 		{"repeated_sufficient", "{a}-{a}", "a-a", 5, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

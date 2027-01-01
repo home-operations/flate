@@ -476,7 +476,7 @@ func TestPlan_GroupedProducerEvidence(t *testing.T) {
 	for _, producerFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("producer_first_%t", producerFirst), func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			for _, cluster := range []string{"a", "b"} {
 				testutil.WriteManifests(
 					t,
@@ -793,7 +793,6 @@ func TestPlan_ProjectionMaterialReplacement(t *testing.T) {
 				visit:       &visit,
 				object:      visit.occurrence.Object,
 				application: application,
-				state:       &rootVisitState{},
 			},
 		)
 		assert.NoError(t, followErr)

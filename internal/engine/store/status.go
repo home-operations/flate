@@ -415,16 +415,18 @@ func (sh *shard) setConditionLocked(
 	return record, true
 }
 
-// GetStatus returns the Ready-derived StatusInfo for id and whether
-// a Ready condition was present.
+// GetStatus treats a hidden declaration as absent even when the store
+// still holds its Ready condition.
 func (s *Store) GetStatus(id manifest.NamedResource) (StatusInfo, bool) {
 	sh := s.shardFor(id)
+	var info StatusInfo
+	var ok bool
 	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	if sh.derived && sh.cells[id].hidden {
-		return StatusInfo{}, false
+	if !sh.derived || !sh.cells[id].hidden {
+		info, ok = sh.conditions[id].statusInfo()
 	}
-	return sh.conditions[id].statusInfo()
+	sh.mu.RUnlock()
+	return info, ok
 }
 
 // ReportStatus returns status and whether the representative is hidden from reports.
@@ -480,10 +482,7 @@ func (s *Store) FailedResources() map[manifest.NamedResource]StatusInfo {
 	out := make(map[manifest.NamedResource]StatusInfo)
 	for _, sh := range s.shards {
 		for id, record := range sh.conditions {
-			if sh.objectLocked(id) == nil {
-				continue
-			}
-			if info, ok := record.statusInfo(); ok && info.Status == StatusFailed {
+			if info, ok := record.statusInfo(); ok && info.Status == StatusFailed && sh.objectLocked(id) != nil {
 				out[id] = info
 			}
 		}

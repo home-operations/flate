@@ -178,9 +178,9 @@ func TestSelect_SourceWarningAttribution(t *testing.T) {
 		)
 	}
 	testutil.WriteFile(t, root, "app/kustomization.yaml", manifesttest.Resources())
-	original, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	original, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
-	current, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	current, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	status := manifest.Warning{
 		Category: manifest.WarnBaselineStatusUnavailable,

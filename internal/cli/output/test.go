@@ -2,7 +2,6 @@ package output
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -60,29 +59,29 @@ func (o Outcome) decorate() decoration {
 
 // Cases retain their supplied order; blocked cases follow them.
 func (r *TestReport) rosterBlock(names diff.Names, color bool) string {
-	all := slices.Concat(r.Cases, r.Blocked)
+	groups := [][]Case{r.Cases, r.Blocked}
 	kindW := 0
-	for _, c := range all {
-		kindW = max(kindW, len(names.Subjects[c.ID].Kind))
+	for _, group := range groups {
+		for _, c := range group {
+			kindW = max(kindW, len(names.Subjects[c.ID].Kind))
+		}
 	}
-	rows := make([]string, len(all))
-	for i, c := range all {
-		subject := names.Subjects[c.ID]
-		rows[i] = caseRow(&c, &subject, kindW, color)
+	var block strings.Builder
+	for _, group := range groups {
+		for _, c := range group {
+			if block.Len() > 0 {
+				block.WriteByte('\n')
+			}
+			subject := names.Subjects[c.ID]
+			style := c.Outcome.decorate()
+			block.WriteString("  " + style.paint(style.glyph, color))
+			block.WriteString("  " + Dim(fmt.Sprintf("%-*s", kindW, subject.Kind), color))
+			block.WriteString("  ")
+			block.WriteString(subject.Name)
+			block.WriteString(MessageTail(c.Reason, Dim, color))
+		}
 	}
-	return strings.Join(rows, "\n")
-}
-
-func caseRow(c *Case, subject *diff.Subject, kindW int, color bool) string {
-	style := c.Outcome.decorate()
-
-	var row strings.Builder
-	fmt.Fprintf(&row, "  %s  %s  %s",
-		style.paint(style.glyph, color),
-		Dim(fmt.Sprintf("%-*s", kindW, subject.Kind), color),
-		subject.Name)
-	row.WriteString(MessageTail(c.Reason, Dim, color))
-	return row.String()
+	return block.String()
 }
 
 func (r *TestReport) verdict(color bool, elapsed time.Duration) string {

@@ -26,7 +26,7 @@ func TestFS_IdentifyFileErrors(t *testing.T) {
 	for _, failure := range []string{"index", "parent listing"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			testutil.GitInit(t, root)
 			testutil.WriteFile(t, root, "nested/file", "content")
 			location, err := gitrepo.Locate(t.Context(), root, root)
@@ -48,7 +48,7 @@ func TestFS_IdentifyFileErrors(t *testing.T) {
 				}
 			}
 			err = input.identifyFiles(
-				t.Context(), fingerprintInventory{files: map[string]string{"nested/file": ""}}, false,
+				t.Context(), InputObservations{Files: map[string]string{"nested/file": ""}}, false,
 			)
 			assert.Equal(t, errors.Is(err, fs.ErrPermission), true)
 			assert.Equal(t, strings.HasPrefix(err.Error(), operation), true)

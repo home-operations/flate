@@ -62,6 +62,10 @@ func (e *rootEvidence) currentOccurrence() *authoredOccurrence {
 	return &e.occurrence
 }
 
+func (e *rootEvidence) independent() bool {
+	return e != nil && selection.Root(e.view()).Independent
+}
+
 func (e *rootEvidence) view() selection.RootEvidence {
 	if e == nil {
 		return selection.RootEvidence{}
@@ -73,17 +77,12 @@ func (e *rootEvidence) view() selection.RootEvidence {
 }
 
 func (l *Loader) initialOccurrence(id manifest.NamedResource, record *manifest.DiscoveryRecord) authoredOccurrence {
-	occurrence, _ := l.occurrence(id)
 	origin := new(l.documents).localPath(record.Path)
 	if located, known := l.catalogOccurrence(id); known &&
 		filepath.Join(located.Declaration.Source, filepath.FromSlash(located.Declaration.File)) == origin {
 		return located
 	}
-	if occurrence.Declaration != (occurrenceID{}) &&
-		filepath.Join(occurrence.Declaration.Source, filepath.FromSlash(occurrence.Declaration.File)) == origin {
-		return occurrence
-	}
-	occurrence = authoredOccurrence{}
+	var occurrence authoredOccurrence
 	doc := l.documents.cache[record.Path]
 	for i := range doc.objects {
 		child := &doc.objects[i]
@@ -128,65 +127,79 @@ func (l *Loader) nativeOperand(file string) bool {
 	return false
 }
 
+// EntryRoot must not keep parsed manifests alive during qualification.
+type EntryRoot struct {
+	Identity      manifest.NamedResource
+	Declaration   selection.OccurrenceID
+	RequiresBuild bool
+}
+
 // EntryRoots MUST use captured admission evidence without I/O or publication.
 func (l *Loader) EntryRoots(
 	published iter.Seq[manifest.BaseManifest],
 	reads *store.ReadSet,
-) []selection.OccurrenceFacts {
-	var roots []selection.OccurrenceFacts
+) []EntryRoot {
+	var roots []EntryRoot
 	var objects admissionReader = l.Store
 	if reads != nil {
 		objects = reads
 	}
 	query := rootQuery{loader: l, objects: objects}
-	seen := map[rootCoordinate]bool{}
-	queried := map[manifest.NamedResource]bool{}
+	var secondary map[rootCoordinate]*rootEvidence
+	var seen map[rootCoordinate]bool
+	// Each identity already owns one coordinate. Only secondary occurrences can repeat one.
+	if len(l.roots.occurrences) > len(l.roots.identities) {
+		secondary = l.roots.occurrences
+		seen = make(map[rootCoordinate]bool)
+	}
 	add := func(id manifest.NamedResource, original *rootEvidence) {
-		if original == nil && queried[id] {
-			return
-		}
-		if original == nil {
-			queried[id] = true
-		}
 		occurrence, available := query.entryRoot(id, original)
 		if !available {
 			return
 		}
-		coordinate := rootCoordinate{declaration: occurrenceCoordinate(&occurrence), identity: id}
-		if seen[coordinate] {
-			return
+		if seen != nil {
+			coordinate := rootCoordinate{declaration: occurrenceCoordinate(&occurrence), identity: id}
+			if seen[coordinate] {
+				return
+			}
+			seen[coordinate] = true
 		}
-		seen[coordinate] = true
-		roots = append(roots, occurrence)
+		roots = append(roots, EntryRoot{
+			Identity: id, Declaration: occurrence.Declaration, RequiresBuild: occurrence.RequiresBuild,
+		})
 	}
 	for id := range l.roots.identities {
 		add(id, nil)
 	}
-	for coordinate, evidence := range l.roots.occurrences {
+	for coordinate, evidence := range secondary {
 		if l.roots.identities[coordinate.identity] == evidence || coordinate.declaration == (occurrenceID{}) {
 			continue
 		}
 		add(coordinate.identity, evidence)
 	}
-	if published != nil {
-		for object := range published {
-			add(object.Named(), nil)
+	queried := map[manifest.NamedResource]bool{}
+	addPublished := func(object manifest.BaseManifest) bool {
+		id := object.Named()
+		if l.roots.identities[id] == nil && !queried[id] {
+			queried[id] = true
+			add(id, nil)
 		}
+		return true
 	}
-	slices.SortFunc(roots, func(a, b selection.OccurrenceFacts) int {
+	if published != nil {
+		published(addPublished)
+	}
+	slices.SortFunc(roots, func(a, b EntryRoot) int {
 		return cmp.Or(
 			a.Identity.Compare(b.Identity),
 			strings.Compare(a.Declaration.Source, b.Declaration.Source),
-			strings.Compare(
-				a.Declaration.File,
-				b.Declaration.File,
-			),
+			strings.Compare(a.Declaration.File, b.Declaration.File),
 			cmp.Compare(a.Declaration.Document, b.Declaration.Document),
 			cmp.Compare(a.Declaration.Item, b.Declaration.Item),
 		)
 	})
 	if l.nativeEntry != nil {
-		add(l.nativeEntry.Named(), nil)
+		addPublished(l.nativeEntry)
 	}
 	// The complete query MUST be discarded if any captured dependency changes.
 	if !reads.Valid() {
@@ -233,25 +246,7 @@ func (q *rootQuery) entryRoot(
 	evidence = selection.CaptureRoot(evidence, &q.capture, l.Index)
 	evidence.Needed = l.Options.Session.Snapshot().Reconcile(id)
 	result := selection.Root(evidence)
-	if !result.Entry {
-		return selection.OccurrenceFacts{}, false
-	}
-	occurrence = result.Occurrence
-	setViewIdentity(&occurrence, id)
-	if occurrence.Authored == (manifest.NamedResource{}) {
-		occurrence.Authored = evidence.Record.Authored
-	}
-	if occurrence.Object == nil && object != nil {
-		occurrence.Object = object
-		if occurrence.Witness == nil {
-			admitted := objectOccurrence(object)
-			admitted.setIdentity(id)
-			occurrence.Object = admitted.object
-			occurrence.Source, occurrence.Path, occurrence.HasPath = admitted.SourcePath()
-			occurrence.Application = admitted.application
-		}
-	}
-	return occurrence, true
+	return result.Occurrence, result.Entry
 }
 
 func (l *Loader) entryRootAvailable(
@@ -365,10 +360,7 @@ func (q *rootQuery) admitsRoot(obj manifest.BaseManifest, file string) bool {
 }
 
 func (l *Loader) classifyPackages(packages []PackageEvidence) {
-	if l.roots.occurrences == nil {
-		l.roots.occurrences = map[rootCoordinate]*rootEvidence{}
-		l.roots.identities = map[manifest.NamedResource]*rootEvidence{}
-	}
+	l.roots.init(len(packages))
 	paths := make([]string, len(packages))
 	directories := make([]string, len(packages))
 	targets := make(map[string]int, len(packages))

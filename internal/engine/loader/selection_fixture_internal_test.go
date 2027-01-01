@@ -3,6 +3,7 @@ package loader
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -10,6 +11,15 @@ import (
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func dispatchPair(l *Loader, probe func()) {
+	l.Dispatching = true
+	var workers sync.WaitGroup
+	workers.Go(probe)
+	workers.Go(probe)
+	workers.Wait()
+	l.Dispatching = false
+}
 
 func configureSelection(tb testing.TB, l *Loader, request selection.Request) {
 	tb.Helper()

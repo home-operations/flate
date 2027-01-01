@@ -6,15 +6,13 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func (l *Loader) prepareBuiltProductions(
 	b *selfProduceBuilder,
 	repoRoot string,
-	prepared map[string][]store.Child,
-	preparedOwners map[manifest.NamedResource]manifest.NamedResource,
+	prepared map[string][]manifest.BaseManifest,
 ) {
 	owners := slices.SortedFunc(maps.Keys(l.builtBatches), manifest.NamedResource.Compare)
 	for _, owner := range owners {
@@ -32,15 +30,6 @@ func (l *Loader) prepareBuiltProductions(
 		}
 		l.recordBuiltOwner(&root)
 		var candidates []manifest.NamedResource
-		for i := range batch.documents {
-			child := &batch.documents[i]
-			obj := child.Obj
-			for ref := range manifest.References(obj, manifest.ReferenceRelations) {
-				candidates = append(candidates, ref.NamedResource)
-			}
-		}
-		slices.SortFunc(candidates, manifest.NamedResource.Compare)
-		candidates = slices.Compact(candidates)
 		builder := l.documents.read(dir).file
 		root.coordinate = l.fileCoordinate(cmp.Or(builder, dir))
 		sourceRoot := new(l.documents).mountedRoot(dir)
@@ -59,13 +48,15 @@ func (l *Loader) prepareBuiltProductions(
 			obj := child.Obj
 			if record, ok := l.Index.Lookup(obj.Named()); ok && record.Builder == root.coordinate &&
 				record.BuilderOwner == owner && record.Declaration == obj {
-				prepared[record.File] = append(prepared[record.File], *child)
-				preparedOwners[obj.Named()] = batch.input.Owner
+				prepared[record.File] = append(prepared[record.File], obj)
 				declaration := producerDeclaration{
 					obj: obj, identity: obj.Named(), authored: obj.Named(), visit: root,
 					substituteDisabled: manifest.HasSubstituteDisabled(child.Doc),
 				}
 				declaration.project(false)
+				if declaration.needsCandidates && candidates == nil {
+					candidates = batch.producerCandidates()
+				}
 				b.recordProducer(&declaration, candidates)
 			}
 		}
@@ -86,4 +77,15 @@ func (l *Loader) recordBuiltOwner(root *graphVisit) {
 		}
 		l.Index.Records[root.owner] = record
 	}
+}
+
+func (b *builtBatch) producerCandidates() []manifest.NamedResource {
+	candidates := []manifest.NamedResource{}
+	for i := range b.documents {
+		for ref := range manifest.References(b.documents[i].Obj, manifest.ReferenceRelations) {
+			candidates = append(candidates, ref.NamedResource)
+		}
+	}
+	slices.SortFunc(candidates, manifest.NamedResource.Compare)
+	return slices.Compact(candidates)
 }

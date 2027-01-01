@@ -17,9 +17,11 @@ import (
 )
 
 type localView struct {
-	root         string
-	operation    bool
-	observations sync.Map
+	root           string
+	operation      bool
+	observations   sync.Map
+	repositoryRoot string
+	directories    map[string]membershipDirectory
 }
 
 type localPolicy struct {
@@ -103,7 +105,7 @@ func openLocalFile(abs string) (fs.File, error) {
 }
 
 type localObservation struct {
-	listed  atomic.Bool
+	listed  atomic.Bool // Publishes entries and listErr to lookups that must never force a listing.
 	once    sync.Once
 	info    fs.FileInfo
 	err     error
@@ -111,20 +113,11 @@ type localObservation struct {
 	listErr error
 }
 
-func (o *localObservation) list(readDir func() ([]fs.DirEntry, error)) ([]fs.DirEntry, error) {
-	o.once.Do(func() {
-		o.entries, o.listErr = readDir()
-		o.listed.Store(true)
-	})
-	return o.entries, o.listErr
-}
-
 func (g *localView) Lstat(name string) (fs.FileInfo, error) {
-	abs, err := g.mounted(name)
-	if err != nil {
+	if err := validateLocalName(name); err != nil {
 		return nil, err
 	}
-	return g.localStat(name, abs)
+	return g.localStat(name, "")
 }
 
 func (g *localView) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -136,23 +129,34 @@ func (g *localView) ReadDir(name string) ([]fs.DirEntry, error) {
 		return nil, admitDirectoryErr
 	}
 	if !g.operation {
-		return g.readDir(abs)
+		return g.readDir(name, abs)
 	}
-	cached, _ := g.observations.Load(abs)
-	entries, err := cached.(*localObservation).list( //nolint:errcheck // localStat and readDir publish only *localObservation to observations; corruption MUST panic.
-		func() ([]fs.DirEntry, error) { return g.readDir(abs) },
-	)
-	return slices.Clone(entries), err
+	cached := g.observation(name)
+	cached.once.Do(func() {
+		cached.entries, cached.listErr = g.readDir(name, abs)
+		cached.listed.Store(true)
+	})
+	return slices.Clone(cached.entries), cached.listErr
 }
 
-func (g *localView) readDir(abs string) ([]fs.DirEntry, error) {
-	entries, err := os.ReadDir(abs)
+func (g *localView) readDir(dir, abs string) ([]fs.DirEntry, error) {
+	var entries []fs.DirEntry
+	var err error
+	if len(g.directories) != 0 {
+		name, relErr := filepath.Rel(g.repositoryRoot, abs)
+		if d, ok := g.directories[name]; relErr == nil && ok && d.err == nil {
+			entries = slices.Clone(d.entries)
+		}
+	}
+	if entries == nil {
+		entries, err = os.ReadDir(abs)
+	}
 	return slices.DeleteFunc(entries, func(entry fs.DirEntry) bool {
 		if g.operation && entry.Type()&fs.ModeSymlink != 0 && entry.Name() != gitDirectory {
-			name := filepath.Join(abs, entry.Name())
+			link := filepath.Join(abs, entry.Name())
 			g.observations.LoadOrStore(
-				name,
-				&localObservation{err: &fs.PathError{Op: statOperation, Path: name, Err: errRejectedLink}},
+				path.Join(dir, entry.Name()),
+				&localObservation{err: &fs.PathError{Op: statOperation, Path: link, Err: errRejectedLink}},
 			)
 		}
 		return entry.Name() == gitDirectory || !entry.Type().IsRegular() && !entry.IsDir()
@@ -193,19 +197,39 @@ func (g *localView) ReadLink(name string) (string, error) {
 	return target, nil
 }
 
-func (g *localView) mounted(name string) (string, error) {
+func validateLocalName(name string) error {
 	if !fs.ValidPath(name) {
-		return "", &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrInvalid}
+		return &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrInvalid}
 	}
 	for component := range strings.SplitSeq(name, "/") {
 		if component == gitDirectory {
-			return "", &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}
+			return &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}
 		}
 	}
-	if name == "." {
-		return g.root, nil
+	return nil
+}
+
+func (g *localView) mounted(name string) (string, error) {
+	if err := validateLocalName(name); err != nil {
+		return "", err
 	}
-	return filepath.Join(g.root, filepath.FromSlash(name)), nil
+	return g.hostPath(name), nil
+}
+
+func (g *localView) hostPath(name string) string {
+	if name == "." {
+		return g.root
+	}
+	return filepath.Join(g.root, filepath.FromSlash(name))
+}
+
+func (g *localView) observation(name string) *localObservation {
+	if g.operation {
+		if cached, ok := g.observations.Load(name); ok {
+			return cached.(*localObservation) //nolint:errcheck // Only *localObservation may be published in this map.
+		}
+	}
+	return nil
 }
 
 // Directory admission belongs to one operation; descriptors retain no observations.
@@ -214,14 +238,13 @@ func (g *localView) mounted(name string) (string, error) {
 func (g *localView) localStat(name, abs string) (fs.FileInfo, error) {
 	var info fs.FileInfo
 	var err error
-	if cached, ok := g.observations.Load(abs); g.operation && ok {
-		observation := cached.(*localObservation) //nolint:errcheck // localStat and readDir publish only *localObservation to observations; corruption MUST panic.
+	if observation := g.observation(name); observation != nil {
 		info, err = observation.info, observation.err
 	} else {
 		info, err = g.statPath(name, abs)
 		if g.operation && (err != nil || info.IsDir()) {
 			candidate := &localObservation{info: info, err: err}
-			cached, _ := g.observations.LoadOrStore(abs, candidate)
+			cached, _ := g.observations.LoadOrStore(name, candidate)
 			observation := cached.(*localObservation) //nolint:errcheck // localStat LoadOrStore publishes only *localObservation; corruption MUST panic.
 			info, err = observation.info, observation.err
 		}
@@ -240,45 +263,37 @@ func (g *localView) localStat(name, abs string) (fs.FileInfo, error) {
 }
 
 func (g *localView) statPath(name, abs string) (fs.FileInfo, error) {
+	parent := path.Dir(name)
 	var listing *localObservation
-	if g.operation && name != "." {
-		if cached, ok := g.observations.Load(filepath.Dir(abs)); ok {
-			observation := cached.(*localObservation) //nolint:errcheck // localStat and readDir publish only *localObservation to observations; corruption MUST panic.
-			if observation.listed.Load() {
-				listing = observation
-			}
-		}
+	if name != "." {
+		listing = g.observation(parent)
 	}
-	if listing != nil {
-		entries, err := listing.list(
-			func() ([]fs.DirEntry, error) {
-				return g.readDir(filepath.Dir(abs))
-			},
-		)
-		if err != nil {
-			return nil, err
+	if listing != nil && listing.listed.Load() {
+		if listing.listErr != nil {
+			return nil, listing.listErr
 		}
+		entries := listing.entries
 		i, found := slices.BinarySearchFunc(entries, path.Base(name), func(entry fs.DirEntry, base string) int {
 			return cmp.Compare(entry.Name(), base)
 		})
 		if !found {
-			if cached, ok := g.observations.Load(abs); ok {
-				observation := cached.(*localObservation) //nolint:errcheck // localStat and readDir publish only *localObservation to observations; corruption MUST panic.
+			if observation := g.observation(name); observation != nil {
 				return observation.info, observation.err
 			}
 			return nil, &fs.PathError{Op: statOperation, Path: name, Err: fs.ErrNotExist}
 		}
 		return entries[i].Info() //nolint:wrapcheck // statPath forwards DirEntry.Info PathError fields from its captured parent listing.
 	}
-	if parent := path.Dir(name); parent != "." {
+	if abs == "" {
+		abs = g.hostPath(name)
+	}
+	if parent != "." {
 		if err := g.admitDirectory(parent, filepath.Dir(abs)); err != nil {
 			return nil, err
 		}
 	}
 	//nolint:wrapcheck // statPath forwards os.Lstat PathError fields after ancestor admission.
-	return os.Lstat(
-		abs,
-	)
+	return os.Lstat(abs)
 }
 
 func (g *localView) admitDirectory(name, abs string) error {

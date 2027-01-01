@@ -161,7 +161,7 @@ func prepareSnapshots(orig, current Snapshot, opts *Options) (prepared, []Suppre
 	var inputErr error
 	for sideIndex, batches := range [2][]manifest.DocumentBatch{orig.Manifests, current.Manifests} {
 		for i, batch := range batches {
-			if _, err := batch.IdentityAccessor(); err != nil {
+			if err := batch.Validate(); err != nil {
 				inputErr = errors.Join(
 					inputErr,
 					fmt.Errorf("%s batch %d: %w", [2]side{sideOrig, sideCurrent}[sideIndex], i, err),

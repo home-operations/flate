@@ -78,12 +78,12 @@ func (r *ReadSet) matchesInputDetails(input *Input, details *inputDetails, unset
 		!artifactReadEqual(details.artifact, r.GetArtifact(id, details.artifactRead), details.artifactRead) {
 		return false
 	}
-	productions := input.productions.Load()
+	productions := &input.productions
 	if input.derived&capturedProductions != 0 {
 		if !slices.Equal(productions.items, r.Productions(id, productions.index)) {
 			return false
 		}
-	} else if unsettled && productions != nil && productions.items != nil {
+	} else if unsettled && productions.items != nil {
 		r.UnsettledProducers(id)
 	}
 	if input.derived&capturedObjects != 0 &&

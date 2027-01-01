@@ -43,17 +43,25 @@ func NewClient(
 	return newClient(&cfg, nil)
 }
 
-func newClient(cfg *ClientConfig, auth any) (*Client, error) {
-	routes := maps.Clone(cfg.Transports)
-	keys := slices.Sorted(maps.Keys(routes))
+// ValidatedSchemes keeps diagnostics and transport installation in the same deterministic order.
+func (t Transports) ValidatedSchemes() ([]string, error) {
+	keys := slices.Sorted(maps.Keys(t))
 	for _, scheme := range keys {
-		if scheme == "" || scheme != strings.ToLower(scheme) || routes[scheme] == nil {
+		if scheme == "" || scheme != strings.ToLower(scheme) || t[scheme] == nil {
 			return nil, manifest.NewError(
 				manifest.ErrInput,
 				nil,
 				fmt.Sprintf("invalid Git transport for scheme %q", scheme),
 			)
 		}
+	}
+	return keys, nil
+}
+
+func newClient(cfg *ClientConfig, auth any) (*Client, error) {
+	keys, err := cfg.Transports.ValidatedSchemes()
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Network == nil {
 		return nil, manifest.NewError(manifest.ErrInput, nil, "Git invocation network is required")
@@ -63,9 +71,14 @@ func newClient(cfg *ClientConfig, auth any) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.options = []client.Option{client.WithHTTPClient(&http.Client{Transport: httpTransport})}
+	capacity := 1 + len(keys)
+	if auth != nil {
+		capacity++
+	}
+	c.options = make([]client.Option, 1, capacity)
+	c.options[0] = client.WithHTTPClient(&http.Client{Transport: httpTransport})
 	for _, scheme := range keys {
-		c.options = append(c.options, client.WithTransport(scheme, streamTransport{routes[scheme]}))
+		c.options = append(c.options, client.WithTransport(scheme, streamTransport{cfg.Transports[scheme]}))
 	}
 	switch credentials := auth.(type) {
 	case client.HTTPAuth:

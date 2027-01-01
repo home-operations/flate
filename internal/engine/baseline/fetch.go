@@ -154,7 +154,7 @@ func walkBaseTree(
 	ctx context.Context,
 	source storage.Storer,
 	current baseTreePath,
-	visit func(string, object.TreeEntry, plumbing.EncodedObject) error,
+	visit func(string, object.TreeEntry, plumbing.EncodedObject, []object.TreeEntry) error,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -173,7 +173,8 @@ func walkBaseTree(
 		return fmt.Errorf("decode baseline tree %s: %w", current.hash, err)
 	}
 	if visit != nil {
-		if err := visit(current.prefix, object.TreeEntry{Mode: filemode.Dir, Hash: current.hash}, encoded); err != nil {
+		dir := object.TreeEntry{Mode: filemode.Dir, Hash: current.hash}
+		if err := visit(current.prefix, dir, encoded, tree.Entries); err != nil {
 			return err
 		}
 	}
@@ -194,7 +195,7 @@ func walkBaseTree(
 			child := baseTreePath{hash: entry.Hash, prefix: name + "/", depth: current.depth + 1}
 			err = walkBaseTree(ctx, source, child, visit)
 		case visit != nil:
-			err = visit(name, entry, nil)
+			err = visit(name, entry, nil, nil)
 		}
 		if err != nil {
 			return err
@@ -382,7 +383,7 @@ func copyMetadata(ctx context.Context, source, upper storage.Storer, hash plumbi
 	if err != nil {
 		return fmt.Errorf("decode baseline commit: %w", err)
 	}
-	copyTree := func(_ string, entry object.TreeEntry, tree plumbing.EncodedObject) error {
+	copyTree := func(_ string, entry object.TreeEntry, tree plumbing.EncodedObject, _ []object.TreeEntry) error {
 		if entry.Mode != filemode.Dir {
 			return nil
 		}

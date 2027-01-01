@@ -137,9 +137,6 @@ func testFetcherNetworkRoutesCase(t *testing.T, route *string,
 	}
 	want := int32(1)
 	if (*route) == "layer" || (*route) == "copy" {
-		want = 3
-	}
-	if (*route) == "manifest" {
 		want = 2
 	}
 	if (*route) == "registry" || (*route) == "fallback" {

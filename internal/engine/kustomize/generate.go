@@ -46,8 +46,9 @@ const (
 )
 
 type generatedManifest struct {
-	data []byte
-	path string
+	recipe *kustypes.Kustomization
+	data   []byte
+	path   string
 }
 
 type generatedInputError struct {
@@ -120,67 +121,27 @@ func writeGeneratedManifest(memFS *treeFS, generated *generatedManifest) error {
 	return nil
 }
 
-// generateManifest merges the Flux Kustomization document `obj` into the
-// kustomization.yaml that governs `dirPath` within fsys, and returns the merged
-// YAML bytes plus the fs path the caller must write them to (the existing
-// kustomization file when one is present, else <dirPath>/kustomization.yaml).
-//
-// It is a faithful port of Generator.GenerateManifest: same field order, same
-// _placeholder / originAnnotations empty-build guards, same sigs.k8s.io/yaml
-// encoder, so the output is byte-identical to flux's. The admitted filesystem
-// already applies source-controller's file exclusions before the scan.
-// CleanedAbs supplies the mounted base path used by the resource scan.
 func generateManifest(
 	fsys filesys.FileSystem, dirPath string, obj map[string]any,
 ) (generatedManifest, error) {
-	findOrGenerateKustomizationResult1, findOrGenerateKustomizationResult1Err := findOrGenerateKustomization(
-		fsys,
-		dirPath,
-	)
-	data, kfile, foundExisting, err := findOrGenerateKustomizationResult1.data, findOrGenerateKustomizationResult1.path, findOrGenerateKustomizationResult1.existing, findOrGenerateKustomizationResult1Err
-	if err != nil {
-		return generatedManifest{data: nil, path: ""}, err
+	file, loadErr := loadKustomization(fsys, dirPath)
+	if loadErr != nil {
+		return generatedManifest{}, loadErr
+	}
+	kus := file.recipe
+	if err := setNestedString(&kus.Namespace, obj, specField, targetNSField); err != nil {
+		return generatedManifest{}, err
+	}
+	if err := setNestedString(&kus.NamePrefix, obj, specField, namePrefixField); err != nil {
+		return generatedManifest{}, err
+	}
+	if err := setNestedString(&kus.NameSuffix, obj, specField, nameSuffixField); err != nil {
+		return generatedManifest{}, err
 	}
 
-	kus := kustypes.Kustomization{
-		APIVersion: kustypes.KustomizationVersion,
-		Kind:       kustypes.KustomizationKind,
-	}
-	if unmarshalErr := yaml.Unmarshal(data, &kus); unmarshalErr != nil {
-		return generatedManifest{}, &generatedInputError{error: unmarshalErr}
-	}
-
-	// An existing kustomization with no resources would fail krusty's
-	// "kustomization.yaml is empty" check; originAnnotations keeps it buildable.
-	// (The generated-from-scratch path uses a _placeholder namespace instead;
-	// see findOrGenerateKustomization.)
-	if foundExisting && len(kus.Resources) == 0 {
-		kus.BuildMetadata = []string{"originAnnotations"}
-	}
-
-	if setNestedStringErr := setNestedString(&kus.Namespace, obj, specField, targetNSField); setNestedStringErr != nil {
-		return generatedManifest{data: nil, path: ""}, setNestedStringErr
-	}
-	if setNestedStringErr2 := setNestedString(
-		&kus.NamePrefix,
-		obj,
-		specField,
-		namePrefixField,
-	); setNestedStringErr2 != nil {
-		return generatedManifest{data: nil, path: ""}, setNestedStringErr2
-	}
-	if setNestedStringErr3 := setNestedString(
-		&kus.NameSuffix,
-		obj,
-		specField,
-		nameSuffixField,
-	); setNestedStringErr3 != nil {
-		return generatedManifest{data: nil, path: ""}, setNestedStringErr3
-	}
-
-	patches, err := decodeTypedSlice[fluxapis.Patch](obj, specField, patchesField)
-	if err != nil {
-		return generatedManifest{data: nil, path: ""}, fmt.Errorf("unable to get patches: %w", err)
+	patches, patchErr := decodeTypedSlice[fluxapis.Patch](obj, specField, patchesField)
+	if patchErr != nil {
+		return generatedManifest{}, fmt.Errorf("unable to get patches: %w", patchErr)
 	}
 	for _, p := range patches {
 		kus.Patches = append(kus.Patches, kustypes.Patch{
@@ -189,37 +150,32 @@ func generateManifest(
 		})
 	}
 
-	if componentsErr := appendGeneratedComponents(&kus, fsys, dirPath, obj); componentsErr != nil {
-		return generatedManifest{data: nil, path: ""}, componentsErr
+	if err := appendGeneratedComponents(kus, fsys, dirPath, obj); err != nil {
+		return generatedManifest{}, err
 	}
 
-	if versionedErr := appendVersionedPatches(&kus, obj); versionedErr != nil {
-		return generatedManifest{data: nil, path: ""}, versionedErr
+	if err := appendVersionedPatches(kus, obj); err != nil {
+		return generatedManifest{}, err
 	}
 
-	if imagesErr := applyGeneratedImages(&kus, obj); imagesErr != nil {
-		return generatedManifest{data: nil, path: ""}, imagesErr
+	if err := applyGeneratedImages(kus, obj); err != nil {
+		return generatedManifest{}, err
 	}
 
 	buildMetadata, _, err := unstructured.NestedStringSlice(obj, specField, buildMetadataField)
 	if err != nil {
-		return generatedManifest{data: nil, path: ""}, fmt.Errorf("unable to get buildMetadata: %w", err)
+		return generatedManifest{}, fmt.Errorf("unable to get buildMetadata: %w", err)
 	}
 	if len(buildMetadata) > 0 {
 		kus.BuildMetadata = buildMetadata
 	}
 
-	parsedManifest, err := yaml.Marshal(kus)
-	if err != nil {
-		//nolint:wrapcheck // Flux returns this YAML diagnostic and its cause unchanged.
-		return generatedManifest{data: nil, path: ""}, err
-	}
-	return generatedManifest{data: parsedManifest, path: kfile}, nil
+	file.data, err = yaml.Marshal(kus)
+	//nolint:wrapcheck // Flux returns this YAML diagnostic and its cause unchanged.
+	return file, err
 }
 
-// setNestedString assigns the nested string at fields to *dst when present,
-// leaving *dst untouched when the field is absent — mirroring flux's
-// "set only when ok" handling of targetNamespace/namePrefix/nameSuffix.
+// An absent Flux field must leave the value from the package intact.
 func setNestedString(dst *string, obj map[string]any, fields ...string) error {
 	v, ok, err := unstructured.NestedString(obj, fields...)
 	if err != nil {
@@ -232,10 +188,6 @@ func setNestedString(dst *string, obj map[string]any, fields ...string) error {
 	return nil
 }
 
-// kustomizationFileIn returns the path of the first recognized kustomization
-// file directly inside dir (a regular file, not a directory), or ok=false when
-// none is present. Mirrors the lookup flux performs in both findOrGenerate and
-// its manifest scan.
 func kustomizationFileIn(fsys filesys.FileSystem, dir string) (string, bool) {
 	for file := range kustomizeinput.Builders(dir, func(file string) (bool, bool) {
 		present := fsys.Exists(file)
@@ -246,23 +198,25 @@ func kustomizationFileIn(fsys filesys.FileSystem, dir string) (string, bool) {
 	return "", false
 }
 
-type kustomizationFile struct {
-	data     []byte
-	path     string
-	existing bool
-}
-
-// findOrGenerateKustomization returns the existing kustomization file's bytes
-// (foundExisting=true) or, when none is present, synthesizes one from the YAML
-// manifests in dirPath via scanManifests. Mirrors the like-named flux function.
-func findOrGenerateKustomization(
-	fsys filesys.FileSystem,
-	dirPath string,
-) (kustomizationFile, error) {
+func loadKustomization(fsys filesys.FileSystem, dirPath string) (generatedManifest, error) {
+	kus := &kustypes.Kustomization{
+		APIVersion: kustypes.KustomizationVersion,
+		Kind:       kustypes.KustomizationKind,
+	}
 	if kpath, ok := kustomizationFileIn(fsys, dirPath); ok {
-		b, rerr := fsys.ReadFile(kpath)
-		//nolint:wrapcheck // Preserve Flux's filesystem diagnostic, including its path and cause.
-		return kustomizationFile{data: b, path: kpath, existing: true}, rerr
+		data, err := fsys.ReadFile(kpath)
+		if err != nil {
+			//nolint:wrapcheck // Preserve Flux's filesystem diagnostic, including its path and cause.
+			return generatedManifest{}, err
+		}
+		if err := yaml.Unmarshal(data, kus); err != nil {
+			return generatedManifest{}, &generatedInputError{error: err}
+		}
+		// Flux keeps an otherwise empty kustomization buildable.
+		if len(kus.Resources) == 0 {
+			kus.BuildMetadata = []string{"originAnnotations"}
+		}
+		return generatedManifest{path: kpath, recipe: kus}, nil
 	}
 
 	// CleanedAbs and Walk MUST use the same mounted path prefix so resource
@@ -270,39 +224,23 @@ func findOrGenerateKustomization(
 	base, _, err := fsys.CleanedAbs(dirPath)
 	if err != nil {
 		//nolint:wrapcheck // Preserve Flux's filesystem diagnostic, including its path and cause.
-		return kustomizationFile{data: nil, path: "", existing: false}, err
+		return generatedManifest{}, err
 	}
 	files, err := scanManifests(fsys, base.String())
 	if err != nil {
-		return kustomizationFile{data: nil, path: "", existing: false}, err
+		return generatedManifest{}, err
 	}
 
-	kus := kustypes.Kustomization{
-		APIVersion: kustypes.KustomizationVersion,
-		Kind:       kustypes.KustomizationKind,
-	}
-	var resources []string
-	for _, file := range files {
-		// flux computes this as strings.Replace(file, base, ".", 1); since every
-		// walked path is rooted at base, that equals "./" + <path relative to
-		// base>. We spell it as a TrimPrefix so it also stays correct when base
-		// is the in-memory fs root (reported as "/"), where flux's first-occurrence
-		// replace would eat the leading separator and emit ".x.yaml".
+	for i, file := range files {
+		// Flux replaces the base with ".". Trimming the separator also handles a mounted root of "/".
 		rel := strings.TrimPrefix(strings.TrimPrefix(file, base.String()), "/")
-		resources = append(resources, "./"+rel)
+		files[i] = "./" + rel
 	}
-	if len(resources) == 0 {
-		// A placeholder namespace avoids krusty's "kustomization.yaml is empty"
-		// error when the directory has no resources.
+	kus.Resources = files
+	if len(kus.Resources) == 0 {
 		kus.Namespace = "_placeholder"
-	} else {
-		kus.Resources = resources
 	}
-
-	kfile := filepath.Join(dirPath, konfig.DefaultKustomizationFileName())
-	data, err := yaml.Marshal(kus)
-	//nolint:wrapcheck // Flux returns generated-kustomization encoding errors unchanged.
-	return kustomizationFile{data: data, path: kfile, existing: false}, err
+	return generatedManifest{path: filepath.Join(dirPath, konfig.DefaultKustomizationFileName()), recipe: kus}, nil
 }
 
 // scanManifests walks base collecting the YAML files usable as kustomization

@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.8.4](https://github.com/home-operations/flate/compare/v0.8.3...v0.8.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **discovery:** resolve patched self-synced Flux entries ([#1863](https://github.com/home-operations/flate/issues/1863)) ([1663a2f](https://github.com/home-operations/flate/commit/1663a2fb2224d3a5fa1b42ebebe76a5eaecbb784))
+* **engine:** correct rendering regressions with seeded repository tests ([42bba49](https://github.com/home-operations/flate/commit/42bba4954fd8e0376f3b16153157d7efe42e8daf))
+* **selection:** resolve unchanged named children through their owners ([45fcf1f](https://github.com/home-operations/flate/commit/45fcf1fb4cb42f032740a478f7ce93d1e3766dd1))
+
+
+### Performance Improvements
+
+* **engine:** skip unrelated work in diffs and scoped builds ([#1893](https://github.com/home-operations/flate/issues/1893)) ([8461421](https://github.com/home-operations/flate/commit/8461421252b9428e73aeaee1fd5560d0eb7b0fa2))
+
+
+### Miscellaneous Chores
+
+* **github-action:** update action jdx/mise-action (v5.6.2 → v5.7.0) ([#1876](https://github.com/home-operations/flate/issues/1876)) ([f596908](https://github.com/home-operations/flate/commit/f596908fb590d44f4a73506572e1900616fef905))
+* **github-action:** update action jdx/mise-action (v5.7.0 → v5.7.1) ([#1883](https://github.com/home-operations/flate/issues/1883)) ([bed7f65](https://github.com/home-operations/flate/commit/bed7f65c719cda42bda7cfc4102903a0a84e2e46))
+* **github-action:** update action jdx/packslip (v1.12.1 → v1.12.2) ([#1869](https://github.com/home-operations/flate/issues/1869)) ([f18288b](https://github.com/home-operations/flate/commit/f18288b0c416abf133d17ed4945a22638d617f87))
+* **github-action:** update action jdx/packslip (v1.12.2 → v1.13.0) ([#1882](https://github.com/home-operations/flate/issues/1882)) ([cd30370](https://github.com/home-operations/flate/commit/cd30370e08c9b5550630b5f23fabac15ce2bfb52))
+* **go:** update module charm.land/bubbletea/v2 (v2.4.1 → v2.4.2) ([#1879](https://github.com/home-operations/flate/issues/1879)) ([d1ded35](https://github.com/home-operations/flate/commit/d1ded35455c59a73c2bb8a04c6c15c85adb9b1f2))
+* **go:** update module charm.land/lipgloss/v2 (v2.1.1 → v2.1.2) ([#1880](https://github.com/home-operations/flate/issues/1880)) ([2a4b7c2](https://github.com/home-operations/flate/commit/2a4b7c263b00e14c184ad26147203e70f26eb9ca))
+* **go:** update module github.com/bmatcuk/doublestar/v4 (v4.10.7 → v4.10.8) ([#1874](https://github.com/home-operations/flate/issues/1874)) ([cbe7ca3](https://github.com/home-operations/flate/commit/cbe7ca3d39496c988ae5915a2100846e5157753d))
+* **go:** update module github.com/bmatcuk/doublestar/v4 (v4.10.8 → v4.10.9) ([#1875](https://github.com/home-operations/flate/issues/1875)) ([5651a69](https://github.com/home-operations/flate/commit/5651a6981bac1ecb505755368dfc6bb5c466a934))
+* **go:** update module github.com/charmbracelet/x/ansi (v0.12.2 → v0.12.4) ([#1881](https://github.com/home-operations/flate/issues/1881)) ([302384c](https://github.com/home-operations/flate/commit/302384c2a0a9dbf7492937ce0c2f1e28ce74869a))
+* **go:** update module github.com/controlplaneio-fluxcd/flux-operator (v0.65.0 → v0.66.0) ([#1885](https://github.com/home-operations/flate/issues/1885)) ([425eedf](https://github.com/home-operations/flate/commit/425eedfa6e81cb5a03ad7e508b8637c1919a470f))
+* **go:** update module github.com/homeport/dyff (v1.12.0 → v1.13.0) ([#1887](https://github.com/home-operations/flate/issues/1887)) ([75c07bd](https://github.com/home-operations/flate/commit/75c07bdea87d491583174ad7feba4a21ae8853ae))
+* **mise:** update tool github:oxc-project/oxc (0.83.0 → 0.84.0) ([#1867](https://github.com/home-operations/flate/issues/1867)) ([fa4a69d](https://github.com/home-operations/flate/commit/fa4a69d279971394eab5b308312e5ddf1f533519))
+
 ## [0.8.3](https://github.com/home-operations/flate/compare/v0.8.2...v0.8.3) (2026-12-24)
 
 

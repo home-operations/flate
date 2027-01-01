@@ -14,6 +14,8 @@ import (
 
 	"github.com/go-git/go-git/v6/plumbing"
 
+	"github.com/home-operations/flate/internal/engine/selection"
+	"github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -23,7 +25,9 @@ import (
 
 func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	const revision = "base"
+	checkout := t.TempDir()
+	root := filepath.Join(checkout, ".flate-base", revision)
 	files := fstest.MapFS{
 		"apps/kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
 		"apps/owner.yaml": manifesttest.ManifestFile(
@@ -38,7 +42,9 @@ func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 	view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash,
 		gittree.ViewOptions{Mode: gittree.Direct, Current: files})
 	assert.NoError(t, err)
-	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: view}
+	input := &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: root, LocalRoot: checkout, FS: view, Revision: revision,
+	}
 	entries, err := Plan(t.Context(), Config{Input: input, Path: root})
 	assert.NoError(t, err)
 	assert.FatalIf(t, len(entries) != 1 || !entries[0].aggregate, "expected a prepared aggregate: %v", entries)
@@ -53,6 +59,7 @@ func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 		Provider:  store.ProviderInput,
 		LocalPath: root,
 		LocalRoot: root,
+		Revision:  revision,
 		FS: fstest.MapFS{
 			"source.yaml": manifesttest.ManifestFile(
 				&sourcev1.GitRepository{
@@ -92,6 +99,41 @@ func TestPlan_AggregateBootstrapProbe(t *testing.T) {
 			assert.Equal(t, resolution.input, tc.input)
 		})
 	}
+}
+
+func TestPlan_PublishedInputsNeedNoSecondRead(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := fstest.MapFS{
+		"kustomization.yaml": {Data: []byte(manifesttest.Resources("owner.yaml"))},
+		"owner.yaml":         manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./leaf")),
+	}
+	var reads atomic.Int64
+	view, _, err := gittree.New(t.Context(), nil, plumbing.ZeroHash, gittree.ViewOptions{
+		Mode:    gittree.Direct,
+		Current: entryReadFS{FS: files, reads: map[string]*atomic.Int64{"owner.yaml": &reads}},
+	})
+	assert.NoError(t, err)
+	owner, err := cache.New(t.Context(), t.TempDir())
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, owner.Close()) }()
+	cfg := Config{
+		Input: &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, LocalRoot: root, FS: view},
+		Path:  root, Cache: owner, Selection: selection.Request{Changed: true},
+	}
+	entries, err := Plan(t.Context(), cfg)
+	assert.NoError(t, err)
+	assert.FatalIf(t, len(entries) != 1, "expected a single entry: %v", entries)
+	cfg.Store, cfg.Entry, cfg.Input = store.New(), &entries[0], entries[0].Input
+	session, err := Begin(t.Context(), cfg)
+	assert.NoError(t, err)
+	defer session.Close()
+	_, err = session.resolveTestSources(t.Context(), false)
+	assert.NoError(t, err)
+	assert.NoError(t, session.loadPlan(t.Context()))
+	before := reads.Load()
+	assert.NoError(t, session.loader.PersistInputs(t.Context()))
+	assert.Equal(t, reads.Load(), before)
 }
 
 func TestPlan_ParsedInputHandoff(t *testing.T) {

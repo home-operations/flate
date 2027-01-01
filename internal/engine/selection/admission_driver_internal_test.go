@@ -19,6 +19,46 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestAdmit_AcquisitionStages(t *testing.T) {
+	t.Parallel()
+	obj := &manifest.ConfigMap{Name: "settings", Namespace: "apps"}
+	id := obj.Named()
+	facts := &solverFacts{candidates: map[manifest.NamedResource]store.Child{id: {Obj: obj}}}
+	application := OccurrenceID{File: "entry.yaml"}
+	occurrence := OccurrenceFacts{Identity: id}
+	projected := Demand{Identity: id, Application: application, Occurrence: occurrence}
+	authored := Demand{Identity: id, Occurrence: occurrence}
+	history := Demand{Identity: id, History: true, Application: application, Root: "apps"}
+	demands := []Demand{projected, authored, {Identity: id}, history}
+	for _, tc := range []struct {
+		name  string
+		stage CommitStage
+		want  []Demand
+	}{
+		{"construction", Construction, []Demand{authored, history}},
+		{"execution", Execution, slices.Clone(demands)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			driver := admissionDriver{
+				session: &Session{facts: facts}, options: AdmissionOptions{Stage: tc.stage},
+				proposal: &Admission{demands: demands},
+			}
+			assert.NoError(t, driver.acquire(t.Context()))
+			acquired := make([]Demand, len(driver.request.Acquired))
+			for i := range driver.request.Acquired {
+				result := &driver.request.Acquired[i]
+				acquired[i] = result.Demand
+				assert.Equal(t, result.Available, result.Demand.History || result.Demand.Occurrence.Identity == id)
+				if result.Demand.Occurrence.Identity == id {
+					assert.Equal[manifest.BaseManifest](t, result.Child.Obj, obj)
+				}
+			}
+			assert.Diff(t, acquired, tc.want)
+		})
+	}
+}
+
 func TestAdmit_HistoryAvailability(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

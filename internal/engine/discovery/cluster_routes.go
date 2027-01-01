@@ -13,6 +13,8 @@ import (
 )
 
 func (p *entryPlanner) reach(ctx context.Context, root *clusterRoot) error {
+	start := p.head
+	var err error
 	for p.head < len(p.queue) {
 		visit := &p.queue[p.head]
 		key := occurrenceIdentity(visit.occurrence)
@@ -27,25 +29,31 @@ func (p *entryPlanner) reach(ctx context.Context, root *clusterRoot) error {
 		p.recordReach(root, visit, hasPath)
 		var next *rootScope
 		if !visit.occurrence.RequiresBuild && (hasPath || visit.occurrence.Identity.KindInfo().Runnable) {
-			var err error
-			next, err = p.visitApplications(ctx, root, visit, &state)
+			resolved := rootApplication{visit: visit, state: state, object: visit.occurrence.EffectiveObject()}
+			next, err = p.visitApplications(ctx, root, &resolved)
 			if err != nil {
-				return err
+				break
+			}
+			if visit.first && resolved.state.prepared != nil {
+				p.seen[key] = resolved.state
 			}
 		}
-		if visit.first {
-			root.Occurrences = append(root.Occurrences, *visit.occurrence)
-			if state.prepared != nil {
-				p.seen[key] = state
-			}
-		}
-		*visit = rootVisit{}
+		visit.scope = nil
 		p.head++
 		if next != nil {
 			p.enqueue(next)
 		}
 	}
-	return nil
+	// A pending source must leave the completed visits visible before the retry.
+	completed := p.queue[start:p.head]
+	root.Occurrences = slices.Grow(root.Occurrences, len(p.seen)-len(root.Occurrences))
+	for _, visit := range completed {
+		if visit.first {
+			root.Occurrences = append(root.Occurrences, *visit.occurrence)
+		}
+	}
+	clear(completed)
+	return err
 }
 
 func (p *entryPlanner) enqueue(scope *rootScope) {
@@ -57,20 +65,19 @@ func (p *entryPlanner) enqueue(scope *rootScope) {
 
 //nolint:nilnil // An occurrence without an application leaves the queue unchanged.
 func (p *entryPlanner) visitApplications(
-	ctx context.Context, root *clusterRoot, visit *rootVisit, state *rootVisitState,
+	ctx context.Context, root *clusterRoot, resolved *rootApplication,
 ) (*rootScope, error) {
-	object := visit.occurrence.EffectiveObject()
-	application, runnable := runnableApplication(object, visit.occurrence)
-	resolved := rootApplication{visit: visit, object: object, application: application, state: state}
-	if visit.first {
-		if err := p.followReferences(ctx, root, &resolved); err != nil {
+	var runnable bool
+	resolved.application, runnable = runnableApplication(resolved.object, resolved.visit.occurrence)
+	if resolved.visit.first {
+		if err := p.followReferences(ctx, root, resolved); err != nil {
 			return nil, err
 		}
 	}
 	if !runnable {
 		return nil, nil
 	}
-	return p.follow(ctx, root, &resolved)
+	return p.follow(ctx, root, resolved)
 }
 
 func (p *entryPlanner) recordReach(root *clusterRoot, visit *rootVisit, hasPath bool) {

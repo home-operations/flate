@@ -19,6 +19,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func admitTestSource(t *testing.T, input *store.SourceArtifact) *store.SourceArtifact {
@@ -269,6 +270,60 @@ func TestDetect_NestedOppositeRoot(t *testing.T) {
 		assert.FatalIf(t, err != nil, "%v", err)
 
 		assert.Diff(t, got.Paths(), []string{"mod.yaml"})
+	}
+}
+
+func TestQualify_CheckoutAlias(t *testing.T) {
+	t.Parallel()
+	changed := []string{"mod.yaml"}
+	both := []string{"baseline/extra.yaml", "mod.yaml"}
+	for _, tc := range []struct {
+		name                 string
+		visible, nestedAlias bool
+		raw, qualified       []string
+	}{
+		{name: "absent nested checkout", raw: changed, qualified: changed},
+		{name: "alias exposes checkout", visible: true, raw: changed, qualified: both},
+		{name: "alias excludes checkout", visible: true, nestedAlias: true, raw: both, qualified: changed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			alias := (&manifest.GitRepository{Namespace: "apps", Name: "cluster"}).Named()
+			pair := SourcePair{Stores: [2]*store.Store{store.New(), store.New()}}
+			var inputs [2]*store.SourceArtifact
+			for side, mount := range []string{root, filepath.Join(root, "baseline")} {
+				aliasRoot := t.TempDir()
+				if tc.nestedAlias {
+					mount, aliasRoot = aliasRoot, mount
+				}
+				files := fstest.MapFS{"mod.yaml": {Data: []byte(strconv.Itoa(side))}}
+				if side == 0 && tc.visible {
+					files["baseline/extra.yaml"] = &fstest.MapFile{}
+				}
+				input := admitTestSource(t, &store.SourceArtifact{
+					Provider: store.ProviderInput, LocalPath: mount, FS: files,
+				})
+				inputs[side] = input
+				pair.Stores[side].SetArtifact(manifest.BootstrapSourceID, input)
+				pair.Stores[side].SetArtifact(alias, &store.SourceArtifact{
+					Provider: store.ProviderAlias, LocalPath: aliasRoot, FS: input.FS,
+				})
+			}
+			raw, err := Detect(t.Context(), inputs[0], inputs[1], DetectConfig{})
+			assert.NoError(t, err)
+			assert.Diff(t, raw.Paths(), tc.raw)
+			work := &manifest.WorkRecorder{}
+			qualified, err := Qualify(t.Context(), raw, pair, work.Scope())
+			assert.NoError(t, err)
+			delta, _, _ := qualified.ForSource(alias)
+			assert.Diff(t, delta.Paths(), tc.qualified)
+			var visits uint64
+			for _, record := range work.Scope().Snapshot(0).Normalize() {
+				visits += record.Counts.FileEntries
+			}
+			assert.Equal(t, visits != 0, tc.visible)
+		})
 	}
 }
 

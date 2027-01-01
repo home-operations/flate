@@ -303,7 +303,7 @@ func TestFetcher_InsecureRegistryConcurrent(t *testing.T) {
 	}}
 	registry.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.Method == http.MethodHead && initial.Load() {
+		if initial.Load() && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/manifests/latest") {
 			arrived <- struct{}{}
 			<-release
 		}
@@ -586,6 +586,7 @@ func testFetcherInsecureRegistryConcurrentTail(t *testing.T, scope *testFetcherI
 	if scope.tlsConnections.Load() != 2 {
 		t.Fatalf("initial HTTPS acquisitions=%d, want 2", scope.tlsConnections.Load())
 	}
+	assert.Equal(t, scope.requests.Load(), int32(3))
 	scope.initial.Store(false)
 	scope.fail.Store(false)
 	recovered, err := fetchtest.Fetch(

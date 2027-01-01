@@ -102,6 +102,9 @@ func TestAdmission_CoverageReusesOwnerCoordinates(t *testing.T) {
 	for _, id := range inputs {
 		assert.Equal(t, c.coversDeclaration(&coordinates, id, targetedClaimScope), true)
 		assert.Equal(t, counted.occurrences[id], 1)
+		assert.Equal(t, c.materializerTargetsMatch(
+			owner.Named(), &OccurrenceFacts{Catalog: owner}, &materializerDemand{target: id},
+		), true)
 	}
 	assert.Equal(t, len(c.ownerClaims), 1)
 	assert.Equal(t, owner.paths, 1)
@@ -121,6 +124,41 @@ func TestAdmission_CoverageReusesOwnerCoordinates(t *testing.T) {
 	c.ownersKnown = true
 	assert.Equal(t, c.bootstrapPrerequisite(parented), false)
 	assert.Equal(t, owner.paths, 0)
+}
+
+func TestAdmission_SharedBootstrapProducer(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	input := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "shared"}
+	generator := &manifest.Kustomization{Name: "producer", Namespace: input.Namespace}
+	st.AddObject(generator)
+	producer := generator.Named()
+	factory := (&manifest.ResourceSet{Name: "factory", Namespace: input.Namespace}).Named()
+	records := map[manifest.NamedResource]manifest.DiscoveryRecord{
+		input: {Productions: []manifest.Production{{
+			Owner: producer, Source: manifest.BootstrapSourceID, File: "app/input.yaml",
+		}}},
+	}
+	var parent manifest.NamedResource
+	for _, name := range []string{"first", "second"} {
+		owner := &manifest.Kustomization{
+			Name: name, Namespace: input.Namespace,
+			PostBuild: &kustomizev1.PostBuild{SubstituteFrom: []kustomizev1.SubstituteReference{
+				{Kind: input.Kind, Name: input.Name},
+			}},
+		}
+		st.AddObject(owner)
+		parent = owner.Named()
+		records[parent] = manifest.DiscoveryRecord{Productions: []manifest.Production{{Owner: factory}}}
+	}
+	c := solverClosure(t, st, &solverFacts{store: st, index: manifest.DiscoveryIndex{Records: records}})
+	target := bootstrapInputTarget{id: producer, parent: parent}
+	assert.Equal(t, c.fullBootstrapInputRequired(&target), true)
+	assert.Equal(t, len(c.bootstrapOwners[input].direct), 2)
+	assert.Equal(t, len(c.bootstrapOwners[producer].via), 1)
+
+	st.RecordEmitted(producer, &store.Emission{Complete: true}, nil)
+	assert.Equal(t, c.fullBootstrapInputRequired(&target), false)
 }
 
 func TestAdmission_OwnerClaimsReuse(t *testing.T) {
@@ -203,22 +241,17 @@ func TestAdmission_OwnerClaimsReuse(t *testing.T) {
 	assert.Equal(t, c.bootstrapPrerequisite(physical), true)
 	assert.Equal(t, c.ownerCandidates[0].claims, nil)
 	assert.Equal(t, len(c.ownerClaims), 1)
-	first := c.ownerClaims[c.ownerCandidates[0].claimKey(root)]
-	assert.Equal(t, first != nil, true)
+	matches := c.ownerClaims[c.ownerCandidates[0].Object].match
+	assert.Equal(t, matches("app/physical.yaml", store.CheckoutClaimSource(), physical), true)
 	assert.Equal(t, c.bootstrapPrerequisite(physical), true)
 	live := c.rootSupport(input)
 	assert.Equal(t, Root(live).Owner, owner.Named())
-	assert.Equal(t, c.ownerCandidates[0].claims == first, true)
+	first := c.ownerCandidates[0].claims
+	assert.Equal(t, first != nil, true)
 	assert.Equal(t, c.bootstrapPrerequisite(input), true)
 	assert.Equal(t, c.bootstrapPrerequisite(input), true)
 	assert.Equal(t, c.ownerCandidates[0].claims == first, true)
 	assert.Equal(t, len(c.ownerClaims), 1)
-
-	invalid := RootCoveringOwner{Object: owner, Identity: owner.Named()}
-	borrowed := c.rootOwnerClaims(&invalid, root, targetedClaimScope)
-	assert.Equal(t, borrowed == &facts.index, true)
-	assert.Equal(t, c.ownerClaims[invalid.claimKey(root)] == borrowed, true)
-	assert.Equal(t, c.rootOwnerClaims(&invalid, root, targetedClaimScope) == borrowed, true)
 
 	replacement := owner.Clone()
 	replacement.Path = "other"
@@ -236,8 +269,7 @@ func TestAdmission_OwnerClaimsReuse(t *testing.T) {
 	_, current := refreshed.Records[added]
 	assert.Equal(t, previous, false)
 	assert.Equal(t, current, true)
-	_, borrowedBefore := borrowed.Records[added]
-	assert.Equal(t, borrowedBefore, false)
+	assert.Equal(t, matches("other/added.yaml", store.CheckoutClaimSource(), added), false)
 	assert.Equal(t, c.ownerCandidates[0].Object, manifest.BaseManifest(replacement))
 	assert.Equal(t, Root(live).Owner, owner.Named())
 	assert.Diff(t, live.Scope.Claims["app/"], []manifest.NamedResource{owner.Named()})
@@ -325,19 +357,56 @@ func TestAdmission_BootstrapClaimScopes(t *testing.T) {
 
 			coordinates := rootOwnerFact(owner, c.rootReader())
 			assert.Equal(t, c.coversDeclaration(&coordinates, id, targetedClaimScope), true)
-			targeted := c.ownerClaims[coordinates.claimKey(contextRoot)]
+			targeted := c.ownerClaims[coordinates.Object].match
 			targetedPrefix := filepath.ToSlash(filepath.Join(tc.subdir, "app")) + "/"
-			assert.Diff(t, targeted.Claims[targetedPrefix], []manifest.NamedResource{owner.Named()})
+			assert.Equal(t, targeted(targetedPrefix+"subject.yaml", store.CheckoutClaimSource(), id), true)
 			assert.Equal(t, c.bootstrapPrerequisite(id), false)
 			full := c.ownerCandidates[0].claims
-			assert.Equal(t, full != targeted, true)
+			assert.Equal(t, full != nil, true)
 			assert.Diff(t, full.Claims["app/"], []manifest.NamedResource{owner.Named(), id})
 			assert.Equal(t, c.rootEvidence(id).Independent, true)
 			assert.Equal(t, c.ownerCandidates[0].claims == full, true)
 			assert.Equal(t, c.coversDeclaration(&coordinates, id, targetedClaimScope), true)
-			assert.Equal(t, c.ownerClaims[coordinates.claimKey(contextRoot)] == targeted, true)
+			assert.Equal(t, len(c.ownerClaims), 1)
 		})
 	}
+}
+
+func TestAdmission_KnownParentSkipsOwnerInventory(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	root := t.TempDir()
+	input := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{}}
+	st.SetArtifact(manifest.BootstrapSourceID, input)
+	parent := &manifest.Kustomization{Name: "parent", Namespace: "apps"}
+	child := &manifest.Kustomization{Name: "child", Namespace: "apps"}
+	st.AddObject(parent)
+	id := child.Named()
+	record := manifest.DiscoveryRecord{
+		Authored: id, Parent: parent.Named(), Path: filepath.Join(root, "child.yaml"), File: "child.yaml",
+		Productions: []manifest.Production{{Owner: parent.Named(), Source: manifest.BootstrapSourceID}},
+	}
+	occurrence := OccurrenceFacts{
+		Identity: id, Authored: id, CatalogKnown: true, Catalog: child, Mounted: input,
+		Declaration: OccurrenceID{Source: root, File: record.File},
+	}
+	facts := &solverFacts{
+		store: st, context: SourceContext{Root: root},
+		index:       manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{id: record}},
+		occurrences: map[manifest.NamedResource]OccurrenceFacts{id: occurrence},
+		roots: map[manifest.NamedResource]RootEvidence{id: {
+			Identity: id, Record: RootRecordFrom(&record), Occurrence: occurrence,
+			Scope: RootScopeFacts{NamespaceEligible: true, Owners: []RootOwnerFacts{{Identity: parent.Named()}}},
+		}},
+	}
+	c := solverClosure(t, st, facts)
+	reader := &admissionArtifactReads{admissionReader: st}
+	c.objects = reader
+	c.generation = []store.Child{{Obj: child}}
+	c.states[id] = admissionState{incoming: 1, role: admissionRole{needed: true, ordinary: true}}
+	assert.NoError(t, c.walkObject(t.Context(), id, c.materializers))
+	assert.Equal(t, c.role(parent.Named()).ordinary, true)
+	assert.Equal(t, reader.lists, 0)
 }
 
 func TestAdmission_EmptyRootOwnerInventoryShared(t *testing.T) {

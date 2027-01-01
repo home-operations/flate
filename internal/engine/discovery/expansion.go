@@ -18,11 +18,6 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-type sourceExpansion struct {
-	ks     *manifest.Kustomization
-	source *store.SourceArtifact
-}
-
 func (d *Session) loadEntryPreparation(ctx context.Context, total *int) (bool, error) {
 	l := d.loader
 	if err := d.loadEntryInput(ctx, l, total); err != nil {
@@ -154,7 +149,7 @@ func (d *Session) prepareEnclosingApplications(
 	if lookup {
 		search.owners = map[string]bool{}
 		d.lookupSources = nil
-		if qualifyErr := d.qualifyLookupOwners(ctx, plan.standalone, false, search.owners); qualifyErr != nil {
+		if qualifyErr := d.qualifyLookupOwners(ctx, plan.standalone, nil, search.owners); qualifyErr != nil {
 			return false, qualifyErr
 		}
 	}
@@ -178,7 +173,7 @@ func (d *Session) enclosingApplicationPackages(
 	if plan.entry == entry && input.SameMaterial(plan.source, facets) && (!lookup || plan.includesStandalone) {
 		return plan, nil
 	}
-	applications, recipes, err := loader.ApplicationPackages(ctx, input, loader.ApplicationPackageScope{
+	applications, recipes, err := d.loader.ApplicationPackages(ctx, input, loader.ApplicationPackageScope{
 		Root: ".", Exclude: entry, IncludeStandalone: lookup,
 	})
 	if err != nil {
@@ -294,9 +289,7 @@ func (d *Session) prepareEnclosingRecipe(
 		}
 	}
 	if recipe.owners != nil {
-		entry := d.cfg.Input.OriginPath(d.cfg.Path)
-		reached := d.loader.EntryPackageReached(d.cfg.Input, pkg.Path, owner, entry)
-		err = d.qualifyLookupOwners(ctx, frame.children, reached, recipe.owners)
+		err = d.qualifyLookupOwners(ctx, frame.children, owner, recipe.owners)
 	}
 	return published, err
 }
@@ -472,15 +465,21 @@ func (d *Session) lookupPrerequisites(
 	}
 	lookup := *scope
 	lookup.Support = &frame.support
-	proposal, err := d.loader.Options.Session.Prepare(ctx, selection.PrepareRequest{
+	request := selection.PrepareRequest{
 		Owner: frame.owner.Named(), Generation: frame.children, Reads: ordering,
 		LookupScope: &lookup, Missing: d.loader.Options.Missing,
-	})
-	if err != nil {
-		return nil, err
 	}
-	defer proposal.Retire()
-	return proposal.EntryPrerequisites(), nil
+	for {
+		proposal, err := d.loader.Options.Session.Prepare(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		prerequisites, current := proposal.EntryPrerequisites()
+		proposal.Retire()
+		if current || !ordering.Valid() {
+			return prerequisites, nil
+		}
+	}
 }
 
 func (d *Session) lookupApplicationInputs(
@@ -491,10 +490,8 @@ func (d *Session) lookupApplicationInputs(
 	if err != nil || builder == "" {
 		return nil, err
 	}
-	_, recipes, err := loader.ApplicationPackages(
-		ctx,
-		inputprojection.Authored(input),
-		loader.ApplicationPackageScope{Root: entry},
+	_, recipes, err := d.loader.ApplicationPackages(
+		ctx, inputprojection.Authored(input), loader.ApplicationPackageScope{Root: entry},
 	)
 	if err != nil || len(recipes) == 0 {
 		return nil, err
@@ -538,14 +535,20 @@ func (d *Session) lookupApplicationInputs(
 }
 
 func (d *Session) qualifyLookupOwners(
-	ctx context.Context, inventory []store.Child, reached bool, owned map[string]bool,
+	ctx context.Context, inventory []store.Child, owner *manifest.Kustomization, owned map[string]bool,
 ) error {
 	admission := d.admission()
+	var reached bool
 	for i := range inventory {
 		child := &inventory[i]
 		ks, ok := child.Obj.(*manifest.Kustomization)
 		if !ok || ks.Suspended() {
 			continue
+		}
+		if owner != nil {
+			entry := d.cfg.Input.OriginPath(d.cfg.Path)
+			reached = d.loader.EntryPackageReached(d.cfg.Input, owner.Path, owner, entry)
+			owner = nil
 		}
 		evidence := applicationEvidence{
 			object: ks, document: child.Doc, visibleGeneration: true, lookup: true, lookupReach: reached,
@@ -757,49 +760,40 @@ func (d *Session) lookupInventory(
 	return frame, previous != nil && previous != frame, nil
 }
 
-func (d *Session) enqueueExpansions(
-	kustomizations []store.Child,
-	pending []sourceExpansion,
-) []sourceExpansion {
-	for i := range kustomizations {
-		child := &kustomizations[i]
-		ks := child.Obj.(*manifest.Kustomization) //nolint:errcheck // This branch handles an admitted Kustomization.
-		art, _ := d.cfg.Store.GetArtifact(ks.EffectiveSourceID(), store.ArtifactContent).(*store.SourceArtifact)
-		key := sourceExpansion{ks: ks, source: art}
-		pending = append(pending, key)
-	}
-	return pending
-}
-
 func (d *Session) loadExpansions(
-	ctx context.Context,
-	repoRoot string,
-	pending []sourceExpansion,
-	total *int,
-) ([]sourceExpansion, int, error) {
+	ctx context.Context, repoRoot string, kustomizations []*manifest.Kustomization,
+) (int, error) {
+	var scope *selection.Decision
+	if d.constructionStarted && !d.cfg.Selection.Changed && d.cfg.Selection.RestrictedPackageLookup() {
+		scope = d.loader.Options.Session.Snapshot()
+	}
 	added := 0
-	next := pending[:0]
-	for _, key := range pending {
-		ks := key.ks
+	pass := d.loader.NewPass()
+	for _, ks := range kustomizations {
 		if ks.IsFragment() {
 			continue
 		}
-		sourceRoot := loader.SourceView(d.cfg.Store, ks.EffectiveSourceID(), repoRoot).Path
-		if sourceRoot == "" {
-			next = append(next, key)
+		source := ks.EffectiveSourceID()
+		view := loader.SourceView(d.cfg.Store, source, repoRoot)
+		if view.Path == "" || view.Generated && !scope.Reconcile(ks.Named()) {
 			continue
 		}
-		target := filepath.Join(sourceRoot, manifest.NormalizeClaimBase(ks.Path))
-		if !safepath.Contains(sourceRoot, target) {
+		target := filepath.Join(view.Path, manifest.NormalizeClaimBase(ks.Path))
+		if !safepath.Contains(view.Path, target) {
 			continue
 		}
-		loaded, loadErr := d.loadSourcePath(ctx, target, &key, total)
-		if loadErr != nil {
-			return next, added, loadErr
+		input := sourceLoad{
+			pass: pass,
+			work: d.cfg.Work.Source(source).Record(manifest.WorkPreparation, target),
 		}
-		added += loaded
+		if d.constructionStarted {
+			input.owner = ks.Named()
+		}
+		if _, err := d.loadAt(ctx, target, &added, &input); err != nil {
+			return added, err
+		}
 	}
-	return next, added, nil
+	return added, nil
 }
 
 func (d *Session) refreshEnclosingLookups(ctx context.Context, root string) (bool, error) {

@@ -50,7 +50,7 @@ func (r *documentReader) scopeCoordinates(visit *graphVisit, repoRoot string, pi
 	return true
 }
 
-func (l *Loader) visitRootScopes(repoRoot string, kss []store.Child) {
+func (l *Loader) visitRootScopes(repoRoot string, kss []*manifest.Kustomization) {
 	l.scopes.roots = l.packageRoots(repoRoot, kss)
 	if l.entry == entryKustomize {
 		entry := l.fileCoordinate(l.entryPath)

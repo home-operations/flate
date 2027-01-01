@@ -178,7 +178,7 @@ func TestRun_MarkerlessRemoteOwnership(t *testing.T) {
 			}, nil
 		},
 	)
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteManifests(
 		t,
 		root,

@@ -70,6 +70,32 @@ func canBorrowClaimGroup(owners []NamedResource, replaced map[NamedResource]bool
 	return len(owners) != 0
 }
 
+// ClaimMatcher borrows the index to test one replacement against each peer group.
+func (i *DiscoveryIndex) ClaimMatcher(in *ClaimInput) func(file string, source, subject NamedResource) bool {
+	owner := in.Declaration.Named()
+	record := i.Records[owner]
+	record.Declaration, record.Pinned = in.Declaration, in.Pinned
+	claims := in.claims()
+	return func(file string, source, subject NamedResource) bool {
+		query := i.claimSubject(file, source, subject)
+		if !query.allows(&record) || ownsClaim(owner, &record, &query) {
+			return false
+		}
+		match := func(prefix string) bool {
+			if !slices.ContainsFunc(claims, func(claim KSClaim) bool { return claim.Prefix == prefix }) {
+				return false
+			}
+			// A structural declaration that claims itself vetoes its entire peer group.
+			return !subject.KindInfo().Structural ||
+				!slices.ContainsFunc(i.Claims[prefix], func(peer NamedResource) bool {
+					other := i.Records[peer]
+					return peer != owner && query.allows(&other) && ownsClaim(peer, &other, &query)
+				})
+		}
+		return query.includeDirectory && match(file+"/") || query.matchPrefix(file, match)
+	}
+}
+
 func (in *ClaimInput) claims() []KSClaim {
 	ks, structural := in.Declaration.(interface {
 		appendClaims([]KSClaim, string, []string) []KSClaim

@@ -107,10 +107,23 @@ func OutputEqual(a, b BaseManifest, documents [2]map[string]any) (bool, error) {
 	if a == nil || b == nil || a.Named() != b.Named() {
 		return a == b, nil
 	}
+	left, _ := a.(*Kustomization)
+	right, _ := b.(*Kustomization)
+	if documents[0] == nil && documents[1] == nil && left != nil && right != nil &&
+		LabelsEqual(left, right, documents, IsOwnershipLabel) && left.equalExceptLabels(right) {
+		return true, nil
+	}
 	policy, ok := a.(interface{ outputFields() string })
 	if !ok && (documents[0] == nil || documents[1] == nil) {
 		return Equal(a, b) && ValueEqual(documents[0], documents[1]), nil
 	}
+	if documents[0] != nil && documents[1] != nil && ValueEqual(documents[0], documents[1]) {
+		return true, nil
+	}
+	if !ok {
+		return ValueEqual(WithoutOwnershipLabels(documents[0]), WithoutOwnershipLabels(documents[1])), nil
+	}
+	fields := policy.outputFields()
 	for side, object := range [2]BaseManifest{a, b} {
 		doc := documents[side]
 		if doc == nil {
@@ -120,28 +133,27 @@ func OutputEqual(a, b BaseManifest, documents [2]map[string]any) (bool, error) {
 				return false, err
 			}
 		}
-		documents[side] = DeepCopyMap(doc)
-		if ok {
-			for field := range strings.FieldsSeq(policy.outputFields()) {
-				removeOutputField(documents[side], strings.Split(field, "."))
-			}
+		doc = DeepCopyMap(doc)
+		for field := range strings.FieldsSeq(fields) {
+			removeOutputField(doc, field)
 		}
-		documents[side] = WithoutOwnershipLabels(documents[side])
+		documents[side] = WithoutOwnershipLabels(doc)
 	}
 	return ValueEqual(documents[0], documents[1]), nil
 }
 
-func removeOutputField(value any, path []string) bool {
+func removeOutputField(value any, path string) bool {
 	switch value := value.(type) {
 	case map[string]any:
-		if len(path) == 1 {
-			delete(value, path[0])
-		} else if child, ok := value[path[0]]; ok && removeOutputField(child, path[1:]) {
-			delete(value, path[0])
+		field, rest, nested := strings.Cut(path, ".")
+		if !nested {
+			delete(value, field)
+		} else if child, ok := value[field]; ok && removeOutputField(child, rest) {
+			delete(value, field)
 		}
 		return len(value) == 0
 	case []any:
-		if len(path) == 1 && path[0] == "*" {
+		if path == "*" {
 			return true
 		}
 		empty := true

@@ -99,6 +99,10 @@ func TestSet_InputVisibilityAvailability(t *testing.T) {
 	moved.Root = "other"
 	otherEmpty := empty
 	otherEmpty.Root = "other"
+	later := otherEmpty
+	later.Inputs = map[manifest.NamedResource][]string{id: {"c.yaml", "b.yaml"}}
+	noFiles := empty
+	noFiles.Inputs = map[manifest.NamedResource][]string{id: nil}
 	otherSource := visible
 	otherSource.Source = foreign
 	for _, tc := range []struct {
@@ -114,6 +118,8 @@ func TestSet_InputVisibilityAvailability(t *testing.T) {
 		{"incomplete_contribution", []manifest.InputVisibility{incomplete}, []manifest.InputVisibility{empty}, false},
 		{"completed_empty", []manifest.InputVisibility{empty}, []manifest.InputVisibility{empty}, false},
 		{"domain_move", []manifest.InputVisibility{visible, otherEmpty}, []manifest.InputVisibility{empty, moved}, false},
+		{"overlap", []manifest.InputVisibility{later, visible}, []manifest.InputVisibility{noFiles, otherEmpty}, true},
+		{"overlap_reversed", []manifest.InputVisibility{noFiles, otherEmpty}, []manifest.InputVisibility{visible, later}, true},
 		{"unmatched_domain", []manifest.InputVisibility{visible, otherEmpty}, []manifest.InputVisibility{empty}, false},
 		{"available_with_incomplete_domain", []manifest.InputVisibility{visible, {Source: manifest.BootstrapSourceID, Root: "other"}}, []manifest.InputVisibility{empty, otherEmpty}, true},
 		{"foreign_duplicate", []manifest.InputVisibility{visible, otherSource}, []manifest.InputVisibility{empty, otherSource}, true},
@@ -165,6 +171,7 @@ func TestSet_InputVisibilityAvailability(t *testing.T) {
 				want[id] = InputChange{File: "a.yaml"}
 			}
 			assert.Diff(t, maps.Collect(bound.Inputs(manifest.NamedResource{})), want)
+			assert.Diff(t, later.Inputs[id], []string{"c.yaml", "b.yaml"})
 		})
 	}
 }

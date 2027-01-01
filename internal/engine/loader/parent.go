@@ -284,8 +284,8 @@ type sourceStore interface {
 
 // SourceLocation binds a source path to its pin and ownership.
 type SourceLocation struct {
-	Path             string
-	Pinned, External bool
+	Path                        string
+	Pinned, External, Generated bool
 }
 
 // SourceView projects the accepted material into loader coordinates.
@@ -305,9 +305,10 @@ func sourceLocation(art *store.SourceArtifact, repoRoot string, declared bool) S
 			path = repoRoot
 		}
 		return SourceLocation{
-			Path:     path,
-			Pinned:   art.Provider == store.ProviderCommit,
-			External: art.Provider == store.ProviderFetch,
+			Path:      path,
+			Pinned:    art.Provider == store.ProviderCommit,
+			External:  art.Provider == store.ProviderFetch,
+			Generated: art.Provider.Generated(),
 		}
 	}
 	if declared {

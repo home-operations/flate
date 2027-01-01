@@ -6,19 +6,16 @@ import (
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/source/safepath"
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
 func (l *Loader) recordPreparedProductions(
 	b *selfProduceBuilder,
 	v *graphVisit,
-	children []store.Child,
-	preparedOwners map[manifest.NamedResource]manifest.NamedResource,
+	children []manifest.BaseManifest,
 ) {
-	for i := range children {
-		child := &children[i]
-		id := child.Obj.Named()
+	for _, child := range children {
+		id := child.Named()
 		r := l.Index.Records[id]
 		if v.owner == (manifest.NamedResource{}) || v.owner == id || v.owner == r.Parent {
 			continue
@@ -27,8 +24,8 @@ func (l *Loader) recordPreparedProductions(
 		if !slices.Contains(r.Productions, p) {
 			r.Productions = append(r.Productions, p)
 		}
-		if manifest.KindOf(child.Obj).Structural &&
-			(r.Parent == preparedOwners[id] || r.Parent == (manifest.NamedResource{})) {
+		if manifest.KindOf(child).Structural &&
+			(r.Parent == r.BuilderOwner || r.Parent == (manifest.NamedResource{})) {
 			r.Parent = manifest.NamedResource{}
 			b.emittedFiles[r.File] = appendUniqueProducer(b.emittedFiles[r.File], v.owner)
 		}

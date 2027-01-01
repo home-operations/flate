@@ -277,9 +277,8 @@ func (r *ReadSet) freezeEvidence() *ReadSet {
 			target.status = details.status
 			target.acquisition, target.acquisitionState = details.acquisition, details.acquisitionState
 		}
-		if productions := input.productions.Load(); productions != nil {
-			target := snapshot.productionDetails()
-			target.items = slices.Clone(productions.items)
+		if input.productions.items != nil {
+			snapshot.productions.items = slices.Clone(input.productions.items)
 		}
 		for kind := objectFacet; kind <= reconciliationFacet; kind++ {
 			cell := input.cell(kind)

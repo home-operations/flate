@@ -37,7 +37,7 @@ func TestEachIndexedKustomization_UnavailableSource(t *testing.T) {
 				facts: &occurrenceFacts{structural: ks},
 			}}
 			var objects []manifest.BaseManifest
-			l.eachIndexedKustomization(func(child store.Child) { objects = append(objects, child.Obj) })
+			l.eachIndexedKustomization(func(ks *manifest.Kustomization) { objects = append(objects, ks) })
 			assert.Equal(t, len(objects), 1)
 			if len(objects) == 1 {
 				assert.Equal(t, objects[0], manifest.BaseManifest(ks))

@@ -3,6 +3,7 @@ package manifest
 import (
 	"cmp"
 	"fmt"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -181,7 +182,7 @@ func artifactMatch(tokens []artifactsyntax.Token, name string, bound []string, b
 	if len(tokens) == 0 {
 		return name == ""
 	}
-	if tail := tokens[len(tokens)-1].Literal; tail != "" && !strings.HasSuffix(name, tail) {
+	if !strings.HasSuffix(name, tokens[len(tokens)-1].Literal) {
 		return false
 	}
 	token := tokens[0]
@@ -207,13 +208,17 @@ func artifactMatch(tokens []artifactsyntax.Token, name string, bound []string, b
 			minimum++
 		}
 	}
-	for end := 1; end <= min(maxArtifactCaptureLength, (len(name)-minimum)/occurrences); end++ {
-		if *budget == 0 {
-			break
-		}
+	first, nextLiteral := 1, ""
+	if len(tokens) == 1 {
+		first = max(1, len(name))
+	} else {
+		nextLiteral = tokens[1].Literal
+	}
+	limit := min(maxArtifactCaptureLength, (len(name)-minimum)/occurrences)
+	for end := first; end <= limit && *budget != 0; end++ {
 		*budget--
 		value := name[:end]
-		if len(content.IsLabelValue(value)) != 0 {
+		if !strings.HasPrefix(name[end:], nextLiteral) || len(content.IsLabelValue(value)) != 0 {
 			continue
 		}
 		bound[i] = value
@@ -223,6 +228,59 @@ func artifactMatch(tokens []artifactsyntax.Token, name string, bound []string, b
 	}
 	bound[i] = ""
 	return false
+}
+
+// CopiedDirectory returns a source and a directory only if the entire artifact is a direct copy.
+// The caller must still resolve the producer and the source before inspecting the tree.
+func CopiedDirectory(obj BaseManifest, target NamedResource) (EntryApplication, bool) {
+	r, ok := obj.(*RawObject)
+	if !ok || !r.isArtifactGenerator() {
+		return EntryApplication{}, false
+	}
+	decoded := r.artifactGeneratorSpec()
+	spec := &decoded.spec
+	if decoded.err != nil || len(decoded.sources) != 1 || spec.PathPattern != "" {
+		return EntryApplication{}, false
+	}
+	source := &decoded.sources[0]
+	if source.Alias == "" || source.Name == "" || !SupportsArtifactGeneratorSource(source.Kind) ||
+		HasEnvsubstReference(source.Alias) || HasEnvsubstReference(source.Name) ||
+		HasEnvsubstReference(source.Namespace) {
+		return EntryApplication{}, false
+	}
+	var directory string
+	for i := range spec.OutputArtifacts {
+		output := &spec.OutputArtifacts[i]
+		if artifactIdentityTemplate(output, r.Namespace) != target {
+			continue
+		}
+		if directory != "" || len(output.Copy) != 1 || spec.EmptyCopyStrategy(i, 0) {
+			return EntryApplication{}, false
+		}
+		op := &output.Copy[0]
+		if op.To != "@"+sourcewatcherv1.ArtifactAlias+"/" || len(op.Exclude) != 0 ||
+			op.Strategy != "" && op.Strategy != sourcewatcherv1.OverwriteStrategy {
+			return EntryApplication{}, false
+		}
+		input := artifactsyntax.ParseSelector(op.From)
+		prefix, subtree := strings.CutSuffix(input.Path, "/**")
+		if input.Alias != source.Alias || !subtree || !fs.ValidPath(prefix) || prefix == "." ||
+			strings.ContainsAny(prefix, "\\*?[]{}$") {
+			return EntryApplication{}, false
+		}
+		directory = prefix
+	}
+	if directory == "" {
+		return EntryApplication{}, false
+	}
+	return EntryApplication{Source: r.artifactSource(source), Path: directory}, true
+}
+
+func (r *RawObject) artifactSource(source *sourcewatcherv1.SourceReference) NamedResource {
+	return Resolve(NamedResource{
+		Group: referenceGroup(source.Kind, ""), Kind: source.Kind,
+		Name: source.Name, Namespace: source.Namespace,
+	}, "", r.Namespace)
 }
 
 func (r *RawObject) references(yield func(Reference) bool) {
@@ -237,17 +295,9 @@ func (r *RawObject) references(yield func(Reference) bool) {
 		return
 	}
 	decoded := r.artifactGeneratorSpec()
-	for i, source := range decoded.sources {
-		id := Resolve(
-			NamedResource{
-				Group:     referenceGroup(source.Kind, ""),
-				Kind:      source.Kind,
-				Name:      source.Name,
-				Namespace: source.Namespace,
-			},
-			"",
-			r.Namespace,
-		)
+	for i := range decoded.sources {
+		source := &decoded.sources[i]
+		id := r.artifactSource(source)
 		files := decoded.spec.inputPaths(source.Alias)
 		if !yield(
 			Reference{

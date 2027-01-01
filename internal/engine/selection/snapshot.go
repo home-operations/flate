@@ -82,9 +82,9 @@ func (s *Snapshot) CollectEmissions(other *Snapshot) {
 	s.Manifests = collapseOverlaps(s.Manifests, s.owners)
 }
 
-func (s *Snapshot) collectEmissions(other *Snapshot, reads *store.ReadSet, project bool) {
+func (s *Snapshot) collectEmissions(other *Snapshot, reads *store.ReadSet, project bool) batchIndex {
 	if s.Emissions == nil {
-		return
+		return batchIndex{}
 	}
 	s.owners = nil
 	s.Manifests = make([]manifest.DocumentBatch, 0, len(s.Emissions))
@@ -108,14 +108,20 @@ func (s *Snapshot) collectEmissions(other *Snapshot, reads *store.ReadSet, proje
 		}
 		s.collectEmission(emission, reads, &collection, scoped)
 	}
+	return collection.batchIndex
+}
+
+type batchIndex struct {
+	scope     map[manifest.NamedResource]bool
+	positions map[manifest.NamedResource]int
 }
 
 type emissionCollection struct {
-	scope     map[manifest.NamedResource]bool
-	positions map[manifest.NamedResource]int
-	other     *Snapshot
-	paired    bool
-	project   bool
+	batchIndex
+
+	other   *Snapshot
+	paired  bool
+	project bool
 }
 
 func (s *Snapshot) emissionParent(emission *EmissionFacts, reads *store.ReadSet) manifest.BaseManifest {
@@ -288,6 +294,9 @@ func (s *Snapshot) entryScope() map[manifest.NamedResource]bool {
 			frontier = append(frontier, id)
 		}
 	}
+	if len(frontier) == 0 {
+		return scope
+	}
 	children := s.childrenByParent()
 	for i := 0; i < len(frontier); i++ {
 		for _, id := range children[frontier[i]] {
@@ -369,21 +378,21 @@ func prepareProjectionSides(runs []Snapshot, request Request) []selectionSide {
 			sides[i].reads.Init(run.Store, manifest.BootstrapSourceID, nil)
 		}
 		sides[i].prepareNamespaces(request.Roots[0].Namespace, run)
-	}
-	if len(runs) == comparisonSides {
-		sides[0].run.collectEmissions(&runs[1], sides[0].rootCapture(), true)
-		sides[1].run.collectEmissions(&runs[0], sides[1].rootCapture(), true)
-	} else {
-		sides[0].run.collectEmissions(nil, sides[0].rootCapture(), true)
+		var other *Snapshot
+		if len(runs) == comparisonSides {
+			other = &runs[1-i]
+		}
+		sides[i].batches = sides[i].run.collectEmissions(other, sides[i].rootCapture(), true)
 	}
 	return sides
 }
 
 func (s *Snapshot) childrenByParent() map[manifest.NamedResource][]manifest.NamedResource {
 	children := map[manifest.NamedResource][]manifest.NamedResource{}
-	for _, obj := range s.Store.ListObjects("", "") {
-		for parent := range s.Store.RenderedParents(obj.Named(), s.Index) {
-			children[parent] = append(children[parent], obj.Named())
+	for _, obj := range s.Store.Objects() {
+		id := obj.Named()
+		for parent := range s.Store.RenderedParents(id, s.Index) {
+			children[parent] = append(children[parent], id)
 		}
 	}
 	if s.Index != nil {
@@ -447,14 +456,18 @@ func (s *selectionSide) diagnostic(id manifest.NamedResource) manifest.Diagnosti
 
 // ProjectIndex prunes excluded reader edges without mutating the borrowed index.
 func ProjectIndex(index *manifest.DiscoveryIndex, decision *Decision) *manifest.DiscoveryIndex {
-	if index == nil || decision == nil {
+	if index == nil || decision == nil || decision.unrestricted {
 		return index
 	}
 	var projected *manifest.DiscoveryIndex
 	for file, readers := range index.Readers {
-		if !slices.ContainsFunc(readers, func(reader manifest.FileReader) bool {
-			return !decision.Reconcile(reader.Reader)
-		}) {
+		kept := 0
+		for i := range readers {
+			if decision.Reconcile(readers[i].Reader) {
+				kept++
+			}
+		}
+		if kept == len(readers) {
 			continue
 		}
 		if projected == nil {
@@ -462,14 +475,17 @@ func ProjectIndex(index *manifest.DiscoveryIndex, decision *Decision) *manifest.
 			copyIndex.Readers = maps.Clone(index.Readers)
 			projected = &copyIndex
 		}
-		readers = slices.DeleteFunc(slices.Clone(readers), func(reader manifest.FileReader) bool {
-			return !decision.Reconcile(reader.Reader)
-		})
-		if len(readers) == 0 {
+		if kept == 0 {
 			delete(projected.Readers, file)
-		} else {
-			projected.Readers[file] = readers
+			continue
 		}
+		selected := make([]manifest.FileReader, 0, kept)
+		for i := range readers {
+			if decision.Reconcile(readers[i].Reader) {
+				selected = append(selected, readers[i])
+			}
+		}
+		projected.Readers[file] = selected
 	}
 	if projected == nil {
 		return index

@@ -12,17 +12,25 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-// SubstitutionInputs preserves authored order and repeated reference occurrences.
+// SubstitutionReferences preserves authored order and repeated references because the last value wins.
+func SubstitutionReferences(ks *manifest.Kustomization) iter.Seq[manifest.Reference] {
+	return func(yield func(manifest.Reference) bool) {
+		for ref := range manifest.References(ks, manifest.ReferenceRelations) {
+			if keyed, data := ref.DataInput(); data && !keyed && !yield(ref) {
+				return
+			}
+		}
+	}
+}
+
+// SubstitutionInputs must resolve each reference against the provider's captured evidence.
 func SubstitutionInputs(
 	ks *manifest.Kustomization,
 	provider provider,
 	missing missingPolicy,
 ) iter.Seq[Result] {
 	return func(yield func(Result) bool) {
-		for ref := range manifest.References(ks, manifest.ReferenceRelations) {
-			if keyed, data := ref.DataInput(); !data || keyed {
-				continue
-			}
+		for ref := range SubstitutionReferences(ks) {
 			result := Resolve(
 				&ResolveRequest{Reference: ref, Facts: provider.Lookup(ref.NamedResource), Permission: missing},
 			)

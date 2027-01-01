@@ -159,7 +159,16 @@ func TestAdmission_EmittedSourceSkipsUnusedInventory(t *testing.T) {
 	st := store.New()
 	owner := &manifest.Kustomization{Name: "owner", Namespace: "apps", Path: "owned"}
 	id := owner.Named()
-	c := solverClosure(t, st, &solverFacts{store: st})
+	var work manifest.WorkRecorder
+	st.SetWorkTree(manifest.TreeID{}, work.Scope())
+	target := manifest.NamedResource{Kind: manifest.KindConfigMap, Namespace: "apps", Name: "target"}
+	facts := &solverFacts{store: st}
+	facts.index.Records = map[manifest.NamedResource]manifest.DiscoveryRecord{
+		id:     {File: "owner.yaml"},
+		target: {File: "owned/target.yaml"},
+		{Kind: manifest.KindSecret, Name: "other"}: {File: "other.yaml"},
+	}
+	c := solverClosure(t, st, facts)
 	c.generation = []store.Child{{Obj: owner}}
 	c.states[id] = admissionState{incoming: 1}
 	reads := &admissionArtifactReads{admissionReader: st}
@@ -167,6 +176,11 @@ func TestAdmission_EmittedSourceSkipsUnusedInventory(t *testing.T) {
 
 	assert.Equal(t, c.sourceRole(id, admissionRole{}), admissionRole{})
 	assert.Equal(t, reads.calls, 0)
+	assert.Equal(t, work.Scope().Admission().Counts.FileEntries, uint64(0))
+
+	c.states[target] = admissionState{role: admissionRole{needed: true, ordinary: true}}
+	assert.Equal(t, c.sourceRole(id, admissionRole{}), admissionRole{})
+	assert.Equal(t, work.Scope().Admission().Counts.FileEntries, uint64(1))
 }
 
 func testAdmissionChangedDeclarationsPrepareLinearlyCase(

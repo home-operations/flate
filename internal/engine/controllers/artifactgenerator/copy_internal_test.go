@@ -143,7 +143,6 @@ func TestEvaluate_ExtractIdentity(t *testing.T) {
 	}
 	scope := recorder.Scope()
 	e := evaluation{
-		maxAge:   cache.Forever,
 		identity: identities,
 		inputs: map[string]fs.FS{
 			"repo": fstest.MapFS{

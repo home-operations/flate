@@ -432,7 +432,7 @@ func testRenderTreesAdmittedViewsCaseCaseSegment(
 		} else {
 			testutil.WriteFile(t, root, "clusters/a/kustomization.yaml", manifesttest.Resources())
 		}
-		input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+		input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 		assert.NoError(t, err)
 		if *testCaseInput.synthetic {
 			files := fstest.MapFS{}

@@ -56,13 +56,13 @@ func testRenderTreesAdmittedViewsCaseSegment(
 		writeCluster(t, (*statementInput.baseRoot), "A", "same")
 		writeCluster(t, (*statementInput.headRoot), "B", "same")
 		var err error
-		statementInput.cfg.BaseInput, _, err = baseline.AdmitDirectory(
+		statementInput.cfg.BaseInput, _, err = baseline.Directories{}.Admit(
 			t.Context(),
 			(*statementInput.baseRoot),
 			(*statementInput.baseRoot), manifest.WorkScope{},
 		)
 		assert.NoError(t, err)
-		statementInput.cfg.Input, _, err = baseline.AdmitDirectory(
+		statementInput.cfg.Input, _, err = baseline.Directories{}.Admit(
 			t.Context(),
 			(*statementInput.headRoot),
 			(*statementInput.headRoot), manifest.WorkScope{},

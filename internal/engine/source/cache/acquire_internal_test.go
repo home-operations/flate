@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -52,6 +54,28 @@ func TestAcquire_GeneratedIdentity(t *testing.T) {
 	t.Run("unknown_policy", func(t *testing.T) { t.Parallel(); testAcquireGeneratedIdentityUnknownPolicy(t) })
 	t.Run("marshal_failure", func(t *testing.T) { t.Parallel(); testAcquireGeneratedIdentityMarshalFailure(t) })
 	t.Run("semantic_version", func(t *testing.T) { t.Parallel(); testAcquireGeneratedIdentitySemanticVersion(t) })
+}
+
+func TestAcquire_ArchiveDirectory(t *testing.T) {
+	t.Parallel()
+	c := cachetest.New(t, t.TempDir(), New)
+	key := ArchiveKey{Content: "checkout", Policy: fixedPolicy}
+	data := orderedArchive(t, "file", "original")
+	input, _, _, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, producer(data, &ocispec.Descriptor{}))
+	assert.NoError(t, err)
+	dir := filepath.Join(blobDir(), digest.SHA256.String())
+	assert.NoError(t, c.root.Rename(dir, dir+"-held"))
+	assert.NoError(t, c.root.Mkdir(dir, 0o700))
+	contents, err := fs.ReadFile(input, "file")
+	assert.NoError(t, err)
+	assert.Equal(t, string(contents), "original")
+	second := orderedArchive(t, "file", "second")
+	key.Content = "second"
+	next, _, _, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, producer(second, &ocispec.Descriptor{}))
+	assert.NoError(t, err)
+	contents, err = fs.ReadFile(next, "file")
+	assert.NoError(t, err)
+	assert.Equal(t, string(contents), "second")
 }
 
 func TestAcquire_GeneratedTreeContent(t *testing.T) {
@@ -113,6 +137,40 @@ func TestAcquire_GeneratedReadFailure(t *testing.T) {
 			testAcquireGeneratedReadFailureCase(t, &warm)
 		},
 		)
+	}
+}
+
+func TestAcquire_GeneratedFileBoundaries(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", tarBlockSize+1)
+	data := orderedArchive(t, "c", "end", "d", "", "b", long, "a", "")
+	want := manifest.Fingerprint([]struct {
+		Path    string
+		Mode    fs.FileMode
+		Size    int64
+		Content string
+	}{
+		{"a", 0o600, 0, manifest.Fingerprint([]byte{})},
+		{"b", 0o600, int64(len(long)), manifest.Fingerprint([]byte(long))},
+		{"c", 0o600, 3, manifest.Fingerprint([]byte("end"))},
+		{"d", 0o600, 0, manifest.Fingerprint([]byte{})},
+	})
+	for _, backing := range []struct{ name, root string }{{"memory", ""}, {"disk", t.TempDir()}} {
+		t.Run(backing.name, func(t *testing.T) {
+			t.Parallel()
+			c := cachetest.New(t, backing.root, New)
+			key := ArchiveKey{Policy: fixedPolicy, Content: "file-boundaries"}
+			for range 2 {
+				_, descriptor, _, err := c.Acquire(
+					t.Context(),
+					key,
+					&Policy{MaxAge: Forever},
+					producer(data, &ocispec.Descriptor{}),
+				)
+				assert.NoError(t, err)
+				assert.Equal(t, descriptor.Annotations["flate.tree-digest"], "sha256:"+want)
+			}
+		})
 	}
 }
 
@@ -427,7 +485,8 @@ func testAcquireGeneratedReadFailureCase(t *testing.T, warm *bool,
 
 	c := cachetest.New(t, t.TempDir(), New)
 	key := ArchiveKey{Content: "generated-read", Policy: "fixed"}
-	fill := producer(orderedArchive(t, "file", "bytes"), &ocispec.Descriptor{})
+	data := orderedArchive(t, "file", "bytes")
+	fill := producer(data, &ocispec.Descriptor{})
 	_, _, id, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, fill)
 	assert.NoError(t, err)
 
@@ -447,6 +506,12 @@ func testAcquireGeneratedReadFailureCase(t *testing.T, warm *bool,
 		input, _, failedID, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, fill)
 		assert.FatalIf(t, input != nil || failedID != "" || !errors.Is(err, fs.ErrNotExist) ||
 			!errors.Is(err, manifest.ErrFlux), "missing generated backing = %v, %q, %v", input, failedID, err)
+	}
+	if *warm {
+		assert.NoError(t, c.root.WriteFile(blobPath(e.stored.Digest), data[:tarBlockSize+2], 0o600))
+		input, _, failedID, err := c.Acquire(t.Context(), key, &Policy{MaxAge: Forever}, fill)
+		assert.FatalIf(t, input != nil || failedID != "" || !errors.Is(err, io.EOF) ||
+			!errors.Is(err, manifest.ErrFlux), "truncated generated backing = %v, %q, %v", input, failedID, err)
 	}
 }
 

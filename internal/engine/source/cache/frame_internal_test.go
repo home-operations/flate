@@ -78,7 +78,7 @@ func TestFrameHistory_FinalContent(t *testing.T) {
 			assert.Equal(t, errors.Is(err, manifest.ErrFlux), true)
 			for _, incomplete := range []FramePublicationInput{{}, {Owner: owner, Content: metadata, Records: input.Records}, {Complete: true}} {
 				raw := frameBytes(t, frame, incomplete)
-				assert.Equal(t, len(raw), len(frame.header)+len(frame.payload))
+				assert.Equal(t, len(raw), frame.header.size()+len(frame.payload))
 				decodedFrame, err := OpenFrame(t.Context(), domain, frameGeneration(raw), &decoded)
 				assert.NoError(t, err)
 				_, complete := decodedFrame.History(owner, metadata)
@@ -93,6 +93,14 @@ func TestFrameHistory_FinalContent(t *testing.T) {
 
 func TestFrame_Malformed(t *testing.T) {
 	t.Parallel()
+	t.Run("metadata encoding", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewFrame("domain", make(chan int), nil)
+		assert.Equal(t, errors.Is(err, manifest.ErrFlux), true)
+		_, unsupported := errors.AsType[*json.UnsupportedTypeError](err)
+		assert.Equal(t, unsupported, true)
+		assert.Equal(t, err.Error(), "encode cache metadata: json: unsupported type: chan int")
+	})
 	frame, err := NewFrame("domain", map[string]string{"key": "value"}, []byte("output"))
 	assert.NoError(t, err)
 	raw := frameBytes(t, frame, FramePublicationInput{})
@@ -116,17 +124,19 @@ func TestFrame_Malformed(t *testing.T) {
 			return append(wire, data[12+size:]...)
 		}},
 		{"envelope overflow", func(data []byte) []byte { binary.BigEndian.PutUint32(data[8:12], math.MaxUint32); return data }},
-		{"envelope truncated", func(data []byte) []byte { return data[:len(frame.header)-1] }},
+		{"envelope truncated", func(data []byte) []byte { return data[:frame.header.size()-1] }},
 		{"envelope syntax", func(data []byte) []byte { data[framePrefixSize] = '!'; return data }},
 		{"metadata type", func(data []byte) []byte {
 			return bytes.Replace(data, []byte(`"Metadata":{"key":"value"}`), []byte(`"Metadata":{"key":1234567}`), 1)
 		}},
-		{"payload negative", func(data []byte) []byte { return rewriteFrameEnvelope(t, data, func(e *frameEnvelope) { e.Size = -1 }) }},
+		{"payload negative", func(data []byte) []byte {
+			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope[json.RawMessage]) { e.Size = -1 })
+		}},
 		{"payload overflow", func(data []byte) []byte {
-			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope) { e.Size = math.MaxInt64 })
+			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope[json.RawMessage]) { e.Size = math.MaxInt64 })
 		}},
 		{"payload identity absent", func(data []byte) []byte {
-			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope) { e.Payload = "" })
+			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope[json.RawMessage]) { e.Payload = "" })
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,7 +155,7 @@ func TestFrame_Malformed(t *testing.T) {
 		mutate func([]byte) []byte
 	}{
 		{"payload beyond data", func(data []byte) []byte {
-			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope) { e.Size = int64(len(data) + 1) })
+			return rewriteFrameEnvelope(t, data, func(e *frameEnvelope[json.RawMessage]) { e.Size = int64(len(data) + 1) })
 		}},
 		{"truncated payload", func(data []byte) []byte { return data[:len(data)-1] }},
 		{"payload identity", func(data []byte) []byte { data[len(data)-1] ^= 1; return data }},
@@ -163,10 +173,10 @@ func TestFrame_Malformed(t *testing.T) {
 	}
 }
 
-func rewriteFrameEnvelope(t *testing.T, data []byte, mutate func(*frameEnvelope)) []byte {
+func rewriteFrameEnvelope(t *testing.T, data []byte, mutate func(*frameEnvelope[json.RawMessage])) []byte {
 	t.Helper()
 	size := int(binary.BigEndian.Uint32(data[8:12]))
-	envelope := frameEnvelope{Metadata: frameMetadata{header: data[12 : 12+size]}}
+	var envelope frameEnvelope[json.RawMessage]
 	assert.NoError(t, json.Unmarshal(data[12:12+size], &envelope))
 	mutate(&envelope)
 	header, err := json.Marshal(envelope)
@@ -194,8 +204,8 @@ func TestFrameHistory_MalformedTail(t *testing.T) {
 	t.Run("metadata with unchanged tail", func(t *testing.T) {
 		t.Parallel()
 		wire := append(bytes.Clone(raw), publication.tail...)
-		mutated := rewriteFrameEnvelope(t, wire, func(envelope *frameEnvelope) {
-			envelope.Metadata.RawMessage = json.RawMessage(`"metadatz"`)
+		mutated := rewriteFrameEnvelope(t, wire, func(envelope *frameEnvelope[json.RawMessage]) {
+			envelope.Metadata = json.RawMessage(`"metadatz"`)
 		})
 		assert.Equal(t, len(mutated), len(wire))
 		assert.Diff(t, mutated[len(raw):], publication.tail)
@@ -385,7 +395,7 @@ func TestFrame_ReadPayload(t *testing.T) {
 			assert.Equal(t, errors.Is(coordinateErr, manifest.ErrFlux), true)
 		}
 	}
-	truncated := frameGeneration(wire[:len(frame.header)])
+	truncated := frameGeneration(wire[:frame.header.size()])
 	acquired, err = OpenFrame(t.Context(), inputFrameDomain, truncated, &metadata)
 	assert.NoError(t, err)
 	_, err = acquired.ReadPayload(t.Context(), 0, 5)
@@ -500,8 +510,8 @@ func TestFramePublication_Writer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			for _, count := range []int{
-				0, len(frame.header), len(frame.header) + 2,
-				len(frame.header) + len(frame.payload), len(frame.header) + len(frame.payload) + 3,
+				0, framePrefixSize, frame.header.size(), frame.header.size() + 2,
+				frame.header.size() + len(frame.payload), frame.header.size() + len(frame.payload) + 3,
 			} {
 				n, err := publication.WriteTo(&frameErrorWriter{remaining: count, err: tc.writeErr})
 				assert.Equal(t, n, int64(count))
@@ -520,7 +530,7 @@ func TestFramePublication_Writer(t *testing.T) {
 	for _, err := range failures {
 		assert.NoError(t, err)
 	}
-	want := bytes.Join([][]byte{frame.header, []byte("output"), publication.tail}, nil)
+	want := bytes.Join([][]byte{frame.header.prefix[:], frame.header.data, []byte("output"), publication.tail}, nil)
 	for _, count := range written {
 		assert.Equal(t, count, int64(len(want)))
 	}
@@ -690,7 +700,7 @@ func TestFrame_CompactBacking(t *testing.T) {
 	assert.NoError(t, err)
 	assert.FatalIf(
 		t,
-		acquired.payload != nil || cap(acquired.header) >= cap(wire) || cap(acquired.acceptedData) >= cap(wire),
+		acquired.payload != nil || cap(acquired.header.data) >= cap(wire) || cap(acquired.acceptedData) >= cap(wire),
 		"decoded frame retains serialized buffer backing",
 	)
 	assert.FatalIf(
@@ -706,8 +716,12 @@ func TestFrame_CompactBacking(t *testing.T) {
 	}
 	metadata["key"] = "mutated"
 	assert.Equal(t, string(frame.payload), "original")
-	assert.Equal(t, string(frame.envelope.Metadata.RawMessage), `{"key":"original"}`)
-	assert.Equal(t, string(acquired.envelope.Metadata.RawMessage), `{"key":"original"}`)
+	assert.Equal(t, frame.header.prefix, acquired.header.prefix)
+	assert.Equal(t, bytes.Equal(frame.header.data, acquired.header.data), true)
+	var original json.RawMessage
+	_, err = OpenFrame(t.Context(), "domain", frameGeneration(frameBytes(t, frame, FramePublicationInput{})), &original)
+	assert.NoError(t, err)
+	assert.Equal(t, string(original), `{"key":"original"}`)
 	data, err := acquired.Payload(t.Context())
 	assert.NoError(t, err)
 	assert.Equal(t, string(data), "original")

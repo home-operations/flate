@@ -121,6 +121,7 @@ func (s *selection) reader(
 		Mode:     gittree.Direct,
 		Current:  s.current,
 		Changes:  routing,
+		Trees:    s.base.trees,
 	})
 	if err != nil {
 		return baseline, "", err
@@ -134,10 +135,14 @@ func (s *selection) reader(
 func (s *selection) baseEntries(ctx context.Context) (map[string]object.TreeEntry, *gitindex.Index, error) {
 	var entries map[string]object.TreeEntry
 	var comparison *gitindex.Index
+	// A remote acquisition replaces the resolution, discarding the local tree entries.
+	if s.base.backing == nil {
+		s.base.trees = make(gittree.TreeEntries)
+	}
 	for {
 		before, err := s.base.Repo.CommitObject(s.base.Hash)
 		if err == nil {
-			entries, comparison, err = treeEntries(ctx, s.base.Repo.Storer, before.TreeHash)
+			entries, comparison, err = treeEntries(ctx, s.base.Repo.Storer, before.TreeHash, s.base.trees)
 		}
 		if err == nil {
 			break
@@ -214,8 +219,8 @@ func (s *selection) acquireBodies(
 	candidates map[string]bool,
 ) error {
 	routed := make(map[plumbing.Hash]bool)
-	for name, entry := range entries {
-		if _, ok := candidates[name]; ok {
+	for name := range candidates {
+		if entry, ok := entries[name]; ok {
 			routed[entry.Hash] = true
 		}
 	}
@@ -337,10 +342,14 @@ func treeEntries(
 	ctx context.Context,
 	storer storage.Storer,
 	root plumbing.Hash,
+	trees gittree.TreeEntries,
 ) (map[string]object.TreeEntry, *gitindex.Index, error) {
 	comparison := &gitindex.Index{}
 	out := make(map[string]object.TreeEntry)
-	collect := func(name string, entry object.TreeEntry, _ plumbing.EncodedObject) error {
+	collect := func(name string, entry object.TreeEntry, _ plumbing.EncodedObject, children []object.TreeEntry) error {
+		if trees != nil && entry.Mode == filemode.Dir {
+			trees[entry.Hash] = children
+		}
 		if !entry.Mode.IsFile() {
 			return nil
 		}

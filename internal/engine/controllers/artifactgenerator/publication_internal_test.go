@@ -135,6 +135,58 @@ func TestArtifactGenerator_ManagedPublication(t *testing.T) {
 	})
 }
 
+func TestArtifactGenerator_RejectedPublicationReplay(t *testing.T) {
+	t.Parallel()
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("staged=%t", staged), func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			c := New(st, task.NewBounded(2), nil)
+			fixture := generatorForTest(t, nil)
+			id := fixture.object.Named()
+			st.AddObject(fixture.object, fixture.document)
+			dependency := &manifest.ConfigMap{Name: "admission", Namespace: "apps"}
+			st.AddObject(dependency)
+			ex := &execution{Controller: c}
+			ex.run.Init(c.Controller, id)
+			t.Cleanup(ex.run.Close)
+			ex.run.Reads.GetObject(dependency.Named())
+			_, _, attempt := ex.run.Reads.GetEmission(id)
+			const content = "same-render"
+			p := generatorPublication{
+				execution: ex, id: id, raw: fixture.object, attempt: &attempt,
+				fingerprint: manifest.Fingerprint(content),
+			}
+			artifact := &manifest.ExternalArtifact{Name: "output", Namespace: "apps"}
+			doc, err := artifact.RenderDocument()
+			assert.NoError(t, err)
+			payload := &store.SourceArtifact{
+				Provider: store.ProviderGenerator, Content: "generated", FS: fstest.MapFS{},
+			}
+			docs, sources := []manifest.DocOccurrence{{Document: doc}}, []*store.SourceArtifact{payload}
+			if staged {
+				assert.NoError(t, p.publish(t.Context(), docs, sources, false))
+				docs, sources = nil, nil
+			}
+			replacement := *dependency
+			replacement.Data = map[string]any{"value": "changed"}
+			st.AddObject(&replacement)
+			assert.Equal(t, ex.run.Reads.Valid(), false)
+			err = p.publish(t.Context(), docs, sources, true)
+			assert.FatalIf(t, err == nil, "accepted a stale publication")
+			attempt.Finish()
+
+			var retry execution
+			retry.run.Init(c.Controller, id)
+			t.Cleanup(retry.run.Close)
+			result, err := retry.run.FingerprintDedup(t.Context(), id, content, &store.Emission{})
+			assert.NoError(t, err)
+			assert.Equal(t, result.Reused, true)
+			assert.Equal(t, st.GetArtifact(artifact.Named(), store.ArtifactContent) == payload, true)
+		})
+	}
+}
+
 func TestArtifactGenerator_StaleSourceAfterGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

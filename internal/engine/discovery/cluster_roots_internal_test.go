@@ -427,7 +427,7 @@ func TestClusterRoots_PartitionAnchors(t *testing.T) {
 
 func TestPlan_ClusterRootsWithAppBases(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, name := range []string{"main", "test", "utility"} {
 		testutil.WriteManifests(
 			t,
@@ -489,7 +489,7 @@ func TestPlan_ClusterRootsWithAppBases(t *testing.T) {
 
 func TestPlan_InterleavedCompatiblePackages(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, name := range []string{"x", "y", "z"} {
 		testutil.WriteFile(t, root, "a/"+name+"/kustomization.yaml", manifesttest.Resources("objects.yaml"))
 		var contents strings.Builder
@@ -520,7 +520,7 @@ func TestPlan_InterleavedCompatiblePackages(t *testing.T) {
 
 func TestPlan_DependentNamespacePackages(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, namespace := range []string{"storage", "workloads"} {
 		owner := manifesttest.Kustomization(namespace, namespace, "./apps/"+namespace+"/app")
 		if namespace == "workloads" {

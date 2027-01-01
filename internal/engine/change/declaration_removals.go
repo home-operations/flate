@@ -34,7 +34,8 @@ func (s *Set) retainDeclarationRemovals(source manifest.NamedResource, evidence 
 	s.removals[source] = previous.removals[source]
 }
 
-func (d *declarationScope) compareInventories(input *DeclarationInputs) {
+func (d *declarationScope) compareInventories() {
+	input := d.input
 	if len(input.Inventories) == 0 {
 		stale := false
 		for _, removals := range d.changes.removals {
@@ -76,10 +77,11 @@ func (d *declarationScope) compareInventory(
 		}
 		for i := range pair[1-side].Output.Children {
 			id := pair[1-side].Output.Children[i].Obj.Named()
-			if present[id] || d.stores[side].GetDeclaration(id) != nil || d.objects[side][id].Obj != nil {
+			if present[id] || d.input.Stores[side].GetDeclaration(id) != nil || d.objects[side][id].object != nil {
 				continue
 			}
-			if indexedFile != nil && survivingIndexedDeclaration(d.stores[side], source, id, indexedFile(side, id)) {
+			if indexedFile != nil &&
+				survivingIndexedDeclaration(d.input.Stores[side], source, id, indexedFile(side, id)) {
 				continue
 			}
 			if removals.records == nil {
@@ -110,7 +112,7 @@ func (d *declarationScope) qualifiedInventoryInputs(
 ) (manifest.NamedResource, [2]*store.SourceArtifact, bool) {
 	var sources [2]manifest.NamedResource
 	for side, inventory := range pair {
-		st := d.stores[side]
+		st := d.input.Stores[side]
 		declaration := st.GetDeclaration(inventory.Owner)
 		output := inventory.Output
 		if !output.HasCurrentInventory() || declaration == nil ||
@@ -129,7 +131,7 @@ func (d *declarationScope) qualifiedInventoryInputs(
 	}
 	_, snapshots, _ := d.changes.ForSource(source)
 	var inputs [2]*store.SourceArtifact
-	for side, st := range d.stores {
+	for side, st := range d.input.Stores {
 		artifact, _ := st.GetArtifact(source, store.ArtifactContent).(*store.SourceArtifact)
 		if artifact == nil || snapshots[side] == nil || !artifact.Reads.Valid() ||
 			!snapshots[side].SameMaterial(artifact, store.ArtifactContent|store.ArtifactRevision) {

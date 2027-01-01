@@ -33,7 +33,8 @@ func (s *generatorSpec) expand(
 	inputs map[string]fs.FS,
 ) ([]request, error) {
 	spec := &s.declaration
-	matcher, input, err := pathMatcher(spec.PathPattern, inputs)
+	selector := artifactsyntax.ParseSelector(spec.PathPattern)
+	matcher, input, err := pathMatcher(selector, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +51,9 @@ func (s *generatorSpec) expand(
 		spec: s, namespace: namespace, captures: matcher.SubexpNames()[1:],
 		seen: make(map[manifest.NamedResource]string),
 	}
+	// Captures never span directories, so only one depth can match.
+	prefix, _, _ := strings.Cut(selector.Path, "{")
+	depth := strings.Count(selector.Path, "/")
 	err = fs.WalkDir(input, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("failed to walk source directory: %w", err)
@@ -57,12 +61,20 @@ func (s *generatorSpec) expand(
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("context: %w", err)
 		}
-		if name != "." && entry.IsDir() {
-			if matches := matcher.FindStringSubmatch(name); matches != nil {
-				return x.add(name, matches[1:])
+		switch {
+		case name == "." || !entry.IsDir():
+			return nil
+		case !strings.HasPrefix(name, prefix) && !strings.HasPrefix(prefix, name+"/"):
+			return fs.SkipDir
+		case strings.Count(name, "/") < depth:
+			return nil
+		}
+		if matches := matcher.FindStringSubmatch(name); matches != nil {
+			if err := x.add(name, matches[1:]); err != nil {
+				return err
 			}
 		}
-		return nil
+		return fs.SkipDir
 	})
 	if err != nil {
 		//nolint:wrapcheck // The walk callback attaches the source or artifact operation to each error.
@@ -131,11 +143,10 @@ func (s *generatorSpec) request(resolved *manifest.ResolvedArtifactGeneratorOutp
 	}
 }
 
-func pathMatcher(text string, inputs map[string]fs.FS) (*regexp.Regexp, fs.FS, error) {
-	if text == "" {
+func pathMatcher(selector artifactsyntax.Selector, inputs map[string]fs.FS) (*regexp.Regexp, fs.FS, error) {
+	if selector.Text == "" {
 		return nil, nil, nil
 	}
-	selector := artifactsyntax.ParseSelector(text)
 	if err := validateSelector(selector, patternSelector); err != nil {
 		return nil, nil, err
 	}

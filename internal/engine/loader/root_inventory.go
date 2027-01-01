@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 
 	"github.com/home-operations/flate/internal/core/kustpath"
-	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -29,23 +28,27 @@ func (r *rootInventory) get(id manifest.NamedResource) *rootEvidence {
 	return r.identities[id]
 }
 
+func (r *rootInventory) init(size int) {
+	if r.occurrences == nil && size > 0 {
+		r.occurrences = make(map[rootCoordinate]*rootEvidence, size)
+		r.identities = make(map[manifest.NamedResource]*rootEvidence, size)
+	}
+}
+
 func (r *rootInventory) set(id manifest.NamedResource, evidence *rootEvidence) {
 	occurrence := evidence.occurrence
 	if evidence.current != nil && evidence.current.Identity != id {
 		evidence.current = new(*evidence.current)
 	}
 	evidence.identity, evidence.currentOccurrence().Identity = id, id
-	if r.occurrences == nil {
-		r.occurrences = map[rootCoordinate]*rootEvidence{}
-		r.identities = map[manifest.NamedResource]*rootEvidence{}
-	}
+	r.init(1)
 	coordinate := rootCoordinate{
 		declaration: occurrence.Declaration,
 		identity:    id,
 		context:     filepath.ToSlash(filepath.Dir(occurrence.Declaration.File)),
 	}
 	snapshot := new(*evidence)
-	r.replace(&coordinate, snapshot)
+	r.occurrences[coordinate] = snapshot
 	r.identities[id] = snapshot
 }
 
@@ -57,9 +60,8 @@ func (r *rootInventory) replace(coordinate *rootCoordinate, evidence *rootEviden
 }
 
 func (r *rootInventory) retainMembership() {
-	for coordinate := range r.occurrences {
-		evidence := r.occurrences[coordinate]
-		if !evidence.scope.PackageKnown && !selection.Root(evidence.view()).Independent {
+	for coordinate, evidence := range r.occurrences {
+		if !evidence.scope.PackageKnown && !evidence.independent() {
 			delete(r.occurrences, coordinate)
 			if r.identities[coordinate.identity] == evidence {
 				delete(r.identities, coordinate.identity)
@@ -69,8 +71,7 @@ func (r *rootInventory) retainMembership() {
 }
 
 func (r *rootInventory) removeSource(source string) {
-	for coordinate := range r.occurrences {
-		evidence := r.occurrences[coordinate]
+	for coordinate, evidence := range r.occurrences {
 		file := filepath.Join(coordinate.declaration.Source, filepath.FromSlash(coordinate.declaration.File))
 		if evidence.packageRoot || kustpath.RelateHost(source, file).Contains() {
 			delete(r.occurrences, coordinate)

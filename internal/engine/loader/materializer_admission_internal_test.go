@@ -109,7 +109,7 @@ func TestAdmission_MaterializerClassificationReused(t *testing.T) {
 	l.Index.Records[producer.Named()] = manifest.DiscoveryRecord{Builder: "generated"}
 	l.candidates = map[manifest.NamedResource]store.Child{producer.Named(): {Obj: producer}}
 	l.ensureScopes()
-	l.freezeConstruction()
+	assert.NoError(t, l.freezeConstruction(t.Context()))
 	initial := l.ProducerFacts(producer)
 	assert.Equal(t, initial.Occurrence.Identity, producer.Named())
 	assert.Equal(t, len(l.candidates), 1)

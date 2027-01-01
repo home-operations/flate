@@ -96,10 +96,15 @@ type Loader struct {
 	producerFacts         [64]atomic.Pointer[map[manifest.BaseManifest]*producerFact]
 	construction, derived uint64
 	indexDerived          bool
+	mountsCurrent         bool
 	frozen                bool
 	entry                 entryKind
 	side                  manifest.TreeSide
 	sideKnown             bool
+
+	// Parallel producers may read discovery caches before the index is frozen.
+	// Only the caller that starts and drains the scheduler may change Dispatching.
+	Dispatching bool
 
 	// IgnoreFile, when non-empty, is the gitignore-grammar file Load
 	// reads in place of <root>/.krmignore, with its patterns anchored
@@ -155,6 +160,10 @@ func New(s *store.Store) *Loader {
 	return &state.Loader
 }
 
+func (l *Loader) serialDiscovery() bool {
+	return !l.frozen && !l.Dispatching
+}
+
 // AdmitDeclarations retains pathless reference evidence before repository discovery.
 func (l *Loader) AdmitDeclarations(children []store.Declaration) {
 	for i := range children {
@@ -189,16 +198,13 @@ func (l *Loader) Sources(ctx context.Context) iter.Seq2[store.Child, error] {
 }
 
 // Kustomizations returns eligible source-qualified owner evidence.
-func (l *Loader) Kustomizations() []store.Child {
-	return l.eligibleKustomizations(l.kustomizations())
-}
-
-func (l *Loader) eligibleKustomizations(kss []store.Child) []store.Child {
+func (l *Loader) Kustomizations() []*manifest.Kustomization {
+	kss := l.kustomizations()
 	if len(l.Index.Records) == 0 {
 		return kss
 	}
-	return slices.DeleteFunc(kss, func(child store.Child) bool {
-		id := child.Obj.Named()
+	return slices.DeleteFunc(kss, func(ks *manifest.Kustomization) bool {
+		id := ks.Named()
 		if l.inactiveKustomization(id) {
 			return true
 		}
@@ -216,48 +222,51 @@ func (l *Loader) inactiveKustomization(id manifest.NamedResource) bool {
 	return indexed && l.documents.cache[r.Path].eligible == selection.RootInactive
 }
 
-func (l *Loader) kustomizations() []store.Child {
+func (l *Loader) kustomizations() []*manifest.Kustomization {
 	objects := l.Store.ListObjects(manifest.FluxKustomizeDomain, manifest.KindKustomization)
-	count := len(objects)
-	for id := range l.Index.Files() {
-		if id.Group == manifest.FluxKustomizeDomain && id.Kind == manifest.KindKustomization &&
-			l.Store.GetObject(id) == nil {
-			count++
+	out := make([]*manifest.Kustomization, 0, len(objects)+l.unstoredKustomizations())
+	for _, obj := range objects {
+		ks, ok := obj.(*manifest.Kustomization)
+		if !ok || !l.Store.Policy(ks.Named()).Root {
+			continue
 		}
+		// Compact census MUST derive synthetic ownership from accepted output.
+		if l.documents.compact && ks.Named().ReportHidden() {
+			continue
+		}
+		out = append(out, ks)
 	}
-	out := make([]store.Child, 0, count)
-	l.eachKustomization(objects, func(child store.Child) { out = append(out, child) })
-	slices.SortFunc(out, func(a, b store.Child) int { return a.Obj.Named().Compare(b.Obj.Named()) })
+	stored := len(out)
+	l.eachIndexedKustomization(func(ks *manifest.Kustomization) { out = append(out, ks) })
+	if len(out) != stored {
+		slices.SortFunc(out, func(a, b *manifest.Kustomization) int { return a.Named().Compare(b.Named()) })
+	}
 	return out
 }
 
-func (l *Loader) eachKustomization(objects []manifest.BaseManifest, yield func(store.Child)) {
-	for _, obj := range objects {
-		if _, _, applies := obj.SourcePath(); !applies || !l.Store.Policy(obj.Named()).Root {
-			continue
+func (l *Loader) unstoredKustomizations() int {
+	count := 0
+	for id := range l.Index.Records {
+		if id.KindInfo().Structural && l.Index.Records[id].File != "" && l.Store.GetObject(id) == nil {
+			count++
 		}
-		id := obj.Named()
-		// Compact census MUST derive synthetic ownership from accepted output.
-		if l.documents.compact && id.ReportHidden() {
-			continue
-		}
-		_, doc, emission := l.Store.GetEmission(id)
-		yield(store.Child{Obj: obj, Doc: doc})
-		emission.Finish()
 	}
-	l.eachIndexedKustomization(yield)
+	return count
 }
 
-func (l *Loader) eachIndexedKustomization(yield func(store.Child)) {
-	//nolint:gocritic // The iterator supplies filtered value snapshots through its callback.
-	for id, r := range l.Index.Files() {
-		if id.Group != manifest.FluxKustomizeDomain || id.Kind != manifest.KindKustomization {
+func (l *Loader) eachIndexedKustomization(yield func(*manifest.Kustomization)) {
+	for id := range l.Index.Records {
+		if !id.KindInfo().Structural {
+			continue
+		}
+		r := l.Index.Records[id]
+		if r.File == "" {
 			continue
 		}
 		if obj, policy := l.Store.Lookup(id); obj != nil && policy.Root {
 			continue
 		}
-		if !l.declarationLocated(id) {
+		if !l.declarationLocated(id, &r) {
 			continue
 		}
 		child := l.IndexedObject(id, r)
@@ -279,7 +288,7 @@ func (l *Loader) eachIndexedKustomization(yield func(store.Child)) {
 		) {
 			continue
 		}
-		yield(child)
+		yield(ks)
 	}
 }
 
@@ -311,19 +320,29 @@ func (l *Loader) IndexedObject(id manifest.NamedResource, r manifest.DiscoveryRe
 	return child
 }
 
-// Load records Flux objects under root by walking the kustomize
-// resource graph. When root has a kustomization.yaml it's treated as
-// a kustomize package and only files reachable through `resources:`
-// are loaded; when it has none, a recursive walk finds and enters
-// kustomize packages it encounters, loading every YAML otherwise.
-//
-// Honors ctx cancellation; visited-set protects against cycles.
+// Load checks source bindings afresh for an independent root.
 func (l *Loader) Load(
-	ctx context.Context,
-	root string,
-	owner manifest.NamedResource,
-	work *manifest.WorkRecord,
+	ctx context.Context, root string, owner manifest.NamedResource, work *manifest.WorkRecord,
+) (int, error) {
+	return l.NewPass().Load(ctx, root, owner, work)
+}
+
+// LoadPass shares mounts across consecutive roots with stable source bindings.
+type LoadPass struct {
+	loader  *Loader
+	mounted bool
+}
+
+// NewPass starts a new sequence after source resolution or admission.
+func (l *Loader) NewPass() *LoadPass {
+	return &LoadPass{loader: l}
+}
+
+// Load must recheck each owner's required document coverage, even for a shared root.
+func (p *LoadPass) Load(
+	ctx context.Context, root string, owner manifest.NamedResource, work *manifest.WorkRecord,
 ) (_ int, resultErr error) {
+	l := p.loader
 	if l.Store == nil {
 		return 0, errors.New("loader: Store is nil")
 	}
@@ -334,7 +353,11 @@ func (l *Loader) Load(
 	l.configureDocuments()
 	l.documents.recordInputs = l.documents.compact && !l.documents.eager &&
 		l.Options.Cache != nil && l.Options.Cache.CanPersistRenders()
-	l.mountSources()
+	// A mount can retire declarations, and even a scan that imports no objects can change references.
+	l.mountsCurrent = true
+	if !p.mounted {
+		l.mountSources()
+	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return 0, fmt.Errorf("resolve root: %w", err)
@@ -343,58 +366,41 @@ func (l *Loader) Load(
 	if err != nil {
 		return 0, fmt.Errorf("resolve input root: %w", err)
 	}
-	if new(l.documents).mountedRoot(abs) == "" &&
-		(new(l.documents).mountedRoot(inputRoot) == "") {
+	if l.documents.mountedRoot(abs) == "" && l.documents.mountedRoot(inputRoot) == "" {
+		p.mounted = false
 		skip, mountErr := l.mountDirectory(ctx, inputRoot)
 		if skip || mountErr != nil {
 			return 0, mountErr
 		}
 	}
 	l.documents.bootstrap = cmp.Or(l.documents.bootstrap, inputRoot)
-	if err := l.restoreCachedInputs(ctx); err != nil {
-		return 0, err
+	if !p.mounted {
+		if err := l.restoreCachedInputs(ctx); err != nil {
+			return 0, err
+		}
 	}
 	l.ensureScopes()
-	reader, view := l.documents, l.physicalView()
-	evidence := view.rootFacts(owner, l, nil)
-	purpose := l.constructionPurpose.Load()
-	switch {
-	case !reader.compact,
-		owner == (manifest.NamedResource{}),
-		l.Options.Session.Snapshot().OrdinaryDemand(owner),
-		!l.frozen && evidence.Scope.Prepared,
-		!l.frozen && selection.Root(evidence).Independent &&
-			evidence.Occurrence.Declaration != (selection.OccurrenceID{}),
-		purpose != nil && slices.Contains(*purpose, owner):
-	default:
-		reader.intent = manifest.ApplicationDocuments
-	}
+	reader := l.documents
+	reader.intent = l.loadIntent(owner)
 	builder := l.documents.read(abs).file
 	l.setEntry(abs, builder)
 	if coverage, scanned := l.scopes.scanned[abs]; scanned && covers(coverage, reader.intent) {
+		p.mounted = l.mountsCurrent
 		work = nil
 		return 0, nil
 	}
-	var files []fileAdmission
+	p.mounted = false
 	w := traversal{
-		work:      work,
-		files:     &files,
-		documents: reader, policy: traversalAdmission, loader: l,
-		directories: map[string]struct{}{},
-		build:       builder != "", ignoreCache: map[ignoreKey]bool{},
+		loader: l, documents: reader, policy: traversalAdmission,
+		work: work, build: builder != "",
+		directories: map[string]struct{}{}, ignoreCache: map[ignoreKey]bool{},
 	}
 	loaded := l.loadRoot(ctx, abs, &w)
 	work = w.work
-	if !loaded {
+	if !loaded || !w.proceed(ctx) {
 		return w.count, w.err
 	}
-	if !w.proceed(ctx) {
-		return w.count, w.err
-	}
-	if reader.intent != manifest.ApplicationDocuments {
-		l.markInitialFiles(abs, files)
-	}
-
+	p.mounted = l.mountsCurrent
 	l.scopes.scanned[abs] = reader.intent
 	l.construction++
 	return w.count, w.err
@@ -409,18 +415,17 @@ func (l *Loader) loadRoot(ctx context.Context, root string, w *traversal) bool {
 	}
 	factsSource := l.sourceFacts(root)
 	key := loadContext{path: root, ignore: l.IgnoreFile}
-	if facts, _ := factsSource.load(key); facts.err != nil && ctx.Err() == nil {
+	facts, _ := factsSource.load(key)
+	if facts.err != nil && ctx.Err() == nil {
 		w.work, w.err = nil, facts.err
 		return false
 	}
 	defer func() {
 		if w.err != nil && ctx.Err() == nil {
-			facts, _ := factsSource.load(key)
 			facts.err = w.err
 			factsSource.loads.values[key] = facts
 		}
 	}()
-	facts, _ := factsSource.load(key)
 	l.scopes.complete = l.scopes.complete && !l.loadChangesScopes(root, &facts, w.documents.intent)
 	ignore, skip, err := l.loadRootIgnore(ctx, root)
 	if skip || err != nil {
@@ -428,7 +433,8 @@ func (l *Loader) loadRoot(ctx context.Context, root string, w *traversal) bool {
 		return false
 	}
 	w.ignore = ignore
-	l.loadCached(ctx, root, w)
+	l.loadCached(ctx, root, &facts, w)
+	factsSource.loads.values[key] = facts
 	return true
 }
 
@@ -463,6 +469,9 @@ func (l *Loader) loadFile(ctx context.Context, path string, reader *documentRead
 	var objs []parsedObject
 	var err error
 	if reader.compact {
+		if previous.objects == nil && previous.deferred == nil && previous.decodeErr == nil {
+			reader.borrowCheckoutCensus(path)
+		}
 		objs, err = reader.censusFile(ctx, path, manifest.ParseDocOptions{})
 	} else {
 		objs, err = reader.fileObjects(ctx, path, manifest.ParseDocOptions{})
@@ -475,6 +484,7 @@ func (l *Loader) loadFile(ctx context.Context, path string, reader *documentRead
 		for id := range l.Index.Records {
 			record := l.Index.Records[id]
 			if record.Path == path && record.Builder == "" {
+				l.mountsCurrent = false
 				delete(l.Index.Records, id)
 				delete(l.locations, id)
 			}
@@ -541,7 +551,7 @@ func (l *Loader) recordOccurrence(path string, o *authoredOccurrence) {
 		File:     l.fileCoordinate(path),
 	}
 	r.Refs = authoredReferences(o)
-	l.Index.Records[o.Identity] = r
+	l.recordFileDeclaration(o.Identity, &r)
 }
 
 // recordObject retains raw locations and authored source references for deferred admission.
@@ -551,14 +561,14 @@ func (l *Loader) recordObject(obj manifest.BaseManifest, absPath string) {
 		if record, exists := l.Index.Lookup(id); exists && record.Path == "" && record.Origin.Policy(id, nil).Root {
 			return
 		}
+		delete(l.candidates, id)
 	}
-	delete(l.candidates, id)
 	r := manifest.DiscoveryRecord{Authored: id, Path: absPath, File: l.fileCoordinate(absPath)}
 	var refs [16]manifest.NamedResource
 	if captured := discoveryReferences(refs[:0], obj); len(captured) != 0 {
 		r.Refs = slices.Clone(captured)
 	}
-	l.Index.Records[id] = r
+	l.recordFileDeclaration(id, &r)
 }
 
 func discoveryReferences(refs []manifest.NamedResource, obj manifest.BaseManifest) []manifest.NamedResource {
@@ -788,32 +798,26 @@ func (l *Loader) loadRootIgnore(ctx context.Context, abs string) (*ignoreSet, bo
 	return ignore, false, nil
 }
 
-func (l *Loader) loadCached(ctx context.Context, abs string, w *traversal) {
-	sourceState := l.sourceFacts(abs)
-	key := loadContext{path: abs, ignore: l.IgnoreFile}
-	facts, replay := sourceState.load(key)
-	if replay && facts.complete {
+func (l *Loader) loadCached(ctx context.Context, abs string, facts *loadFacts, w *traversal) {
+	if facts.complete {
 		w.work = nil
-		l.replayLoad(ctx, &facts, w)
-		facts.complete = w.proceed(ctx)
+		l.replayLoad(ctx, facts, w)
 	} else {
-		facts = loadFacts{directories: map[string]loadDirectory{}}
+		*facts = loadFacts{}
 		w.files = &facts.files
 		w.walk(ctx, graphVisit{root: abs, file: abs}, nil)
-		facts.complete = w.proceed(ctx)
+		facts.directories = make(map[string]loadDirectory, len(w.directories))
 		for file := range w.directories {
 			doc := l.documents.cache[file]
 			facts.directories[file] = loadDirectory{adHoc: doc.adHoc, traversed: doc.traversed}
 		}
 	}
-	if facts.complete {
-		if w.documents.intent != manifest.ApplicationDocuments {
-			l.markInitialFiles(abs, facts.files)
-		}
+	facts.complete = w.proceed(ctx)
+	if facts.complete && w.documents.intent != manifest.ApplicationDocuments {
+		l.markInitialFiles(abs, facts.files)
 	}
 	facts.coverage = w.documents.intent
 	facts.observed = facts.observed || w.documents.intent != manifest.ApplicationDocuments
-	sourceState.loads.values[key] = facts
 }
 
 func (l *Loader) replayLoad(ctx context.Context, facts *loadFacts, w *traversal) {
@@ -868,7 +872,10 @@ func (l *Loader) setEntry(abs, builder string) {
 	}
 }
 
-func (l *Loader) declarationLocated(id manifest.NamedResource) bool {
+func (l *Loader) declarationLocated(id manifest.NamedResource, record *manifest.DiscoveryRecord) bool {
+	if selection.HasPhysicalDeclaration(record.Path, record.Builder) {
+		return true
+	}
 	location := selection.DeclarationLocation{
 		Index: l.Index, Objects: l.Store, ConfiguredInput: l.Options.ConfiguredInput,
 		Productions: func(id manifest.NamedResource) []manifest.Production {

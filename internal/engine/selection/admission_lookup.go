@@ -1,6 +1,7 @@
 package selection
 
 import (
+	"context"
 	"slices"
 
 	"github.com/home-operations/flate/internal/engine/change"
@@ -116,20 +117,25 @@ func (c *admissionClosure) qualifyPendingSelection(
 	request := c.session.request
 	// A named diff needs the owner's publication even when the child's identity needs no transformation.
 	needsOwner := facts.RequiresBuild || restricted && request.Changed && c.session.RequestsNamedRoot(id)
-	if !needsOwner {
+	checkPath := !restricted && facts.Structural != nil
+	if !needsOwner && !checkPath {
 		return
 	}
 	changed := request.Changed && request.MatchesScope(id)
 	for owner, production := range PendingPackageProductions(id, record) {
 		lookup := false
-		if ownerFacts, known := c.catalogOccurrence(owner); restricted && known {
+		ownerFacts, known := c.catalogOccurrence(owner)
+		if restricted && known {
 			source, _, applies := ownerFacts.SourcePath()
 			lookup = slices.ContainsFunc(request.Roots, func(root manifest.NamedResource) bool {
 				return root.Name != "" && root.Group == id.Group && root.Kind == id.Kind &&
 					LookupPackageMatches(root, ownerFacts.Policy, source, applies)
 			})
 		}
-		if lookup || changed && c.changedProduction(*production) {
+		// A native or Flux patch can replace spec.path. Only the published child can rule out an edit in that source.
+		patched := facts.RequiresBuild || ownerFacts.Structural != nil && len(ownerFacts.Structural.Patches) != 0
+		changedPath := changed && checkPath && patched && c.boundSource(facts.Source).Delta.Len() != 0
+		if lookup || changedPath || changed && needsOwner && c.changedProduction(*production) {
 			c.qualifySelectionProduction(id, owner, production, lookup)
 		}
 	}
@@ -167,9 +173,9 @@ func (c *admissionClosure) admitMatchedMaterializer(
 func LookupPackageMatches(
 	target manifest.NamedResource, policy *manifest.EmissionPolicy, source manifest.NamedResource, reachable bool,
 ) bool {
-	// A package cannot supply the very artifact it needs to render.
-	return reachable && source != target && source.KindInfo().SourceArtifact && policy != nil &&
-		policy.MatchesNamespace(target)
+	// A generator's output namespace can differ from its package's target namespace.
+	return reachable && source != target && source.KindInfo().SourceArtifact && policy != nil && !policy.Remote &&
+		(target.KindInfo().SourceArtifact || policy.MatchesNamespace(target))
 }
 
 func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource, facts *OccurrenceFacts) bool {
@@ -182,7 +188,7 @@ func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource
 	}
 	bound := c.boundSource(source)
 	if bound.generated() {
-		return true
+		return !target.KindInfo().Runnable || c.mayProduceRunnable(id, facts)
 	}
 	generated := func(production manifest.Production) bool {
 		return production.Declaration != (manifest.NamedResource{}) && production.Declaration != source
@@ -195,6 +201,131 @@ func (c *admissionClosure) lookupPackageSource(id, target manifest.NamedResource
 	return bound.Input == nil && c.materializers(materializerDemand{
 		target: source, source: c.declarationSource(id), inputChecked: true,
 	}, id)
+}
+
+// A package can supply a runnable object unless its entire resource graph emits only data.
+func (c *admissionClosure) mayProduceRunnable(id manifest.NamedResource, facts *OccurrenceFacts) bool {
+	if c.evaluationContext == nil {
+		return true
+	}
+	owner, ok := c.object(id).(*manifest.Kustomization)
+	if !ok || !canFilterInputs(owner) || manifest.HasEnvsubstReference(owner.Path) {
+		return true
+	}
+	if facts == nil || !facts.CatalogKnown {
+		occurrence, known := c.catalogOccurrence(id)
+		if !known {
+			return true
+		}
+		facts = &occurrence
+	}
+	if !facts.untransformed() {
+		return true
+	}
+	source, path, _ := owner.SourcePath()
+	bound := c.boundSource(source)
+	if !bound.generated() && !bound.Input.CheckoutView() {
+		return true
+	}
+	proof := dataPackage{input: bound.Input, dir: ".", path: path}
+	if bound.generated() && (proof.input == nil || proof.input.FS == nil) {
+		proof = c.copiedPackage(source, path)
+	}
+	possible, err := c.packageFrontier(c.evaluationContext, proof, EntryFilter{ProducerRoot: proof.dir})
+	return possible || err != nil
+}
+
+func (c *admissionClosure) packageFrontier(ctx context.Context, proof dataPackage, filter EntryFilter) (bool, error) {
+	if !proof.input.Available() {
+		return true, ctx.Err()
+	}
+	if filter.SourceOwner == nil && !filter.Empty() && (c.dataOnly[proof] || c.decision.dataOnly[proof]) {
+		return false, ctx.Err()
+	}
+	match, err := c.facts.EntryFrontier(ctx, proof.input, proof.path, filter)
+	if err == nil && match == EntryDataOnly {
+		if c.dataOnly == nil {
+			c.dataOnly = make(map[dataPackage]bool)
+		}
+		c.dataOnly[proof] = true
+	}
+	return match == EntryPossible, err
+}
+
+type dataPackage struct {
+	input     *store.SourceArtifact
+	dir, path string
+}
+
+func (o *OccurrenceFacts) untransformed() bool {
+	return o.Located && !o.RequiresBuild && !o.Uncertain && o.Identity == o.Authored
+}
+
+type copyCandidate struct {
+	owner       *OccurrenceFacts
+	declaration manifest.BaseManifest
+	from        manifest.EntryApplication
+}
+
+func (c *admissionClosure) copyOwner(target manifest.NamedResource) *OccurrenceFacts {
+	// A projected source can compete with a direct copy but cannot prove one.
+	for _, projected := range c.context.TemplateProjections {
+		if matchesDeclaredTarget(target, projected.Targets) ||
+			slices.ContainsFunc(projected.Objects, manifest.ProducerNeedsCandidates) {
+			return nil
+		}
+	}
+	var generator *OccurrenceFacts
+	for _, group := range c.materializerCandidates(true) {
+		for _, candidate := range group {
+			switch {
+			case candidate.NeedsCandidates || slices.ContainsFunc(candidate.TemplateObjects, manifest.ProducerNeedsCandidates):
+				return nil
+			case !matchesDeclaredTarget(target, candidate.Targets):
+				continue
+			case !candidate.untransformed(), generator != nil && generator.Identity != candidate.Identity:
+				return nil
+			default:
+				generator = candidate
+			}
+		}
+	}
+	return generator
+}
+
+func (c *admissionClosure) copiedPackage(target manifest.NamedResource, path string) dataPackage {
+	// Only the candidate set is stable for an evaluation. Production records and declarations can change.
+	candidate, known := c.copyOwners[target]
+	if !known {
+		candidate.owner = c.copyOwner(target)
+		if c.copyOwners == nil {
+			c.copyOwners = make(map[manifest.NamedResource]copyCandidate)
+		}
+		c.copyOwners[target] = candidate
+	}
+	if candidate.owner == nil {
+		return dataPackage{}
+	}
+	generator := candidate.owner.Identity
+	productions := c.productions(target)
+	for i := range productions {
+		if productions[i].Declaration != generator {
+			return dataPackage{}
+		}
+	}
+	if obj := c.object(generator); obj != candidate.declaration {
+		candidate.declaration = obj
+		candidate.from, _ = manifest.CopiedDirectory(obj, target)
+		c.copyOwners[target] = candidate
+	}
+	if candidate.from.Path == "" {
+		return dataPackage{}
+	}
+	input := c.boundSource(candidate.from.Source).Input
+	if !input.WorkingTree() {
+		return dataPackage{}
+	}
+	return dataPackage{input: input, dir: candidate.from.Path, path: path}
 }
 
 func (c *admissionClosure) lookupEligible(id manifest.NamedResource) bool {

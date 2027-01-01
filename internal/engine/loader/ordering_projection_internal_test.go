@@ -336,7 +336,7 @@ func assertTransformingProducerCache(t *testing.T, tc transformingCacheCase, per
 				_, restored := l.inputCaches[root].files[inputCoordinate{name: object}]
 				assert.Equal(t, restored, phase == "warm")
 			}
-			key := physicalContext{graphContext: scope.graphContext, sourceRoot: root}
+			key := scope.graphContext
 			source := l.sourceFacts(root)
 			physical, known := source.walk(&key)
 			assert.Equal(t, known, true)

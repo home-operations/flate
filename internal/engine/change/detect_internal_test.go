@@ -167,30 +167,31 @@ func TestDetect_SameSizeSameMtime_StillDetected(t *testing.T) {
 	}
 }
 
-func TestHashFile(t *testing.T) {
+func TestHashJob_ReadCandidate(t *testing.T) {
 	t.Parallel()
 	prefix := strings.Repeat("x", 32*1024)
 	for _, tc := range []struct {
 		name, same, different string
-		dataEOF               bool
+		dataEOF, changed      bool
 	}{
 		{name: "small", same: "hello", different: "different"},
 		{name: "data_eof", same: "hello", different: "different", dataEOF: true},
 		{name: "multi_chunk", same: prefix + "first", different: prefix + "other"},
+		{name: "known change", same: prefix + "first", different: prefix + "other", changed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			job := hashJob{name: "file.yaml", readRequired: true, changed: tc.changed}
 			for _, content := range []string{tc.same, tc.same, tc.different} {
 				data := []byte(content)
-				input := &cancellingInput{FS: fstest.MapFS{"file.yaml": {Data: data}}, dataEOF: tc.dataEOF}
-				got, err := hashFile(t.Context(), input, "file.yaml")
-
-				assert.FatalIf(t, err != nil, "hashFile: %v", err)
-
-				{
-					want := sha256.Sum256(data)
-					assert.ErrorIf(t, got != want, "hash = %x, want %x", got, want)
+				input := &cancellingInput{FS: fstest.MapFS{job.name: {Data: data}}, dataEOF: tc.dataEOF}
+				got, err := job.readCandidate(t.Context(), input)
+				assert.NoError(t, err)
+				var want [sha256.Size]byte
+				if !tc.changed {
+					want = sha256.Sum256(data)
 				}
+				assert.Equal(t, got, want)
 			}
 		})
 	}

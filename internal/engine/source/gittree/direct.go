@@ -84,7 +84,6 @@ func (g *gitView) selectDirectory(name string) error {
 		}
 	}
 	g.nodes = nodes
-	g.list()
 	return nil
 }
 

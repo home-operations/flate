@@ -97,7 +97,7 @@ env FLATE_TEST_SEED=16 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_Hi
 env FLATE_TEST_SEED=1 go test -race -count=1 ./test/e2e/sourceref -run '^TestE2E_SourceFilter$/^1$'
 go test -race -count=1 ./internal/engine/source/cache -run '^TestGit_ReadsDiskGenerationDirectories$'
 for seed in 5709845886452217219 14278155610555796237 14278155610555796232 14278155610555796235
-    env FLATE_TEST_SEED=$seed go test -race -cpu=2 -count=1 ./test/e2e/generated -run "^TestE2E_InstallerChain\$/^$seed\$"
+    env FLATE_TEST_SEED=$seed go test -race -cpu=2 -count=1 ./test/e2e -run "^TestE2E_InstallerChain\$/^$seed\$"
 end
 go test -race -count=1 ./internal/engine/discovery -run '^TestAdmission_(ProvisionalBootstrapKeepsCheckout|ReachedBootstrapReusesMembers)$'
 for seed in 13 6
@@ -438,7 +438,7 @@ go test -race -count=1 ./test/e2e/scope -run '^TestE2E_KustomizeInputs$'
 
 `TestE2E_SyncProjection` compares omitted and explicit sync names. The operator defaults both generated declarations to the namespace. With the default a separate patch applies only at repository scope. Descendant output distinguishes included and disconnected generators, excludes a misleading sibling origin and shows two image edits, a generated setting, deletion and addition.
 
-`env FLATE_TEST_SEED=14 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_SyncProjection$'` runs both names. Before the fix the patched custom root waited on a synthetic owner. At `15` the custom descendant omitted its sync Kustomization and reported six conflicts. Exact coordinate reads now recover the FluxInstance. Only a generated entry may acquire the matching full checkout alias before its installer publishes. The explicit source in `ReleaseIdentity` seed `5922159814952666565` stays blocked on its failed owner. Seeds `13–15`, `30–31`, `143` and `303` passed under race, including the unpatched control. Both custom failures are in `FuzzSyncProjection`. A connection to #1862 remains unproven.
+`env FLATE_TEST_SEED=14 go test -race -count=1 ./test/e2e -run '^TestE2E_SyncProjection$'` runs both names. Before the fix the patched custom root waited on a synthetic owner. At `15` the custom descendant omitted its sync Kustomization and reported six conflicts. Exact coordinate reads now recover the FluxInstance. Only a generated entry may acquire the matching full checkout alias before its installer publishes. The explicit source in `ReleaseIdentity` seed `5922159814952666565` stays blocked on its failed owner. Seeds `13–15`, `30–31`, `143` and `303` passed under race, including the unpatched control. Both custom failures are in `FuzzSyncProjection`. A connection to #1862 remains unproven.
 
 `TestE2E_EntryAssembly` `6–7` check namespace replacement with and without a physical parent (#1557), `8` generated substitution, `9` an external ordering prerequisite, `11` an emitted ResourceSet target. The first two-owner model applies a replacement then adds a root. `TestE2E_CheckoutMembership` checks every current object before selecting the owner of a file edit, mode change or dotfile. Unchanged packages publish distinct data.
 
@@ -450,14 +450,14 @@ A comment-only edit under an unchanged timeout patch should leave both packages 
 
 `env FLATE_TEST_SEED=10 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryAssembly$'` runs the default control and the `alias` subtest. Use seed `12` to separate the files. Both aliases are in `FuzzEntryAssembly`. Seeds `10`, `12`, `26` and `192` passed under race.
 
-`GenerateEntryPackages` now covers 150 layouts. Its initial 56 passed seeds 0–559 and a fresh race run. Neighboring and layered owners vary working directory, missing inputs, prerequisites and collisions in explicit and discovered packages. Check three collision paths, changed-only output and three withheld healthy objects if either Git revision fails. Omitting attribution broke exactly three collision layouts.
+`GenerateEntryPackages` covers 152 layouts. Its initial 56 passed seeds 0–559 and a fresh race run. Neighboring and layered owners vary working directory, missing inputs, prerequisites and collisions in explicit and discovered packages. Check three collision paths, changed-only output and three withheld healthy objects if either Git revision fails. Omitting attribution broke exactly three collision layouts.
 
 Membership varies disabled and suspended children, competing owners, nesting, namespaces, images, charts and owner transitions. Exact documents on each side and JSON producer changes caught removal of that change in all three single-owner transitions. The last two commands replay rename and activation.
 
 ```fish
-env FLATE_TEST_SEED=9 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^9$'
-env FLATE_TEST_SEED=27 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^27$'
-env FLATE_TEST_SEED=55 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^55$'
+env FLATE_TEST_SEED=9 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^9$'
+env FLATE_TEST_SEED=27 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^27$'
+env FLATE_TEST_SEED=55 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^55$'
 ```
 
 | Additional entry seeds | Contract and evidence                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -466,7 +466,7 @@ env FLATE_TEST_SEED=55 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_En
 | `61–96`                | Failing and suspended owners, generated inputs, parent and child projection, runtime namespaces, chart cache failures, orphaned declarations and missing children.                                                                                                                                                                                                                                                                 |
 | `97–106`               | Thirteen scope-selection roots. `97–100` missing resources or charts, identical roots and failing ResourceSet beside a failed Kustomization. `101–102` encrypted usernames/passwords under strict and permissive policies. `103–104` supply or allow one input among two failed releases across named, namespace and full scope. `105–106` overlapping owners and an external path beside a local workload. All ten cycles passed. |
 
-Replay with `env FLATE_TEST_SEED=103 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^103$'`. Omitting the requirement from the values warning failed seed 103. Changing the unreadable-credential category failed seed 101. Shortening the identical-root path warning failed seed 99.
+Replay with `env FLATE_TEST_SEED=103 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^103$'`. Omitting the requirement from the values warning failed seed 103. Changing the unreadable-credential category failed seed 101. Shortening the identical-root path warning failed seed 99.
 
 | Entry seeds | Expected behavior and mutations                                                                                                                                                                                                                                    |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -475,13 +475,14 @@ Replay with `env FLATE_TEST_SEED=103 go test -race -count=1 ./test/e2e/scope -ru
 | `125–131`   | `125–128` compare direct and nested namespaces with matched, unmatched or absent parent patch (#1721) in both Git directions. `129–131` distinguish resolved, missing and escaped dependency namespaces.                                                           |
 | `132–142`   | `132–137` compare partial reports, moved and suppressed releases, side and namespace attribution. `138–142` cover links in Git and directory snapshots, unreadable ignore file and directory alias.                                                                |
 | `143–149`   | `143–148` cover normal and debug failure rows, source filters on either side and malformed optional input on a ResourceSet-emitted release. `149` gates siblings. Before JSON reporting, both admission rejections and both standalone streams must match exactly. |
+| `150–151`   | Only the file under the new path changes. Both `diff all` and `diff ks` must show the ConfigMap edit when a native Kustomize patch (`150`) or a Flux patch (`151`) replaces the child’s `spec.path` (#1891).                                                       |
 
 **Fixed in discovery.** Without a native entry file, flate builds a temporary Kustomization over the files admitted by the GitRepository. Applying `spec.ignore` again to that temporary package hid the edited ConfigMap. Seed `147` now includes the former `nonmatching-filter` check in its ordinary run. Both the absent builder and a real unrelated file must leave the edit visible. Deleting or explicitly excluding the ConfigMap must remove it. Seeds `145` and `146` still reject an excluded real entry file on the affected side.
 
 The original discovery code at `b421e6918b5c` reported a removal at byte 142 of the v3 comparison. Admission now reuses the exact planned view when the source declaration still matches. All five comparisons passed twice under race with the fix.
 
 ```fish
-env FLATE_TEST_SEED=147 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^147$'
+env FLATE_TEST_SEED=147 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^147$'
 ```
 
 ### Offline repository campaign
@@ -564,7 +565,7 @@ The following commands replay these checks without a fuzz corpus. For the refres
 env FLATE_TEST_SEED=2 go test -count=1 ./test/e2e/generated -run '^TestE2E_ComposedChanges$/^(checkout|inferred)$'
 env FLATE_TEST_SEED=192 go test -count=1 ./test/e2e -run '^TestE2E_EntryAssembly$/^(192|alias)$'
 env FLATE_TEST_SEED=26 go test -count=1 ./test/e2e -run '^TestE2E_EntryAssembly$/^(26|alias)$'
-env FLATE_TEST_SEED=143 go test -count=1 ./test/e2e/generated -run '^TestE2E_SyncProjection$/^(143|custom)$'
+env FLATE_TEST_SEED=143 go test -count=1 ./test/e2e -run '^TestE2E_SyncProjection$/^(143|custom)$'
 env FLATE_TEST_SEED=9 go test -count=1 ./test/e2e/substitution -run '^TestE2E_ComponentProducer$/^(9|stable-reader)$'
 env FLATE_TEST_SEED=1 go test -count=1 -timeout=14s ./test/e2e/generated -run '^TestE2E_SelfManagedEntry$/^(sibling|overlap)$'
 env FLATE_TEST_SEED=9 go test -count=1 -timeout=14s ./test/e2e/helm -run '^TestE2E_ValueInputs$/^(9|overlap)$'
@@ -695,7 +696,7 @@ env FLATE_TEST_SEED=978 go test -race -count=1 ./test/e2e/generated -run '^TestE
 
 ### Checkout sources and relative grants
 
-`TestE2E_CheckoutSource` uses 18 consecutive seeds and compares complete build and diff streams across dirty and independent baselines. Run `env FLATE_TEST_SEED=1 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_CheckoutSource$'` with seeds 0 through 13 for the grant and patch checks.
+`TestE2E_CheckoutSource` uses 18 consecutive seeds and compares complete build and diff streams across dirty and independent baselines. Run `env FLATE_TEST_SEED=1 go test -race -count=1 ./test/e2e -run '^TestE2E_CheckoutSource$'` with seeds 0 through 13 for the grant and patch checks.
 
 | Seeds           | Scope and evidence                                                                                                                                                                                                                                                                                                                    |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -718,7 +719,7 @@ env FLATE_TEST_SEED=978 go test -race -count=1 ./test/e2e/generated -run '^TestE
 for seed in 1 9 17 65 69 77
     env FLATE_TEST_SEED=$seed go test -race -count=1 ./test/e2e/generated -run '^TestE2E_ResourceSetPublication$'
 end
-go test -race -count=1 ./test/e2e/generated -run '^FuzzPatchedSelfSync$'
+go test -race -count=1 ./test/e2e -run '^FuzzPatchedSelfSync$'
 ```
 
 Full builds matched both models before the fixes. At `4` a supplied static edit lost the target-namespace ConfigMap from the named diff. At `11` a selector edit added an unchanged partner ConfigMap to the unscoped diff. Selection now admits a changed child of the requested parent and can check the opposite provider's labels when a selector loses a match. Both seeds pass under the race detector.
@@ -818,8 +819,8 @@ env TMPDIR=/private/tmp FLATE_TEST_SEED=13 go test -race -count=1 -v ./test/e2e/
 env TMPDIR=/private/tmp FLATE_TEST_SEED=11 go test -race -count=1 -v ./test/e2e/substitution -run '^TestE2E_SubstitutedMembers$/^11$'
 env TMPDIR=/private/tmp FLATE_TEST_SEED=6 go test -race -count=1 -v ./test/e2e/substitution -run '^TestE2E_DataPublication$/^6$'
 env TMPDIR=/private/tmp FLATE_TEST_SEED=7 go test -race -count=1 -v ./test/e2e/substitution -run '^TestE2E_DataPublication$/^7$'
-env TMPDIR=/private/tmp FLATE_TEST_SEED=0 go test -race -count=1 -v ./test/e2e/generated -run '^TestE2E_SourceBindings$/^0$'
-env TMPDIR=/private/tmp FLATE_TEST_SEED=1 go test -race -count=1 -v ./test/e2e/generated -run '^TestE2E_SourceBindings$/^1$'
+env TMPDIR=/private/tmp FLATE_TEST_SEED=0 go test -race -count=1 -v ./test/e2e -run '^TestE2E_SourceBindings$/^0$'
+env TMPDIR=/private/tmp FLATE_TEST_SEED=1 go test -race -count=1 -v ./test/e2e -run '^TestE2E_SourceBindings$/^1$'
 ```
 
 Five more race checks at `e3551e60` used isolated Go overlays. Removing the supplied-data precedence warning broke `VariableReads/2` and `SourceSupply/0`. Omitting the current side of a suppressed diff broke `SourceEntry/2`. Bypassing the kind filter made `GeneratedCLIFilters/329` emit 639 bytes instead of empty stdout. Skipping Helm owner labels broke both builds in `HelmChildren/4`. All five passed without the overlays. Their respective controls (`3`, `1`, `0`, `689`, `0`) passed both ways.
@@ -874,6 +875,6 @@ go test ./test/e2e/generated -run '^$' -fuzz '^FuzzConfigMapMembership$' -fuzzti
 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_ComposedRepositories$'
 go test ./test/e2e/generated -run '^$' -fuzz '^FuzzComposedRepositories$' -fuzztime 30s -parallel 2
 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_GeneratedArtifactValues$'
-go test ./test/e2e/generated -run '^$' -fuzz '^FuzzInstallerChain$' -fuzztime 45s -parallel 2
+go test ./test/e2e -run '^$' -fuzz '^FuzzInstallerChain$' -fuzztime 45s -parallel 2
 env FLATE_TEST_GENERATED_ALL=1 go test -race -count=1 ./test/e2e/...
 ```

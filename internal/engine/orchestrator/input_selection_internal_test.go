@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -37,6 +38,33 @@ import (
 	"github.com/home-operations/flate/internal/testutil/manifesttest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func TestAppendHistoryQuery_DistinctOrigins(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head string
+		want       []manifest.SourceEvidence
+	}{
+		{"shared", "/base", []manifest.SourceEvidence{{Source: manifest.SourceIdentity{Root: "/base"}, Path: "app.yaml"}}},
+		{"distinct", "/head", []manifest.SourceEvidence{
+			{Source: manifest.SourceIdentity{Root: "/base"}, Path: "app.yaml"},
+			{Source: manifest.SourceIdentity{Root: "/head"}, Path: "app.yaml"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			left := &store.SourceArtifact{Provider: store.ProviderInput, LocalPath: "/base", FS: fstest.MapFS{}}
+			right := &store.SourceArtifact{
+				Provider: store.ProviderInput, LocalPath: tc.head,
+				FS: fstest.MapFS{"app.yaml": {Data: []byte("new")}},
+			}
+			delta, err := change.Detect(t.Context(), left, right, change.DetectConfig{})
+			assert.NoError(t, err)
+			query := new(Orchestrator).appendHistoryQuery(nil, manifest.BootstrapSourceID, delta)
+			assert.Diff(t, query, tc.want)
+		})
+	}
+}
 
 func TestRenderTrees_UnchangedNamedSelection(t *testing.T) {
 	t.Parallel()
@@ -553,9 +581,9 @@ func (f *selectedSelfFixture) assertPreparation(
 		Phase:  manifest.WorkPreparation,
 	}
 	assert.Equal(t, preparation[bootstrapKey], manifest.WorkCounts{})
-	files, rootEntries := uint64(42), uint64(69)
-	if side == 1 {
-		files, rootEntries = 2, 29
+	rootEntries := uint64(29)
+	if side == 0 {
+		rootEntries = 69
 	}
 	assertWitnessPreparations(
 		t,
@@ -573,7 +601,7 @@ func (f *selectedSelfFixture) assertPreparation(
 			{Owner: source, Source: source, Phase: manifest.WorkPreparation}: {
 				Attempts:      1,
 				Completed:     1,
-				FileEntries:   files,
+				FileEntries:   2,
 				ReaderEdges:   1,
 				OwnerPrepares: 1,
 			},

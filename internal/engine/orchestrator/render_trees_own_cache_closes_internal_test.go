@@ -343,7 +343,7 @@ func testRenderTreesSameDirectoryKeepsFullRenderScanPathsCase(
 		Tree:        Tree{},
 	}
 	if (*testCaseInput.mode) != "directories" {
-		input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+		input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 		assert.NoError(t, err)
 		cfg.BaseInput, cfg.Input = input, input
 	}

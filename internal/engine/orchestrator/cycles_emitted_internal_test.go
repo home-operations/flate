@@ -152,9 +152,9 @@ func emittedCycleChanges(t *testing.T, root string, cycle bool) *change.Set {
 		testutil.WriteFile(t, dir, "parent.yaml", manifesttest.YAML(dagOwner("parent", "parent-"+dep, "")))
 		testutil.WriteFile(t, dir, "parent/b.yaml", manifesttest.YAML(dagOwner("b", "b", "a")))
 	}
-	oldInput, _, err := baseline.AdmitDirectory(t.Context(), before, before, manifest.WorkScope{})
+	oldInput, _, err := baseline.Directories{}.Admit(t.Context(), before, before, manifest.WorkScope{})
 	assert.NoError(t, err)
-	newInput, _, err := baseline.AdmitDirectory(t.Context(), after, after, manifest.WorkScope{})
+	newInput, _, err := baseline.Directories{}.Admit(t.Context(), after, after, manifest.WorkScope{})
 	assert.NoError(t, err)
 	changes, err := change.Detect(t.Context(), oldInput, newInput, change.DetectConfig{})
 	assert.NoError(t, err)

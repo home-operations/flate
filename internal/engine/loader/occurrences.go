@@ -1,12 +1,14 @@
 package loader
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"sigs.k8s.io/kustomize/api/builtins"
@@ -29,6 +31,14 @@ type occurrenceID struct {
 	File     string
 	Document int
 	item     int
+}
+
+// Filtering preserves stream order and the item order within each collection.
+func (id *occurrenceID) objectIndex(objects []parsedObject) (int, bool) {
+	return sort.Find(len(objects), func(i int) int {
+		object := &objects[i]
+		return cmp.Or(cmp.Compare(id.Document, object.outcome.Ordinal), cmp.Compare(id.item, object.item))
+	})
 }
 
 // occurrence retains an immutable declaration and its contextual resource identity.
@@ -55,7 +65,7 @@ type occurrenceFacts struct {
 	census                          *occurrenceFacts
 	projection                      []string
 	namespaced, uncertain           bool
-	retained, completeCatalog       bool
+	retained                        bool
 	collection                      bool
 	structural                      *manifest.Kustomization
 	catalog                         manifest.BaseManifest
@@ -135,7 +145,6 @@ func (f *occurrenceFacts) compactOccurrence(
 	generated, _ := manifest.GeneratedTargets(obj)
 	f.targets = append(f.targets, generated...)
 	f.catalog = manifest.CatalogObject(obj, obj.Named())
-	f.completeCatalog = f.catalog == obj
 	f.structural, _ = f.catalog.(*manifest.Kustomization)
 	if manifest.KindOf(obj).Parent {
 		policy := obj.EmissionPolicy()
@@ -230,59 +239,60 @@ func (l *Loader) OccurrenceClaims(repoRoot string, occurrences []selection.Occur
 }
 
 // PathObjects returns live path witnesses, retaining occurrences until construction completes.
-func (l *Loader) PathObjects() []selection.OccurrenceFacts {
+func (l *Loader) PathObjects(scratch []selection.OccurrenceFacts) []selection.OccurrenceFacts {
 	stored := l.Store.ListObjects(manifest.FluxKustomizeDomain, manifest.KindKustomization)
-	objects := make([]authoredOccurrence, 0, len(stored))
+	objects := slices.Grow(scratch[:0], len(stored)+l.unstoredKustomizations())
 	for _, object := range stored {
-		if !l.Store.Policy(object.Named()).Root || l.documents.compact && object.Named().ReportHidden() {
-			continue
-		}
-		if l.inactiveKustomization(object.Named()) {
+		id := object.Named()
+		if !l.Store.Policy(id).Root || l.documents.compact && id.ReportHidden() || l.inactiveKustomization(id) {
 			continue
 		}
 		o := objectOccurrence(object)
-		if _, _, applies := o.SourcePath(); applies {
-			objects = append(objects, o)
+		if o.hasPath {
+			objects = append(objects, occurrenceView(&o))
 		}
 	}
+	storedCount := len(objects)
 	objects = l.appendIndexedPathObjects(objects)
 	if l.scopes == nil || !l.scopes.complete {
 		objects = l.appendCachedPathObjects(objects)
 	}
-	slices.SortStableFunc(objects, func(a, b authoredOccurrence) int {
+	if len(objects) == storedCount {
+		return objects
+	}
+	slices.SortStableFunc(objects, func(a, b selection.OccurrenceFacts) int {
 		if c := a.Identity.Compare(b.Identity); c != 0 {
 			return c
 		}
-		sa, pa, _ := a.SourcePath()
-		sb, pb, _ := b.SourcePath()
-		if c := sa.Compare(sb); c != 0 {
+		if c := a.Source.Compare(b.Source); c != 0 {
 			return c
 		}
-		return strings.Compare(pa, pb)
+		return strings.Compare(a.Path, b.Path)
 	})
-	result := make([]selection.OccurrenceFacts, len(objects))
-	for i := range objects {
-		result[i] = occurrenceView(&objects[i])
-	}
-	return result
+	return objects
 }
 
-func (l *Loader) appendIndexedPathObjects(objects []authoredOccurrence) []authoredOccurrence {
-	for id := range l.Index.Files() {
-		if l.Store.GetObject(id) != nil || l.inactiveKustomization(id) || !l.declarationLocated(id) {
+func (l *Loader) appendIndexedPathObjects(objects []selection.OccurrenceFacts) []selection.OccurrenceFacts {
+	view := l.physicalView()
+	//nolint:gocritic // The iterator supplies independent value snapshots.
+	for id, record := range l.PathDeclarations() {
+		if l.Store.GetObject(id) != nil ||
+			l.documents.cache[record.Path].eligible == selection.RootInactive || !l.declarationLocated(id, &record) {
 			continue
 		}
-		object := l.CatalogObject(id)
+		object := view.object(id, &record, l)
 		if object == nil {
 			continue
 		}
 		o := objectOccurrence(object)
-		if occurrence, known := l.catalogOccurrence(id); known && o.hasPath && l.Index.Records[id].Builder == "" {
-			o.occurrencePath = occurrence.occurrencePath
-			o.requiresBuild = occurrence.requiresBuild
+		if o.hasPath && record.Builder == "" {
+			if occurrence, known := l.catalogOccurrence(id); known {
+				o.occurrencePath = occurrence.occurrencePath
+				o.requiresBuild = occurrence.requiresBuild
+			}
 		}
-		if _, _, applies := o.SourcePath(); applies {
-			objects = append(objects, o)
+		if o.hasPath {
+			objects = append(objects, occurrenceView(&o))
 		}
 	}
 	return objects
@@ -321,7 +331,7 @@ func (l *Loader) Packages(ctx context.Context) ([]PackageEvidence, error) {
 			byPath[dir] = PackageEvidence{Path: filepath.ToSlash(relative), Occurrences: objects}
 		}
 	}
-	var evidence []PackageEvidence
+	evidence := slices.Grow([]PackageEvidence(nil), len(byPath))
 	for _, dir := range slices.Sorted(maps.Keys(byPath)) {
 		e := byPath[dir]
 		for scan, relative := range scans {
@@ -546,33 +556,19 @@ func (l *Loader) OccurrenceObject(
 	if input != nil && input.LocalPath != occurrence.Declaration.Source {
 		return store.Child{}, nil
 	}
-	reader := l.documents
-	view := l.physicalView()
-	mounted := view.authoredMount(occurrence.Declaration)
-	matching := input == nil || mounted != nil &&
+	mounted := l.documents.artifacts[coordinate.Source]
+	matching := input == nil || input == mounted || mounted != nil &&
 		new(parsedBindingFor(input)).matches(new(parsedBindingFor(mounted)), true)
-	cached := !reader.compact && matching
-	if !cached {
-		reader.cache = nil
-	}
-	reader.parsed = nil
-	reader.coordinate = &coordinate
-	if input != nil && !cached {
-		reader.views = nil
-		reader.artifacts = nil
-		reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
-	}
 	var child store.Child
-	var facts parsedSource
-	if reader.compact && matching && !l.frozen {
-		facts = l.sourceFacts(occurrence.Declaration.Source)
-		child, _, _ = facts.hydrated.get(coordinate)
+	var hydrated factMap[occurrenceID, store.Child]
+	if l.documents.compact && matching && l.serialDiscovery() {
+		hydrated = l.sourceFacts(coordinate.Source).hydrated
+		child, _, _ = hydrated.get(coordinate)
 	}
 	var parseErr error
 	children := []store.Child{child}
 	if child.Obj == nil {
-		file := filepath.Join(occurrence.Declaration.Source, filepath.FromSlash(occurrence.Declaration.File))
-		children, parseErr = l.readOccurrence(ctx, &reader, file, matching)
+		children, parseErr = l.readOccurrence(ctx, &coordinate, input, matching)
 	}
 	if err := ctx.Err(); err != nil {
 		return store.Child{}, err
@@ -587,10 +583,10 @@ func (l *Loader) OccurrenceObject(
 	if len(children) != 1 || children[0].Obj == nil || children[0].Obj.Named() != occurrence.Authored {
 		return store.Child{}, nil
 	}
-	child = children[0]
-	if facts.hydrated.values != nil {
-		facts.hydrated.values[coordinate] = child
+	if child.Obj == nil && hydrated.values != nil {
+		hydrated.values[coordinate] = children[0]
 	}
+	child = children[0]
 	child.Doc = manifest.DeepCopyMap(child.Doc)
 	child.Warnings = slices.Clone(child.Warnings)
 	if child.Obj.Named().Namespace != occurrence.Identity.Namespace {
@@ -679,33 +675,23 @@ func (l *Loader) CatalogObject(id manifest.NamedResource) manifest.BaseManifest 
 	return view.object(id, &record, l)
 }
 
-func (l *Loader) appendCachedPathObjects(objects []authoredOccurrence) []authoredOccurrence {
-	files := make([]string, 0, len(l.documents.cache))
-	for file := range l.documents.cache {
-		files = append(files, file)
-	}
-	slices.Sort(files)
-	for _, file := range files {
+func (l *Loader) appendCachedPathObjects(objects []selection.OccurrenceFacts) []selection.OccurrenceFacts {
+	for _, file := range l.documents.sortedFiles() {
 		doc := l.documents.cache[file]
 		if doc.eligible == selection.RootInactive {
 			continue
 		}
-		{
-			childValues := doc.objects
-			for childIndex := range childValues {
-				child := childValues[childIndex]
-				objects = l.appendPathObject(objects, new(child))
-			}
+		for i := range doc.objects {
+			objects = l.appendPathObject(objects, &doc.objects[i])
 		}
 	}
 	return objects
 }
 
 func (l *Loader) appendPathObject(
-	objects []authoredOccurrence,
-	childValue *parsedObject,
-) []authoredOccurrence {
-	child := *childValue
+	objects []selection.OccurrenceFacts,
+	child *parsedObject,
+) []selection.OccurrenceFacts {
 	if child.outcome.Err != nil || child.Obj == nil && child.fact == nil {
 		return objects
 	}
@@ -719,14 +705,13 @@ func (l *Loader) appendPathObject(
 	if !ok || o.facts != nil && o.facts.uncertain {
 		return objects
 	}
-	if slices.ContainsFunc(objects, func(other authoredOccurrence) bool {
-		otherSource, otherPath, _ := other.SourcePath()
-		return other.Identity == o.Identity && otherSource == source && otherPath == path
-	}) {
-		return objects
+	for i := range objects {
+		other := &objects[i]
+		if other.Identity == o.Identity && other.Source == source && other.Path == path {
+			return objects
+		}
 	}
-	objects = append(objects, o)
-	return objects
+	return append(objects, occurrenceView(&o))
 }
 
 func (l *Loader) collectPackages(packages map[string]struct{}, scans map[string]string) {
@@ -747,10 +732,10 @@ func (l *Loader) collectUncoveredPackages(
 	covered map[selection.OccurrenceID]bool,
 ) (map[string][]selection.OccurrenceFacts, error) {
 	packages := map[string][]selection.OccurrenceFacts{}
-	for _, file := range slices.Sorted(maps.Keys(l.documents.cache)) {
+	for _, file := range l.documents.sortedFiles() {
 		doc := l.documents.cache[file]
 		if !doc.loaded || len(doc.objects) == 0 || doc.bootstrap ||
-			new(l.documents).mountedRoot(file) != l.SourceRoot {
+			l.documents.mountedRoot(file) != l.SourceRoot {
 			continue
 		}
 		dir := filepath.Dir(file)
@@ -812,30 +797,39 @@ func (l *Loader) visitOccurrences(vValue *graphVisit, yield func(authoredOccurre
 
 func (l *Loader) readOccurrence(
 	ctx context.Context,
-	reader *documentReader,
-	file string,
+	coordinate *occurrenceID,
+	input *store.SourceArtifact,
 	matching bool,
 ) ([]store.Child, error) {
+	file := filepath.Join(coordinate.Source, filepath.FromSlash(coordinate.File))
 	var children []store.Child
 	var payload *inputPayload
 	var warnings []manifest.Warning
 	if matching {
 		objects := l.documents.cache[file].objects
-		for i := range objects {
+		if i, found := coordinate.objectIndex(objects); found {
 			object := &objects[i]
-			if object.outcome.Ordinal == reader.coordinate.Document && object.item == reader.coordinate.item {
-				if object.fact != nil && object.fact.object != nil {
-					return []store.Child{
-						{Obj: object.fact.object, Doc: object.Doc, Warnings: object.Warnings},
-					}, nil
-				}
-				payload = object.payload
-				warnings = object.Warnings
-				break
+			if object.fact != nil && object.fact.object != nil {
+				return []store.Child{
+					{Obj: object.fact.object, Doc: object.Doc, Warnings: object.Warnings},
+				}, nil
 			}
+			payload = object.payload
+			warnings = object.Warnings
 		}
 	}
 	if payload == nil {
+		reader := l.documents
+		reader.parsed = nil
+		reader.coordinate = coordinate
+		if reader.compact || !matching || !l.serialDiscovery() {
+			reader.cache = nil
+			if input != nil {
+				reader.views = nil
+				reader.artifacts = nil
+				reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
+			}
+		}
 		return reader.parseFile(ctx, file, manifest.ParseDocOptions{})
 	}
 	data, err := payload.read(ctx)

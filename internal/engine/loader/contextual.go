@@ -312,15 +312,16 @@ func (l *Loader) retainUnknownOccurrenceReach(ownerID manifest.NamedResource, oc
 		owner.ContentRoots = map[manifest.NamedResource][]string{}
 		if known, ok := l.locations[ownerID]; ok {
 			ownSource, _, _ := known.SourcePath()
-			owner.ContentRoots[ownSource] = slices.Clone(known.facts.roots)
+			owner.ContentRoots[ownSource] = known.facts.roots
 		}
 	}
 	if path != "" {
 		path = filepath.ToSlash(filepath.Clean(path))
 	}
-	owner.ContentRoots[source] = append(owner.ContentRoots[source], path)
-	slices.Sort(owner.ContentRoots[source])
-	owner.ContentRoots[source] = slices.Compact(owner.ContentRoots[source])
+	// A pending substitution comparison can still borrow the original file list.
+	paths := append(slices.Clip(owner.ContentRoots[source]), path)
+	slices.Sort(paths)
+	owner.ContentRoots[source] = slices.Compact(paths)
 	owner.StaticOutput = false
 	l.Index.Records[ownerID] = owner
 }

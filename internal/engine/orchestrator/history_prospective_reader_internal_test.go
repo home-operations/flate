@@ -38,7 +38,7 @@ import (
 //nolint:paralleltest,tparallel // The parent checks the fixture after the history cases.
 func TestHistory_ProspectiveReader(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	child := manifesttest.KustomizationFrom("apps", "child", "./apps/child", manifesttest.GitSource("", "content"))
 	child.Spec.Interval.Duration = time.Minute
 	child.Spec.PostBuild = manifesttest.SubstituteFrom("ConfigMap", "settings")

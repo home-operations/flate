@@ -23,7 +23,7 @@ import (
 
 func testDirectoryInput(tb testing.TB, path string) *store.SourceArtifact {
 	tb.Helper()
-	input, _, err := baseline.AdmitDirectory(tb.Context(), path, path, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(tb.Context(), path, path, manifest.WorkScope{})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func newTestOrchestrator(tb testing.TB, tree Tree, cfg Config) (*Orchestrator, e
 	}
 	if tree.Input == nil {
 		var err error
-		tree.Input, tree.Path, err = baseline.AdmitDirectory(
+		tree.Input, tree.Path, err = baseline.Directories{}.Admit(
 			tb.Context(),
 			tree.Path,
 			tree.RepoRoot,

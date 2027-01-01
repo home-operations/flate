@@ -35,13 +35,10 @@ func observedKind(exists, isDir bool) nodeKind {
 	}
 }
 
-// hashEntries is the order-independent digest of a directory's child names. The
-// record side (recordDir) and the validate side (stillValid) must agree
-// byte-for-byte, so both go through this one definition.
+// Callers must supply a private list of names.
 func hashEntries(entries []string) string {
-	sorted := slices.Clone(entries)
-	slices.Sort(sorted)
-	return manifest.Fingerprint(sorted)
+	slices.Sort(entries)
+	return manifest.Fingerprint(entries)
 }
 
 // readSet accumulates a build's disk reads. Safe for the concurrent access a

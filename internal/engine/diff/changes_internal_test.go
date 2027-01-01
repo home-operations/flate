@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
@@ -98,14 +99,15 @@ func TestRenderJSON_ReportedFields(t *testing.T) {
 	t.Parallel()
 	change := Change{Parent: Parent{Path: "."}, Status: ChangeStatus("changed")}
 	note := Suppression{Side: sideCurrent, Count: 1}
-	body, err := renderJSON(
-		[]Change{change},
-		[]Suppression{note},
-		[2]map[manifest.NamedResource]manifest.DiagnosticIdentity{},
-	)
-	assert.NoError(t, err)
+	comparison := Comparison{
+		format: FormatJSON,
+		output: []preparedGroup{{changes: []Change{change}}},
+		Groups: []GroupResult{{Suppressed: []Suppression{note}}},
+	}
+	var body bytes.Buffer
+	assert.NoError(t, comparison.Write(&body, nil))
 	var result map[string][]map[string]any
-	assert.NoError(t, json.Unmarshal(body, &result))
+	assert.NoError(t, json.Unmarshal(body.Bytes(), &result))
 	assert.Equal(t, len(result["changes"]), 1)
 	assert.Equal(t, len(result["suppressed"]), 1)
 	assert.Diff(t, slices.Sorted(maps.Keys(result["changes"][0])),

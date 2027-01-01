@@ -47,6 +47,7 @@ type traversal struct {
 
 	qualificationEntry  string
 	qualify, standalone bool
+	sourceOwner         *manifest.Kustomization
 }
 
 func (w *traversal) proceed(ctx context.Context) bool {
@@ -194,18 +195,15 @@ func (w *traversal) reference(
 	more := w.walk(ctx, child, yield)
 	w.depth--
 	if more && w.scopeVisits != nil && w.scopeSkipped == skipped && len(*w.scopeVisits) > start {
-		key := physicalContext{
-			graphContext: child.graphContext,
-			sourceRoot:   w.loader.SourceRoot, prefix: child.prefix, localBase: child.localBase,
-		}
 		facts := w.loader.sourceFacts(child.root)
 		walk := physicalWalk{
-			visits: (*w.scopeVisits)[start:], unknownRecipe: w.unknownRecipes != unknown,
+			sourceRoot: w.loader.SourceRoot,
+			visits:     (*w.scopeVisits)[start:], unknownRecipe: w.unknownRecipes != unknown,
 		}
 		if w.scopeInputs != nil {
 			walk.inputs = (*w.scopeInputs)[inputStart:]
 		}
-		facts.walks.values[key] = walk
+		facts.walks.values[child.graphContext] = walk
 	}
 	if !more && !w.canceled {
 		w.count = count
@@ -341,6 +339,9 @@ func (w *traversal) configuration(
 		}
 	}
 	for _, ref := range config.references {
+		if w.scopeInputs != nil && !portableReference(v.pluginRoot, ref.Path) {
+			*w.scopeInputs = append(*w.scopeInputs, walkInput{mountDependent: true})
+		}
 		child := v
 		child.dir = v.pluginRoot
 		if !w.reference(ctx, new(child), new(traversalReference{Reference: ref}), yield) {

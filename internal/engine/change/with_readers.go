@@ -3,17 +3,12 @@ package change
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"fmt"
-	"hash"
-	"io"
-	"io/fs"
 	"iter"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/home-operations/flate/internal/engine/change/inputprojection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -103,15 +98,14 @@ func (s *Set) withReaders(
 ) *Set {
 	r := readerScope{changes: s, bindings: bindings, evidence: evidence, indexes: indexes, work: work}
 	r.initialize()
-	r.resetDeclaredKnown()
 	out := *s
 	r.out = &out
-	if r.completeSources() {
-		r.compareDeclarations()
-	}
+	r.compareDeclarations()
 	r.out.inputs = nil
 	r.collectVisibility()
-	r.routeReaders()
+	if len(s.paths) != 0 {
+		r.routeReaders()
+	}
 	return r.out
 }
 
@@ -164,12 +158,16 @@ func (r *readerScope) qualifiedRecord(side int, record *manifest.DiscoveryRecord
 	return false
 }
 
-func (r *readerScope) resetDeclaredKnown() {
+func (r *readerScope) resetComparisons() {
+	// An owner can leave both indexes without a file change, so its old projection must expire here.
 	for key, comparison := range r.bindings.declarations { //nolint:gocritic // Map iteration preserves a value snapshot without an extra lookup.
-		if key.source == r.evidence.source {
-			comparison.declaredKnown = false
-			r.bindings.declarations[key] = comparison
+		if key.source != r.evidence.source || !comparison.declaredKnown && comparison.inputKnown == [2]bool{} {
+			continue
 		}
+		comparison.declaredKnown = false
+		comparison.inputKnown = [2]bool{}
+		comparison.inputContent = [2]inputprojection.Projection{}
+		r.bindings.declarations[key] = comparison
 	}
 }
 
@@ -192,6 +190,13 @@ func (r *readerScope) fileAt(side int, file string) string {
 }
 
 func (r *readerScope) compareDeclarations() {
+	r.resetComparisons()
+	if len(r.changes.paths) == 0 && len(r.evidence.inputs[0]) == 0 && len(r.evidence.inputs[1]) == 0 {
+		return
+	}
+	if !r.completeSources() {
+		return
+	}
 	if r.bindings.declarations == nil {
 		r.bindings.declarations = map[comparisonKey]declarationComparison{}
 	}
@@ -225,21 +230,23 @@ func (r *readerScope) compareDeclared(side int, id manifest.NamedResource, recor
 		return
 	}
 	peerID := store.Bindings(r.indexes[side]).Peer(id, store.Bindings(r.indexes[1-side]))
-	peer, indexed := r.indexes[1-side].Lookup(peerID)
-	present := indexed && r.qualifiedRecord(1-side, &peer)
 	key := comparisonKey{source: r.evidence.source, owner: id, input: id}
 	comparison := r.bindings.declarations[key]
 	comparison.inputContent[side], comparison.inputKnown[side] = r.evidence.inputs[side][id]
 	comparison.inputContent[1-side], comparison.inputKnown[1-side] = r.evidence.inputs[1-side][peerID]
-	r.bindings.declarations[key] = comparison
+	if comparison.inputKnown != [2]bool{} {
+		r.bindings.declarations[key] = comparison
+	}
+	if len(r.changes.paths) == 0 {
+		return
+	}
+	peer, indexed := r.indexes[1-side].Lookup(peerID)
+	present := indexed && r.qualifiedRecord(1-side, &peer)
 	file, peerFile := r.fileAt(side, record.File), r.fileAt(1-side, peer.File)
 	if !r.changes.Contains(file) && (!present || !r.changes.Contains(peerFile)) {
 		return
 	}
-	authored := record.Authored
-	if authored == (manifest.NamedResource{}) {
-		authored = id
-	}
+	authored := cmp.Or(record.Authored, id)
 	fingerprint := r.declaredContent(side, id, authored, file)
 	if fingerprint == "" {
 		return
@@ -250,10 +257,7 @@ func (r *readerScope) compareDeclared(side int, id manifest.NamedResource, recor
 	comparison.implicitNamespace[side] = record.Authored != (manifest.NamedResource{}) &&
 		record.Authored.Namespace == ""
 	if present {
-		peerAuthored := peer.Authored
-		if peerAuthored == (manifest.NamedResource{}) {
-			peerAuthored = peerID
-		}
+		peerAuthored := cmp.Or(peer.Authored, peerID)
 		comparison.declared[1-side] = r.observation(1-side, peerFile).Objects[peerAuthored]
 		if comparison.declared[1-side] == "" {
 			return
@@ -320,13 +324,11 @@ func (r *readerScope) declaredContent(side int, id, authored manifest.NamedResou
 func (r *readerScope) observeDeclaration(side int, authored manifest.NamedResource) (string, bool) {
 	observed := false
 	content := ""
-	for file := range r.changes.paths {
-		present, known := r.changes.present(side, file)
-		peer, peerKnown := r.changes.present(1-side, file)
-		if !known || !peerKnown {
+	for file, presence := range r.changes.paths {
+		if presence[side] == fileUnknown || presence[1-side] == fileUnknown {
 			return "", false
 		}
-		if !present || peer {
+		if presence[side] != filePresent || presence[1-side] == filePresent {
 			continue
 		}
 		declarations := r.observation(side, file)
@@ -358,68 +360,6 @@ func (r *readerScope) coordinate(side int, name string) string {
 	return relative
 }
 
-func (r *readerScope) collectVisibility() {
-	type domain struct{ root, ignore string }
-	domains := map[domain][2]bool{}
-	visible := [2]map[manifest.NamedResource]string{{}, {}}
-	for side, index := range r.indexes {
-		if index == nil {
-			continue
-		}
-		for _, observation := range index.Visibility {
-			if !r.qualifiedSource(side, observation.Source) {
-				continue
-			}
-			key := domain{observation.Root, observation.Ignore}
-			observed := domains[key]
-			observed[side] = observation.Complete
-			domains[key] = observed
-			if !observation.Complete {
-				continue
-			}
-			mergeVisible(visible[side], &observation)
-		}
-	}
-	observed := [2]bool{len(domains) != 0, len(domains) != 0}
-	for _, complete := range domains {
-		for side := range observed {
-			observed[side] = observed[side] && complete[side]
-		}
-	}
-	for side, identities := range visible {
-		r.publishVisible(side, identities, visible[1-side], observed[1-side])
-	}
-}
-
-func mergeVisible(visible map[manifest.NamedResource]string, observation *manifest.InputVisibility) {
-	for id, files := range observation.Inputs {
-		for _, file := range files {
-			if previous, ok := visible[id]; !ok || file < previous {
-				visible[id] = file
-			}
-		}
-	}
-}
-
-func (r *readerScope) publishVisible(side int, identities, opposite map[manifest.NamedResource]string, observed bool) {
-	for id, file := range identities {
-		if _, present := opposite[id]; present || !observed {
-			continue
-		}
-		input := InputChange{File: file, Unbound: true}
-		for reader := range r.indexes[side].ReadersOfFile(r.coordinate(side, file)) {
-			if r.qualifiedSource(side, reader.Source) {
-				input.Unbound = false
-				break
-			}
-		}
-		if r.out.inputs == nil {
-			r.out.inputs = map[manifest.NamedResource]InputChange{}
-		}
-		r.out.inputs[id] = input
-	}
-}
-
 func (r *readerScope) routeReaders() {
 	for side, index := range r.indexes {
 		if index == nil {
@@ -429,6 +369,7 @@ func (r *readerScope) routeReaders() {
 		for name := range r.changes.paths {
 			files[r.coordinate(side, name)] = name
 		}
+		route := readerRoute{scope: r, side: side, files: files}
 		for id, record := range index.Records { //nolint:gocritic // The route borrows the record snapshot.
 			if record.File == "" {
 				// A fileless input can gain or lose a producer without changing its reader.
@@ -441,17 +382,15 @@ func (r *readerScope) routeReaders() {
 				}
 			}
 			r.work.Add(&manifest.WorkCounts{FileEntries: 1})
-			r.routeRecord(side, id, &record, files)
+			route.collect(id, &record)
 		}
 		r.routeFiles(side, index)
 	}
 }
 
 func (r *readerScope) routeFiles(side int, index *manifest.DiscoveryIndex) {
-	for name := range r.changes.paths {
-		present, known := r.changes.present(side, name)
-		peer, peerKnown := r.changes.present(1-side, name)
-		if known && (!present || peerKnown && peer) {
+	for name, presence := range r.changes.paths {
+		if presence[side] == fileAbsent || presence[side] == filePresent && presence[1-side] == filePresent {
 			continue
 		}
 		r.work.Add(&manifest.WorkCounts{FileEntries: 1})
@@ -487,38 +426,27 @@ func (r *readerScope) routeInputReader(side int, name string, reader *manifest.F
 }
 
 type readerRoute struct {
-	scope  *readerScope
-	side   int
-	id     manifest.NamedResource
-	record *manifest.DiscoveryRecord
-	files  map[string]string
-	input  InputChange
+	scope        *readerScope
+	side         int
+	files        map[string]string
+	id, authored manifest.NamedResource
+	file         string
+	pending      []manifest.NamedResource
+	input        InputChange
 }
 
-func (r *readerScope) routeRecord(
-	side int,
-	id manifest.NamedResource,
-	record *manifest.DiscoveryRecord,
-	files map[string]string,
-) {
-	if !r.qualifiedRecord(side, record) {
-		return
-	}
-	route := readerRoute{scope: r, side: side, id: id, record: record, files: files}
-	route.collect()
-	if route.input.File == "" {
-		return
-	}
+func (r *readerScope) publishRoute(side int, id manifest.NamedResource, route *InputChange) {
 	if r.out.inputs == nil {
 		r.out.inputs = map[manifest.NamedResource]InputChange{}
 	}
 	key, _ := store.Bindings(r.indexes[side]).Slot(id)
 	input := r.out.inputs[key]
-	input.File, input.Unbound = route.input.File, false
-	input.Declarations = append(slices.Clone(input.Declarations), route.input.Declarations...)
+	// The next record reuses the route's slices. Only the result owns the accumulated inputs.
+	input.File, input.Unbound = route.File, false
+	input.Declarations = append(input.Declarations, route.Declarations...)
 	slices.Sort(input.Declarations)
 	input.Declarations = slices.Compact(input.Declarations)
-	input.Productions = append(slices.Clone(input.Productions), route.input.Productions...)
+	input.Productions = append(input.Productions, route.Productions...)
 	slices.SortFunc(input.Productions, func(a, b manifest.Production) int {
 		return cmp.Or(
 			a.Owner.Compare(b.Owner),
@@ -531,12 +459,19 @@ func (r *readerScope) routeRecord(
 	r.out.inputs[key] = input
 }
 
-func (r *readerRoute) collect() {
-	pending := []manifest.NamedResource{r.id}
+func (r *readerRoute) collect(id manifest.NamedResource, root *manifest.DiscoveryRecord) {
+	if !r.scope.qualifiedRecord(r.side, root) {
+		return
+	}
+	r.id, r.authored, r.file = id, root.Authored, root.File
+	r.input.File = ""
+	r.input.Declarations = r.input.Declarations[:0]
+	r.input.Productions = r.input.Productions[:0]
+	r.visit(id, root)
 	seen := map[manifest.NamedResource]bool{}
-	for len(pending) != 0 {
-		owner := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
+	for len(r.pending) != 0 {
+		owner := r.pending[len(r.pending)-1]
+		r.pending = r.pending[:len(r.pending)-1]
 		if seen[owner] {
 			continue
 		}
@@ -545,62 +480,66 @@ func (r *readerRoute) collect() {
 		if !found || !r.scope.qualifiedRecord(r.side, &record) {
 			continue
 		}
-		pending = r.visit(owner, &record, pending)
+		r.visit(owner, &record)
+	}
+	if r.input.File != "" {
+		r.scope.publishRoute(r.side, id, &r.input)
 	}
 }
 
-func (r *readerRoute) visit(
-	owner manifest.NamedResource,
-	record *manifest.DiscoveryRecord,
-	pending []manifest.NamedResource,
-) []manifest.NamedResource {
+func (r *readerRoute) enqueue(owner manifest.NamedResource) {
+	if owner != (manifest.NamedResource{}) && owner != r.id {
+		r.pending = append(r.pending, owner)
+	}
+}
+
+func (r *readerRoute) visit(owner manifest.NamedResource, record *manifest.DiscoveryRecord) {
 	if owner != r.id && owner.KindInfo().Render && !owner.ReportHidden() {
 		r.input.Productions = append(
 			r.input.Productions,
 			manifest.Production{
 				Owner:       owner,
 				Declaration: owner,
-				Authored:    r.record.Authored,
+				Authored:    r.authored,
 				Source:      r.scope.evidence.source,
-				File:        r.record.File,
+				File:        r.file,
 			},
 		)
 	}
-	comparison, known := r.scope.ownerComparison(owner)
-	if known && !comparison.changed {
+	comparison := r.scope.ownerComparison(owner)
+	if comparison.Known && !comparison.Changed {
 		// An unchanged declaration may become a root when the other side loses its owner.
 		if owner == r.id && record.Parent != (manifest.NamedResource{}) {
 			other := r.scope.indexes[1-r.side]
 			peerID := store.Bindings(r.scope.indexes[r.side]).Peer(owner, store.Bindings(other))
 			peer, found := other.Lookup(peerID)
 			if found && peer.Parent == (manifest.NamedResource{}) && r.scope.qualifiedRecord(1-r.side, &peer) {
-				return append(pending, record.Parent)
+				r.enqueue(record.Parent)
 			}
 		}
-		return pending
+		return
 	}
-	if !r.recordFile(owner, record, &comparison, known) {
-		return pending
+	if !r.recordFile(owner, record, comparison.Changed) {
+		return
 	}
 	for _, file := range record.Inputs {
-		if changed, found := r.files[file]; found && (!known || comparison.changed) &&
-			(r.input.File == "" || changed < r.input.File) {
+		if changed, found := r.files[file]; found && (r.input.File == "" || changed < r.input.File) {
 			r.input.File = changed
 		}
 	}
-	pending = append(pending, record.Parent, record.BuilderOwner)
+	r.enqueue(record.Parent)
+	r.enqueue(record.BuilderOwner)
 	for i := range record.Productions {
 		production := &record.Productions[i]
-		pending = append(pending, production.Owner, production.Declaration)
+		r.enqueue(production.Owner)
+		r.enqueue(production.Declaration)
 	}
-	return pending
 }
 
 func (r *readerRoute) recordFile(
 	owner manifest.NamedResource,
 	record *manifest.DiscoveryRecord,
-	comparison *declarationComparison,
-	known bool,
+	changedOwner bool,
 ) bool {
 	if record.File == "" {
 		return true
@@ -617,20 +556,25 @@ func (r *readerRoute) recordFile(
 	if !found {
 		return true
 	}
-	declared := r.scope.bindings.declaredChanged(r.scope.evidence.source, owner)
-	if known && comparison.changed || !known && (!declared.Known || declared.Changed) {
-		if r.input.File == "" || changed < r.input.File {
-			r.input.File = changed
+	if !changedOwner {
+		declared := r.scope.bindings.declaredChanged(r.scope.evidence.source, owner)
+		if declared.Known && !declared.Changed {
+			return true
 		}
+	}
+	if r.input.File == "" || changed < r.input.File {
+		r.input.File = changed
 	}
 	return true
 }
 
-func (r *readerScope) ownerComparison(owner manifest.NamedResource) (declarationComparison, bool) {
+func (r *readerScope) ownerComparison(owner manifest.NamedResource) Comparison {
+	if len(r.bindings.declarations) == 0 {
+		return Comparison{}
+	}
 	comparison, known := r.bindings.declarations[comparisonKey{source: r.evidence.source, owner: owner, input: owner}]
-	known = known && comparison.objects[0] != nil && comparison.objects[1] != nil
-	if known {
-		return comparison, true
+	if known && comparison.objects[0] != nil && comparison.objects[1] != nil {
+		return Comparison{Known: true, Changed: comparison.changed}
 	}
 	for alias := range r.bindings.Sources() {
 		if alias == r.evidence.source || !r.qualifiedSource(0, alias) || !r.qualifiedSource(1, alias) {
@@ -638,55 +582,10 @@ func (r *readerScope) ownerComparison(owner manifest.NamedResource) (declaration
 		}
 		paired, present := r.bindings.declarations[comparisonKey{source: alias, owner: owner, input: owner}]
 		if present && paired.objects[0] != nil && paired.objects[1] != nil {
-			return paired, true
+			return Comparison{Known: true, Changed: paired.changed}
 		}
 	}
-	return comparison, false
-}
-
-type hashBuffer struct {
-	hash  hash.Hash
-	bytes [32 * 1024]byte
-	sum   [sha256.Size]byte
-}
-
-var hashBuffers = sync.Pool{New: func() any {
-	return &hashBuffer{hash: sha256.New()}
-}}
-
-func hashFile(ctx context.Context, input fs.FS, name string) ([sha256.Size]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("context: %w", err)
-	}
-	f, err := input.Open(name)
-	if err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("open %s: %w", name, err)
-	}
-	defer func() { _ = f.Close() }()
-	buf := hashBuffers.Get().(*hashBuffer) //nolint:errcheck // The pool stores only hashBuffer pointers.
-	defer hashBuffers.Put(buf)
-	h := buf.hash
-	h.Reset()
-	for {
-		if err := ctx.Err(); err != nil {
-			return [sha256.Size]byte{}, fmt.Errorf("context: %w", err)
-		}
-		n, err := f.Read(buf.bytes[:])
-		if localErr := ctx.Err(); localErr != nil {
-			return [sha256.Size]byte{}, fmt.Errorf("context: %w", localErr)
-		}
-		if n > 0 {
-			_, _ = h.Write(buf.bytes[:n])
-		}
-		if err == io.EOF { //nolint:errorlint // io.Reader requires an unwrapped EOF; preserve other read errors.
-			break
-		}
-		if err != nil {
-			return [sha256.Size]byte{}, fmt.Errorf("read %s: %w", name, err)
-		}
-	}
-	h.Sum(buf.sum[:0])
-	return buf.sum, nil
+	return Comparison{}
 }
 
 // Inputs yields qualified one-sided inputs matching a name, or all inputs for an empty name.
@@ -839,7 +738,7 @@ type declarationComparison struct {
 	inputContent      [2]inputprojection.Projection
 	inputKnown        [2]bool
 	objects           [2]manifest.BaseManifest
-	references        [2]manifest.Reference
+	reference         *manifest.Reference
 	changed           bool
 	declared          [2]string
 	declaredKnown     bool

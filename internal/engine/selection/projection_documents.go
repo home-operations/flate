@@ -17,7 +17,7 @@ func validateProjectionBatches(sides []selectionSide, complete bool) error {
 			continue
 		}
 		for j, batch := range sides[i].run.Manifests {
-			if _, err := batch.IdentityAccessor(); err != nil {
+			if err := batch.Validate(); err != nil {
 				inputErr = errors.Join(inputErr, fmt.Errorf("run %d batch %d: %w", i, j, err))
 			}
 		}
@@ -64,19 +64,31 @@ func (s *selectionSide) collect(
 	roots := request.Roots
 	s.result = &Result{Counts: make(map[string]int, len(roots)), Bindings: store.Bindings(s.run.Index)}
 	c := selectionCollection{
+		batchIndex: s.batches,
 		side:       s,
 		intent:     Request{Roots: roots},
 		labels:     request.Labels,
 		other:      other,
-		scope:      s.run.entryScope(),
 		paired:     paired,
 		structural: structural,
 	}
-	if batches := s.run.Manifests; len(batches) != 0 {
-		c.positions = make(map[manifest.NamedResource]int, len(batches))
+	if s.run.Emissions == nil {
+		c.scope = s.run.entryScope()
+	}
+	if batches := s.run.Manifests; c.positions == nil && len(batches) != 0 {
+		size := len(batches)
+		named := roots[0].Name != ""
+		if named {
+			size = len(roots)
+		}
+		c.positions = make(map[manifest.NamedResource]int, size)
 		for i, batch := range batches {
-			if batch.Parent != nil {
-				c.positions[batch.Parent.Named()] = i
+			if batch.Parent == nil {
+				continue
+			}
+			id := batch.Parent.Named()
+			if !named || c.intent.Matches(id) {
+				c.positions[id] = i
 			}
 		}
 	}
@@ -89,13 +101,13 @@ func (s *selectionSide) collect(
 }
 
 type selectionCollection struct {
+	batchIndex
+
 	side       *selectionSide
 	intent     Request
 	labels     map[string]string
 	other      *selectionSide
 	emitters   []manifest.BaseManifest
-	scope      map[manifest.NamedResource]bool
-	positions  map[manifest.NamedResource]int
 	peer       *selectionCollection
 	local      map[manifest.NamedResource]struct{}
 	indexed    bool
@@ -114,18 +126,30 @@ func (c *selectionCollection) collectObjects() {
 
 func (c *selectionCollection) rootObjects(root manifest.NamedResource) []manifest.BaseManifest {
 	s := c.side
-	objects := s.run.Store.ListObjects(root.Group, root.Kind)
-	stored := len(objects)
-	for id, record := range s.run.Index.Files() { //nolint:gocritic // The iterator supplies independent value snapshots.
-		if id.Group == root.Group && id.Kind == root.Kind {
-			if obj := s.unchangedDeclaration(id, &record); obj != nil {
-				objects = append(objects, obj)
+	if root.Name != "" && root.Namespace != "" && root.KindInfo().Namespaced() {
+		obj := s.run.Store.GetObject(root)
+		if obj == nil {
+			if record, ok := s.run.Index.Lookup(root); ok && record.File != "" {
+				obj = s.unchangedDeclaration(root, &record)
 			}
 		}
+		if obj == nil {
+			return nil
+		}
+		return []manifest.BaseManifest{obj}
 	}
-	if len(objects) != stored {
-		slices.SortFunc(objects, func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) })
+	objects, _ := s.run.Store.KindObjects(root.Group, root.Kind, root.Name)
+	objects = slices.AppendSeq(objects, s.unchangedFiles(func(id manifest.NamedResource) bool {
+		return id.Group == root.Group && id.Kind == root.Kind && (root.Name == "" || id.Name == root.Name)
+	}))
+	if root.Namespace != "" && !c.paired {
+		// Hidden roots and reconciled parents can emit into another namespace.
+		objects = slices.DeleteFunc(objects, func(obj manifest.BaseManifest) bool {
+			id := obj.Named()
+			return id.Namespace != "" && id.Namespace != root.Namespace && !id.ReportHidden() && !c.retainsEmitter(obj)
+		})
 	}
+	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) })
 	return objects
 }
 
@@ -151,8 +175,8 @@ func (c *selectionCollection) collectObject(root manifest.NamedResource, obj man
 		return
 	}
 	s.result.Counts[root.Kind]++
-	s.roots = append(s.roots, id)
 	if !matchesLabels(obj, c.labels) {
+		s.hiddenRoots = append(s.hiddenRoots, id)
 		return
 	}
 	s.result.Objects = append(s.result.Objects, obj)
@@ -169,13 +193,13 @@ func (c *selectionCollection) selectRoot(root manifest.NamedResource, obj manife
 	id := obj.Named()
 	if id.ReportHidden() && manifest.KindOf(obj).Render {
 		if root.Name == "" {
-			s.roots = append(s.roots, id)
+			s.hiddenRoots = append(s.hiddenRoots, id)
 			c.emitters = append(c.emitters, obj)
 		}
 		return false
 	}
 	if !c.intent.Matches(id) || !s.includes(id.Namespace) {
-		if root.Name == "" && s.run.Decision.restricted() && (s.run.Decision.Reconcile(id) || c.canPair(obj)) {
+		if root.Name == "" && c.retainsEmitter(obj) {
 			c.emitters = append(c.emitters, obj)
 		}
 		return false
@@ -191,6 +215,11 @@ func (c *selectionCollection) selectRoot(root manifest.NamedResource, obj manife
 		return false
 	}
 	return true
+}
+
+func (c *selectionCollection) retainsEmitter(obj manifest.BaseManifest) bool {
+	decision := c.side.run.Decision
+	return decision.restricted() && (decision.Reconcile(obj.Named()) || c.canPair(obj))
 }
 
 func (c *selectionCollection) canPair(obj manifest.BaseManifest) bool {

@@ -823,7 +823,7 @@ func TestPathObjects_AuthoredAndBuiltApplications(t *testing.T) {
 				Authored: id, Path: filepath.Join(root, "child.yaml"), File: "child.yaml",
 				Builder: tc.builder, Declaration: &built,
 			}
-			objects := l.PathObjects()
+			objects := l.PathObjects(nil)
 			assert.FatalIf(t, len(objects) != 1, "got %d path objects, want 1", len(objects))
 			_, path, present := objects[0].SourcePath()
 			assert.Equal(t, present, true)

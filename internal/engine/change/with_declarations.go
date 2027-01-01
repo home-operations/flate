@@ -26,9 +26,9 @@ func (s *Set) WithDeclarations(
 		return nil, fmt.Errorf("context: %w", err)
 	}
 	out := *s
-	d := declarationScope{changes: s, stores: input.Stores, out: &out, work: input.Work}
+	d := declarationScope{changes: s, out: &out, input: input}
 	if input.ReuseAuthored {
-		d.compareInventories(input)
+		d.compareInventories()
 		if maps.EqualFunc(s.removals, out.removals, func(before, after declarationRemovals) bool {
 			return before.inputs == after.inputs && maps.Equal(before.records, after.records)
 		}) {
@@ -41,21 +41,20 @@ func (s *Set) WithDeclarations(
 		out.declarations = map[comparisonKey]declarationComparison{}
 	}
 	for key, comparison := range out.declarations { //nolint:gocritic // Map iteration preserves a value snapshot without an extra lookup.
-		comparison.objects, comparison.references, comparison.changed = [2]manifest.BaseManifest{}, [2]manifest.Reference{}, false
+		comparison.objects, comparison.reference, comparison.changed = [2]manifest.BaseManifest{}, nil, false
 		out.declarations[key] = comparison
 	}
 	if input.Stores[0] == nil || input.Stores[1] == nil {
 		return out.freezeSources(), nil
 	}
-	for side := range d.stores {
+	for side := range input.Stores {
 		if err := d.capture(ctx, side, input.Prepared[side]); err != nil {
 			return nil, err
 		}
 	}
-	d.markOneSided(input)
+	d.markOneSided()
 	d.applyCopied()
-	for id := range d.objects[0] {
-		left := d.objects[0][id]
+	for id, left := range d.objects[0] {
 		if err := d.compare(ctx, id, &left); err != nil {
 			return nil, err
 		}
@@ -64,13 +63,18 @@ func (s *Set) WithDeclarations(
 }
 
 type declarationScope struct {
-	work    manifest.WorkScope
+	input   *DeclarationInputs
 	changes *Set
-	stores  [2]*store.Store
-	objects [2]map[manifest.NamedResource]store.Child
-	sources [2]map[manifest.NamedResource]manifest.NamedResource
+	objects [2]map[manifest.NamedResource]declaration
 	copied  map[*Set]*Set
 	out     *Set
+}
+
+type declaration struct {
+	object      manifest.BaseManifest
+	document    map[string]any
+	productions []manifest.Production
+	source      manifest.NamedResource
 }
 
 func (d *declarationScope) capture(
@@ -78,89 +82,78 @@ func (d *declarationScope) capture(
 	side int,
 	prepared map[manifest.NamedResource]store.Child,
 ) error {
-	st := d.stores[side]
-	d.objects[side], d.sources[side] = map[manifest.NamedResource]store.Child{}, map[manifest.NamedResource]manifest.NamedResource{}
-	for _, obj := range st.Objects() {
+	st := d.input.Stores[side]
+	stored := st.Objects()
+	objects := make(map[manifest.NamedResource]declaration, max(len(stored), len(prepared)))
+	for _, obj := range stored {
 		id := obj.Named()
-		if st.GetDeclaration(id) != obj {
-			continue
+		if current, doc := st.DeclarationDocument(id); current == obj {
+			objects[id] = declaration{object: obj, document: doc}
 		}
-		_, doc, emission := st.GetEmission(id)
-		emission.Finish()
-		d.objects[side][id] = store.Child{Obj: obj, Doc: doc}
 	}
 	for id := range prepared {
-		child := prepared[id]
-		if _, known := d.objects[side][id]; !known {
-			d.objects[side][id] = child
+		if _, known := objects[id]; !known {
+			child := prepared[id]
+			objects[id] = declaration{object: child.Obj, document: child.Doc, productions: child.Productions}
 		}
 	}
-	for id := range d.objects[side] {
-		child := d.objects[side][id]
+	for id, child := range objects {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("context: %w", err)
 		}
 		source, known := d.declarationSource(side, &child)
 		if !known {
-			delete(d.objects[side], id)
+			delete(objects, id)
 			continue
 		}
-		child.Doc = manifest.DeepCopyMap(child.Doc)
-		d.objects[side][id] = child
-		d.sources[side][id] = source
+		child.source = source
+		objects[id] = child
 	}
+	d.objects[side] = objects
 	return nil
 }
 
-func (d *declarationScope) declarationSource(side int, child *store.Child) (manifest.NamedResource, bool) {
-	st := d.stores[side]
-	source, found := manifest.BootstrapSourceID, false
-	{
-		productionValues := child.Productions
-		if len(productionValues) == 0 {
-			productionValues = st.Productions(child.Obj.Named(), nil)
+func (d *declarationScope) declarationSource(side int, child *declaration) (manifest.NamedResource, bool) {
+	st := d.input.Stores[side]
+	productions := child.productions
+	if len(productions) == 0 {
+		productions = st.Productions(child.object.Named(), nil)
+	}
+	source := manifest.BootstrapSourceID
+	for i := range productions {
+		ref := productions[i].Source
+		if ref == (manifest.NamedResource{}) {
+			ref = manifest.BootstrapSourceID
 		}
-		for productionIndex := range productionValues {
-			production := productionValues[productionIndex]
-
-			ref := production.Source
-			if ref == (manifest.NamedResource{}) {
-				ref = manifest.BootstrapSourceID
-			}
-			if found && ref != source {
-				return source, false
-			}
-			source, found = ref, true
+		if i != 0 && ref != source {
+			return source, false
 		}
+		source = ref
 	}
 	_, snapshots, _ := d.changes.ForSource(source)
 	return source, snapshots[side] != nil && snapshots[side] == st.GetArtifact(source, store.ArtifactContent)
 }
 
-func (d *declarationScope) markOneSided(input *DeclarationInputs) {
-	d.compareInventories(input)
+func (d *declarationScope) markOneSided() {
+	d.compareInventories()
 	for side, declarations := range d.objects {
-		for id := range declarations {
+		for id, child := range declarations {
 			if _, present := d.objects[1-side][id]; present {
 				continue
 			}
-			source := d.sources[side][id]
+			source := child.source
 			delta, _, _ := d.changes.ForSource(source)
 			if delta == nil {
 				continue
 			}
 			key := comparisonKey{source: source, owner: id, input: id}
 			comparison := d.out.declarations[key]
-			comparison.objects[side], comparison.changed = declarations[id].Obj, true
+			comparison.objects[side], comparison.changed = child.object, true
 			d.out.declarations[key] = comparison
-			{
-				productionValues2 := d.stores[side].Productions(id, nil)
-				for productionIndex2 := range productionValues2 {
-					production := productionValues2[productionIndex2]
-
-					if production.Source != source || production.File == "" || !delta.Contains(production.File) {
-						continue
-					}
+			productions := d.input.Stores[side].Productions(id, nil)
+			for i := range productions {
+				production := &productions[i]
+				if production.Source == source && production.File != "" && delta.Contains(production.File) {
 					d.copyInput(delta, id, production.File)
 				}
 			}
@@ -202,40 +195,40 @@ func (d *declarationScope) applyCopied() {
 	}
 }
 
-func (d *declarationScope) compare(ctx context.Context, id manifest.NamedResource, left *store.Child) error {
+func (d *declarationScope) compare(ctx context.Context, id manifest.NamedResource, left *declaration) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context: %w", err)
 	}
-	if kind := manifest.KindOf(left.Obj); kind.Runnable && !kind.Render {
+	if kind := manifest.KindOf(left.object); kind.Runnable && !kind.Render {
 		return nil
 	}
 	right, ok := d.objects[1][id]
-	if !ok || d.sources[0][id] != d.sources[1][id] {
+	if !ok || left.source != right.source {
 		return nil
 	}
-	children := [2]store.Child{*left, right}
+	children := [2]declaration{*left, right}
 	if !d.validSourcePaths(ctx, &children) {
 		return nil
 	}
-	equal, err := manifest.OutputEqual(left.Obj, right.Obj, [2]map[string]any{left.Doc, right.Doc})
+	equal, err := manifest.OutputEqual(left.object, right.object, [2]map[string]any{left.document, right.document})
 	if err != nil {
 		return err
 	}
-	key := comparisonKey{source: d.sources[0][id], owner: id, input: id}
+	key := comparisonKey{source: left.source, owner: id, input: id}
 	comparison := d.out.declarations[key]
-	comparison.objects, comparison.changed = [2]manifest.BaseManifest{left.Obj, right.Obj}, !equal
+	comparison.objects, comparison.changed = [2]manifest.BaseManifest{left.object, right.object}, !equal
 	d.out.declarations[key] = comparison
-	return d.compareReferences(id, &children, d.sameInputs(&comparison))
+	return d.compareReferences(ctx, id, &children, &comparison)
 }
 
-func (d *declarationScope) validSourcePaths(_ context.Context, children *[2]store.Child) bool {
+func (d *declarationScope) validSourcePaths(_ context.Context, children *[2]declaration) bool {
 	for side := range children {
 		child := &children[side]
-		ref, path, applies := child.Obj.SourcePath()
+		ref, path, applies := child.object.SourcePath()
 		if !applies {
 			continue
 		}
-		input, _ := d.stores[side].GetArtifact(ref, store.ArtifactContent).(*store.SourceArtifact)
+		input, _ := d.input.Stores[side].GetArtifact(ref, store.ArtifactContent).(*store.SourceArtifact)
 		if input == nil || input.FS == nil {
 			continue
 		}
@@ -247,52 +240,64 @@ func (d *declarationScope) validSourcePaths(_ context.Context, children *[2]stor
 	return true
 }
 
-func (d *declarationScope) sameInputs(comparison *declarationComparison) bool {
-	if !comparison.inputKnown[0] || !comparison.inputKnown[1] {
-		return false
+func (d *declarationScope) sameInputs(ctx context.Context, comparison *declarationComparison) (bool, error) {
+	if d.input.Resolve == nil || !comparison.inputKnown[0] || !comparison.inputKnown[1] {
+		return false, nil
 	}
 	projections := comparison.inputContent
-	same := manifest.ValueEqual(projections[0].Content, projections[1].Content)
 	for side, projection := range projections {
-		for input, captured := range projection.Inputs {
-			data, ok := d.objects[side][input].Obj.(manifest.Data)
-			if !ok || !manifest.ValueEqual(data, captured) {
-				same = false
+		plan := projection.Substitutions
+		if plan == nil || !manifest.Equal(plan.Declared, comparison.objects[side]) {
+			return false, nil
+		}
+		for i := range projection.Inputs {
+			input := &projection.Inputs[i]
+			data, ok := d.objects[side][input.Reference.NamedResource].object.(manifest.Data)
+			if !ok || !manifest.ValueEqual(data, input.Facts.Data) {
+				return false, nil
 			}
 		}
 	}
-	return same
+	var content [2]any
+	for side, projection := range projections {
+		value, err := d.input.Resolve(ctx, side, projection.Substitutions)
+		if err != nil || value == nil {
+			return false, err
+		}
+		content[side] = value
+	}
+	return manifest.ValueEqual(content[0], content[1]), nil
+}
+
+func dataReferences(obj manifest.BaseManifest, work *manifest.WorkRecord) []manifest.Reference {
+	var refs []manifest.Reference
+	for ref := range manifest.References(obj, manifest.ReferenceRelations) {
+		work.Add(&manifest.WorkCounts{ReaderEdges: 1})
+		if ref.ContentInput() && ref.Selector == nil && ref.KindInfo().Data {
+			refs = append(refs, ref.Clone())
+		}
+	}
+	return refs
 }
 
 func (d *declarationScope) compareReferences(
+	ctx context.Context,
 	id manifest.NamedResource,
-	children *[2]store.Child,
-	sameInputs bool,
+	children *[2]declaration,
+	owner *declarationComparison,
 ) error {
-	work := d.work.Source(d.sources[0][id]).Record(manifest.WorkPreparation, "declarations")
-	refs := [2][]manifest.Reference{}
-	for side := range children {
-		child := &children[side]
-		for ref := range manifest.References(child.Obj, manifest.ReferenceRelations) {
-			work.Add(&manifest.WorkCounts{ReaderEdges: 1})
-			refs[side] = append(refs[side], ref.Clone())
-		}
-	}
-	for i := range refs[0] {
-		ref := &refs[0][i]
-		if !ref.ContentInput() || ref.Selector != nil {
+	work := d.input.Work.Source(children[0].source).Record(manifest.WorkPreparation, "declarations")
+	before := dataReferences(children[0].object, work)
+	after := dataReferences(children[1].object, work)
+	var checked, sameInputs bool
+	for i := range before {
+		ref := &before[i]
+		if !slices.ContainsFunc(after, func(other manifest.Reference) bool {
+			return referencesEqual(ref, &other)
+		}) {
 			continue
 		}
-		peer := slices.IndexFunc(
-			refs[1],
-			func(other manifest.Reference) bool {
-				return referencesEqual(ref, &other)
-			},
-		)
-		if peer < 0 {
-			continue
-		}
-		inputs := [2]store.Child{d.objects[0][ref.NamedResource], d.objects[1][ref.NamedResource]}
+		inputs := [2]declaration{d.objects[0][ref.NamedResource], d.objects[1][ref.NamedResource]}
 		comparison, err := referenceChanged(ref, &inputs)
 		if err != nil {
 			return err
@@ -300,13 +305,20 @@ func (d *declarationScope) compareReferences(
 		if !comparison.Known {
 			continue
 		}
-		if sameInputs {
-			comparison.Changed = false
+		if comparison.Changed && !checked {
+			sameInputs, err = d.sameInputs(ctx, owner)
+			if err != nil {
+				return err
+			}
+			checked = true
 		}
-		d.out.declarations[comparisonKey{source: d.sources[0][id], owner: id, input: ref.NamedResource, use: ref.Use, position: ref.Position}] = declarationComparison{
-			objects:    [2]manifest.BaseManifest{children[0].Obj, children[1].Obj},
-			references: [2]manifest.Reference{*ref, refs[1][peer]},
-			changed:    comparison.Changed,
+		key := comparisonKey{
+			source: children[0].source, owner: id, input: ref.NamedResource, use: ref.Use, position: ref.Position,
+		}
+		d.out.declarations[key] = declarationComparison{
+			objects:   [2]manifest.BaseManifest{children[0].object, children[1].object},
+			reference: ref,
+			changed:   comparison.Changed && !sameInputs,
 		}
 	}
 	return nil
@@ -315,37 +327,26 @@ func (d *declarationScope) compareReferences(
 // Comparison grants a change verdict only when Known is true.
 type Comparison struct{ Changed, Known bool }
 
-func referenceChanged(ref *manifest.Reference, inputs *[2]store.Child) (Comparison, error) {
-	if inputs[0].Obj == nil || inputs[1].Obj == nil {
-		return Comparison{}, nil
-	}
-	if _, left := inputs[0].Obj.(manifest.Data); !left {
-		return Comparison{}, nil
-	}
-	if _, right := inputs[1].Obj.(manifest.Data); !right {
-		return Comparison{}, nil
-	}
-	if ref.Key != "" {
-		values := [2]string{}
-		present := [2]bool{}
-		for side := range inputs {
-			input := &inputs[side]
-			data, ok := input.Obj.(manifest.Data)
-			if !ok {
-				return Comparison{}, nil
-			}
-			value, err := data.Value(ref.Key)
-			if err != nil || value.Encrypted {
-				return Comparison{}, nil //nolint:nilerr // Unreadable values leave comparison unknown.
-			}
-			values[side], present[side] = value.Value, value.Found
-		}
-		if !present[0] || !present[1] {
+func referenceChanged(ref *manifest.Reference, inputs *[2]declaration) (Comparison, error) {
+	var values [2]string
+	for side := range inputs {
+		data, ok := inputs[side].object.(manifest.Data)
+		if !ok {
 			return Comparison{}, nil
 		}
-		return Comparison{Changed: values[0] != values[1] || present[0] != present[1], Known: true}, nil
+		if ref.Key != "" {
+			value, err := data.Value(ref.Key)
+			if err != nil || value.Encrypted || !value.Found {
+				return Comparison{}, nil //nolint:nilerr // Unreadable values leave comparison unknown.
+			}
+			values[side] = value.Value
+		}
 	}
-	equal, err := manifest.OutputEqual(inputs[0].Obj, inputs[1].Obj, [2]map[string]any{inputs[0].Doc, inputs[1].Doc})
+	if ref.Key != "" {
+		return Comparison{Changed: values[0] != values[1], Known: true}, nil
+	}
+	docs := [2]map[string]any{inputs[0].document, inputs[1].document}
+	equal, err := manifest.OutputEqual(inputs[0].object, inputs[1].object, docs)
 	if err != nil {
 		return Comparison{}, err
 	}
@@ -452,7 +453,7 @@ func (s *Set) OutputChanged(
 	if !ok || current != fact.objects[side] || fact.objects[manifest.TreeHead-side] == nil {
 		return Comparison{}
 	}
-	if ref.Use != "" && !referencesEqual(&ref, &fact.references[side]) {
+	if ref.Use != "" && (fact.reference == nil || !referencesEqual(&ref, fact.reference)) {
 		return Comparison{}
 	}
 	return Comparison{Changed: fact.changed, Known: true}

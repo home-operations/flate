@@ -169,7 +169,6 @@ type Admission struct {
 	Request      PrepareRequest
 	stale        bool
 	reused       bool
-	sources      []manifest.NamedResource
 	demands      []Demand
 	producers    []producerObligation
 	lookups      []manifest.NamedResource
@@ -289,7 +288,7 @@ func (a *Admission) Retire() {
 	if preparation.closure.proposal == a {
 		preparation.closure.objects, preparation.closure.proposal = nil, nil
 	}
-	a.reads, a.preparation, a.sources, a.Objects, a.demands, a.occurrences = nil, nil, nil, nil, nil, nil
+	a.reads, a.preparation, a.Objects, a.demands, a.occurrences = nil, nil, nil, nil, nil
 	a.Request = PrepareRequest{}
 	if local {
 		preparation.Retire()
@@ -410,7 +409,10 @@ func (p *Preparation) acquisition(demand *Demand, reads *store.ReadSet) (Acquisi
 }
 
 // EntryPrerequisites retain ordering declarations past the proposal without granting render demand.
-func (a *Admission) EntryPrerequisites() map[manifest.NamedResource]bool {
+func (a *Admission) EntryPrerequisites() (map[manifest.NamedResource]bool, bool) {
+	if !a.preparation.closure.session.guardCurrent(a) {
+		return nil, false
+	}
 	var prerequisites map[manifest.NamedResource]bool
 	for i := range a.Request.Generation {
 		child := a.Request.Generation[i].Obj
@@ -426,7 +428,7 @@ func (a *Admission) EntryPrerequisites() map[manifest.NamedResource]bool {
 			prerequisites[id] = true
 		}
 	}
-	return prerequisites
+	return prerequisites, true
 }
 
 // Demands borrow proposal storage until Retire.
@@ -484,7 +486,7 @@ func (s *Session) guardCurrent(a *Admission) bool {
 
 func (a *Admission) admitObjects(ctx context.Context, session *Session) bool {
 	if !a.reused && len(a.Objects) != 0 {
-		return a.reads.AdmitSelection(ctx, a.Objects, a.sources, func() bool {
+		return a.reads.AdmitSelection(ctx, a.Objects, func() bool {
 			return session.guardCurrent(a)
 		})
 	}
@@ -499,7 +501,8 @@ func (c *admissionClosure) acquire(demand Demand) (Acquisition, bool) {
 	}
 	key := demand.key()
 	for i := range c.proposal.demands {
-		if c.proposal.demands[i].key() == key {
+		pending := &c.proposal.demands[i]
+		if pending.Identity == demand.Identity && pending.key() == key {
 			return Acquisition{}, false
 		}
 	}

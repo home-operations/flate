@@ -54,6 +54,8 @@ func TestBuilder_DuplicateLastWins(t *testing.T) {
 	must(t, b.AddFile("file", []byte("last"), 0o755))
 	must(t, b.AddSymlink("link", "file"))
 	must(t, b.AddSymlink("link", "other"))
+	must(t, b.AddDirectory("nested/empty"))
+	must(t, b.AddDirectory("nested"))
 	tr := build(t, b)
 	got, err = tr.ReadFile("file")
 	must(t, err)
@@ -64,6 +66,9 @@ func TestBuilder_DuplicateLastWins(t *testing.T) {
 	target, err := tr.ReadLink("link")
 	must(t, err)
 	assert.Equal(t, target, "other")
+	entries, err := tr.ReadDir("nested/empty")
+	must(t, err)
+	assert.Equal(t, len(entries), 0)
 }
 
 func TestBuilder_FileDirConflictErrors(t *testing.T) {
@@ -110,6 +115,7 @@ func TestBuilder_Sealed(t *testing.T) {
 	tr := build(t, b)
 	assert.Equal(t, errors.Is(b.AddFile("file", nil, 0o600), tree.ErrSealed), true)
 	assert.Equal(t, errors.Is(b.Mount("dir", fstest.MapFS{".": {Mode: fs.ModeDir | 0o755}}), tree.ErrSealed), true)
+	assert.Equal(t, errors.Is(b.AddDirectory("dir"), tree.ErrSealed), true)
 	assert.Equal(t, errors.Is(b.AddSymlink("link", "file"), tree.ErrSealed), true)
 	assert.Equal(t, errors.Is(b.RemoveAll("."), tree.ErrSealed), true)
 	_, err := b.Build()

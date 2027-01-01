@@ -83,6 +83,27 @@ func TestReference_CloneAndContentInput(t *testing.T) {
 
 func TestOutputEqual_OwnershipLabels(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		labels, annotations map[string]string
+		same                bool
+	}{
+		{name: "owner", labels: map[string]string{FluxKustomizeDomain + "/name": "parent"}, same: true},
+		{name: "empty", labels: map[string]string{}, same: true},
+		{name: "user label", labels: map[string]string{"app": "other"}},
+		{name: "annotation", annotations: map[string]string{"app": "other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			original := &Kustomization{Name: "app", Namespace: "apps"}
+			built := original.Clone()
+			built.Labels, built.Annotations = tc.labels, tc.annotations
+			assert.Equal(t, Equal(original, built), false)
+			equal, err := OutputEqual(original, built, [2]map[string]any{})
+			assert.NoError(t, err)
+			assert.Equal(t, equal, tc.same)
+		})
+	}
 	for _, changed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(changed), func(t *testing.T) {
 			t.Parallel()

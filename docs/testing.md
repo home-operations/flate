@@ -11,7 +11,7 @@ Copy the complete command logged by a failure and use the matching revision. Add
 - `GeneratedArtifactValues` uses rows 0–3 for committed Git comparisons, 4–7 for directory comparisons and 8–11 for dirty Git comparisons. Each group varies whether the values producer and reader share an owner and whether a root Kustomization owns the entry. Keep the row selector alongside the seed to replay one case.
 
 ```fish
-env FLATE_TEST_SEED=5709845886452217219 go test -race -cpu=2 -count=1 ./test/e2e/generated -run '^TestE2E_InstallerChain$/^5709845886452217219$'
+env FLATE_TEST_SEED=5709845886452217219 go test -race -cpu=2 -count=1 ./test/e2e -run '^TestE2E_InstallerChain$/^5709845886452217219$'
 env FLATE_TEST_SEED=991 go test -race -cpu=2 -count=1 ./test/e2e/generated -run '^TestE2E_Generated$/^Pair$/^0$'
 env FLATE_TEST_SEED=991 go test -race -cpu=2 -count=1 ./test/e2e/generated -run '^TestE2E_GeneratedArtifactValues$/^0$'
 env FLATE_TEST_GENERATED_ALL=1 FLATE_TEST_SEED=7187067968079029010 go test -race -count=1 ./test/e2e/generated -run '^TestE2E_Generated$'
@@ -25,7 +25,7 @@ The inventory at `b421e6918b5c` contained 228 repository roots, 987 cases, 2,218
 
 Add `TestE2E_` to each test name. For example, `env FLATE_TEST_SEED=11 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_InputCoverage$/^11$'` checks changed generator names after substitution.
 
-Run `env FLATE_TEST_SEED=147 go test -race -count=1 ./test/e2e/scope -run '^TestE2E_EntryPackages$/^147$'` to check that source filters preserve unrelated edits and remove only excluded objects.
+Run `env FLATE_TEST_SEED=147 go test -race -count=1 ./test/e2e -run '^TestE2E_EntryPackages$/^147$'` to check that source filters preserve unrelated edits and remove only excluded objects.
 
 Use `env FLATE_TEST_SEED=11 go test -race -count=1 ./test/e2e/sourceref -run '^TestE2E_SourceSupply$/^credential$/^11$'` for `supplied-inputs/data-reader--supplied-source-produces-credential`. Two Kustomizations read a pinned Git revision. One publishes the SSH Secret supplied to fetch it. The other emits the only document on stdout, a ConfigMap. A Go overlay that omitted `known_hosts` from `suppliedOverrides` in `internal/engine/orchestrator/advisory.go` broke the exact stderr check even though both builds exited 0.
 

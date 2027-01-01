@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +41,7 @@ type resolution struct {
 	Repo    *git.Repository
 	backing billy.Filesystem
 	remote  *baseRemote
+	trees   gittree.TreeEntries
 }
 
 // Config requires Cache and Network to outlive all returned lazy readers.
@@ -202,23 +202,16 @@ func ResolvePaths(ctx context.Context, current, original string) (*Result, error
 		}
 		urls = after.URLs
 	}
-	baseDirectory, err := admitLocation(ctx, before, manifest.WorkScope{})
+	admitted := Directories{}
+	baseInput, err := admitted.input(ctx, before, manifest.WorkScope{})
 	if err != nil {
 		return nil, err
 	}
-	_ = baseDirectory.Close()
-	baseInput := baseDirectory.Artifact()
 	input := baseInput
-	if after.ContentRoot != before.ContentRoot {
-		directory, err := admitLocation(ctx, after, manifest.WorkScope{})
+	if after != before {
+		input, err = admitted.input(ctx, after, manifest.WorkScope{})
 		if err != nil {
 			return nil, err
-		}
-		input = directory.Artifact()
-		_ = directory.Close()
-	} else if after.ScanPath != before.ScanPath {
-		if _, err := os.Stat(after.ScanPath); err != nil {
-			return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("input path %q: %w", after.ScanPath, err), "")
 		}
 	}
 	return &Result{

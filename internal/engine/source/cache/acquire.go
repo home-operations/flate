@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,12 +88,20 @@ type blobRoot struct {
 	err  error
 }
 
-func (r *blobRoot) current(owner *os.Root) (*os.Root, bool, error) {
+func (r *blobRoot) matches(owner *os.Root) (bool, error) {
 	info, err := owner.Stat(r.path)
 	if err != nil {
-		return nil, false, err //nolint:wrapcheck // blobRoot.current forwards the Stat PathError with its cache path and operation.
+		return false, err //nolint:wrapcheck // Preserve the rooted path error.
 	}
-	if os.SameFile(info, r.info) {
+	return os.SameFile(info, r.info), nil
+}
+
+func (r *blobRoot) current(owner *os.Root) (*os.Root, bool, error) {
+	same, err := r.matches(owner)
+	if err != nil {
+		return nil, false, err
+	}
+	if same {
 		return r.Root, false, nil
 	}
 	current, err := owner.OpenRoot(r.path)
@@ -110,6 +119,19 @@ type Cache struct {
 	snapshot      atomic.Pointer[storeSnapshot]
 	snapshotState storeSnapshot
 	snapshotDirty atomic.Bool
+}
+
+func (c *Cache) blobRoot(algorithm digest.Algorithm) (*blobRoot, error) {
+	root := &c.blobRoots[slices.Index(blobAlgorithms[:], algorithm)]
+	root.once.Do(func() {
+		root.path = filepath.Join(blobDir(), algorithm.String())
+		root.Root, root.err = c.root.OpenRoot(root.path)
+		if root.err == nil {
+			root.info, root.err = root.Stat(".")
+		}
+	})
+
+	return root, root.err
 }
 
 type entry struct {

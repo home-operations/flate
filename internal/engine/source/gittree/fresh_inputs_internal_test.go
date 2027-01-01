@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ func TestFreshInputs_CurrentBytesAndMembership(t *testing.T) {
 				root := t.TempDir()
 				repo := testutil.GitInit(t, root)
 				testutil.WriteFile(t, root, "file", "alpha")
+				testutil.WriteFile(t, root, "nested/other/file", "unrelated")
 				testutil.WriteFile(t, root, "ignored", "hidden")
 				testutil.WriteFile(t, root, ".sourceignore", "ignored\n")
 				testutil.WriteFile(t, root, ".gitignore", "git-hidden\ntracked-later\nrule-hidden\n")
@@ -49,7 +51,7 @@ func TestFreshInputs_CurrentBytesAndMembership(t *testing.T) {
 				assert.NoError(t, err)
 				_, err = ContentFingerprint(t.Context(), selected)
 				assert.NoError(t, err)
-				before, err := selected.FreshInputs(t.Context(), nil, nil)
+				before, err := selected.FreshInputs(t.Context(), nil)
 				assert.NoError(t, err)
 				_, err = selected.Stat("new")
 				assert.Equal(t, os.IsNotExist(err), true)
@@ -63,19 +65,10 @@ func TestFreshInputs_CurrentBytesAndMembership(t *testing.T) {
 				worktree, err := repo.Worktree()
 				assert.NoError(t, err)
 				assert.NoError(t, worktree.AddWithOptions(&git.AddOptions{Path: "tracked-later", SkipStatus: true}))
-				captured, err := selected.FreshInputs(
-					t.Context(),
-					[]string{"file", "new"},
-					map[string]fs.FileMode{"file": 0},
-				)
+				captured, err := selected.FreshRegular(t.Context(), "file")
 				assert.NoError(t, err)
-				assert.Equal(
-					t,
-					captured.Files["file"],
-					manifest.Fingerprint(testutil.GitBlobHash(t, []byte("bravo"))),
-				)
-				assert.Equal(t, captured.Files["new"], "")
-				after, err := selected.FreshInputs(t.Context(), nil, nil)
+				assert.Equal(t, captured, manifest.Fingerprint(testutil.GitBlobHash(t, []byte("bravo"))))
+				after, err := selected.FreshInputs(t.Context(), nil)
 				assert.NoError(t, err)
 				assert.Equal(
 					t,
@@ -96,9 +89,17 @@ func TestFreshInputs_CurrentBytesAndMembership(t *testing.T) {
 					assert.Equal(t, os.IsNotExist(statErr), true)
 				}
 				assert.Equal(t, after.Types["empty"]&fs.ModeDir != 0, mode == Direct || mode == Checkout)
+				subset, err := selected.FreshInputs(t.Context(), []string{"file", "file", "missing", "nested"})
+				assert.NoError(t, err)
+				assert.Diff(t, subset.Files, map[string]string{"file": after.Files["file"]})
+				assert.Diff(t, subset.Types, after.Types)
+				assert.Equal(t, subset.Types["nested"].IsDir() && subset.Types["nested/other"].IsDir(), true)
 				assert.NoError(t, os.Remove(filepath.Join(root, "file")))
+				missing, err := selected.FreshRegular(t.Context(), "file")
+				assert.NoError(t, err)
+				assert.Equal(t, missing, "")
 				assert.NoError(t, os.Mkdir(filepath.Join(root, "file"), 0o700))
-				replaced, err := selected.FreshInputs(t.Context(), nil, nil)
+				replaced, err := selected.FreshInputs(t.Context(), nil)
 				assert.NoError(t, err)
 				assert.Equal(t, replaced.Files["file"], "")
 				assert.Equal(t, replaced.Types["file"]&fs.ModeDir != 0, mode == Direct || mode == Checkout)
@@ -107,17 +108,56 @@ func TestFreshInputs_CurrentBytesAndMembership(t *testing.T) {
 	}
 }
 
-func TestFreshInputs_CapturedDirectory(t *testing.T) {
+func TestFreshInputs_DirectoryMembership(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	assert.NoError(t, os.Mkdir(filepath.Join(root, "directory"), 0o700))
 	input, err := admitLocal(t, root)
 	assert.NoError(t, err)
-	observed, err := input.FS.(*FS).FreshInputs(t.Context(), nil, map[string]fs.FileMode{"directory": fs.ModeDir})
+	observed, err := input.FS.(*FS).FreshInputs(t.Context(), []string{"directory"})
 	assert.NoError(t, err)
 	_, identified := observed.Files["directory"]
 	assert.Equal(t, identified, false)
 	assert.Equal(t, observed.Types["directory"].IsDir(), true)
+}
+
+func TestFreshInputs_GitListingsStayWithinOnePass(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	testutil.GitInit(t, repo)
+	testutil.WriteFile(t, repo, "dir/outside", "outside")
+	root := filepath.Join(repo, "nested")
+	testutil.WriteFile(t, root, "dir/kept", "kept")
+	assert.NoError(t, os.Symlink("kept", filepath.Join(root, "dir", "link")))
+	input, err := admitLocal(t, root)
+	assert.NoError(t, err)
+	view := input.FS.(*FS)
+	pass, err := view.freshInput(t.Context(), "")
+	assert.NoError(t, err)
+	testutil.WriteFile(t, root, "dir/added", "added")
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			<-start
+			entries, listErr := pass.ReadDir("dir")
+			if listErr != nil || len(entries) != 1 || entries[0] == nil || entries[0].Name() != "kept" {
+				t.Errorf("admitted listing = %v, %v, want only kept", entries, listErr)
+				return
+			}
+			entries[0] = nil
+		})
+	}
+	close(start)
+	readers.Wait()
+	_, err = pass.Stat("dir/link")
+	assert.Equal(t, errors.Is(err, fs.ErrPermission), true)
+	next, err := view.FreshInputs(t.Context(), nil)
+	assert.NoError(t, err)
+	assert.Diff(t, next.Files, map[string]string{
+		"dir/kept":  manifest.Fingerprint(testutil.GitBlobHash(t, []byte("kept"))),
+		"dir/added": manifest.Fingerprint(testutil.GitBlobHash(t, []byte("added"))),
+	})
 }
 
 func TestFreshInputs_ReusesObservedRegularKind(t *testing.T) {
@@ -130,12 +170,12 @@ func TestFreshInputs_ReusesObservedRegularKind(t *testing.T) {
 	original := input.FS.(*FS)
 	observed := &observedRegularView{view: original.view}
 	original.view = observed
-	first, err := original.FreshInputs(t.Context(), nil, nil)
+	first, err := original.FreshInputs(t.Context(), nil)
 	assert.NoError(t, err)
 	assert.Equal(t, observed.regularReads, 1)
 	assert.Equal(t, observed.unclassifiedReads, 0)
 	testutil.WriteFile(t, root, "file", "bravo")
-	second, err := original.FreshInputs(t.Context(), []string{"file"}, nil)
+	second, err := original.FreshInputs(t.Context(), []string{"file"})
 	assert.NoError(t, err)
 	assert.Equal(t, observed.regularReads, 2)
 	assert.Equal(t, observed.unclassifiedReads, 0)
@@ -143,6 +183,12 @@ func TestFreshInputs_ReusesObservedRegularKind(t *testing.T) {
 	assert.Equal(t, second.Files["unrelated"], "")
 	_, observedKind := second.Types["unrelated"]
 	assert.Equal(t, observedKind, true)
+	testutil.WriteFile(t, root, "file", "delta")
+	digest, err := original.FreshRegular(t.Context(), "file")
+	assert.NoError(t, err)
+	assert.Equal(t, digest, manifest.Fingerprint(testutil.GitBlobHash(t, []byte("delta"))))
+	assert.Equal(t, observed.regularReads, 3)
+	assert.Equal(t, observed.unclassifiedReads, 0)
 	assert.Equal(t, observed.unrelatedReads, 1)
 }
 
@@ -172,7 +218,7 @@ func (v *observedRegularView) OpenRegular(name string) (fs.File, error) {
 func TestFreshInputs_StreamedIdentity(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	kinds := map[string]fs.FileMode{}
+	kinds := map[string]fs.FileMode{".": fs.ModeDir}
 	want := map[string]string{}
 	for _, file := range []struct {
 		name string
@@ -193,15 +239,15 @@ func TestFreshInputs_StreamedIdentity(t *testing.T) {
 	input, err := admitLocal(t, root)
 	assert.NoError(t, err)
 	selected := input.FS.(*FS)
-	first, err := selected.FreshInputs(t.Context(), nil, kinds)
+	first, err := selected.FreshInputs(t.Context(), nil)
 	assert.NoError(t, err)
 	assert.Diff(t, first, InputObservations{Files: want, Types: kinds})
-	second, err := selected.FreshInputs(t.Context(), nil, kinds)
+	second, err := selected.FreshInputs(t.Context(), nil)
 	assert.NoError(t, err)
 	assert.Diff(t, second, first)
 }
 
-func TestFreshInputs_RegularReadFailures(t *testing.T) {
+func TestFreshRegular_ReadFailures(t *testing.T) {
 	t.Parallel()
 	t.Run("open after inspection", func(t *testing.T) {
 		t.Parallel()
@@ -262,11 +308,11 @@ func TestFreshInputs_RegularReadFailures(t *testing.T) {
 				}
 				return opened
 			}}
-			got, err := selected.FreshInputs(ctx, []string{"file"}, map[string]fs.FileMode{"file": 0})
+			got, err := selected.FreshRegular(ctx, "file")
 			for _, want := range tt.want {
 				assert.ErrorIf(t, !errors.Is(err, want), "got %v, want error %v", err, want)
 			}
-			assert.Diff(t, got, InputObservations{})
+			assert.Equal(t, got, "")
 			assert.Equal(t, opens, 1)
 			assert.FatalIf(t, opened == nil, "regular file was not opened")
 			assert.Equal(t, opened.closes, 1)
@@ -281,7 +327,7 @@ func TestFreshInputs_RegularReadFailures(t *testing.T) {
 	}
 }
 
-func TestFreshInputs_ConcurrentRegularReads(t *testing.T) {
+func TestFreshRegular_ConcurrentReads(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	data := make([]byte, 3*32*1024+17)
@@ -291,18 +337,15 @@ func TestFreshInputs_ConcurrentRegularReads(t *testing.T) {
 	testutil.WriteFile(t, root, "file", string(data))
 	input, err := admitLocal(t, root)
 	assert.NoError(t, err)
-	kinds := map[string]fs.FileMode{"file": 0}
-	want := InputObservations{
-		Files: map[string]string{"file": manifest.Fingerprint(testutil.GitBlobHash(t, data))},
-		Types: kinds,
-	}
+	want := manifest.Fingerprint(testutil.GitBlobHash(t, data))
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	results := make(chan struct {
-		observation InputObservations
-		err         error
-	}, 2)
+	type result struct {
+		digest string
+		err    error
+	}
+	results := make(chan result, 2)
 	selected := input.FS.(*FS)
 	selected.view = &identityTestView{view: selected.view, wrap: func(file fs.File) fs.File {
 		return &identityTestFile{File: file, afterRead: func() {
@@ -315,11 +358,8 @@ func TestFreshInputs_ConcurrentRegularReads(t *testing.T) {
 	}}
 	for range 2 {
 		go func() {
-			observation, readErr := selected.FreshInputs(t.Context(), []string{"file"}, kinds)
-			results <- struct {
-				observation InputObservations
-				err         error
-			}{observation, readErr}
+			digest, readErr := selected.FreshRegular(t.Context(), "file")
+			results <- result{digest, readErr}
 		}()
 	}
 	for range 2 {
@@ -329,9 +369,9 @@ func TestFreshInputs_ConcurrentRegularReads(t *testing.T) {
 		release <- struct{}{}
 	}
 	for range 2 {
-		result := <-results
-		assert.NoError(t, result.err)
-		assert.Diff(t, result.observation, want)
+		got := <-results
+		assert.NoError(t, got.err)
+		assert.Equal(t, got.digest, want)
 	}
 }
 

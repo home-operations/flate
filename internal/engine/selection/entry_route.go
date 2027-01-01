@@ -36,6 +36,7 @@ type ProjectedEntryApplication struct {
 	SourceDocument manifest.BaseManifest
 	SourceLocation OccurrenceID
 	Patched        bool
+	GeneratedPath  string
 }
 
 // EntryApplicationProjections retains the discovery records used to compare entry applications.
@@ -52,6 +53,9 @@ func CompareEntryApplications(
 	changes *change.Set, projections [2]EntryApplicationProjections,
 ) EntryApplicationPair {
 	var pair EntryApplicationPair
+	if len(projections[0].Applications)+len(projections[1].Applications) == 0 {
+		return pair
+	}
 	paths := changes.Paths()
 	for side, projection := range projections {
 		if len(projection.Applications) == 0 {
@@ -66,8 +70,14 @@ func CompareEntryApplications(
 		for i := range projection.Applications {
 			application := &projection.Applications[i]
 			record, _ := projection.Index.Lookup(application.Owner)
+			reads := affected[application.Owner]
+			// The chart generating a patched sync need not read the sync's own inputs.
+			if !reads && application.Patched && application.GeneratedPath != "" {
+				scope := SourceReadPaths{Roots: []string{application.GeneratedPath}}
+				reads = slices.ContainsFunc(paths, scope.matches)
+			}
 			if changes.Contains(record.File) || changes.Contains(application.SourceLocation.File) ||
-				affected[application.Owner] && !application.unchanged(paths, &projections, side) {
+				reads && !application.unchanged(paths, &projections, side) {
 				pair[side] = append(pair[side], *application)
 			}
 		}

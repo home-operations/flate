@@ -23,6 +23,57 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestLoadPass_SourceReferenceChanges(t *testing.T) {
+	t.Parallel()
+	root, remote, nested := t.TempDir(), t.TempDir(), t.TempDir()
+	source := &manifest.GitRepository{Namespace: "apps", Name: "bundle"}
+	dependency := &manifest.GitRepository{Namespace: "apps", Name: "nested"}
+	st := store.New()
+	st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{
+		Provider: store.ProviderInput, LocalPath: root, FS: fstest.MapFS{
+			"entry/base.yaml":  manifesttest.ManifestFile(manifesttest.Kustomization("apps", "base", "./routes")),
+			"data/cm.yaml":     manifesttest.ManifestFile(manifesttest.ConfigMap("apps", "ordinary", nil)),
+			"local/owner.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "owner", "./")),
+			"routes/owner.yaml": manifesttest.ManifestFile(manifesttest.KustomizationFrom(
+				"apps", "owner", "./", manifesttest.GitSource(source.Namespace, source.Name),
+			)),
+		},
+	})
+	st.SetArtifact(source.Named(), &store.SourceArtifact{
+		LocalPath: remote, FS: fstest.MapFS{
+			"child.yaml": manifesttest.ManifestFile(manifesttest.KustomizationFrom(
+				"apps", "child", "./payload", manifesttest.GitSource(dependency.Namespace, dependency.Name),
+			)),
+		},
+	})
+	st.SetArtifact(dependency.Named(), &store.SourceArtifact{
+		LocalPath: nested, FS: fstest.MapFS{
+			"leaf.yaml": manifesttest.ManifestFile(manifesttest.Kustomization("apps", "leaf", "./payload")),
+		},
+	})
+	l := New(st)
+	t.Cleanup(l.Close)
+	l.SourceRoot = root
+	entry := filepath.Join(root, "entry")
+	_, err := l.Load(t.Context(), entry, manifest.NamedResource{}, nil)
+	assert.NoError(t, err)
+	pass := l.NewPass()
+	child, leaf := testutil.KustomizationID("apps", "child"), testutil.KustomizationID("apps", "leaf")
+	loadAndCheck := func(want bool, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			_, loadErr := pass.Load(t.Context(), path, manifest.NamedResource{}, nil)
+			assert.NoError(t, loadErr)
+		}
+		_, loaded := l.Index.Lookup(child)
+		assert.Equal(t, loaded, want)
+		_, loaded = l.Index.Lookup(leaf)
+		assert.Equal(t, loaded, want)
+	}
+	loadAndCheck(true, entry, filepath.Join(root, "routes"), remote, nested)
+	loadAndCheck(false, filepath.Join(root, "local"), filepath.Join(root, "data"), entry)
+}
+
 func TestAdmit_SourceKinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

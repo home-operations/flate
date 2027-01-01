@@ -96,10 +96,10 @@ func testFetcherMachineFailureCausesCase(t *testing.T, name *string,
 	case "transport":
 		request, ok := errors.AsType[*url.Error](err)
 		assert.FatalIf(t, !ok, "transport cause lost: %v", err)
-		assert.Equal(t, request.Op, "Head")
+		assert.Equal(t, request.Op, "Get")
 		assert.Equal(t, request.URL, srv.URL+"/v2/app/manifests/latest")
 		assert.Equal(t, errors.Is(err, io.EOF), true)
-		assert.Equal(t, err.Error(), fmt.Sprintf("resolve latest: Head %q: EOF", request.URL))
+		assert.Equal(t, err.Error(), fmt.Sprintf("resolve latest: Get %q: EOF", request.URL))
 		assert.Equal(t, errors.Is(err, manifest.ErrMissingSecret), false)
 	case "Basic absence", "bearer absence", "rejected credential", "forbidden":
 		assert.Equal(t, err.Error(), "machine credential acquisition failed")

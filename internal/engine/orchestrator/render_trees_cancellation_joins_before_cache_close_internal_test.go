@@ -138,7 +138,7 @@ func (f *countedChartFetcher) Fetch(
 			if selected := f.charts[object.Named()]; selected != "" {
 				chart = selected
 			}
-			artifact, _, err := baseline.AdmitDirectory(ctx, chart, chart, manifest.WorkScope{})
+			artifact, _, err := baseline.Directories{}.Admit(ctx, chart, chart, manifest.WorkScope{})
 			if err != nil {
 				return nil, err
 			}

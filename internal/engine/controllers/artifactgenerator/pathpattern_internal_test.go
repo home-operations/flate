@@ -10,6 +10,7 @@ import (
 
 	sourcewatcherv1 "github.com/fluxcd/source-watcher/api/v2/v1beta1"
 
+	"github.com/home-operations/flate/internal/core/artifactsyntax"
 	"github.com/home-operations/flate/pkg/manifest"
 
 	"github.com/google/go-cmp/cmp"
@@ -17,6 +18,44 @@ import (
 
 	"github.com/home-operations/flate/internal/testutil/assert"
 )
+
+type patternFS struct {
+	fstest.MapFS
+
+	visited []string
+}
+
+func (p *patternFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	p.visited = append(p.visited, name)
+	return p.MapFS.ReadDir(name)
+}
+
+func TestExpand_PatternDepth(t *testing.T) {
+	t.Parallel()
+	input := &patternFS{MapFS: fstest.MapFS{
+		"kube/apps/ns/web/app/file": {},
+		"kube/other/irrelevant":     {},
+		"outside/kube/apps/missing": {},
+	}}
+	spec := manifest.ArtifactGeneratorSpec{
+		PathPattern: "@repo/kube/apps/{ns}/{app}",
+		Sources: []sourcewatcherv1.SourceReference{
+			{Alias: "repo", Name: "repo", Kind: manifest.KindGitRepository},
+		},
+		OutputArtifacts: []sourcewatcherv1.OutputArtifact{
+			{
+				Name: "{app}",
+				Copy: []sourcewatcherv1.CopyOperation{{From: "@repo/kube/apps/{ns}/{app}", To: "@artifact/"}},
+			},
+		},
+	}
+	prepared, err := validateSpec(&spec, "apps")
+	assert.NoError(t, err)
+	requests, err := prepared.expand(t.Context(), "apps", map[string]fs.FS{"repo": input})
+	assert.NoError(t, err)
+	assert.Equal(t, len(requests), 1)
+	assert.Diff(t, input.visited, []string{".", "kube", "kube/apps", "kube/apps/ns"})
+}
 
 func TestExpand_CapturesAndIdentity(t *testing.T) {
 	t.Parallel()
@@ -126,7 +165,7 @@ func TestPathMatcher_CaptureErrorPrecedence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := pathMatcher("@repo/{App", map[string]fs.FS{"repo": tc.input})
+			_, _, err := pathMatcher(artifactsyntax.ParseSelector("@repo/{App"), map[string]fs.FS{"repo": tc.input})
 			assert.FatalIf(t, err == nil, "expected pathPattern error")
 			assert.Equal(t, err.Error(), tc.want)
 		})

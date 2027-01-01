@@ -43,30 +43,40 @@ func inputRelative(root, file string) (string, bool) {
 	return name, err == nil && fs.ValidPath(name)
 }
 
+func (s *inputCache) coversLoad(key loadContext, role manifest.DocumentRole) bool {
+	coverage, known := s.loads[key]
+	return known && covers(coverage, role)
+}
+
 func (l *Loader) cacheLoads(state *inputCache, force bool) ([]cachedLoad, bool) {
 	facts := l.sourceFacts(state.input.LocalPath)
-	pending := force
-	for key, load := range facts.loadInputs() {
-		coverage, known := state.loads[key]
-		pending = pending || load.complete && load.err == nil && (!known || !covers(coverage, load.coverage))
+	if !force {
+		for key, load := range facts.loadInputs() {
+			if load.complete && load.err == nil && !state.coversLoad(key, load.coverage) {
+				force = true
+				break
+			}
+		}
 	}
-	if !pending {
+	if !force {
 		return nil, false
 	}
-	names := slices.Sorted(maps.Keys(state.types))
+	var names []string
 	var loads []cachedLoad
 	changed := false
 	for key, load := range facts.loadInputs() {
 		if !load.complete || load.err != nil {
 			continue
 		}
+		if names == nil && load.cached == nil && len(load.directories) != 0 {
+			names = slices.Sorted(maps.Keys(state.types))
+		}
 		cached, valid := cacheLoad(state, key, &load, names)
 		if !valid {
 			continue
 		}
 		loads = append(loads, cached)
-		coverage, known := state.loads[key]
-		changed = changed || !known || !covers(coverage, load.coverage)
+		changed = changed || !state.coversLoad(key, load.coverage)
 	}
 	slices.SortFunc(loads, func(a, b cachedLoad) int {
 		if a.Path != b.Path {
@@ -95,6 +105,7 @@ func cacheLoad(state *inputCache, key loadContext, facts *loadFacts, names []str
 	if !valid {
 		return cachedLoad{}, false
 	}
+	load.Files = make([]cachedAdmission, 0, len(facts.files))
 	for fileIndex := range facts.files {
 		file := &facts.files[fileIndex]
 		name, valid := inputRelative(root, file.file)
@@ -108,6 +119,7 @@ func cacheLoad(state *inputCache, key loadContext, facts *loadFacts, names []str
 		inputs[name] = true
 		types[name] = true
 	}
+	load.Directories = make([]cachedDirectory, 0, len(facts.directories))
 	for _, file := range slices.Sorted(maps.Keys(facts.directories)) {
 		name, valid := inputRelative(root, file)
 		if !valid {
@@ -138,7 +150,10 @@ func (f *fileAdmission) belongsToSource(root string) bool {
 
 func (l *cachedLoad) captureMembership(state *inputCache, names []string, inputs, types map[string]bool) {
 	for _, domain := range l.Domains {
-		start, _ := slices.BinarySearch(names, domain)
+		start := 0
+		if domain != "." {
+			start, _ = slices.BinarySearch(names, domain)
+		}
 		for _, name := range names[start:] {
 			if domain != "." && name != domain && !strings.HasPrefix(name, domain+"/") {
 				if name > domain+"/" {
@@ -146,11 +161,9 @@ func (l *cachedLoad) captureMembership(state *inputCache, names []string, inputs
 				}
 				continue
 			}
-			if l.contains(name) {
-				types[name] = true
-				if _, present := state.digests[name]; present {
-					inputs[name] = true
-				}
+			types[name] = true
+			if _, present := state.digests[name]; present {
+				inputs[name] = true
 			}
 		}
 	}
@@ -213,7 +226,11 @@ func (l *cachedLoad) context(root string) loadContext {
 }
 
 func (l *cachedLoad) restore(root string) loadFacts {
-	facts := loadFacts{complete: true, imported: true, coverage: l.Coverage, directories: map[string]loadDirectory{}}
+	facts := loadFacts{
+		complete: true, imported: true, coverage: l.Coverage,
+		directories: make(map[string]loadDirectory, len(l.Directories)),
+		files:       make([]fileAdmission, 0, len(l.Files)),
+	}
 	for _, directory := range l.Directories {
 		facts.directories[filepath.Join(root, filepath.FromSlash(directory.Path))] = loadDirectory{
 			adHoc:     directory.AdHoc,

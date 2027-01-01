@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -85,11 +84,19 @@ func TestRender_GeneratedSyncDocumentsVisible(t *testing.T) {
 func TestRender_FluxInstanceNamedPatchChain(t *testing.T) {
 	t.Parallel()
 	plex := testutil.HelmReleaseID("media", "plex")
-	for _, id := range []manifest.NamedResource{{}, testutil.KustomizationID("media", "plex"), plex} {
-		t.Run(cmp.Or(id.Kind, "full"), func(t *testing.T) {
+	for _, id := range []manifest.NamedResource{
+		{},
+		testutil.KustomizationID("media", "plex"), plex,
+		testutil.KustomizationID("media", ""), testutil.HelmReleaseID("media", ""),
+	} {
+		name := cmp.Or(id.Kind, "full")
+		if id.Name == "" && id.Namespace != "" {
+			name += " namespace"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			request := selection.Request{}
-			if id.Name != "" {
+			if id.Kind != "" {
 				request.Roots = []manifest.NamedResource{id}
 			}
 			o, result := renderPlexSyncFixture(t, plexSyncFixture{patched: true, request: request, overlay: "named"})
@@ -406,7 +413,7 @@ func TestRender_FluxInstanceOCINamedDiffMatchesFull(t *testing.T) {
 		sides          [2]int
 		parentAttempts [2]uint64
 	}{
-		{"withdraw", [2]int{0, 1}, [2]uint64{2, 1}},
+		{"withdraw", [2]int{0, 1}, [2]uint64{1, 1}},
 		{"restore", [2]int{1, 0}, [2]uint64{0, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -575,16 +582,20 @@ func ociPlexInstaller(hr *helmv2.HelmRelease, files map[string]string, mode, str
 		manifesttest.AddSpec("upgrade", helmv2.Upgrade{Strategy: &helmv2.UpgradeStrategy{Name: strategy}}),
 		manifesttest.AddSpec("values", map[string]string{"strategy": strategy}),
 	}
-	spec := plexInstance("", "default", patches).Spec
+	instance := plexInstance("", "default", patches)
 
 	resources := []string{"source.yaml", "release.yaml"}
 	switch mode {
+	case "shared-defaults":
+		manifesttest.PatchSync(instance, "", manifesttest.PatchRelease("default", "", []fluxpatch.JSON6902{
+			manifesttest.AddSpec("install", helmv2.Install{CRDs: helmv2.CreateReplace}),
+		}))
 	case "unpatched", "unpatched-interval":
-		spec.Kustomize = nil
+		instance.Spec.Kustomize = nil
 	case "disjoint", "resolved-disjoint":
 		files[sibling+"/kustomization.yaml"] = manifesttest.Resources("ks.yaml")
 		if mode == "disjoint" {
-			spec.Sync.Path = "./" + sibling
+			instance.Spec.Sync.Path = "./" + sibling
 		} else {
 			values := manifesttest.ConfigMap("flux-system", "sync-path", map[string]string{"path": "./" + sibling})
 			files[app+"values.yaml"] = manifesttest.YAML(values)
@@ -596,7 +607,7 @@ func ociPlexInstaller(hr *helmv2.HelmRelease, files map[string]string, mode, str
 	}
 	// The sync kind comes from the chart. Its upstream JSON field is required,
 	// so an empty string would override that default.
-	doc := manifesttest.Document(&fluxopv1.FluxInstance{Spec: spec})
+	doc := manifesttest.Document(instance)
 	unstructured.RemoveNestedField(doc, "spec", "sync", "kind")
 	hr.Spec.Values = manifesttest.JSON(map[string]any{"instance": doc["spec"]})
 	files[app+"kustomization.yaml"] = manifesttest.Resources(resources...)

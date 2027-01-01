@@ -51,6 +51,8 @@ type Copy struct {
 	Exclude  []string
 	Optional bool
 	Mode     CopyMode
+	// Staged must be private to one operation on fixed inputs in a serial composition batch.
+	Staged *StagedCopy
 }
 
 // CopyMode MUST select one of the supported operations.

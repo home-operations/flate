@@ -22,19 +22,12 @@ func (l *Loader) FinalizeIndex(ctx context.Context, repoRoot string, freeze bool
 	}
 	l.SourceRoot = cmp.Or(l.SourceRoot, repoRoot)
 	l.mountSources()
-	var err error
-	if freeze {
-		err = l.PersistInputs(ctx)
-	}
-	if err != nil {
-		return err
-	}
 	if err := l.prepareIndexScopes(ctx, repoRoot, freeze); err != nil {
 		return err
 	}
 	if l.documents.compact && l.indexDerived && l.derived == l.construction {
 		if freeze {
-			l.freezeConstruction()
+			return l.freezeConstruction(ctx)
 		}
 		return nil
 	}
@@ -61,7 +54,7 @@ func (l *Loader) FinalizeIndex(ctx context.Context, repoRoot string, freeze bool
 	if l.documents.compact {
 		l.derived, l.indexDerived = l.construction, true
 		if freeze {
-			l.freezeConstruction()
+			return l.freezeConstruction(ctx)
 		}
 		return nil
 	}
@@ -78,7 +71,13 @@ func (l *Loader) FinalizeIndex(ctx context.Context, repoRoot string, freeze bool
 	return nil
 }
 
-func (l *Loader) freezeConstruction() {
+func (l *Loader) freezeConstruction(ctx context.Context) error {
+	l.documents.recordInputs = l.documents.recordInputs && l.hasSubstitutions()
+	if !l.documents.recordInputs {
+		if err := l.PersistInputs(ctx); err != nil {
+			return err
+		}
+	}
 	l.capturePreparedRoots()
 	l.seedSourceAuthority()
 	l.inputReaders = map[manifest.NamedResource][]manifest.NamedResource{}
@@ -97,6 +96,7 @@ func (l *Loader) freezeConstruction() {
 		}
 	}
 	l.publishFrozenRecords()
+	return nil
 }
 
 func (l *Loader) capturePreparedRoots() {
@@ -258,7 +258,7 @@ func (l *Loader) Close() {
 		}
 		if l.catalog != nil {
 			files[root] = document{
-				eligible: doc.eligible, rootKnown: doc.rootKnown, rootAdmitted: doc.rootAdmitted,
+				eligible: doc.eligible, rootKnown: doc.rootKnown,
 				rootOwners: doc.rootOwners, rootPeers: doc.rootPeers, rootNative: doc.rootNative,
 				rootApplications: doc.rootApplications,
 				terminal:         doc.terminal, loaded: doc.loaded, bootstrap: doc.bootstrap, initial: doc.initial,
@@ -319,10 +319,34 @@ func (l *Loader) publishFrozenRecords() {
 	l.frozen = true
 	l.Store.SetDiscoveryIndex(l.Index)
 	l.scopeRoots = l.scopes.rootFacts
-	l.scopes, l.facts, l.Options.ParsedInputs, l.documents.parsed, l.snapshot = nil, nil, nil, nil, nil
+	l.scopes, l.snapshot = nil, nil
+	if !l.documents.recordInputs {
+		l.releaseInputScratch()
+	}
+}
+
+func (l *Loader) hasSubstitutions() bool {
+	for _, projection := range l.InputContent {
+		if projection.Substitutions != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// FinishInputComparisons MUST publish names used by the paired comparison before reconciliation.
+func (l *Loader) FinishInputComparisons(ctx context.Context) error {
+	if !l.documents.recordInputs {
+		return nil
+	}
+	defer l.releaseInputScratch()
+	return l.PersistInputs(ctx)
+}
+
+func (l *Loader) releaseInputScratch() {
+	l.facts, l.Options.ParsedInputs, l.documents.parsed = nil, nil, nil
 	l.Options.Cache, l.inputCaches = nil, nil
 	l.documents.recordInputs = false
-	// Authored payloads remain available; snapshot and projection scratch end at freeze.
 	//nolint:gocritic // Map values must be replaced after releasing snapshot scratch.
 	for file, doc := range l.documents.cache {
 		doc.parsed, doc.projection = nil, nil
@@ -387,7 +411,7 @@ func (l *Loader) refreshIndexParents(repoRoot string) {
 			}
 		}
 		switch owner := parents[id]; {
-		case selection.Root(l.roots.get(id).view()).Independent:
+		case l.roots.get(id).independent():
 			r.Parent = manifest.NamedResource{}
 		case kind.Parent && owner != (manifest.NamedResource{}):
 			r.Parent = owner

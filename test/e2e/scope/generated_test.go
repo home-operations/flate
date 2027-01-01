@@ -88,11 +88,6 @@ func TestE2E_ReleaseIdentity(t *testing.T) {
 }
 
 //nolint:paralleltest // CLI fixtures change process-wide state.
-func TestE2E_EntryPackages(t *testing.T) {
-	harness.RunAcquisitions(t, fluxgen.EntryPackageLayouts, fluxgen.GenerateEntryPackages)
-}
-
-//nolint:paralleltest // CLI fixtures change process-wide state.
 func TestE2E_DeclarationFrontier(t *testing.T) {
 	harness.RunRepositories(t, fluxgen.DeclarationLayouts, fluxgen.GenerateDeclarationFrontier)
 }

@@ -17,6 +17,13 @@ type ChildDocuments struct {
 	Failures []manifest.DocOccurrence
 }
 
+// BindPayload must precede admission so a rejected emission can replay its children without the publication map.
+func (d *ChildDocuments) BindPayload(i int, payload *SourceArtifact) manifest.NamedResource {
+	child := &d.Children[i]
+	child.payload = payload
+	return child.Obj.Named()
+}
+
 type capturedChild struct {
 	Warnings          []manifest.Warning
 	Obj               manifest.BaseManifest
@@ -453,8 +460,6 @@ type footprint struct {
 type sourceBinding struct {
 	source   manifest.NamedResource
 	artifact *SourceArtifact
-	// Padding MUST keep AddObject's warm path within its timing budget.
-	_ [8]byte
 }
 
 func (b *sourceBinding) bound() bool { return b != nil && b.artifact != nil }
@@ -479,7 +484,6 @@ type admission struct {
 	objectChanged    bool
 	objectHead       *registrationHead
 	objectGeneration uint64
-	input            *ArtifactInput
 	child            Child
 	targets          []manifest.ProducerTarget
 	binding          sourceBinding

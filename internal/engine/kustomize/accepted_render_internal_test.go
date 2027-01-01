@@ -467,6 +467,44 @@ func (f *preparationReadFS) Open(name string) (fs.File, error) {
 	return f.FS.Open(name)
 }
 
+func TestRender_InterleavedMutableInputs(t *testing.T) {
+	t.Parallel()
+	cache := newTestTreeCache(t, "")
+	var work manifest.WorkRecorder
+	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}
+	work.Init(&manifest.WorkKey{Owner: spec.Named()}, manifest.WorkScope{})
+	input := func(name string) RenderRequest {
+		root := testutil.WriteTree(t, map[string]string{
+			"kustomization.yaml": existingKustomization("cm.yaml"),
+			"cm.yaml":            cmYAML(name),
+		})
+		return RenderRequest{
+			Preparation: &Preparation{}, Spec: spec, SubPath: ".", Label: "/shared",
+			Source: localSource(t, root), Work: work.Scope().RenderWork(),
+		}
+	}
+	before, after := input("before"), input("after")
+	render := func(req *RenderRequest, name string, attempts uint64) {
+		t.Helper()
+		docs, receipt, err := testutil.RenderMaps(Render(t.Context(), cache, *req, sourcecache.RetryConfig{}))
+		assert.NoError(t, err)
+		assert.Equal(t, receipt != nil, true)
+		want, err := testutil.SplitDocs([]byte(cmYAML(name)))
+		assert.NoError(t, err)
+		assert.Diff(t, docs, want)
+		assert.Equal(t, req.Preparation.key, before.Preparation.key)
+		assert.Equal(t, req.Work.Engine(manifest.WorkKustomize, before.Preparation.key).Counts.Attempts, attempts)
+		docs[0]["metadata"] = nil
+	}
+	render(&before, "before", 1)
+	render(&after, "after", 2)
+	render(&before, "before", 2)
+	after.Preparation = &Preparation{}
+	render(&after, "after", 2)
+	testutil.WriteFile(t, before.Source.LocalPath, "cm.yaml", cmYAML("edited"))
+	render(&before, "edited", 3)
+}
+
 func TestRender_AcceptedMutableInputPreparation(t *testing.T) {
 	t.Parallel()
 	spec := &manifest.Kustomization{Name: "demo", Namespace: "flux-system", Path: "./"}

@@ -31,7 +31,7 @@ type testNewEntryPolicyLocalMetadataCaseInputs struct {
 func testNewEntryPolicyLocalMetadataCase(t *testing.T, testCaseInput testNewEntryPolicyLocalMetadataCaseInputs) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "file", "content")
 	artifact, err := admitLocal(t, root)
 	assert.NoError(t, err)

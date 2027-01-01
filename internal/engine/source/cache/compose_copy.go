@@ -2,6 +2,8 @@ package cache
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"cmp"
 	"compress/gzip"
 	"context"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -37,11 +40,20 @@ type copyPlan struct {
 	pattern, destination, root string
 	glob                       bool
 	matches                    []string
+	writes                     []stagedWrite
+	walking                    bool
 }
 
 func (e *composition) apply(ctx context.Context, builder *tree.Builder, op *Copy) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context: %w", err)
+	}
+	stage := op.Staged
+	if stage != nil && stage.writes != nil {
+		if stage.optional == op.Optional && slices.Equal(stage.exclude, op.Exclude) {
+			return stage.apply(ctx, builder)
+		}
+		stage = nil
 	}
 	plan, err := e.prepareCopy(op)
 	if err != nil {
@@ -50,7 +62,54 @@ func (e *composition) apply(ctx context.Context, builder *tree.Builder, op *Copy
 	if !plan.glob {
 		return plan.applySingle(ctx, builder)
 	}
-	return plan.applyGlob(ctx, builder)
+	// A glob names its destinations independently of earlier writes. A single file
+	// can instead resolve to a directory populated by another output's earlier copies.
+	if stage != nil && op.Mode == CopyFiles {
+		plan.writes = []stagedWrite{}
+	}
+	if err := plan.applyGlob(ctx, builder); err != nil {
+		return err
+	}
+	if plan.writes != nil {
+		*stage = StagedCopy{writes: plan.writes, exclude: op.Exclude, optional: op.Optional}
+	}
+	return nil
+}
+
+// StagedCopy retains successful overwrite operations, including empty directories.
+type StagedCopy struct {
+	writes   []stagedWrite
+	exclude  []string
+	optional bool
+}
+
+type stagedWrite struct {
+	name   string
+	data   []byte
+	mode   fs.FileMode
+	walked bool
+}
+
+func (s *StagedCopy) apply(ctx context.Context, builder *tree.Builder) error {
+	for i := range s.writes {
+		w := &s.writes[i]
+		var err error
+		switch canceled := ctx.Err(); {
+		case canceled != nil:
+			err = fmt.Errorf("context: %w", canceled)
+		case w.mode.IsDir():
+			err = ensureDirectory(builder, w.name)
+		default:
+			err = builder.AddImmutableFile(w.name, w.data, w.mode)
+		}
+		if err != nil {
+			if w.walked {
+				return fmt.Errorf("walkdir: %w", err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *copyPlan) applySingle(ctx context.Context, builder *tree.Builder) error {
@@ -190,10 +249,11 @@ func (p *copyPlan) apply(ctx context.Context, builder *tree.Builder, name string
 		return p.extract(ctx, builder, name)
 	}
 	target := p.copyDestination(builder, name, info)
-	if info.IsDir() {
+	p.walking = info.IsDir()
+	if p.walking {
 		return p.copyDirectory(ctx, builder, &Copy{From: name, To: target})
 	}
-	return copyFile(ctx, p.input, builder, &Copy{From: name, To: target, Mode: p.op.Mode})
+	return p.copyFile(ctx, builder, &Copy{From: name, To: target, Mode: p.op.Mode}, info)
 }
 
 type placementView struct{ fs.FS }
@@ -240,7 +300,7 @@ func (p *copyPlan) place(ctx context.Context, builder *tree.Builder, name string
 		}
 	}
 	if !info.IsDir() {
-		return copyFile(ctx, p.input, builder, &Copy{From: name, To: destination})
+		return p.copyFile(ctx, builder, &Copy{From: name, To: destination}, info)
 	}
 	selected, err := fs.Sub(p.input, name)
 	if err != nil {
@@ -282,9 +342,12 @@ func (p *copyPlan) copyDirectory(ctx context.Context, builder *tree.Builder, sel
 		relative := strings.TrimPrefix(strings.TrimPrefix(current, selection.From), "/")
 		to := path.Join(selection.To, relative)
 		if entry.IsDir() {
+			if p.writes != nil {
+				p.writes = append(p.writes, stagedWrite{name: to, mode: fs.ModeDir, walked: true})
+			}
 			return ensureDirectory(builder, to)
 		}
-		return copyFile(ctx, p.input, builder, &Copy{From: current, To: to})
+		return p.copyFile(ctx, builder, &Copy{From: current, To: to}, regularInfo(entry))
 	})
 	if err != nil {
 		return fmt.Errorf("walkdir: %w", err)
@@ -318,34 +381,56 @@ func ensureDirectory(builder *tree.Builder, name string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("stat: %w", err)
 	}
-	empty, _ := tree.NewBuilder(nil).Build()
-	return builder.Mount(name, empty)
+	return builder.AddDirectory(name)
 }
 
-func copyFile(ctx context.Context, input fs.FS, builder *tree.Builder, op *Copy) error {
+// Link metadata describes the link itself. If no regular entry is available, copyFile must follow the path.
+func regularInfo(entry fs.DirEntry) fs.FileInfo {
+	if entry.Type().IsRegular() {
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			return info
+		}
+	}
+	return nil
+}
+
+func (p *copyPlan) copyFile(ctx context.Context, builder *tree.Builder, op *Copy, info fs.FileInfo) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context: %w", err)
 	}
-	info, err := fs.Stat(input, op.From)
-	if err != nil {
-		return fmt.Errorf("stat: %w", err)
+	if info == nil {
+		var err error
+		info, err = fs.Stat(p.input, op.From)
+		if err != nil {
+			return fmt.Errorf("stat: %w", err)
+		}
 	}
-	if !info.Mode().IsRegular() {
+	mode := info.Mode()
+	if !mode.IsRegular() {
 		return fmt.Errorf("unsupported source file %q", op.From)
 	}
-	data, err := fs.ReadFile(input, op.From)
+	data, err := fs.ReadFile(p.input, op.From)
 	if err != nil {
 		return fmt.Errorf("readfile: %w", err)
 	}
-	mode := info.Mode()
-	if previous, err := fs.Stat(builder, op.To); op.Mode == ExtractArchive && err == nil {
-		mode = previous.Mode()
-	} else if op.Mode == MergeYAML && err == nil {
-		base, err := loadYAML(ctx, builder, op.To)
+	merge := false
+	if op.Mode == ExtractArchive || op.Mode == MergeYAML {
+		if previous, err := builder.Stat(op.To); err == nil {
+			mode = previous.Mode()
+			merge = op.Mode == MergeYAML
+		}
+	}
+	if merge {
+		file, err := builder.Open(op.To)
+		if err != nil {
+			return fmt.Errorf("open: %w", err)
+		}
+		defer func() { _ = file.Close() }()
+		base, err := loadYAML(ctx, file)
 		if err != nil {
 			return err
 		}
-		overlay, err := loadYAML(ctx, input, op.From)
+		overlay, err := loadYAML(ctx, bytes.NewReader(data))
 		if err != nil {
 			return err
 		}
@@ -353,18 +438,15 @@ func copyFile(ctx context.Context, input fs.FS, builder *tree.Builder, op *Copy)
 		if err != nil {
 			return fmt.Errorf("marshal: %w", err)
 		}
-		mode = previous.Mode()
 	}
-	return builder.AddFile(op.To, data, mode)
+	if p.writes != nil {
+		p.writes = append(p.writes, stagedWrite{name: op.To, mode: mode, data: data, walked: p.walking})
+	}
+	return builder.AddImmutableFile(op.To, data, mode)
 }
 
-func loadYAML(ctx context.Context, input fs.FS, name string) (map[string]any, error) {
-	file, err := input.Open(name)
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	reader := utilyaml.NewYAMLToJSONDecoder(file)
+func loadYAML(ctx context.Context, input io.Reader) (map[string]any, error) {
+	reader := utilyaml.NewYAMLToJSONDecoder(input)
 	out := map[string]any{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -417,6 +499,7 @@ func (p *copyPlan) extract(ctx context.Context, builder *tree.Builder, name stri
 	if directoryErr := ensureDirectory(builder, p.destination); directoryErr != nil {
 		return directoryErr
 	}
+	archive := copyPlan{input: extracted}
 	err = fs.WalkDir(extracted, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -431,7 +514,7 @@ func (p *copyPlan) extract(ctx context.Context, builder *tree.Builder, name stri
 		if entry.IsDir() {
 			return ensureDirectory(builder, target)
 		}
-		return copyFile(ctx, extracted, builder, &Copy{From: name, To: target, Mode: ExtractArchive})
+		return archive.copyFile(ctx, builder, &Copy{From: name, To: target, Mode: ExtractArchive}, regularInfo(entry))
 	})
 	if err != nil {
 		return fmt.Errorf("walkdir: %w", err)
@@ -447,6 +530,8 @@ func (p *copyPlan) extractionKey(name string) ArchiveKey {
 		Path  string
 	}{input, name}}
 }
+
+var archiveWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, archiveBufferSize) }}
 
 func (e *composition) produce(ctx context.Context, target ProducerInput) (ProducerResult, error) {
 	builder := tree.NewBuilder(e.request.Base.FS)
@@ -468,12 +553,21 @@ func (e *composition) produce(ctx context.Context, target ProducerInput) (Produc
 		}
 		input = compositionArchive{FS: builder, matcher: matcher}
 	}
-	writer := tar.NewWriter(target)
+	buffer := archiveWriters.Get().(*bufio.Writer) //nolint:errcheck // The pool stores only archive buffers.
+	buffer.Reset(target)
+	defer func() {
+		buffer.Reset(nil)
+		archiveWriters.Put(buffer)
+	}()
+	writer := tar.NewWriter(buffer)
 	if err := writer.AddFS(input); err != nil {
 		return ProducerResult{}, fmt.Errorf("addfs: %w", err)
 	}
 	if err := writer.Close(); err != nil {
 		return ProducerResult{}, fmt.Errorf("close: %w", err)
+	}
+	if err := buffer.Flush(); err != nil {
+		return ProducerResult{}, fmt.Errorf("flush archive: %w", err)
 	}
 	var result ProducerResult
 	if captures := e.request.Captures; len(captures) != 0 {

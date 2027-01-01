@@ -450,30 +450,34 @@ func TestMergeChartValuesFiles_OrderedPolicy(t *testing.T) {
 	ch := &chart.Chart{Metadata: &chart.Metadata{Name: "fixture", Version: "1.0.0"}, Files: []*chartcommon.File{
 		{Name: "first.yaml", Data: []byte(manifesttest.YAML(map[string]string{"marker": "first"}))},
 		{Name: "second.yaml", Data: []byte(manifesttest.YAML(map[string]string{"marker": "second"}))},
+		{Name: "empty.yaml"},
 	}}
+	ch.Values = map[string]any{"marker": "default"}
 	loaded := chartDescription{chart: ch, fingerprint: chartFixtureDescription(t, ch).fingerprint}
 	for _, tc := range []struct {
 		name   string
 		files  []string
 		ignore bool
-		want   string
+		want   map[string]any
 	}{
-		{"ordered", []string{"first.yaml", "second.yaml"}, false, "second"},
-		{"reversed", []string{"second.yaml", "first.yaml"}, false, "first"},
-		{"ignore missing", []string{"first.yaml", "missing.yaml"}, true, "first"},
-		{"require missing", []string{"first.yaml", "missing.yaml"}, false, ""},
+		{"ordered", []string{"first.yaml", "second.yaml"}, false, map[string]any{"marker": "second"}},
+		{"reversed", []string{"second.yaml", "first.yaml"}, false, map[string]any{"marker": "first"}},
+		{"defaults", []string{"values.yaml", "first.yaml"}, false, map[string]any{"marker": "first"}},
+		{"empty first", []string{"empty.yaml", "second.yaml"}, false, map[string]any{"marker": "second"}},
+		{"ignore missing", []string{"first.yaml", "missing.yaml"}, true, map[string]any{"marker": "first"}},
+		{"all missing", []string{"missing.yaml"}, true, map[string]any{}},
+		{"require missing", []string{"first.yaml", "missing.yaml"}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			merged, err := cli.mergeChartValuesFiles(t.Context(), &loaded, tc.files, tc.ignore)
-			if tc.want == "" {
+			if tc.want == nil {
 				assert.FatalIf(t, err == nil, "%s", "required missing file was served from cache")
 				return
 			}
 			assert.NoError(t, err)
-			if merged["marker"] != tc.want {
-				t.Fatalf("marker = %v, want %s", merged["marker"], tc.want)
-			}
+			assert.Diff(t, merged, tc.want)
+			assert.Diff(t, ch.Values, map[string]any{"marker": "default"})
 		})
 	}
 }

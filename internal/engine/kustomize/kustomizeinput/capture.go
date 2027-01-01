@@ -36,7 +36,21 @@ func (p *LocalInputs) Matches(spec *manifest.Kustomization, source *store.Source
 		(source.Content == "" || !p.Source.Reads.Valid() || !p.Source.SameMaterial(source, store.ArtifactContent)) {
 		return false
 	}
-	return p.Spec == spec || p.Spec != nil && spec != nil && manifest.Equal(p.Spec, spec)
+	return SamePreparationDeclaration(p.Spec, spec)
+}
+
+// SamePreparationDeclaration ignores ownership labels because they do not affect local operands or generated controls.
+func SamePreparationDeclaration(previous, current *manifest.Kustomization) bool {
+	if manifest.Equal(previous, current) {
+		return true
+	}
+	if previous == nil || current == nil ||
+		!manifest.LabelsEqual(previous, current, [2]map[string]any{}, manifest.IsOwnershipLabel) {
+		return false
+	}
+	declaration := *current
+	declaration.Labels = previous.Labels
+	return manifest.Equal(previous, &declaration)
 }
 
 // MatchesRenderCoordinates requires an exact match because generated paths belong to the captured render directory.

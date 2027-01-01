@@ -253,8 +253,16 @@ type WorkKey struct {
 
 // Compare orders detached work identities deterministically.
 func (k *WorkKey) Compare(other *WorkKey) int {
-	return cmp.Or(k.Tree.Compare(other.Tree), k.Owner.Compare(other.Owner), k.Source.Compare(other.Source),
-		cmp.Compare(k.Phase, other.Phase), cmp.Compare(k.Input, other.Input))
+	if order := k.Tree.Compare(other.Tree); order != 0 {
+		return order
+	}
+	if order := k.Owner.Compare(other.Owner); order != 0 {
+		return order
+	}
+	if order := k.Source.Compare(other.Source); order != 0 {
+		return order
+	}
+	return cmp.Or(cmp.Compare(k.Phase, other.Phase), cmp.Compare(k.Input, other.Input))
 }
 
 // FinishConcurrent releases one physical operation's concurrency count.

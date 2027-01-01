@@ -69,6 +69,43 @@ func TestAdmission_OrderingOperandAuthority(t *testing.T) {
 	}
 }
 
+func TestAdmission_PreparedOrderingOperand(t *testing.T) {
+	t.Parallel()
+	target := &manifest.Kustomization{Name: "target", Namespace: "apps", Path: "./target"}
+	reader := &manifest.Kustomization{
+		Name: "reader", Namespace: target.Namespace,
+		DependsOn: []kustomizev1.DependencyReference{{Name: target.Name}},
+	}
+	id := target.Named()
+	for _, tc := range []struct {
+		name          string
+		first, second manifest.NamedResource
+	}{
+		{name: "reader first", first: reader.Named(), second: id},
+		{name: "target first", first: id, second: reader.Named()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			st.AddObject(reader)
+			c := solverClosure(t, st, &solverFacts{
+				store: st,
+				index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+					id: {Builder: "apps/kustomization.yaml"},
+				}},
+				roots: map[manifest.NamedResource]RootEvidence{
+					id: {BuiltCurrent: true, BuiltChild: store.Child{Obj: target}},
+				},
+			})
+			c.add(tc.first, admissionRole{readiness: true})
+			c.add(tc.second, admissionRole{readiness: true})
+			assert.NoError(t, c.walk(t.Context(), c.materializers))
+			assert.Equal(t, c.children[id].Obj, manifest.BaseManifest(target))
+			assert.Equal(t, c.role(id).needed, false)
+		})
+	}
+}
+
 func TestFinishAdmission_WithdrawsOrdering(t *testing.T) {
 	t.Parallel()
 	session := newPublicationSession(t)

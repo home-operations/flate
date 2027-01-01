@@ -415,7 +415,7 @@ func (a *Admission) proposeEntry(
 	if inventory != a.path {
 		coordinate = a.requestedEntry.Path
 	}
-	key := manifest.NewEntryKustomization(manifest.BootstrapSourceID, coordinate, manifest.NamedResource{}).Named()
+	key := manifest.EntryKustomizationID(manifest.BootstrapSourceID, coordinate)
 	binding := Binding{Source: manifest.BootstrapSourceID, Key: key, Path: relative, Reads: reads}
 	var root *manifest.Kustomization
 	var err error
@@ -540,8 +540,7 @@ func (w *qualificationWalk) reuseEntry(
 		return false
 	}
 	if selected.owner == (manifest.NamedResource{}) ||
-		selected.owner == manifest.NewEntryKustomization(manifest.BootstrapSourceID, relative, manifest.NamedResource{}).
-			Named() {
+		selected.owner == manifest.EntryKustomizationID(manifest.BootstrapSourceID, relative) {
 		l := a.qualification.loader
 		record, indexed := l.Index.Lookup(id)
 		sameIdentity := record.Authored == id

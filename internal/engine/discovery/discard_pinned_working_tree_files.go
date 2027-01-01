@@ -31,9 +31,10 @@ func (d *Session) discardPinnedWorkingTreeFiles(ctx context.Context, repoRoot st
 	if err := d.loader.Admit(ctx, repoRoot, admitted...); err != nil {
 		return err
 	}
-	occurrences := d.loader.PathObjects()
-	pinnedWorkingTreeClaimsResult1 := d.pinnedWorkingTreeClaims(repoRoot, occurrences)
-	index, pinnedSources := pinnedWorkingTreeClaimsResult1.index, pinnedWorkingTreeClaimsResult1.sources
+	occurrences := d.loader.PathObjects(d.pathScratch)
+	pinned := d.pinnedWorkingTreeClaims(repoRoot, occurrences)
+	d.releasePaths(occurrences)
+	index, pinnedSources := pinned.index, pinned.sources
 	if len(index.Claims) == 0 {
 		return nil
 	}
@@ -120,7 +121,11 @@ func (d *Session) loadAt(
 	total *int,
 	input *sourceLoad,
 ) (int, error) {
-	n, err := d.loader.Load(ctx, dir, input.owner, input.work)
+	pass := input.pass
+	if pass == nil {
+		pass = d.loader.NewPass()
+	}
+	n, err := pass.Load(ctx, dir, input.owner, input.work)
 	if d.loader.IgnoreFile == "" && errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
@@ -129,22 +134,6 @@ func (d *Session) loadAt(
 	}
 	*total += n
 	return n, nil
-}
-
-func (d *Session) loadSourcePath(
-	ctx context.Context,
-	dir string,
-	expansion *sourceExpansion,
-	total *int,
-) (int, error) {
-	owner := expansion.ks.Named()
-	if !d.constructionStarted {
-		owner = manifest.NamedResource{}
-	}
-	return d.loadAt(ctx, dir, total, &sourceLoad{
-		owner: owner,
-		work:  d.cfg.Work.Source(expansion.ks.EffectiveSourceID()).Record(manifest.WorkPreparation, dir),
-	})
 }
 
 // Begin admits the bootstrap declaration before any material-dependent construction.
@@ -349,11 +338,17 @@ func (d *Session) refreshEntryReceipt(ctx context.Context, previous *manifest.En
 		return false
 	}
 	current := d.admission()
-	if current.qualification == nil || current.qualification.receiptRead {
+	if current.qualification == nil {
 		return false
 	}
+	changed := !current.qualification.receiptRead
 	d.entryReceipt(ctx, current, d.cfg.Input)
-	return true
+	// A synthetic builder can own every file without an accepted entry application.
+	if d.aggregate && current.qualification.previous.Receipt == nil {
+		d.entryReceiptRequest = nil
+		d.refreshAdmission(current)
+	}
+	return changed
 }
 
 type requiredAdmission struct {
@@ -552,14 +547,14 @@ func (d *Session) refreshDeclarations(ctx context.Context, root string, build bo
 	if err := d.loader.FinalizeIndex(ctx, root, false); err != nil {
 		return err
 	}
-	named := slices.ContainsFunc(d.cfg.Selection.Roots, func(id manifest.NamedResource) bool { return id.Name != "" })
-	if named || d.cfg.Selection.Changed {
+	lookup := d.cfg.Selection.RestrictedApplicationLookup()
+	if lookup || d.cfg.Selection.Changed {
 		a := d.admission()
 		projected := a.entryProjected
 		if !a.entryBound.Load() && a.qualification != nil && len(a.entryTargets) == 0 {
-			projected = a.projectedEntry(named)
+			projected = a.projectedEntry(lookup)
 		}
-		patches := !named && a.projectedEntryPatches()
+		patches := !lookup && a.projectedEntryPatches()
 		if projected != a.entryProjected || patches != a.entryProjectedPatches {
 			a.entryProjected, a.entryProjectedPatches = projected, patches
 			a.publishEntry(nil, manifest.NamedResource{})
@@ -604,11 +599,14 @@ func (d *Session) Freeze(ctx context.Context) (*Result, error) {
 	d.preparation.Retire()
 	d.preparation = nil
 	d.request = selection.PrepareRequest{}
+	d.pathScratch = nil
+	d.sourceGroups = nil
 	d.result = result
 	return result, nil
 }
 
 type sourceLoad struct {
+	pass  *loader.LoadPass
 	owner manifest.NamedResource
 	work  *manifest.WorkRecord
 }

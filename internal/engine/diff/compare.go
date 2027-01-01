@@ -97,7 +97,7 @@ func prepareOutput(p *prepared, format Format) (preparedGroup, GroupResult, erro
 		nativeOutput
 	)
 
-	out := preparedGroup{subjects: p.Subjects}
+	var out preparedGroup
 	var kind outputKind
 	switch format {
 	case FormatDiff, FormatHTML:
@@ -123,16 +123,17 @@ func prepareOutput(p *prepared, format Format) (preparedGroup, GroupResult, erro
 		return out, GroupResult{}, fmt.Errorf("%s: %w", op, err)
 	}
 
+	if kind == jsonOutput {
+		out.changes = make([]Change, 0, p.changeCount)
+		for pair := range p.changes() {
+			out.changes = append(out.changes, pair.jsonChange(p.Subjects))
+		}
+		return out, GroupResult{}, nil
+	}
+	out.subjects = p.Subjects
 	if kind == lineOutput {
 		out.lines = prepareLines(p)
 		return out, lineInventory(out.lines, format), nil
-	}
-	if kind == jsonOutput {
-		out.changes = make([]Change, 0, len(p.Pairs))
-		for pair := range p.changes() {
-			out.changes = append(out.changes, pair.jsonChange())
-		}
-		return out, GroupResult{}, nil
 	}
 	var err error
 	out.native, err = p.native()
@@ -163,28 +164,19 @@ func (c *Comparison) nativeInventory() {
 }
 
 func (c *Comparison) Write(w io.Writer, names []Names) error {
-	if names == nil {
+	if names == nil && c.format != FormatJSON {
 		names = c.names()
 	}
 	e := encoder{Writer: w, Format: c.format}
 	switch c.format {
 	case FormatJSON:
-		groups := make([]diffGroup, len(c.Groups))
-		for i := range groups {
-			out := &c.output[i]
-			body, err := renderJSON(slices.Clone(out.changes), c.Groups[i].Suppressed, out.subjects)
-			if err != nil {
-				return err
-			}
-			groups[i] = diffGroup{Cluster: out.cluster, Added: out.added, Removed: out.removed, Body: body}
-		}
-		return e.diffGroups(groups)
+		return c.writeJSON(w)
 	case FormatDiff, FormatHTML:
 		var lines []lineChange
 		for i := range c.output {
-			group := slices.Clone(c.output[i].lines)
-			nameLines(group, names[i])
-			lines = append(lines, group...)
+			start := len(lines)
+			lines = append(lines, c.output[i].lines...)
+			nameLines(lines[start:], names[i])
 		}
 		return e.lines(lines)
 	case FormatHuman, FormatGitHub, FormatBrief, FormatGitLab, FormatGitea:

@@ -55,7 +55,7 @@ func TestResolve_RetainedConfiguration(t *testing.T) {
 				addOrigin(t, root, filepath.Join(remote, ".git"))
 				explicit = "trunk"
 			}
-			input, _, err := AdmitDirectory(t.Context(), root, "", manifest.WorkScope{})
+			input, _, err := Directories{}.Admit(t.Context(), root, "", manifest.WorkScope{})
 			assert.NoError(t, err)
 			location := input.FS.(*gittree.FS).Location()
 			assert.NoError(t, os.Remove(filepath.Join(root, ".git", "config")))
@@ -77,12 +77,12 @@ func TestResolve_RetainedConfiguration(t *testing.T) {
 
 func TestAdmitDirectory_ExplicitRootRetainsRepository(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	initRepoWithFile(t, root, "cluster/a.yaml", "body")
 	const url = "https://example.invalid/cluster.git"
 	addOrigin(t, root, url)
 	content := filepath.Join(root, "cluster")
-	input, scan, err := AdmitDirectory(t.Context(), content, content, manifest.WorkScope{})
+	input, scan, err := Directories{}.Admit(t.Context(), content, content, manifest.WorkScope{})
 	assert.NoError(t, err)
 	location := input.FS.(*gittree.FS).Location()
 	assert.Equal(t, scan, content)
@@ -96,7 +96,7 @@ func TestAdmitDirectory_ExplicitRootRetainsRepository(t *testing.T) {
 	body, err := fs.ReadFile(input.FS, "a.yaml")
 	assert.NoError(t, err)
 	assert.Equal(t, string(body), "body")
-	_, _, err = AdmitDirectory(t.Context(), root, content, manifest.WorkScope{})
+	_, _, err = Directories{}.Admit(t.Context(), root, content, manifest.WorkScope{})
 	if err == nil || !strings.Contains(err.Error(), "outside the source root") {
 		t.Fatalf("escaped scan was admitted: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestAdmitDirectory_ExplicitRootRetainsRepository(t *testing.T) {
 
 func TestResolvePaths_ReusesRoot(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	initRepoWithFile(t, root, "current/a.yaml", "current")
 	testutil.WriteFile(t, root, "original/a.yaml", "original")
 	for _, sameScan := range []bool{false, true} {

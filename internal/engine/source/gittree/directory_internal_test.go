@@ -160,7 +160,7 @@ func TestDirectory_SharedCaptureAndBaseline(t *testing.T) {
 
 func TestDirectory_NestedContentRoot(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, "content/deep/tracked.ignored", "tracked")
 	testutil.GitCommitAll(t, repo, "fixture", &git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@e"}})
@@ -204,7 +204,7 @@ func TestDirectory_NestedContentRoot(t *testing.T) {
 
 func TestDirectory_IndependentWorktrees(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.GitInit(t, root)
 	testutil.WriteFile(t, root, ".gitignore", "*.ignored\n")
 	for _, name := range []string{"noise.ignored", "nested/kept", "nested/noise.ignored", "pruned/kept"} {

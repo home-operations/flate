@@ -19,7 +19,6 @@ import (
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
-	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
 	"github.com/home-operations/flate/internal/engine/source/helmchart"
 	"github.com/home-operations/flate/internal/engine/source/oci"
@@ -110,9 +109,7 @@ func (r *Invocation) initialize(ctx context.Context) error {
 		r.releaseNetwork = cfg.Network.Close
 	}
 	cfg.GitTransports = maps.Clone(cfg.GitTransports)
-	if _, err := sourcegit.NewClient(
-		sourcegit.ClientConfig{Transports: cfg.GitTransports, Network: cfg.Network},
-	); err != nil {
+	if _, err := cfg.GitTransports.ValidatedSchemes(); err != nil {
 		return err
 	}
 	if cfg.Cache == nil {
@@ -354,23 +351,23 @@ func (r *Invocation) recordFailure(i int, err error) {
 }
 
 func (r *Invocation) constructTrees(ctx context.Context) error {
-	constructionRound := 0
+	// Both sides need a fresh comparison when either side of a cluster advances.
 	requalify := map[manifest.ClusterID]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := r.qualifyConstructionReaders(ctx, constructionRound, requalify); err != nil {
+		if err := r.qualifyConstructionReaders(ctx, requalify); err != nil {
 			return err
 		}
-		clear(requalify)
 		for i := range r.results {
 			o := r.results[i].Orchestrator
-			if o != nil && o.session != nil {
+			if o != nil && o.session != nil && (len(requalify) == 0 || requalify[o.cfg.ID.Cluster]) {
 				r.wg.Go(func() { r.prepareSession(ctx, i) })
 			}
 		}
 		r.wg.Wait()
+		clear(requalify)
 		for i := range r.results {
 			o := r.results[i].Orchestrator
 			if o != nil && o.session != nil && o.preparation == nil {
@@ -380,18 +377,16 @@ func (r *Invocation) constructTrees(ctx context.Context) error {
 		if len(requalify) == 0 {
 			return nil
 		}
-		constructionRound++
 	}
 }
 
 func (r *Invocation) qualifyConstructionReaders(
 	ctx context.Context,
-	constructionRound int,
 	requalify map[manifest.ClusterID]bool,
 ) error {
 	for i := range r.results {
 		current := r.results[i].Orchestrator
-		if current == nil || constructionRound != 0 && !requalify[current.cfg.ID.Cluster] {
+		if current == nil || len(requalify) != 0 && !requalify[current.cfg.ID.Cluster] {
 			continue
 		}
 		if err := r.qualifyReaders(ctx, i); err != nil {
@@ -505,7 +500,9 @@ func (r *Invocation) prepareSession(ctx context.Context, i int) {
 			pending, materializers := o.session.PendingSources(), o.session.PendingMaterializers()
 			advanced = advanced || len(pending) != 0 || len(materializers) != 0
 			dispatcher := constructionDispatcher{controller: o.src, controllers: &o.controllers}
+			o.loader.Dispatching = true
 			failure = dispatcher.run(ctx, pending, materializers, o.tasks)
+			o.loader.Dispatching = false
 			o.configureControllers()
 		}
 	}
@@ -575,24 +572,6 @@ func (r *Invocation) stopDeclarationFailures(i, j int, found bool, err error) {
 	}
 }
 
-func (o *Orchestrator) declarationChildren(
-	other *Orchestrator,
-	base, head *store.Store,
-) [2]map[manifest.NamedResource]store.Child {
-	var prepared [2]map[manifest.NamedResource]store.Child
-	for side, st := range [2]*store.Store{base, head} {
-		if st == nil {
-			continue
-		}
-		owner := o
-		if owner.store != st {
-			owner = other
-		}
-		prepared[side] = owner.promotionChildren()
-	}
-	return prepared
-}
-
 func (o *Orchestrator) promotionChildren() map[manifest.NamedResource]store.Child {
 	var prepared map[manifest.NamedResource]store.Child
 	builders := map[manifest.NamedResource]bool{}
@@ -655,7 +634,10 @@ func (r *Invocation) installAdmission(ctx context.Context) {
 			continue
 		}
 		r.wg.Go(func() {
-			failure := o.completeBootstrap(ctx)
+			failure := o.loader.FinishInputComparisons(ctx)
+			if failure == nil {
+				failure = o.completeBootstrap(ctx)
+			}
 			if failure == nil {
 				failure = o.prepareInvocation(ctx)
 			}
@@ -728,12 +710,7 @@ func prepareTreeChanges(ctx context.Context, tree *Tree, changes map[[2]*store.S
 	return nil
 }
 
-func prepareTreeInputs(
-	ctx context.Context,
-	trees []Tree,
-	admitted map[string]*store.SourceArtifact,
-	cfg *Config,
-) error {
+func prepareTreeInputs(ctx context.Context, trees []Tree, cfg *Config) error {
 	if cfg.RecordWork || slog.Default().Enabled(ctx, slog.LevelDebug) {
 		for i := range trees {
 			tree := &trees[i]
@@ -741,6 +718,7 @@ func prepareTreeInputs(
 			tree.work.Init(&manifest.WorkKey{Tree: tree.ID, Source: manifest.BootstrapSourceID}, trees[0].work.Scope())
 		}
 	}
+	admitted := baseline.Directories{}
 	for i := range trees {
 		if err := trees[i].prepareInput(ctx, admitted); err != nil {
 			return err
@@ -775,7 +753,7 @@ func excludeTreeInputs(trees []Tree, directory string) {
 	}
 }
 
-func (tr *Tree) prepareInput(ctx context.Context, admitted map[string]*store.SourceArtifact) error {
+func (tr *Tree) prepareInput(ctx context.Context, admitted baseline.Directories) error {
 	if tr.Input == nil {
 		scan := cmp.Or(tr.Path, tr.RepoRoot)
 		if scan == "" {
@@ -784,16 +762,11 @@ func (tr *Tree) prepareInput(ctx context.Context, admitted map[string]*store.Sou
 				err: manifest.NewError(manifest.ErrInput, nil, "tree path is required"),
 			}
 		}
-		input, path, err := baseline.AdmitDirectory(ctx, scan, tr.RepoRoot, tr.work.Scope())
+		input, path, err := admitted.Admit(ctx, scan, tr.RepoRoot, tr.work.Scope())
 		if err != nil {
 			return &treeError{id: tr.ID, err: err}
 		}
 		tr.Input, tr.Path = input, path
-		if previous := admitted[input.LocalPath]; previous != nil {
-			tr.Input = previous
-		} else {
-			admitted[input.LocalPath] = input
-		}
 	}
 	if tr.Input.FS == nil || tr.Input.LocalPath == "" {
 		return &treeError{

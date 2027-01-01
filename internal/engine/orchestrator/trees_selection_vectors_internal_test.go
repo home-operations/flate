@@ -528,8 +528,8 @@ func hotSelectionPreparations() map[string]map[manifest.WorkKey]manifest.WorkCou
 			),
 			selectionPreparationKey(manifest.NamedResource{}, manifest.BootstrapSourceID): preparationCounts(
 				6,
-				18,
-				21,
+				12,
+				16,
 				2,
 			),
 			selectionPreparationKey(manifest.BootstrapSourceID, manifest.BootstrapSourceID): preparationCounts(

@@ -98,7 +98,7 @@ func (r *ReadSet) ListProductionCandidates(
 	r.activateProducers()
 	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int { return a.Named().Compare(b.Named()) })
 	missing := len(objects)
-	for captured := r.inputs; captured != nil; captured = captured.next {
+	for captured := r.inputs; missing > 0 && captured != nil; captured = captured.next {
 		if _, found := slices.BinarySearchFunc(
 			objects,
 			captured.Ref.NamedResource,
@@ -109,7 +109,7 @@ func (r *ReadSet) ListProductionCandidates(
 			missing--
 		}
 	}
-	r.reserve(max(0, missing))
+	r.reserve(missing)
 	out := objects[:0]
 	for _, object := range objects {
 		if obj := r.GetObject(object.Named()); obj != nil {

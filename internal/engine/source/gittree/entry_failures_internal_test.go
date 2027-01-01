@@ -145,7 +145,7 @@ func testNewEntryPolicySizeErrors(t *testing.T) {
 func TestGitView_MissingCommit(t *testing.T) {
 	t.Parallel()
 	view := &gitView{newStorer: func() storer.EncodedObjectStorer { return memory.NewStorage() }}
-	_, err := view.walk(t.Context(), plumbing.ZeroHash)
+	_, err := view.walk(t.Context(), nil)
 	assert.Equal(t, errors.Is(err, plumbing.ErrObjectNotFound), true)
 	assert.Equal(t, strings.HasPrefix(err.Error(), "read commit "), true)
 	assert.Equal(t, view.storer.Load() != nil, true)
@@ -154,7 +154,7 @@ func TestGitView_MissingCommit(t *testing.T) {
 func testNewEntryPolicyLocalPermissionDiagnostic(t *testing.T) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, ".sourceignore", "ignored/\n")
 	testutil.WriteFile(t, root, "denied/file", "file")
 	ignore, denied := filepath.Join(root, ".sourceignore"), filepath.Join(root, "denied")

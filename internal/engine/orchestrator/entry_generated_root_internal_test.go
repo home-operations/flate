@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -303,4 +304,81 @@ func overlappingInstance(t *testing.T, dir string) string {
 		dir + "/flux-instance/kustomization.yaml": manifesttest.Resources("resources.yaml"),
 		dir + "/flux-instance/resources.yaml":     manifesttest.YAML(rule),
 	})
+}
+
+func TestRenderTrees_ScopedGeneratedRelease(t *testing.T) {
+	t.Parallel()
+	generator := artifactWorkGenerator("{app}")
+	generator.Spec.PathPattern = "@repo/kube/apps/{namespace}/{app}"
+	output := &generator.Spec.OutputArtifacts[0]
+	output.Namespace = "{namespace}"
+	output.Copy[0].From, output.Copy[0].To = generator.Spec.PathPattern+"/**", "@artifact/"
+	bootstrap := manifesttest.KustomizationFrom("apps", "sync", "./kube/apps", manifesttest.GitSource("", "missing"))
+	files := map[string]string{
+		"kube/bootstrap.yaml":      manifesttest.YAML(bootstrap),
+		"kube/apps/generator.yaml": manifesttest.YAML(generator),
+		"chart/Chart.yaml":         manifesttest.ChartMetadata("site", "1.0.0"),
+		"chart/templates/cm.yaml":  inlineChartTemplate("{{ .Values.value }}"),
+	}
+	selected := testutil.HelmReleaseID("team", "site")
+	other := testutil.HelmReleaseID("infra", "other")
+	values := []string{"before", "after"}
+	trees := make([]Tree, len(values))
+	for side, value := range values {
+		apps := []manifest.NamedResource{selected, other}
+		resources := make([]string, 1, len(apps)+1)
+		resources[0] = "generator.yaml"
+		for _, app := range apps {
+			dir := app.Namespace + "/" + app.Name
+			resources = append(resources, dir+"/ks.yaml")
+			src := kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: app.Name}
+			owner := manifesttest.KustomizationFrom(app.Namespace, app.Name, "./app", src)
+			owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"APP": app.Name}}
+			release := testutil.HelmRelease(app.Name, app.Namespace, "chart", manifest.BootstrapSourceID)
+			payload := "${APP}"
+			if app == selected {
+				payload += "-" + value
+			}
+			release.Spec.Values = manifesttest.JSON(map[string]string{"value": payload})
+			files["kube/apps/"+dir+"/ks.yaml"] = manifesttest.YAML(owner)
+			files["kube/apps/"+dir+"/app/kustomization.yaml"] = manifesttest.Resources("release.yaml")
+			files["kube/apps/"+dir+"/app/release.yaml"] = manifesttest.YAML(release)
+		}
+		files["kube/apps/kustomization.yaml"] = manifesttest.Resources(resources...)
+		root, _ := testutil.TaggedTree(t, scopeOrigin, "base", files)
+		trees[side] = Tree{
+			ID:       manifest.TreeID{Cluster: ".", Side: manifest.TreeSide(side)},
+			RepoRoot: root, Path: filepath.Join(root, "kube"), SelfURLs: []string{scopeOrigin},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		inputs []Tree
+		filter manifest.NamedResource
+	}{
+		{"build", trees[1:], selected},
+		{"diff", trees, selected},
+		{"namespace", trees, testutil.HelmReleaseID(selected.Namespace, "")},
+		{"kind", trees, testutil.HelmReleaseID("", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runs, err := renderTreesForTest(t.Context(), t, tc.inputs, Config{
+				Concurrency: 2, RecordWork: true,
+				Selection: selection.Request{Changed: len(tc.inputs) == 2, Roots: []manifest.NamedResource{tc.filter}},
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, len(runs), len(tc.inputs))
+			for _, run := range runs {
+				assert.NoError(t, run.Err)
+				sibling := testutil.KustomizationID(other.Namespace, other.Name)
+				assert.Equal(t, workCounts(run.Result.Work, sibling, manifest.WorkKustomize).Attempts, uint64(0))
+				docs := outputByParent(run.Result.Manifests)[selected]
+				assert.FatalIf(t, len(docs) != 1, "expected %s, got %v", selected, docs)
+				assert.Diff(t, docs[0]["data"], map[string]any{
+					"version": "1.0.0", "release": selected.Name, "payload": selected.Name + "-" + values[run.ID.Side],
+				})
+			}
+		})
+	}
 }

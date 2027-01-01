@@ -161,7 +161,7 @@ func sameAdmissionReference(a, b *Declaration) bool {
 		return true
 	}
 	return a != nil && b != nil && a.InputPath == b.InputPath && a.Ordinal == b.Ordinal &&
-		SameAdmissionChild(new(a.child()), new(b.child()))
+		SameAdmissionChild(a.child(), b.child())
 }
 
 func (r *ReadSet) matchEmissionQueries(observations *emissionObservations) bool {

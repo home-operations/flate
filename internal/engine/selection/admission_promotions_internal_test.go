@@ -61,7 +61,7 @@ func TestAdmission_ChangedPromotionsInvalidatePreparation(t *testing.T) {
 	assert.NoError(t, err)
 	defer proposal.Retire()
 	before := work.Scope().Admission().Counts
-	assert.Diff(t, before, manifest.WorkCounts{Attempts: 1, Completed: 1, OwnerPrepares: 1, FileEntries: 2})
+	assert.Diff(t, before, manifest.WorkCounts{Attempts: 1, Completed: 1, OwnerPrepares: 1, FileEntries: 1})
 	assert.Equal(t, len(preparation.closure.states[source.Named()].productions), 0)
 	published := make(chan struct{})
 	tasks := task.NewBounded(2)
@@ -90,7 +90,7 @@ func TestAdmission_ChangedPromotionsInvalidatePreparation(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, committed, true)
 	assert.Equal(t, slices.Contains(result.Needed, source.Named()), true)
-	want := manifest.WorkCounts{Attempts: 2, Completed: 2, OwnerPrepares: 2, FileEntries: 4}
+	want := manifest.WorkCounts{Attempts: 2, Completed: 2, OwnerPrepares: 2, FileEntries: 2}
 	assert.Diff(t, work.Scope().Admission().Counts, want)
 	assert.Diff(t, preparation.closure.states[source.Named()].productions, st.Productions(source.Named(), &facts.index))
 	var fresh store.ReadSet

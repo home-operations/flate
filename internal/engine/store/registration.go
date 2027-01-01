@@ -133,7 +133,8 @@ func (sh *shard) admitAbsenceLocked(id manifest.NamedResource, kind facet, admis
 	head.generation.Store(generation)
 	for _, chain := range [2]*registration{first, head.watch} {
 		for cell := chain; cell != nil; cell = cell.next.Load() {
-			if cell.generation.Load() != 0 {
+			if cell.generation.Load() != 0 || cell.absent.Ref.Name != id.Name ||
+				kind == bucketFacet && cell.owner == admission {
 				continue
 			}
 			matches := cell.absent.Ref.NamedResource == id && cell == cell.absent.cell(kind)
@@ -143,7 +144,7 @@ func (sh *shard) admitAbsenceLocked(id manifest.NamedResource, kind facet, admis
 				matches = details != nil && details.inventory != nil &&
 					cell == &details.inventory[kindShardIndex(id.Kind)]
 			}
-			if matches && (kind != bucketFacet || cell.owner != admission) {
+			if matches {
 				cell.generation.Store(generation)
 				sh.queue(head)
 			}
@@ -200,12 +201,14 @@ func (sh *shard) enqueueLocked(head authority) authority {
 }
 
 func (sh *shard) queue(head *registrationHead) {
-	if (head.first.Load() != nil || head.detached.Load()) && head.pending.CompareAndSwap(false, true) {
-		for {
-			head.next = sh.pending.Load()
-			if sh.pending.CompareAndSwap(head.next, head) {
-				return
-			}
+	if head.pending.Load() || head.first.Load() == nil && !head.detached.Load() ||
+		!head.pending.CompareAndSwap(false, true) {
+		return
+	}
+	for {
+		head.next = sh.pending.Load()
+		if sh.pending.CompareAndSwap(head.next, head) {
+			return
 		}
 	}
 }
@@ -261,7 +264,7 @@ func (r *ReadSet) activate(input *Input, kind facet, generation uint64) {
 	if slot != nil {
 		slot.Store(cell)
 	}
-	cell.link()
+	cell.linkLocked()
 	if kind == reconciliationFacet && cell.head.stamp() != generation {
 		r.invalid.Store(true)
 		sh.queue(cell.head)
@@ -269,14 +272,9 @@ func (r *ReadSet) activate(input *Input, kind facet, generation uint64) {
 	sh.mu.RUnlock()
 }
 
-func (c *registration) link() {
-	for {
-		first := c.head.first.Load()
-		c.next.Store(first)
-		if c.head.first.CompareAndSwap(first, c) {
-			return
-		}
-	}
+// The shard read lock keeps admission and sweep from reaching the link before next is set.
+func (c *registration) linkLocked() {
+	c.next.Store(c.head.first.Swap(c))
 }
 
 func (c *registration) retain() {
@@ -286,17 +284,17 @@ func (c *registration) retain() {
 }
 
 func (c *registration) current() bool {
-	if c == nil || c.head == nil {
+	if c.head == nil {
 		return true
+	}
+	if c.absent != nil {
+		return c.consumed.Load() || c.generation.Load() == 0
 	}
 	if !c.demandCurrent() {
 		return false
 	}
 	if c.consumed.Load() {
 		return true
-	}
-	if c.absent != nil {
-		return c.generation.Load() == 0
 	}
 	if c.head.result != nil {
 		return c.head.stamp() == c.generation.Load()
@@ -323,7 +321,7 @@ func (in *Input) objectCurrent() bool {
 }
 
 func (in *Input) supportCurrent() bool {
-	if !in.production.Load().current() {
+	if cell := in.production.Load(); cell != nil && !cell.current() {
 		return false
 	}
 	details := in.details.Load()
@@ -341,7 +339,7 @@ func (in *Input) supportCurrent() bool {
 		}
 	}
 	for i := range details.cells {
-		if !details.cells[i].Load().current() {
+		if cell := details.cells[i].Load(); cell != nil && !cell.current() {
 			return false
 		}
 	}
@@ -354,7 +352,7 @@ func (in *Input) sourceCurrent() bool {
 		return true
 	}
 	for kind := contentFacet; kind <= originFacet; kind++ {
-		if !in.cell(kind).current() {
+		if cell := details.slot(kind).Load(); cell != nil && !cell.current() {
 			return false
 		}
 	}
@@ -363,7 +361,7 @@ func (in *Input) sourceCurrent() bool {
 
 func (in *Input) productionCurrent() bool {
 	cell := in.cell(producerFacet)
-	if !in.cell(objectFacet).current() {
+	if !in.object.current() {
 		return false
 	}
 	return cell == nil || cell.head == nil ||
@@ -429,6 +427,12 @@ func (r *ReadSet) bindingCurrent(in *Input) bool {
 		(support == nil || support.Ref.NamedResource == r.id || support.productionCurrent())
 }
 
+func (c *registration) queueSweep() {
+	if c != nil && c.head != nil {
+		c.head.shard.queue(c.head)
+	}
+}
+
 // Retire releases only this execution's subscriptions at the next boundary.
 func (r *ReadSet) Retire() {
 	if r == nil || r.retired.Swap(true) {
@@ -440,19 +444,15 @@ func (r *ReadSet) Retire() {
 			details.gates = nil
 			if details.inventory != nil {
 				for i := range details.inventory {
-					cell := &details.inventory[i]
-					cell.head.shard.queue(cell.head)
+					details.inventory[i].queueSweep()
 				}
 			}
-		}
-		for kind := objectFacet; kind <= reconciliationFacet; kind++ {
-			cell := input.cell(kind)
-			if cell == nil || cell.head == nil {
-				continue
+			for i := range details.cells {
+				details.cells[i].Load().queueSweep()
 			}
-			sh := cell.head.shard
-			sh.queue(cell.head)
 		}
+		input.object.queueSweep()
+		input.production.Load().queueSweep()
 	}
 }
 
@@ -526,17 +526,15 @@ func sweepRegistrations(
 	requeue := false
 	for cell := first; cell != nil; {
 		next := cell.next.Load()
-		generation := cell.generation.Load()
 		consumed := cell.consumed.Load()
-		changed := !cell.demandCurrent()
-		if cell.absent == nil {
-			changed = changed || !consumed && generation != cutoff
-		} else {
-			changed = changed || generation != 0 && generation <= cutoff
-		}
 		// Consumption MUST keep the demand observation live after releasing the declaration stamp.
 		if !cell.owner.retired.Load() && (!consumed || cell.absent == nil && cell.demand.Load() != 0) {
-			requeue = deliverRegistrationChange(cell, changed, deliver, yield) || requeue
+			generation := cell.generation.Load()
+			changed := !consumed && generation != cutoff
+			if cell.absent != nil {
+				changed = generation != 0 && generation <= cutoff
+			}
+			requeue = deliverRegistrationChange(cell, changed || !cell.demandCurrent(), deliver, yield) || requeue
 			if live == nil {
 				live = cell
 			} else {

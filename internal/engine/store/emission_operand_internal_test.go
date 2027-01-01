@@ -34,8 +34,12 @@ func TestRecordEmitted_PackageOperandFollowsProducer(t *testing.T) {
 			changed.Path = "after"
 			s.RecordEmitted(applier.Named(), &Emission{Children: []Child{{Obj: changed}}, Complete: true}, nil)
 			assert.Equal(t, s.GetObject(seed.Named()), manifest.BaseManifest(changed))
+			representative, _ := s.Lookup(seed.Named())
+			assert.Equal(t, representative, manifest.BaseManifest(changed))
 			s.RecordEmitted(applier.Named(), &Emission{Complete: true}, nil)
 			assert.Equal(t, s.GetObject(seed.Named()), nil)
+			representative, _ = s.Lookup(seed.Named())
+			assert.Equal(t, representative, nil)
 			assert.Equal(t, s.GetObject(applier.Named()), nil)
 		})
 	}

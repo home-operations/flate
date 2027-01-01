@@ -147,7 +147,7 @@ func (r *sourceRun) publishSource(tb testing.TB, origin *ChartOrigin, status int
 	}
 	registryCredentials(tb, r.plan, ref.Host())
 	key := path.Join(distributionRoot, ref.Repository, manifestRoute, ref.Reference)
-	response := testfixture.Response{Host: ref.Host(), Method: http.MethodHead, Path: key, Status: status}
+	response := testfixture.Response{Host: ref.Host(), Method: http.MethodGet, Path: key, Status: status}
 	if status == 0 {
 		response.Error = "connection-reset"
 	} else {
@@ -159,12 +159,10 @@ func (r *sourceRun) publishSource(tb testing.TB, origin *ChartOrigin, status int
 	case http.StatusNotFound:
 		return fmt.Sprintf("resolve %s: %s: not found", ref.Reference, ref.String())
 	case http.StatusForbidden:
-		response.Method = http.MethodGet
-		r.plan.Schema.Transport = append(r.plan.Schema.Transport, response)
 		return "machine credential acquisition failed"
 	default:
 		endpoint := url.URL{Scheme: "https", Host: ref.Host(), Path: key}
-		return fmt.Sprintf("resolve %s: Head %q: connection reset by peer", ref.Reference, endpoint.String())
+		return fmt.Sprintf("resolve %s: Get %q: connection reset by peer", ref.Reference, endpoint.String())
 	}
 }
 

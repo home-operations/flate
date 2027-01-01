@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"io/fs"
 	"iter"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ type parsedSource struct {
 
 	// The binding keeps parsedSource within the inline map element limit.
 	binding  *parsedBinding
-	walks    factMap[physicalContext, physicalWalk]
+	walks    factMap[graphContext, physicalWalk]
 	loads    factMap[loadContext, loadFacts]
 	hydrated factMap[occurrenceID, store.Child]
 }
@@ -85,6 +86,7 @@ type parsedDocument struct {
 }
 
 type physicalWalk struct {
+	sourceRoot    string
 	cached        *cachedWalk
 	visits        []graphVisit
 	inputs        []walkInput
@@ -93,14 +95,9 @@ type physicalWalk struct {
 }
 
 type walkInput struct {
-	path   string
-	listed bool
-}
-
-type physicalContext struct {
-	graphContext
-
-	sourceRoot, prefix, localBase string
+	path           string
+	listed         bool
+	mountDependent bool
 }
 
 type (
@@ -146,7 +143,7 @@ func (l *Loader) sourceFacts(root string) parsedSource {
 	}
 	source := parsedSource{
 		binding:  new(binding),
-		walks:    factMap[physicalContext, physicalWalk]{values: map[physicalContext]physicalWalk{}},
+		walks:    factMap[graphContext, physicalWalk]{values: map[graphContext]physicalWalk{}},
 		loads:    factMap[loadContext, loadFacts]{values: map[loadContext]loadFacts{}},
 		hydrated: factMap[occurrenceID, store.Child]{values: map[occurrenceID]store.Child{}},
 	}
@@ -169,6 +166,9 @@ func (l *Loader) ParsedInputs() *ParsedInputs {
 		compact: l.documents.compact,
 	}
 	for root := range l.documents.artifacts {
+		if !l.documents.unshadowed(root) {
+			continue
+		}
 		source := l.snapshotSource(root)
 		inputs.sources[root] = source
 	}
@@ -198,6 +198,27 @@ func (d *document) hasParsedFacts() bool {
 func (d *document) hasObservations() bool {
 	declared := d.declarations != nil || d.declarationsData != nil
 	return d.searched || d.pathState != pathUnknown || d.decodeErr != nil || declared
+}
+
+// A nested mount can hide admissions and change which declaration an edge reaches.
+func (p *ParsedInputs) visible(r *documentReader) *ParsedInputs {
+	if p == nil || p.compact != r.compact {
+		return nil
+	}
+	if len(r.views) <= 1 {
+		return p
+	}
+	result := p
+	for root := range p.sources {
+		if r.views[root] == nil || r.unshadowed(root) {
+			continue
+		}
+		if result == p {
+			result = &ParsedInputs{sources: maps.Clone(p.sources), compact: p.compact}
+		}
+		delete(result.sources, root)
+	}
+	return result
 }
 
 func (s *parsedDocuments) lookup(file string) *parsedDocument {
@@ -318,6 +339,46 @@ func (r documentReader) restore(file string) {
 		cached.parsed, cached.projection, cached.deferred = doc, doc.projection, doc.deferred
 		r.cache[file] = cached
 	}
+}
+
+// The same checkout can be mounted twice. Only authored objects share an origin.
+// Traversal, owner substitutions and admission MUST stay relative to each mount.
+func (r *documentReader) borrowCheckoutCensus(file string) {
+	root := r.mountedRoot(file)
+	alias := r.artifacts[root]
+	if root == r.bootstrap || !alias.CheckoutView() || alias.LocalRoot != r.bootstrap {
+		return
+	}
+	view, ok := r.views[root].(*gittree.FS)
+	checkout := r.artifacts[r.bootstrap]
+	if !ok || r.views[r.bootstrap] != view || !checkout.CheckoutView() || !checkout.Available() || !alias.Available() ||
+		alias.Content != checkout.Content || alias.Digest != checkout.Digest {
+		return
+	}
+	prior := r.cache[alias.OriginPath(file)]
+	if !prior.loaded || prior.sourceRoot != r.bootstrap || prior.coverage != r.intent ||
+		prior.unprepared || prior.decodeErr != nil || len(prior.objects) == 0 {
+		return
+	}
+	if !r.skipDeclarations &&
+		(prior.declarations == nil || prior.declarations.limited || prior.declarations.err != nil) {
+		return
+	}
+	for i := range prior.objects {
+		child := &prior.objects[i]
+		if child.fact == nil || child.fact.Declaration.Source != r.bootstrap || child.outcome.Err != nil ||
+			r.eager != (child.fact.object != nil) {
+			return
+		}
+	}
+	cached := r.cache[file]
+	cached.objects = cloneInputObjects(prior.objects)
+	if !r.skipDeclarations {
+		cached.declarations, cached.declarationsData = prior.declarations, nil
+	}
+	cached.sourceRoot, cached.coverage, cached.possible = root, prior.coverage, prior.possible
+	cached.parsed = nil
+	r.cache[file] = cached
 }
 
 func cloneInputObjects(objects []parsedObject) []parsedObject {
@@ -562,7 +623,7 @@ func (m *factMap[K, V]) uniqueEntries(yield func(K, factValue[V]) bool) {
 	}
 }
 
-func (s *parsedSource) walk(key *physicalContext) (physicalWalk, bool) {
+func (s *parsedSource) walk(key *graphContext) (physicalWalk, bool) {
 	walk, known, imported := s.walks.get(*key)
 	walk.imported = walk.imported || imported
 	return walk, known
@@ -618,7 +679,7 @@ func (l *Loader) snapshotSource(root string) parsedSource {
 }
 
 func (s *parsedSource) retainNativeFacts() {
-	walks := factMap[physicalContext, physicalWalk]{values: map[physicalContext]physicalWalk{}}
+	walks := factMap[graphContext, physicalWalk]{values: map[graphContext]physicalWalk{}}
 	for key, entry := range s.walks.entries() {
 		if !entry.imported && !entry.value.imported {
 			walks.values[key] = entry.value

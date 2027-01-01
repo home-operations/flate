@@ -59,10 +59,13 @@ func testGitViewSparseBodyReadsCase(t *testing.T, size *struct {
 	)
 
 	reads.Reset()
-	warnings, err := g.walk(t.Context(), fixture.Base)
+	trees := TreeEntries{tree.Hash: tree.Entries}
+	warnings, err := g.walk(t.Context(), trees)
 	assert.NoError(t, err)
 	assert.Equal(t, len(warnings), 0)
-	assert.FatalIf(t, reads.Metadata.Load() == 0 || reads.Bodies.Load() != 0, "%s", "walk opened a blob Reader")
+	// Only the commit and its direct subtrees need decoding.
+	assert.Equal(t, reads.Metadata.Load(), int64(1+len(tree.Entries)))
+	assert.Equal(t, reads.Bodies.Load(), int64(0))
 
 	t.Logf(
 		"walk metadata=%d bodies=%d large=%d",
@@ -74,12 +77,15 @@ func testGitViewSparseBodyReadsCase(t *testing.T, size *struct {
 	cancel()
 	_, err = input.SourcePolicy(canceled)
 	assert.Equal(t, err, context.Canceled)
-	options := ViewOptions{Mode: Source, Current: input, Ignore: "sibling/input.yaml\n"}
+	options := ViewOptions{Mode: Source, Current: input, Trees: trees, Ignore: "sibling/input.yaml\n"}
 	_, _, _, err = options.refreshCurrent(canceled, plumbing.ZeroHash)
 	assert.Equal(t, err, context.Canceled)
 
 	reads.Reset()
-	assert.NoError(t, g.shape(t.Context(), new(ViewOptions{Mode: Source, Ignore: "future.yaml\n"}), input))
+	names := sortedPaths(g.nodes)
+	g.list(names)
+	source := ViewOptions{Mode: Source, Ignore: "future.yaml\n"}
+	assert.NoError(t, g.shape(t.Context(), &source, input, names))
 	assert.Equal(t, input.policy.Match("future.yaml", false), true)
 	count := 0
 	assert.NoError(t, fs.WalkDir(input, ".", func(_ string, entry fs.DirEntry, err error) error {
@@ -123,8 +129,9 @@ func testGitViewSparseBodyReadsCase(t *testing.T, size *struct {
 
 	prepared := &FS{view: g, policy: matcher}
 	reads.Reset()
-	assert.NoError(t, g.shape(canceled, &options, prepared))
+	assert.NoError(t, g.shape(canceled, &options, prepared, sortedPaths(g.nodes)))
 	assert.Equal(t, prepared.policy, matcher)
+	assert.Equal(t, g.refresh.Trees == nil, true)
 	_, err = fs.Stat(prepared, "sibling/input.yaml")
 	assert.Equal(t, errors.Is(err, fs.ErrNotExist), true)
 	assert.Equal(t, reads.Bodies.Load(), int64(0))

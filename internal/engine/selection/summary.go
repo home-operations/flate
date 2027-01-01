@@ -33,12 +33,26 @@ func (s *Snapshot) UnchangedDeclarations(request Request) iter.Seq[manifest.Base
 			side.reads.Init(s.Store, manifest.BootstrapSourceID, nil)
 			defer side.reads.Retire()
 		}
-		for id := range s.Index.Files() {
-			if !id.KindInfo().Render || id.ReportHidden() {
+		side.unchangedFiles(func(id manifest.NamedResource) bool {
+			return id.KindInfo().Render && !id.ReportHidden()
+		})(yield)
+	}
+}
+
+func (s *selectionSide) unchangedFiles(include func(manifest.NamedResource) bool) iter.Seq[manifest.BaseManifest] {
+	return func(yield func(manifest.BaseManifest) bool) {
+		if s.run.Index == nil {
+			return
+		}
+		for id := range s.run.Index.Records {
+			if !include(id) || s.run.Store.GetObject(id) != nil {
 				continue
 			}
-			record, _ := s.Index.Lookup(id)
-			if object := side.unchangedDeclaration(id, &record); object != nil && !yield(object) {
+			record := s.run.Index.Records[id]
+			if record.File == "" {
+				continue
+			}
+			if obj := s.unchangedDeclaration(id, &record); obj != nil && !yield(obj) {
 				return
 			}
 		}

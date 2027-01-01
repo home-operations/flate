@@ -509,16 +509,8 @@ func assertExcludedOrderingPreparation(t *testing.T, side Rendered, broken, pers
 	chart := manifest.NamedResource{
 		Group: manifest.SourceDomain, Kind: manifest.KindHelmChart, Namespace: "flux-system", Name: "shared-chart",
 	}
-	prepares := excludedOrderingPreparations(side, persistent)
+	prepares := excludedOrderingPreparations(side, broken, persistent)
 	if broken {
-		entryPreparation := manifest.WorkCounts{
-			Attempts: 3, Completed: 3, OwnerPrepares: 3, RawKeyPrepares: 2, FileEntries: 13,
-		}
-		prepares[manifest.WorkKey{
-			Tree: side.ID, Owner: testutil.KustomizationID("\x00", "."),
-			Source: manifest.BootstrapSourceID, Phase: manifest.WorkPreparation,
-		}] = entryPreparation
-
 		source := manifest.NamedResource{
 			Group:     manifest.SourceDomain,
 			Kind:      manifest.KindOCIRepository,
@@ -621,7 +613,7 @@ func assertGeneratedValues(t *testing.T, o *Orchestrator, generatedName string) 
 	return generatedName
 }
 
-func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.WorkKey]manifest.WorkCounts {
+func excludedOrderingPreparations(side Rendered, broken, persistent bool) map[manifest.WorkKey]manifest.WorkCounts {
 	entry := testutil.KustomizationID("\x00", ".")
 	selectedKS := testutil.KustomizationID("flux-system", "selected")
 	alias := manifest.NamedResource{
@@ -630,9 +622,16 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 		Namespace: "flux-system",
 		Name:      "shared",
 	}
-	bootstrapKeys, entryKeys, selectedKeys := uint64(4), uint64(2), uint64(6)
+	entryAttempts := uint64(2)
+	if broken {
+		entryAttempts++
+	}
+	bootstrapKeys, selectedKeys := uint64(4), uint64(6)
+	var entryWalkFiles, entryWalkEdges uint64
 	if !persistent {
-		bootstrapKeys, entryKeys, selectedKeys = 2, 2, 4
+		bootstrapKeys, selectedKeys = 2, 4
+		// Without recorded inputs, failure checks revisit both recipes and the four Flux files.
+		entryWalkFiles, entryWalkEdges = 6, 5
 	}
 	prepares := map[manifest.WorkKey]manifest.WorkCounts{
 		{Tree: side.ID, Source: manifest.BootstrapSourceID, Phase: manifest.WorkPreparation}: {
@@ -640,8 +639,8 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 			Completed:      6,
 			OwnerPrepares:  6,
 			RawKeyPrepares: bootstrapKeys,
-			FileEntries:    180,
-			ReaderEdges:    36,
+			FileEntries:    153 + entryWalkFiles,
+			ReaderEdges:    31 + entryWalkEdges,
 		},
 		{Tree: side.ID, Source: alias, Phase: manifest.WorkPreparation}: {FileEntries: 10, ReaderEdges: 7},
 		{
@@ -658,7 +657,11 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 			ReaderEdges:   7,
 		},
 		{Tree: side.ID, Owner: entry, Source: manifest.BootstrapSourceID, Phase: manifest.WorkPreparation}: {
-			Attempts: 2, Completed: 2, OwnerPrepares: 2, RawKeyPrepares: entryKeys, FileEntries: 13,
+			Attempts:       entryAttempts,
+			Completed:      entryAttempts,
+			OwnerPrepares:  entryAttempts,
+			RawKeyPrepares: 2,
+			FileEntries:    11,
 		},
 		{Tree: side.ID, Owner: selectedKS, Source: alias, Phase: manifest.WorkPreparation}: {
 			Attempts: 3, Completed: 3, OwnerPrepares: 3, RawKeyPrepares: selectedKeys, ReaderEdges: 0,
@@ -672,14 +675,14 @@ func excludedOrderingPreparations(side Rendered, persistent bool) map[manifest.W
 			Completed:      6,
 			OwnerPrepares:  6,
 			RawKeyPrepares: bootstrapKeys,
-			FileEntries:    362,
-			ReaderEdges:    46,
+			FileEntries:    335 + entryWalkFiles,
+			ReaderEdges:    41 + entryWalkEdges,
 		}
 		prepares[manifest.WorkKey{Tree: side.ID, Owner: alias, Source: alias, Phase: manifest.WorkPreparation}] = manifest.WorkCounts{
 			Attempts:      4,
 			Completed:     4,
 			OwnerPrepares: 4,
-			FileEntries:   172,
+			FileEntries:   140,
 			ReaderEdges:   7,
 		}
 	}

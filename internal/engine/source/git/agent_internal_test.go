@@ -162,7 +162,7 @@ func testFetcherAmbientAcquisitionCase(t *testing.T, shape *string,
 	case "unset":
 		t.Setenv("SSH_AUTH_SOCK", "")
 	case "absent":
-		t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "absent"))
+		t.Setenv("SSH_AUTH_SOCK", filepath.Join(testutil.SocketDir(t), "absent"))
 	default:
 		if (*shape) == "empty agent" {
 			identity = ""

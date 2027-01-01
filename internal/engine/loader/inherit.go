@@ -2,7 +2,6 @@ package loader
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,10 +47,7 @@ func (l *Loader) admit(ctx context.Context, repoRoot string, prediction map[stri
 			l.scopes.visits[file] = visits[:0]
 		}
 		l.scopes.contributions = l.scopes.contributions[:0]
-		for i := range kss {
-			child := &kss[i]
-			//nolint:errcheck // Kustomization-only inputs must panic on an invalid object type.
-			ks := child.Obj.(*manifest.Kustomization)
+		for i, ks := range kss {
 			l.visitKustomizationScope(repoRoot, ks, i)
 		}
 		l.visitRootScopes(repoRoot, kss)
@@ -109,7 +105,7 @@ func (l *Loader) projectAuthored(repoRoot string, prediction map[string]nsResolu
 		prediction = map[string]nsResolution{}
 	}
 	indexed := l.indexAuthoredRecords()
-	scopes := make(map[string]rootAdmission)
+	scopes := make(map[string]rootAdmission, min(len(indexed), len(l.documents.cache)))
 	raw := indexed[:0]
 	for start := 0; start < len(indexed); {
 		first := indexed[start]
@@ -133,19 +129,18 @@ func (l *Loader) projectAuthored(repoRoot string, prediction map[string]nsResolu
 		}
 		start = end
 	}
-	authored2 := l.desiredAuthored(raw, repoRoot, prediction)
+	state := l.desiredAuthored(raw, repoRoot, prediction)
 	for id := range l.candidates {
 		obj := l.candidates[id]
 		if r, ok := l.Index.Lookup(id); ok && r.Path == "" && r.Authored == (manifest.NamedResource{}) {
-			authored2.objects[id], authored2.records[id] = obj, r
+			state.objects[id], state.records[id] = obj, r
 		}
 	}
-	allowed := &l.roots
-	allowed.retainMembership()
-	l.allowAuthoredObjects(authored2.records, authored2.objects, allowed, scopes)
-	l.allowAuthoredRecords(authored2.records, authored2.objects, allowed, scopes)
-	l.scopes.candidates, l.candidates = l.candidates, authored2.objects
-	return l.applyAuthored(authored2.records, authored2.objects, allowed)
+	l.roots.retainMembership()
+	l.roots.init(len(state.records))
+	l.allowAuthoredRecords(&state, scopes)
+	l.scopes.candidates, l.candidates = l.candidates, state.objects
+	return l.applyAuthored(state.records, state.objects, &l.roots)
 }
 
 type authoredState struct {
@@ -160,7 +155,7 @@ func (l *Loader) desiredAuthored(
 ) authoredState {
 	next := l.scopes.records
 	if next == nil {
-		next = map[manifest.NamedResource]manifest.DiscoveryRecord{}
+		next = make(map[manifest.NamedResource]manifest.DiscoveryRecord, len(raw))
 		l.scopes.records = next
 	}
 	clear(next)
@@ -377,7 +372,7 @@ func (l *Loader) authoredRootOwner(
 	if _, root := slices.BinarySearch(l.scopes.roots, scope.context.dir); !root {
 		return manifest.NamedResource{}
 	}
-	return manifest.NewEntryKustomization(scope.source, scope.context.dir, manifest.NamedResource{}).Named()
+	return manifest.EntryKustomizationID(scope.source, scope.context.dir)
 }
 
 func (l *Loader) importedProductionRoot(root *projectedRootProduction, roots []projectedRootProduction) bool {
@@ -463,13 +458,12 @@ func (l *Loader) applyAuthored(
 		l.Store.DeleteObject(id)
 		changed = true
 	}
-	for _, id := range slices.SortedFunc(maps.Keys(next), manifest.NamedResource.Compare) {
-		r := next[id]
-		if previous, ok := l.Index.Lookup(
-			id,
-		); !ok || previous.Authored != r.Authored || previous.Path != r.Path || previous.File != r.File ||
-			!slices.Equal(previous.Refs, r.Refs) {
-			changed = true
+	//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
+	for id, r := range next {
+		if !changed {
+			previous, ok := l.Index.Lookup(id)
+			changed = !ok || previous.Authored != r.Authored || previous.Path != r.Path ||
+				previous.File != r.File || !slices.Equal(previous.Refs, r.Refs)
 		}
 		l.Index.Records[id] = r
 	}

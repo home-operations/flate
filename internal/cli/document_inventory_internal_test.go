@@ -6,6 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/testutil/manifesttest"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
@@ -61,43 +62,29 @@ func TestCompareDocs_OrdersByIdentity(t *testing.T) {
 	foreign := mkDoc("z.example/v1", "CM", "ns", "shared")
 	core := mkDoc("v1", "CM", "ns", "shared")
 	docs := []map[string]any{foreign, second, core, first}
+	result := &selection.Result{
+		Manifests: []manifest.DocumentBatch{{Documents: docs}, {Documents: []map[string]any{core}}},
+	}
 	for range 2 {
-		order := emissionOrder(docs, &buildFlags{})
-		ordered := make([]map[string]any, len(order))
-		for i, position := range order {
-			ordered[i] = docs[position]
-		}
-		assert.Diff(t, ordered, []map[string]any{core, second, first, foreign})
+		ordered, err := collectRendered(result, &buildFlags{})
+		assert.NoError(t, err)
+		assert.Diff(t, ordered, []map[string]any{core, second, first, foreign, core})
 		assert.Diff(t, docs, []map[string]any{foreign, second, core, first})
 	}
 }
 
-func TestEmissionOrder_OnlyKinds(t *testing.T) {
+func TestCollectRendered_OnlyCRDs(t *testing.T) {
 	t.Parallel()
-	docs := []map[string]any{
-		{"kind": "ConfigMap"},
-		{"kind": "CustomResourceDefinition"},
-		{"kind": "Secret"},
-		{"kind": "CustomResourceDefinition"},
-	}
-	out := emissionOrder(docs, &buildFlags{onlyKinds: []string{manifest.KindCustomResourceDefinition}})
-	assert.ErrorIf(t, docs[2]["kind"] != "Secret", "emissionOrder mutated the input: %+v", docs)
-	assert.ErrorIf(t, len(out) != 2, "expected 2 CRDs, got %d: %+v", len(out), out)
-	for _, d := range out {
-		assert.ErrorIf(t, docs[d]["kind"] != "CustomResourceDefinition", "non-CRD slipped through: %v", d)
-	}
-}
-
-func TestEmissionOrder_EmptyOnNoCRDs(t *testing.T) {
-	t.Parallel()
-	docs := []map[string]any{{"kind": "ConfigMap"}, {"kind": "Secret"}}
-	{
-		out := emissionOrder(
-			docs,
-			&buildFlags{onlyKinds: []string{manifest.KindCustomResourceDefinition}},
-		)
-		assert.ErrorIf(t, len(
-			out,
-		) != 0, "expected no docs for no-CRD input, got %+v", out)
-	}
+	crd := map[string]any{"kind": manifest.KindCustomResourceDefinition}
+	docs := []map[string]any{{"kind": "ConfigMap"}, crd, {"kind": "Secret"}, crd}
+	result := &selection.Result{Manifests: []manifest.DocumentBatch{{Documents: docs}}}
+	flags := &buildFlags{onlyKinds: []string{manifest.KindCustomResourceDefinition}}
+	out, err := collectRendered(result, flags)
+	assert.NoError(t, err)
+	assert.Diff(t, out, []map[string]any{crd, crd})
+	assert.Equal(t, docs[2]["kind"], any("Secret"))
+	result.Manifests[0].Documents = docs[:1]
+	out, err = collectRendered(result, flags)
+	assert.NoError(t, err)
+	assert.Equal(t, len(out), 0)
 }

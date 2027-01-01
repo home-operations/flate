@@ -7,10 +7,12 @@ import (
 
 	fluxopv1 "github.com/controlplaneio-fluxcd/flux-operator/api/v1"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	fluxpatch "github.com/fluxcd/pkg/apis/kustomize"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"sigs.k8s.io/kustomize/api/types"
 
 	"github.com/home-operations/flate/internal/engine/baseline"
 	"github.com/home-operations/flate/internal/engine/selection"
@@ -28,6 +30,7 @@ type ociChangedOnlyCase struct {
 	name, field, before, after string
 	unpatched                  [2]bool
 	alsoExplicit               bool
+	allReleases                bool
 }
 
 //nolint:paralleltest // Routes share a comparison fixture and the primed cache.
@@ -40,6 +43,7 @@ func TestRender_FluxInstanceChangedOnlySupport(t *testing.T) {
 	}
 	for _, tc := range []ociChangedOnlyCase{
 		{name: "app input", field: "input", before: "plain", after: "changed"},
+		{name: "shared defaults", field: "input", before: "plain", after: "changed", allReleases: true},
 		{
 			name: "root patch", field: "strategy", before: originalStrategy,
 			after: string(helmv2.ActionStrategyRetryOnFailure), alsoExplicit: true,
@@ -123,6 +127,92 @@ func TestRender_FluxInstanceChangedOnlySupport(t *testing.T) {
 	}
 }
 
+func writeGeneratedPlexApps(t *testing.T, root, siblingTarget string) {
+	t.Helper()
+	const pattern = plexApps + "/{namespace}/{app}"
+	generator := artifactWorkGenerator("{app}")
+	generator.Namespace = "flux-system"
+	generator.Spec.Sources[0].Name = generator.Namespace
+	generator.Spec.PathPattern = "@repo/" + pattern
+	output := &generator.Spec.OutputArtifacts[0]
+	output.Namespace, output.OriginRevision = "{namespace}", "@repo"
+	output.Copy[0].From, output.Copy[0].To = "@repo/"+pattern+"/**", "@artifact/"+pattern+"/"
+	testutil.WriteManifests(t, root, plexApps+"/flux-system/generator.yaml", generator)
+	resources := manifesttest.Resources("generator.yaml", "flux-instance/ks.yaml")
+	testutil.WriteFile(t, root, plexApps+"/flux-system/kustomization.yaml", resources)
+	for _, name := range []string{"plex", "sibling"} {
+		dir := plexApps + "/default/" + name
+		source := kustomizev1.CrossNamespaceSourceReference{Kind: sourcev1.ExternalArtifactKind, Name: name}
+		owner := manifesttest.KustomizationFrom("default", name, "./"+dir+"/app", source)
+		owner.Spec.Interval.Duration = time.Hour
+		owner.Spec.TargetNamespace = owner.Namespace
+		if name == "sibling" {
+			owner.Spec.TargetNamespace = siblingTarget
+		}
+		owner.Spec.Components = []string{"../component"}
+		owner.Spec.PostBuild = &kustomizev1.PostBuild{Substitute: map[string]string{"APP": name}}
+		component := types.Kustomization{
+			Kind: types.ComponentKind, APIVersion: types.ComponentVersion, Resources: []string{"config.yaml"},
+		}
+		testutil.WriteFile(t, root, dir+"/component/kustomization.yaml", manifesttest.YAML(component))
+		testutil.WriteManifests(
+			t,
+			root,
+			dir+"/component/config.yaml",
+			manifesttest.ConfigMap("", "${APP}-data", nil),
+		)
+		testutil.WriteManifests(t, root, dir+"/ks.yaml", owner)
+	}
+
+	registry := testutil.NewChartRegistry(t, []map[string]string{inlineChartFiles(t)}, false)
+	sibling := &helmv2.HelmRelease{Name: "sibling", Namespace: siblingTarget}
+	sibling.Spec.Interval.Duration = time.Hour
+	sibling.Spec.Chart = &helmv2.HelmChartTemplate{Kind: sourcev1.OCIRepositoryKind}
+	chart := &sibling.Spec.Chart.Spec.OCIRepositorySpec
+	chart.URL, chart.Insecure = registry.URL, true
+	chart.Reference = &sourcev1.OCIRepositoryRef{Tag: "0.1.0"}
+	const app = plexApps + "/default/sibling/app/"
+	testutil.WriteFile(t, root, app+"kustomization.yaml", manifesttest.Resources("release.yaml"))
+	testutil.WriteManifests(t, root, app+"release.yaml", sibling)
+	t.Cleanup(func() { assert.Equal(t, registry.Requests.Load(), uint64(0)) })
+}
+
+func TestRender_FluxInstanceGeneratedSelection(t *testing.T) {
+	t.Parallel()
+	registry := fluxInstanceChartRegistry(t)
+	plex := testutil.HelmReleaseID("default", "plex")
+	for _, tc := range []struct {
+		name          string
+		root          manifest.NamedResource
+		siblingTarget string
+	}{
+		{name: "named", root: plex, siblingTarget: "default"},
+		{name: "namespace", root: testutil.HelmReleaseID("default", ""), siblingTarget: "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := ociPlexTree(t, registry, "covered", originalStrategy)
+			writeGeneratedPlexApps(t, tree.RepoRoot, tc.siblingTarget)
+			tree.Path = filepath.Join(tree.RepoRoot, plexApps)
+			tree.ID.Side, tree.Input = manifest.TreeHead, nil
+			cfg := Config{
+				Concurrency: 2, CacheDir: t.TempDir(), RecordWork: true,
+				Selection: selection.Request{Roots: []manifest.NamedResource{tc.root}},
+			}
+			runs, err := renderTreesForTest(t.Context(), t, []Tree{tree}, cfg)
+			assert.NoError(t, err)
+			assert.NoError(t, runs[0].Err)
+			result := runs[0].Result
+			docs := outputByParent(result.Manifests)[plex]
+			assert.FatalIf(t, len(docs) != 1, "expected one Plex document, got %d", len(docs))
+			data, _ := docs[0]["data"].(map[string]any)
+			assert.Equal(t, data["strategy"], any(originalStrategy))
+			attempts := plexApplicationAttempts(result.Work)
+			assert.Equal(t, attempts[testutil.HelmReleaseID(tc.siblingTarget, "sibling")], uint64(0))
+		})
+	}
+}
+
 func (tc *ociChangedOnlyCase) assertGitReplay(
 	t *testing.T,
 	baseTree *Tree,
@@ -132,6 +222,10 @@ func (tc *ociChangedOnlyCase) assertGitReplay(
 	t.Helper()
 	root := t.TempDir()
 	testutil.CopyTree(t, baseTree.RepoRoot, root)
+	if tc.allReleases {
+		writeGeneratedPlexApps(t, root, "default")
+	}
+
 	repo, err := git.PlainOpen(root)
 	assert.NoError(t, err)
 	base := testutil.GitCommitAll(t, repo, "base", &git.CommitOptions{
@@ -147,8 +241,17 @@ func (tc *ociChangedOnlyCase) assertGitReplay(
 	assert.NoError(t, err)
 	trees := historyWorkTrees(input, ".", baseTree.SelfURLs)
 	cfg := Config{Concurrency: 2, CacheDir: cacheDir, RecordWork: true, Selection: request}
-	_, err = renderTreesForTest(t.Context(), t, trees, cfg)
+	cold, err := renderTreesForTest(t.Context(), t, trees, cfg)
 	assert.NoError(t, err)
+	assert.Equal(t, len(cold), len(full))
+	for i := range cold {
+		assert.NoError(t, cold[i].Err)
+		result := cold[i].Result
+		assert.Diff(t, outputByParent(result.Manifests)[testutil.HelmReleaseID("default", "plex")], full[i])
+		attempts := plexApplicationAttempts(result.Work)
+		assert.Equal(t, attempts[testutil.KustomizationID("default", "sibling")], uint64(0))
+		assert.Equal(t, attempts[testutil.HelmReleaseID("default", "sibling")], uint64(0))
+	}
 	runs, err := renderTreesForTest(t.Context(), t, trees, cfg)
 	assert.NoError(t, err)
 	assertOCIChangedOnlyReplay(t, runs, full, 1)
@@ -204,6 +307,9 @@ func assertOCIChangedOnlyReplay(
 func (tc *ociChangedOnlyCase) prepareTree(t *testing.T, registryURL string, side int) Tree {
 	t.Helper()
 	mode := "covered"
+	if tc.allReleases {
+		mode = "shared-defaults"
+	}
 	if tc.unpatched[side] {
 		mode = "unpatched"
 	}

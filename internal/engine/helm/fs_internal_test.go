@@ -441,7 +441,7 @@ func testLoadFSChartMatchesHelmDirLoaderCase(
 ) {
 	t.Helper()
 
-	root := t.TempDir()
+	root := testutil.SocketDir(t)
 	for name, data := range map[string]string{
 		"Chart.yaml":            manifesttest.ChartMetadata("parent", "1.0.0"),
 		"values.yaml":           "\xef\xbb\xbf" + manifesttest.YAML(map[string]int{"answer": 42}),

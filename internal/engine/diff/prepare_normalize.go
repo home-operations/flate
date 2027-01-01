@@ -8,14 +8,13 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func normalizeDocs(docs []Doc, attrs, fields []string, hook func(map[string]any)) []Doc {
+func normalizeDocs(docs []Doc, attrs, fields []string, hook func(map[string]any)) []map[string]any {
 	if len(attrs) == 0 && len(fields) == 0 && hook == nil && !docsContainBinaryData(docs) {
-		return docs
+		return nil
 	}
-	out := make([]Doc, len(docs))
+	out := make([]map[string]any, len(docs))
 	for i := range docs {
-		out[i] = docs[i]
-		out[i].Manifest = normalizeManifest(docs[i].Manifest, attrs, fields, hook)
+		out[i] = normalizeManifest(docs[i].Manifest, attrs, fields, hook)
 	}
 	return out
 }

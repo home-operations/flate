@@ -38,11 +38,12 @@ type controlLocation struct {
 }
 
 type inputWalk struct {
-	cache   *TreeCache
-	fs      *treeFS
-	visited map[controlLocation]controlObservation
-	local   *localObservation
-	parsed  map[string]kustomizeinput.Control
+	generated generatedManifest
+	cache     *TreeCache
+	fs        *treeFS
+	visited   map[controlLocation]controlObservation
+	local     *localObservation
+	parsed    map[string]kustomizeinput.Control
 }
 
 type localObservation struct {
@@ -90,6 +91,7 @@ func (w *inputWalk) prepare(ctx context.Context, req *RenderRequest) (buildFiles
 	if err != nil {
 		return buildFiles{}, generatedManifest{}, err
 	}
+	w.generated = generated
 	return buildFiles{control: generated.path, dir: dir}, generated, w.preflight(ctx, dir)
 }
 
@@ -245,10 +247,14 @@ func (w *inputWalk) control(file string, resourceControl bool) (kustomizeinput.C
 	if w.local != nil {
 		w.observePath(file, false)
 	}
-	var k types.Kustomization
+	k := w.generated.recipe
+	if k == nil || !bytes.Equal(w.generated.data, body) {
+		k = new(types.Kustomization)
+		err = k.Unmarshal(body)
+	}
 	var doc yaml.Node
 	switch {
-	case k.Unmarshal(body) != nil, yaml.Unmarshal(body, &doc) != nil, yaml.NewRNode(&doc).DeAnchor() != nil:
+	case err != nil, yaml.Unmarshal(body, &doc) != nil, yaml.NewRNode(&doc).DeAnchor() != nil:
 		if w.local != nil {
 			w.local.incomplete = true
 		}
@@ -258,12 +264,12 @@ func (w *inputWalk) control(file string, resourceControl bool) (kustomizeinput.C
 		return kustomizeinput.Control{}, nil // Build owns local control-file diagnostics.
 	}
 	if resourceControl && w.fs.contributors != nil {
-		w.fs.contributors.recipe(&k, yaml.NewRNode(&doc))
+		w.fs.contributors.recipe(k, yaml.NewRNode(&doc))
 	}
 	parsed := kustomizeinput.Control{
 		Doc:    yaml.NewRNode(&doc),
-		Recipe: &k,
-		Refs:   slices.Collect(kustomizeinput.Kustomization(&k)),
+		Recipe: k,
+		Refs:   slices.Collect(kustomizeinput.Kustomization(k)),
 	}
 	if w.local != nil {
 		w.parsed[file] = parsed

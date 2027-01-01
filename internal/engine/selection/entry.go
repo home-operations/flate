@@ -3,7 +3,9 @@ package selection
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 
+	"github.com/home-operations/flate/internal/core/kustpath"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -34,8 +36,7 @@ func (c *admissionClosure) compareEntry(id manifest.NamedResource, object manife
 		return evidence
 	}
 	if len(c.session.request.Roots) == 0 {
-		delta, _, _ := c.delta(manifest.BootstrapSourceID)
-		evidence.literal = slices.ContainsFunc(delta.Paths(), c.entryFileDemand)
+		evidence.literal = c.entryFilesChanged(c.boundSource(manifest.BootstrapSourceID).Files)
 	}
 	owner := c.nativeEntryCoordinate().owner
 	record, _ := c.indexedRecord(owner)
@@ -57,14 +58,14 @@ func (c *admissionClosure) nativeEntryCoordinate() entryCoordinate {
 	relative, _ := filepath.Rel(c.context.Root, c.context.EntryPath)
 	entryPath := filepath.ToSlash(relative)
 	proposal.coordinate = entryCoordinate{
-		owner: manifest.NewEntryKustomization(manifest.BootstrapSourceID, entryPath, manifest.NamedResource{}).Named(),
+		owner: manifest.EntryKustomizationID(manifest.BootstrapSourceID, entryPath),
 		path:  entryPath,
 	}
 	return proposal.coordinate
 }
 
 func (c *admissionClosure) rootRequired(root *NativeRootFacts) bool {
-	owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
+	owner := manifest.EntryKustomizationID(manifest.BootstrapSourceID, root.Path)
 	if role := c.role(owner); role.needed && role.ordinary && c.states[owner].requested {
 		return true
 	}
@@ -105,6 +106,24 @@ func (c *admissionClosure) matchesChangedScope(id manifest.NamedResource) bool {
 		return c.session.request.Matches(id)
 	}
 	return c.session.request.MatchesScope(id)
+}
+
+func (c *admissionClosure) admitUnboundEntry(evidence *entryChange) {
+	route := c.proposal.entry
+	unbound := route != nil && !route.Bound
+	if c.session.comparisonOnly || !c.session.request.Changed || !unbound {
+		return
+	}
+	entryPath := c.nativeEntryCoordinate().path
+	if slices.ContainsFunc(c.context.Roots, func(root NativeRootFacts) bool { return root.Path == entryPath }) {
+		return
+	}
+	if evidence == nil {
+		evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
+	}
+	if evidence.indexed {
+		c.proposal.Blocked = append(c.proposal.Blocked, entryPath)
+	}
 }
 
 // A runnable declaration is also output of the generated sync root that applies it.
@@ -188,47 +207,106 @@ func (c *admissionClosure) localApplicationRoot(object manifest.BaseManifest) st
 	return root
 }
 
-func (c *admissionClosure) entryFileDemand(file string) bool {
-	if file == "" {
-		return false
-	}
-	path := filepath.Join(c.context.Root, filepath.FromSlash(file))
-	if !containsPath(c.context.EntryPath, path) {
-		return c.context.NativeEntry && c.projectedEntryReads(path)
-	}
-	index := *c.facts.SelectionIndex()
-	index.Readers = nil
-	localOwners := false
-	for _, id := range index.OwnersOfFile(file).Owners {
-		target := c.localApplicationRoot(c.catalogObject(id))
-		if target == "" {
-			continue
+type entryDemand uint8
+
+const (
+	entryUndecided entryDemand = iota
+	entryUnneeded
+	entryRequired
+)
+
+func (c *admissionClosure) entryFilesChanged(files []SourceFile) bool {
+	entry := filepath.FromSlash(c.nativeEntryCoordinate().path)
+	var declarations []entryDemand
+	for i, file := range files {
+		demand := c.entryFileDemand(entry, file.Path)
+		if demand == entryUndecided {
+			if declarations == nil {
+				declarations = c.entryDeclarations(files)
+			}
+			demand = declarations[i]
 		}
-		localOwners = true
-		if target == c.context.EntryPath {
-			return true
-		}
-	}
-	if localOwners {
-		return false
-	}
-	if !c.context.NativeEntry {
-		return !c.runnableDeclarationFile(file)
-	}
-	if len(c.facts.SelectionIndex().Readers[file]) != 0 {
-		return true
-	}
-	for id := range c.facts.SelectionIndex().Records {
-		record := c.facts.SelectionIndex().Records[id]
-		if record.File == file && containsPath(c.context.EntryPath, record.Path) {
+		if demand == entryRequired || demand == entryUndecided && !c.context.NativeEntry {
 			return true
 		}
 	}
 	return false
 }
 
+func (c *admissionClosure) entryDeclarations(files []SourceFile) []entryDemand {
+	demands := make([]entryDemand, len(files))
+	// A mixed file needs the entry even if a runnable declaration shares it.
+	//nolint:gocritic // The iterator supplies independent value snapshots.
+	for id, record := range c.facts.SelectionIndex().Files() {
+		i, changed := slices.BinarySearchFunc(files, record.File, func(file SourceFile, path string) int {
+			return strings.Compare(file.Path, path)
+		})
+		if !changed || demands[i] == entryRequired {
+			continue
+		}
+		switch {
+		case c.context.NativeEntry:
+			if containsPath(c.context.EntryPath, record.Path) {
+				demands[i] = entryRequired
+			}
+		case record.Path == "":
+			continue
+		case id.KindInfo().Runnable:
+			demands[i] = entryUnneeded
+		default:
+			demands[i] = entryRequired
+		}
+	}
+	return demands
+}
+
+func (c *admissionClosure) entryFileDemand(entry, file string) entryDemand {
+	if file == "" {
+		return entryUnneeded
+	}
+	path := filepath.FromSlash(file)
+	// Split entries can be outside the checkout that supplies the changed paths.
+	if !filepath.IsLocal(entry) {
+		entry, path = c.context.EntryPath, filepath.Join(c.context.Root, path)
+	}
+	if !kustpath.RelateHost(entry, path).Contains() {
+		if c.context.NativeEntry && c.projectedEntryReads(file) {
+			return entryRequired
+		}
+		return entryUnneeded
+	}
+	index := c.facts.SelectionIndex()
+	var owners []manifest.NamedResource
+	for group := range index.ClaimOwners(file, manifest.NamedResource{}, manifest.NamedResource{}, nil) {
+		owners = group
+		break
+	}
+	localOwners := false
+	for _, id := range owners {
+		target := c.localApplicationRoot(c.catalogObject(id))
+		if target == "" {
+			continue
+		}
+		localOwners = true
+		if target == c.context.EntryPath {
+			return entryRequired
+		}
+	}
+	if localOwners {
+		return entryUnneeded
+	}
+	if c.context.NativeEntry && len(index.Readers[file]) != 0 {
+		return entryRequired
+	}
+	return entryUndecided
+}
+
 // The native entry must publish its generators before a projected reader can claim files outside it.
-func (c *admissionClosure) projectedEntryReads(path string) bool {
+func (c *admissionClosure) projectedEntryReads(file string) bool {
+	if len(c.context.TemplateProjections) == 0 {
+		return false
+	}
+	path := filepath.Join(c.context.Root, filepath.FromSlash(file))
 	for _, identity := range c.identities {
 		projection, known := c.context.TemplateProjections[identity.id]
 		if !known {
@@ -246,19 +324,4 @@ func (c *admissionClosure) projectedEntryReads(path string) bool {
 		}
 	}
 	return false
-}
-
-func (c *admissionClosure) runnableDeclarationFile(file string) bool {
-	known := false
-	for id := range c.facts.SelectionIndex().Records {
-		record := c.facts.SelectionIndex().Records[id]
-		if record.File != file || record.Path == "" {
-			continue
-		}
-		if !id.KindInfo().Runnable {
-			return false
-		}
-		known = true
-	}
-	return known
 }

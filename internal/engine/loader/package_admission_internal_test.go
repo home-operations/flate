@@ -535,6 +535,12 @@ func TestOccurrenceObject_SourceReplacement(t *testing.T) {
 			assert.NoError(t, err)
 			assert.FatalIf(t, len(packages) != 1 || len(packages[0].Occurrences) != 1, "packages=%+v", packages)
 			occurrence := packages[0].Occurrences[0]
+			dispatchPair(l, func() {
+				child, hydrateErr := l.OccurrenceObject(t.Context(), &occurrence, first)
+				source, ok := child.Obj.(*manifest.GitRepository)
+				assert.ErrorIf(t, hydrateErr != nil, "hydrate source: %v", hydrateErr)
+				assert.ErrorIf(t, !ok || source.URL != "https://fixture.invalid/first", "source: %v", source)
+			})
 			child, err := l.OccurrenceObject(t.Context(), &occurrence, first)
 			assert.NoError(t, err)
 			child.Doc["metadata"].(map[string]any)["name"] = "caller-owned"

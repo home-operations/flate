@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"hash/maphash"
 	"maps"
+	"slices"
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -13,6 +14,25 @@ import (
 func (l *Loader) entryScope() (string, bool) {
 	reach := cmp.Or(l.EntryReachPath, l.entryPath)
 	return reach, reach != l.entryPath
+}
+
+func (l *Loader) loadIntent(owner manifest.NamedResource) manifest.DocumentRole {
+	if !l.documents.compact || owner == (manifest.NamedResource{}) ||
+		l.Options.Session.Snapshot().OrdinaryDemand(owner) {
+		return l.documents.intent
+	}
+	if purpose := l.constructionPurpose.Load(); purpose != nil && slices.Contains(*purpose, owner) {
+		return l.documents.intent
+	}
+	if !l.frozen {
+		view := l.physicalView()
+		evidence := view.rootFacts(owner, l, nil)
+		if evidence.Scope.Prepared || evidence.Occurrence.Declaration != (selection.OccurrenceID{}) &&
+			selection.Root(evidence).Independent {
+			return l.documents.intent
+		}
+	}
+	return manifest.ApplicationDocuments
 }
 
 func (l *Loader) selectionContext() selection.SourceContext {
@@ -163,7 +183,8 @@ func occurrenceView(occurrence *authoredOccurrence) selection.OccurrenceFacts {
 	}
 	if facts := occurrence.facts; facts != nil {
 		view.Catalog = facts.catalog
-		if view.Parsed == nil && facts.completeCatalog {
+		// Only the Kustomization catalog retains the full specification for ordering.
+		if view.Parsed == nil && facts.structural != nil {
 			view.Parsed = facts.catalog
 		}
 		view.Namespaced, view.Uncertain = facts.namespaced, facts.uncertain

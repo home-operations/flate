@@ -340,7 +340,7 @@ func TestLoader_CompactContextualNamespace(t *testing.T) {
 			predicted, ok := l.CatalogObject(id).(*manifest.Kustomization)
 			assert.FatalIf(t, !ok, "missing namespace prediction")
 			assert.Equal(t, predicted.TargetNamespace, tc.namespace)
-			paths := l.PathObjects()
+			paths := l.PathObjects(nil)
 			pathIndex := slices.IndexFunc(paths, func(o selection.OccurrenceFacts) bool { return o.Identity == id })
 			assert.FatalIf(t, pathIndex < 0, "missing path prediction")
 			assert.Equal(t, paths[pathIndex].RequiresBuild, true)
@@ -365,14 +365,14 @@ func TestLoader_CompactContextualNamespace(t *testing.T) {
 			defer l.Retire()
 			owners := l.Kustomizations()
 			assert.Equal(t, len(owners), 1)
-			owner := owners[0].Obj.(*manifest.Kustomization)
+			owner := owners[0]
 			assert.Equal(t, owner.TargetNamespace, tc.namespace)
 			wantPath := "./payload"
 			if tc.field == "spec.path" {
 				wantPath = "apps"
 			}
 			assert.Equal(t, owner.Path, wantPath)
-			paths = l.PathObjects()
+			paths = l.PathObjects(nil)
 			pathIndex = slices.IndexFunc(paths, func(o selection.OccurrenceFacts) bool { return o.Identity == id })
 			assert.FatalIf(t, pathIndex < 0, "missing prepared path")
 			assert.Equal(t, paths[pathIndex].RequiresBuild, false)

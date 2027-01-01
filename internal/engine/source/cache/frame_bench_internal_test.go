@@ -8,8 +8,41 @@ import (
 	"testing"
 
 	"github.com/home-operations/flate/internal/testutil/assert"
+	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/pkg/manifest"
 )
+
+func BenchmarkFramePublication_Input(b *testing.B) {
+	for _, size := range []int{1 << 10, 64 << 10} {
+		metadata := frameBenchmarkMetadata(size)
+		for _, disk := range []bool{false, true} {
+			b.Run(fmt.Sprintf("metadata=%d/disk=%t", size, disk), func(b *testing.B) {
+				root := ""
+				if disk {
+					root = b.TempDir()
+				}
+				c := cachetest.New(b, root, New)
+				body := []byte("payload")
+				b.ReportAllocs()
+				for b.Loop() {
+					frame, err := NewFrame(inputFrameDomain, metadata, body)
+					assert.NoError(b, err)
+					publication, err := frame.PreparePublication(b.Context(), FramePublicationInput{})
+					assert.NoError(b, err)
+					staged := payload{key: acquireKey{render: true}}
+					if disk {
+						staged.disk = c
+					} else {
+						staged.writer = &staged.memory
+					}
+					_, err = publication.WriteTo(ProducerInput{Writer: &staged, cache: c, payload: &staged})
+					assert.NoError(b, err)
+					assert.NoError(b, staged.cleanup(c.root, ""))
+				}
+			})
+		}
+	}
+}
 
 func BenchmarkOpenFrame_Input(b *testing.B) {
 	for _, size := range []int{1 << 10, 64 << 10, 1 << 20} {
@@ -53,7 +86,7 @@ func BenchmarkFrameIdentity_Input(b *testing.B) {
 			assert.NoError(b, err)
 			b.ReportAllocs()
 			for b.Loop() {
-				frameIdentity(frame.header[framePrefixSize:])
+				frameIdentity(frame.header.data)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/home-operations/flate/internal/core/resourcesetinput"
@@ -18,40 +19,45 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
-func (l *Loader) recordReader(file, local string, readerValue *manifest.FileReader) {
-	reader := *readerValue
+func (l *Loader) recordReader(file, local string, reader *manifest.FileReader) {
 	add := func(file string) {
 		readers := l.Index.Readers[file]
-		i, found := slices.BinarySearchFunc(readers, reader, func(a, b manifest.FileReader) int {
-			if order := cmp.Or(
-				a.Reader.Compare(b.Reader),
-				a.Source.Compare(b.Source),
-				a.Declaration.Compare(b.Declaration),
-			); order != 0 {
-				return order
-			}
-			if a.Materialize != b.Materialize {
-				if a.Materialize {
-					return 1
-				}
-				return -1
-			}
-			if a.Exact == b.Exact {
-				return 0
-			}
-			if a.Exact {
-				return 1
-			}
-			return -1
+		i, found := sort.Find(len(readers), func(i int) int {
+			return compareFileReaders(reader, &readers[i])
 		})
 		if !found {
-			l.Index.Readers[file] = slices.Insert(readers, i, reader)
+			l.Index.Readers[file] = slices.Insert(readers, i, *reader)
 		}
 	}
 	add(file)
 	if local != "" {
 		add(local)
 	}
+}
+
+func compareFileReaders(a, b *manifest.FileReader) int {
+	if order := a.Reader.Compare(b.Reader); order != 0 {
+		return order
+	}
+	if order := a.Source.Compare(b.Source); order != 0 {
+		return order
+	}
+	if order := a.Declaration.Compare(b.Declaration); order != 0 {
+		return order
+	}
+	if a.Materialize != b.Materialize {
+		if a.Materialize {
+			return 1
+		}
+		return -1
+	}
+	if a.Exact == b.Exact {
+		return 0
+	}
+	if a.Exact {
+		return 1
+	}
+	return -1
 }
 
 func (l *Loader) finalizeRecords(
@@ -303,9 +309,6 @@ func (rf *readerFinalizer) admitRecord(id manifest.NamedResource, r *manifest.Di
 	}
 	scope := rf.loader.rootAdmission(r.Path, r.File, false)
 	doc.rootOwners, doc.rootPeers, doc.rootNative = scope.owners, scope.peers, rf.loader.nativeOperand(r.Path)
-	view := rf.loader.physicalView()
-	evidence := view.rootScope(rf.loader, &rootScopeInput{identity: id, record: *r, admission: scope})
-	doc.rootAdmitted = selection.Root(evidence.view()).Admitted
 	doc.rootKnown = true
 	rf.loader.documents.cache[r.Path] = doc
 }
@@ -326,16 +329,13 @@ func (rf *readerFinalizer) setRecordOrigin(id manifest.NamedResource, r *manifes
 	if r.File == "" {
 		return
 	}
-	kind := id.KindInfo()
-	if parents := rf.emittedFiles[r.File]; kind.Structural &&
-		!selection.Root(rf.loader.roots.get(id).view()).Independent &&
-		r.Parent == (manifest.NamedResource{}) &&
-		len(parents) == 1 &&
-		parents[0] != id {
+	independent := rf.loader.roots.get(id).independent()
+	if parents := rf.emittedFiles[r.File]; len(parents) == 1 && parents[0] != id &&
+		r.Parent == (manifest.NamedResource{}) && !independent && id.KindInfo().Structural {
 		r.Parent = parents[0]
 	}
-	if selection.Root(rf.loader.roots.get(id).view()).Independent {
-		input := rf.loader.documents.artifacts[new(rf.loader.documents).mountedRoot(r.Path)]
+	if independent && len(r.Productions) != 0 {
+		input := rf.loader.documents.artifacts[rf.loader.documents.mountedRoot(r.Path)]
 		matchesRecord := func(p *manifest.Production) bool {
 			return p.File == r.File || p.Path != "" && p.Path == r.Path
 		}
@@ -429,14 +429,8 @@ func (rf *readerFinalizer) setRecordParent(id manifest.NamedResource, r *manifes
 	if !l.documents.compact || l.documents.eager || !id.KindInfo().Parent {
 		return
 	}
-	if r.Parent != (manifest.NamedResource{}) || selection.Root(l.roots.get(id).view()).Independent {
+	if r.Parent != (manifest.NamedResource{}) {
 		return
-	}
-	if !l.locations[id].requiresBuild {
-		evidence := selection.CaptureRoot(l.RootEvidence(id, nil), l.Store, l.Index)
-		if selection.Root(evidence).Admitted {
-			return
-		}
 	}
 	var owner manifest.NamedResource
 	for i := range r.Productions {
@@ -448,6 +442,15 @@ func (rf *readerFinalizer) setRecordParent(id manifest.NamedResource, r *manifes
 			return
 		}
 		owner = parent
+	}
+	if owner == (manifest.NamedResource{}) || l.roots.get(id).independent() {
+		return
+	}
+	if !l.locations[id].requiresBuild {
+		evidence := selection.CaptureRoot(l.RootEvidence(id, nil), l.Store, l.Index)
+		if selection.Root(evidence).Admitted {
+			return
+		}
 	}
 	r.Parent = owner
 }
@@ -470,7 +473,7 @@ func (rf *readerFinalizer) setRecordInputs(id manifest.NamedResource, r *manifes
 			if len(r.Inputs) == 0 {
 				r.Inputs = files
 			} else if len(files) != 0 && !slices.Equal(r.Inputs, files) {
-				r.Inputs = append(slices.Clone(r.Inputs), files...)
+				r.Inputs = slices.Concat(r.Inputs, files)
 				slices.Sort(r.Inputs)
 				r.Inputs = slices.Compact(r.Inputs)
 			}
@@ -684,7 +687,7 @@ func (rf *readerFinalizer) collectEntryInputs() {
 	entry := rf.loader.fileCoordinate(rf.loader.entryPath)
 	external := rf.aggregateEntryReads(entry)
 	recordInputs := func(root string, inputs []string) {
-		id := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
+		id := manifest.EntryKustomizationID(manifest.BootstrapSourceID, root)
 		record := rf.loader.Index.Records[id]
 		slices.Sort(inputs)
 		record.ContentRoots = map[manifest.NamedResource][]string{manifest.BootstrapSourceID: slices.Compact(inputs)}

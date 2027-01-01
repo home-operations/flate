@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/go-git/go-billy/v6"
-	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v6/utils/merkletrie"
@@ -36,17 +35,16 @@ func (d *Directory) captureMembership() (membership, error) {
 	case ctxErr != nil, len(patterns) == 0:
 		return membership{captured: ctxErr == nil}, ctxErr
 	}
-	idx, err := location.Repository.Storer.Index()
+	// Submodule status also reads the index through the worktree.
+	reader := location.BorrowIndexReader()
+	defer reader.Release()
+	idx, err := reader.Storer.Index()
 	if err != nil {
 		return membership{}, fmt.Errorf("read git index: %w", err)
 	}
-	repo, err := git.Open(location.Repository.Storer, observed)
+	worktree, err := openWorktree(reader.Storer, observed, "membership")
 	if err != nil {
-		return membership{}, fmt.Errorf("open membership repository: %w", err)
-	}
-	worktree, err := repo.Worktree()
-	if err != nil {
-		return membership{}, fmt.Errorf("open membership worktree: %w", err)
+		return membership{}, err
 	}
 	modules, err := worktree.Submodules()
 	if err != nil {
@@ -72,14 +70,15 @@ func (d *Directory) captureMembership() (membership, error) {
 	var (
 		matcher = gitignore.NewMatcher(patterns)
 		ignored map[string]struct{}
+		parts   []string
 	)
 	for _, change := range changes {
 		if len(change.From) != 0 || len(change.To) == 0 {
 			continue
 		}
-		parts := make([]string, len(change.To))
-		for i, node := range change.To {
-			parts[i] = node.Name()
+		parts = slices.Grow(parts[:0], len(change.To))
+		for _, node := range change.To {
+			parts = append(parts, node.Name())
 		}
 		if !matcher.Match(parts, change.To.IsDir()) {
 			continue
@@ -121,6 +120,18 @@ type membershipDirectory struct {
 	err     error
 }
 
+func (f *membershipFilesystem) entry(directory, name string) fs.DirEntry {
+	listing := f.directories[directory]
+	if listing.byName == nil {
+		listing.byName = make(map[string]fs.DirEntry, len(listing.entries))
+		for _, entry := range listing.entries {
+			listing.byName[entry.Name()] = entry
+		}
+		f.directories[directory] = listing
+	}
+	return listing.byName[name]
+}
+
 //nolint:wrapcheck // ReadDir reuses the backing directory's entries and fs.PathError without changing its operation or path.
 func (f *membershipFilesystem) ReadDir(name string) ([]fs.DirEntry, error) {
 	if err := f.err(); err != nil {
@@ -131,11 +142,7 @@ func (f *membershipFilesystem) ReadDir(name string) ([]fs.DirEntry, error) {
 		return directory.entries, directory.err
 	}
 	entries, err := f.Filesystem.ReadDir(name)
-	byName := make(map[string]fs.DirEntry, len(entries))
-	for _, entry := range entries {
-		byName[entry.Name()] = entry
-	}
-	f.directories[name] = membershipDirectory{entries: entries, byName: byName, err: err}
+	f.directories[name] = membershipDirectory{entries: entries, err: err}
 	return entries, err
 }
 
@@ -157,7 +164,7 @@ func (f *membershipFilesystem) OpenFile(name string, flag int, mode fs.FileMode)
 			if err != nil {
 				return nil, err
 			}
-			if f.directories[directory].byName[part] == nil {
+			if f.entry(directory, part) == nil {
 				return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 			}
 			directory = f.Join(directory, part)
@@ -175,15 +182,15 @@ func (f *membershipFilesystem) Lstat(name string) (fs.FileInfo, error) {
 		return nil, err
 	}
 	name = f.Join(".", name)
-	directory, ok := f.directories[filepath.Dir(name)]
+	parent := filepath.Dir(name)
+	directory, ok := f.directories[parent]
 	if name == "." || !ok {
 		return f.Filesystem.Lstat(name)
 	}
 	if directory.err != nil {
 		return nil, directory.err
 	}
-	base := filepath.Base(name)
-	if entry := directory.byName[base]; entry != nil {
+	if entry := f.entry(parent, filepath.Base(name)); entry != nil {
 		return entry.Info()
 	}
 	return nil, &fs.PathError{Op: lstatOperation, Path: name, Err: fs.ErrNotExist}

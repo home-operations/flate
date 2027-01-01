@@ -78,7 +78,9 @@ func testAcquireArchiveNamesCase(t *testing.T, backing *struct {
 	}{
 		{name: "root_directory", entry: ".", kind: tar.TypeDir},
 		{name: "root_file", entry: ".", kind: tar.TypeReg, wantErr: tree.ErrConflict},
+		{name: "ignore_directory", entry: ".sourceignore/", kind: tar.TypeDir, wantErr: fs.ErrInvalid},
 		{name: "invalid_file", entry: "a/../x", kind: tar.TypeReg, wantErr: fs.ErrInvalid},
+		{name: "invalid_encoding", entry: "a/\xff", kind: tar.TypeReg, wantErr: fs.ErrInvalid},
 		{name: "invalid_directory", entry: "a/../", kind: tar.TypeDir, wantErr: fs.ErrInvalid},
 		{name: "normalized_file", entry: "././dir/file", kind: tar.TypeReg},
 	} {

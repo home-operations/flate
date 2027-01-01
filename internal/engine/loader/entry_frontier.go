@@ -1,7 +1,9 @@
 package loader
 
 import (
+	"cmp"
 	"context"
+	"iter"
 	"path/filepath"
 	"slices"
 
@@ -14,90 +16,191 @@ import (
 
 // EntryFrontier must conservatively retain packages whose applications cannot be ruled out.
 func (l *Loader) EntryFrontier(
-	ctx context.Context, input *store.SourceArtifact, path string, filter *selection.EntryFilter,
-) (bool, error) {
+	ctx context.Context, input *store.SourceArtifact, path string, filter selection.EntryFilter,
+) (selection.EntryMatch, error) {
 	if err := ctx.Err(); err != nil {
-		return true, err
+		return selection.EntryPossible, err
 	}
-	if input == nil || input.FS == nil || !input.Reads.Valid() {
-		return true, nil
+	if !input.Available() {
+		return selection.EntryPossible, nil
 	}
-	generated := input.Provider.Generated()
-	if !l.frozen && !generated {
+	producer := filter.ProducerRoot != ""
+	root := input.LocalPath
+	if producer {
+		root = filepath.Join(root, filter.ProducerRoot)
+	}
+	generated := input.Provider.Generated() || producer
+	if l.serialDiscovery() && !generated {
 		l.refreshSources(input)
 	}
 	reader := l.documents
-	mounted := reader.artifacts[input.LocalPath]
-	if generated || !input.SameMaterial(mounted, store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin) {
-		// A qualification probe MUST NOT invalidate frozen ownership evidence.
-		reader.cache = map[string]document{}
-		reader.views, reader.artifacts = nil, nil
-		reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
+	reader.intent = filter.DocumentRole()
+	l.mountQualification(&reader, input, generated)
+	if reader.intent == manifest.RequiredDocuments && !reader.compact {
+		// A noncompact census can skip templated names and unexpanded Lists.
+		reader.borrowed = nil
+		reader.compact = true
 	}
-	reader.intent = manifest.ApplicationDocuments
-	if filter != nil && len(filter.Inputs) != 0 {
-		// Application-only decoding omits content references.
-		reader.intent = manifest.IncidentalDocuments
-	}
-	dir := filepath.Join(input.LocalPath, manifest.NormalizeClaimBase(path))
-	if !safepath.Contains(input.LocalPath, dir) {
-		return true, nil
+	// Qualification reserves an empty enclosing path for visits outside a package.
+	relative := cmp.Or(manifest.NormalizeClaimBase(path), ".")
+	dir := filepath.Join(root, relative)
+	if !safepath.Contains(input.LocalPath, root) || !safepath.Contains(root, dir) {
+		return selection.EntryPossible, nil
 	}
 	body := reader.read(dir).body
-	if reader.cache[dir].pathState == pathMissing {
-		return false, nil
-	}
+	entry := reader.cache[dir]
+	switch {
+	case (producer || filter.SourceOwner != nil) && (body == nil || isKustomizeComponent(body)):
+		return selection.EntryPossible, nil
+	case entry.pathState == pathMissing:
+		return selection.EntryNoMatch, nil
 	// A generated artifact can copy a directory containing nested packages without a root recipe.
-	if body == nil && (!generated || reader.cache[dir].pathState != pathDirectory || reader.cache[dir].file != "") {
-		return true, nil
+	case body == nil && (!generated || entry.pathState != pathDirectory || entry.file != ""):
+		return selection.EntryPossible, nil
 	}
-	possible := false
-	walk := traversal{documents: reader, policy: traversalScope, qualify: true, standalone: generated}
-	walk.walk(
-		ctx,
-		graphVisit{root: input.LocalPath, dir: manifest.NormalizeClaimBase(path), role: kustomizeinput.Resource},
-		func(v graphVisit) bool {
-			possible = reader.frontierVisit(ctx, &v, filter)
-			return !possible
-		},
-	)
-	return possible, ctx.Err()
+	walk := traversal{
+		documents: reader, policy: traversalScope, qualify: true, standalone: generated,
+		sourceOwner: filter.SourceOwner,
+	}
+	visit := graphVisit{root: root, dir: relative, role: kustomizeinput.Resource, qualifyData: producer}
+	yield := func(v graphVisit) bool { return !reader.frontierVisit(ctx, &v, &filter) }
+	if !walk.walk(ctx, visit, yield) {
+		return selection.EntryPossible, ctx.Err()
+	}
+	// Metadata-only roots require every resource leaf to prove it contains only data.
+	if filter.SourceOwner == nil && generated && body != nil && !isKustomizeComponent(body) &&
+		(producer || entry.recipe&recipeMetadataOnly != 0) {
+		return selection.EntryDataOnly, ctx.Err()
+	}
+	return selection.EntryNoMatch, ctx.Err()
 }
 
-// EntryProducerHint MUST affect ordering only. Its view includes declarations awaiting a build.
-func (l *Loader) EntryProducerHint(ctx context.Context, input *store.SourceArtifact, path string) (bool, error) {
-	visits := l.packageResources(input, path, nil)
-	reader := l.documents
-	reader.intent = manifest.IncidentalDocuments
-	reader.compact = false
-	reader.parsed = nil
-	reader.cache = make(map[string]document)
+// An isolated probe may borrow immutable material but must never invalidate mounted ownership evidence.
+func (l *Loader) mountQualification(reader *documentReader, input *store.SourceArtifact, isolated bool) {
+	if isolated {
+		// Isolated probes never publish declarations or render inputs.
+		reader.skipDeclarations, reader.recordInputs = true, false
+	}
+	if input.SameMaterial(l.documents.artifacts[input.LocalPath], sourceMaterialFacets) {
+		if !isolated && l.serialDiscovery() {
+			return
+		}
+		reader.borrowed = l.documents.cache
+	}
+	share := isolated && l.serialDiscovery() && l.scopes != nil
+	if share {
+		if l.scopes.recipes == nil {
+			l.scopes.recipes = make(map[string]builderDocument)
+		}
+		reader.recipes = l.scopes.recipes
+	}
+	reader.cache, reader.views, reader.artifacts = nil, nil, nil
+	reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
+	// Mounting invalidates the reader. Only sequential discovery can reuse
+	// complete documents for the same immutable generated input.
+	if share && input.Provider.Generated() && reader.intent == manifest.RequiredDocuments {
+		if l.scopes.frontiers == nil {
+			l.scopes.frontiers = make(map[*store.SourceArtifact]map[string]document)
+		}
+		reader.cache = l.scopes.frontiers[input]
+		if reader.cache == nil {
+			reader.cache = make(map[string]document)
+			l.scopes.frontiers[input] = reader.cache
+		}
+	} else {
+		reader.cache = make(map[string]document)
+	}
+}
+
+// PathDeclarations includes indexed applications even when a declaration is not yet admitted.
+func (l *Loader) PathDeclarations() iter.Seq2[manifest.NamedResource, manifest.DiscoveryRecord] {
+	return func(yield func(manifest.NamedResource, manifest.DiscoveryRecord) bool) {
+		for id := range l.Index.Records {
+			if !id.KindInfo().Structural && !id.CanDeclareGeneratedEntry() {
+				continue
+			}
+			if record := l.Index.Records[id]; record.File != "" && !yield(id, record) {
+				return
+			}
+		}
+	}
+}
+
+// EntryProducerHints MUST affect ordering only. Its view includes declarations awaiting a build.
+func (l *Loader) EntryProducerHints(
+	ctx context.Context, input *store.SourceArtifact, operands []selection.OccurrenceFacts,
+) (map[manifest.NamedResource]int, error) {
+	var reader documentReader
+	var seen map[string]bool
+	hints := make(map[manifest.NamedResource]int)
+	for i := range operands {
+		operand := &operands[i]
+		_, target, applies := operand.SourcePath()
+		if !applies || !operand.Identity.KindInfo().Structural {
+			continue
+		}
+		if seen == nil {
+			l.refreshSources(input)
+			reader = l.documents
+			reader.intent = manifest.IncidentalDocuments
+			reader.compact = false
+			reader.skipDeclarations = true
+			reader.cache = nil
+			seen = make(map[string]bool)
+		}
+		visits := l.packageResources(input.LocalPath, target, nil)
+		hint, err := reader.producerHint(ctx, visits, seen)
+		if err != nil {
+			return nil, err
+		}
+		if hint {
+			hints[operand.Identity] = 1
+		}
+	}
+	return hints, ctx.Err()
+}
+
+func (r *documentReader) producerHint(ctx context.Context, visits []graphVisit, seen map[string]bool) (bool, error) {
 	for i := range visits {
 		visit := &visits[i]
 		readable := visit.readable || visit.deferDecode && safepath.Contains(visit.root, visit.file)
 		if visit.role != kustomizeinput.Resource || visit.document != nil || !readable {
 			continue
 		}
-		children, readErr := reader.fileObjects(ctx, visit.file, manifest.ParseDocOptions{})
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if readErr != nil {
-			continue
-		}
-		for i := range children {
-			obj := children[i].Obj
-			kind := manifest.KindOf(obj)
-			if !kind.Render || kind.Structural {
+		hint, known := seen[visit.file]
+		if !known {
+			err := r.decodeFileObjects(ctx, visit.file, manifest.ParseDocOptions{}, func(child parsedObject) {
+				if kind := manifest.KindOf(child.Obj); !hint && kind.Render && !kind.Structural {
+					_, hint = manifest.ProjectProducer(child.Obj, func(func([]byte) bool) {})
+				}
+				manifest.ReleaseDoc(child.outcome.Document)
+			})
+			if err != nil {
 				continue
 			}
-			_, hint := manifest.ProjectProducer(obj, func(func([]byte) bool) {})
-			if hint {
-				return true, nil
-			}
+			seen[visit.file] = hint
+		}
+		if hint {
+			return true, ctx.Err()
 		}
 	}
 	return false, ctx.Err()
+}
+
+func (r *documentReader) dataOnly(ctx context.Context, file string) bool {
+	reader := *r
+	reader.intent = manifest.RequiredDocuments
+	reader.declarationsOnly, reader.skipDeclarations = true, false
+	declarations, err := reader.completeFile(ctx, file)
+	if err != nil || !declarations.Complete || len(declarations.Objects) == 0 {
+		return false
+	}
+	for id, fingerprint := range declarations.Objects {
+		if fingerprint == "" || !id.KindInfo().Data {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *documentReader) frontierVisit(
@@ -110,7 +213,8 @@ func (r *documentReader) frontierVisit(
 		return true
 	}
 	if visit.document != nil {
-		return false
+		// An absent filter can mean outer transformations may introduce application inputs.
+		return visit.qualifyData && filter.Empty()
 	}
 	if visit.role != kustomizeinput.Resource {
 		return false
@@ -119,18 +223,18 @@ func (r *documentReader) frontierVisit(
 	if err != nil {
 		return true
 	}
-	possible := r.cache[visit.file].possible
-	if possible && (len(objects) == 0 || filter == nil || len(filter.Inputs) == 0) {
+	possible := filter.SourceOwner != nil || r.cache[visit.file].possible
+	if possible && (len(objects) == 0 || len(filter.Inputs) == 0) {
 		return true
 	}
 	for i := range objects {
 		child := &objects[i]
 		if parsedApplication(child) ||
-			filter != nil && filter.Projected != nil && filter.Projected(parsedFactObject(child)) {
+			filter.Projected != nil && filter.Projected(parsedFactObject(child)) {
 			return true
 		}
 		if possible && (child.fact == nil || child.fact.facts == nil ||
-			filter.PossibleReader(child.fact.Identity, child.fact.facts.reverse)) {
+			filter.PossibleReader(child.fact.Identity, child.version, child.fact.facts.reverse, parsedFactObject(child))) {
 			return true
 		}
 	}
@@ -144,19 +248,18 @@ func (l *Loader) EntryPackageReached(
 	owner *manifest.Kustomization,
 	entry string,
 ) bool {
-	return packageReached(input, l.packageResources(input, root, owner), entry)
+	l.refreshSources(input)
+	return packageReached(input, l.packageResources(input.LocalPath, root, owner), entry)
 }
 
 func (l *Loader) packageResources(
-	input *store.SourceArtifact, root string, ks *manifest.Kustomization,
+	root, target string, ks *manifest.Kustomization,
 ) []graphVisit {
-	l.refreshSources(input)
 	l.ensureScopes()
-	visit := graphVisit{root: input.LocalPath, dir: manifest.NormalizeClaimBase(root), role: kustomizeinput.Resource}
+	visit := graphVisit{root: root, dir: manifest.NormalizeClaimBase(target), role: kustomizeinput.Resource}
 	resources := l.scopeWalk(&visit)
 	if ks != nil && len(ks.Components) != 0 {
 		resources, _ = l.scopeComponents(&visit, resources, ks)
-		return resources
 	}
 	return resources
 }
@@ -200,7 +303,7 @@ func (l *Loader) EnclosingPackages(
 			dirs = append(dirs, filepath.ToSlash(dir))
 			continue
 		}
-		resources := l.packageResources(input, dir, nil)
+		resources := l.packageResources(input.LocalPath, dir, nil)
 		if !packageReached(input, resources, entry) {
 			continue
 		}
@@ -248,11 +351,15 @@ type ApplicationPackageScope struct {
 }
 
 // ApplicationPackages follows listed resource edges and retains their enclosing build context.
-func ApplicationPackages(
+func (l *Loader) ApplicationPackages(
 	ctx context.Context, input *store.SourceArtifact, scope ApplicationPackageScope,
 ) ([]store.Child, []ApplicationPackage, error) {
-	reader := documentReader{cache: map[string]document{}, intent: manifest.IncidentalDocuments}
-	reader.setSources(map[string]*store.SourceArtifact{input.LocalPath: input})
+	reader := documentReader{intent: manifest.IncidentalDocuments}
+	l.mountQualification(&reader, input, true)
+	// A noncompact reader can cache just the requested document of a multi-document file.
+	if !l.documents.compact {
+		reader.borrowed = nil
+	}
 	var excluded string
 	if scope.Exclude != "" {
 		excluded = filepath.Join(input.LocalPath, scope.Exclude)
@@ -280,9 +387,10 @@ func ApplicationPackages(
 				if pkg.RequiresBuild || visit.document != nil {
 					return true
 				}
-				pkg.Owners = reader.applicationDeclarations(ctx, visit.file, pkg.Owners)
+				pkg.Owners = reader.applicationDeclarations(ctx, visit.file, pkg.Owners, reader.borrowed)
 			} else if scope.IncludeStandalone && visit.readable {
-				standalone = reader.applicationDeclarations(ctx, visit.file, standalone)
+				// Standalone declarations need the original document as well as the object.
+				standalone = reader.applicationDeclarations(ctx, visit.file, standalone, nil)
 			}
 			return true
 		},
@@ -293,9 +401,20 @@ func ApplicationPackages(
 	return standalone, packages, ctx.Err()
 }
 
-func (r *documentReader) applicationDeclarations(ctx context.Context, path string, into []store.Child) []store.Child {
-	children, _ := r.fileObjects(ctx, path, manifest.ParseDocOptions{})
+func (r *documentReader) applicationDeclarations(
+	ctx context.Context, path string, into []store.Child, cached map[string]document,
+) []store.Child {
+	doc := cached[path]
+	children := doc.objects
+	if children == nil || doc.unprepared || doc.decodeErr != nil || doc.deferred != nil ||
+		!covers(doc.coverage, r.intent) || doc.sourceRoot != r.mountedRoot(path) {
+		children, _ = r.fileObjects(ctx, path, manifest.ParseDocOptions{})
+	}
 	for i := range children {
+		// A full file read omits unresolved identities and keeps Lists unexpanded.
+		if o := children[i].fact; o != nil && (o.facts.collection || o.facts.uncertain) {
+			continue
+		}
 		if kind := manifest.KindOf(children[i].Obj); kind.Runnable && kind.Structural {
 			into = append(into, children[i].Child)
 		}

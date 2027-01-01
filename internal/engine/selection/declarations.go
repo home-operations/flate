@@ -22,23 +22,21 @@ func DemandDeclarations(side manifest.TreeSide, changes *change.Set, index *mani
 	if changes == nil || side > manifest.TreeHead {
 		return demand
 	}
+	_, bootstrap, _ := changes.ForSource(manifest.BootstrapSourceID)
 	var indexed map[string]struct{}
-	if index != nil {
+	if index != nil && bootstrap[side] != nil && hasModifiedFiles(changes, side) {
 		indexed = make(map[string]struct{}, len(index.Records))
-		for id := range index.Records {
-			indexed[index.Records[id].File] = struct{}{}
+		//nolint:gocritic // Map iteration supplies value snapshots without an additional lookup.
+		for _, record := range index.Records {
+			indexed[record.File] = struct{}{}
 		}
 	}
-	_, bootstrap, _ := changes.ForSource(manifest.BootstrapSourceID)
 	for source := range changes.Sources() {
 		delta, inputs, _ := changes.ForSource(source)
 		paths := delta.Paths()
 		needed := paths[:0]
 		for _, file := range paths {
-			present, known := delta.Present(side, file)
-			peer, peerKnown := delta.Present(1-side, file)
-			bothPresent := known && peerKnown && present && peer
-			if !bothPresent || needsDeclarationFile(indexed, inputs[side], bootstrap[side], file) {
+			if !delta.Modified(file) || needsDeclarationFile(indexed, inputs[side], bootstrap[side], file) {
 				needed = append(needed, file)
 			}
 		}
@@ -50,6 +48,16 @@ func DemandDeclarations(side manifest.TreeSide, changes *change.Set, index *mani
 		}
 	}
 	return demand
+}
+
+func hasModifiedFiles(changes *change.Set, side manifest.TreeSide) bool {
+	for source := range changes.Sources() {
+		delta, inputs, _ := changes.ForSource(source)
+		if inputs[side] != nil && delta.ComparePaths(delta.Modified).Changed {
+			return true
+		}
+	}
+	return false
 }
 
 func needsDeclarationFile(index map[string]struct{}, input, bootstrap *store.SourceArtifact, file string) bool {
@@ -106,7 +114,7 @@ func (c *admissionClosure) producedDeclarationStability(
 		})
 	}
 	c.checkDeclarationReferences(owner, &stable)
-	c.checkDeclarationFiles(file.source, &stable, &declared, record)
+	stable = stable && !c.inputsChanged(file.source, declared.Inputs, record.Inputs)
 	if parent := ownerRecord.Parent; stable &&
 		(parent != (manifest.NamedResource{}) && parent != owner && !parent.ReportHidden()) {
 		state := c.states[id]

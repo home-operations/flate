@@ -695,6 +695,8 @@ const (
 	builderlessFilter
 	truncatedChartInput
 	gatedAncestor
+	layerReplacedPath
+	layerFluxPath
 	// EntryPackageLayouts counts independent selection and failure paths.
 	EntryPackageLayouts
 )

@@ -467,9 +467,16 @@ func TestEntryQualification_ChangedOnlyPreparesOrderedCandidates(t *testing.T) {
 		assert.Equal(t, producerReads.Load(), 0)
 	})
 
-	hint, err := l.EntryProducerHint(t.Context(), input, first.Path)
+	var reads atomic.Int64
+	tracked := input.WithSourceView(entryReadFS{
+		FS: input.FS, reads: map[string]*atomic.Int64{"hint/producer.yaml": &reads},
+	})
+	shared := &manifest.Kustomization{Name: "shared", Namespace: "apps", Path: first.Path}
+	operands := []selection.OccurrenceFacts{l.ProducerFacts(first).Occurrence, l.ProducerFacts(shared).Occurrence}
+	hints, err := l.EntryProducerHints(t.Context(), tracked, operands)
 	assert.NoError(t, err)
-	assert.Equal(t, hint, true)
+	assert.Diff(t, hints, map[manifest.NamedResource]int{first.Named(): 1, shared.Named(): 1})
+	assert.Equal(t, reads.Load(), int64(1))
 	q := &entryQualification{loader: l, changedOnly: true, packages: prepared.packagesToQualify}
 	a := &Admission{store: st, input: input, path: filepath.Join(root, "entry"), entryDemand: true, qualification: q}
 	qualifyForTest(t, l, first.Named(), later.Named())

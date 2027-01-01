@@ -94,7 +94,7 @@ func (c *admissionClosure) requestEntryReceipt() {
 		return
 	}
 	entry := route.Application
-	native := manifest.NewEntryKustomization(entry.Source, entry.Path, manifest.NamedResource{}).Named()
+	native := manifest.EntryKustomizationID(entry.Source, entry.Path)
 	if len(c.historyOwners[native]) == 0 && len(c.historyOwners[route.Previous]) == 0 &&
 		(!route.PreviousGeneratedEntry || !c.entryHistoryReachesDeclaration()) {
 		return
@@ -177,15 +177,44 @@ func (c *admissionClosure) record(id manifest.NamedResource) manifest.DiscoveryR
 
 func (c *admissionClosure) contentRecord(id manifest.NamedResource) manifest.DiscoveryRecord {
 	record, indexed := c.indexedRecord(id)
+	if roots := c.recordRoots(id, &record, indexed); len(roots.paths) != 0 {
+		record.ContentRoots = map[manifest.NamedResource][]string{roots.source: roots.paths}
+	}
+	return c.declarationRecord(id, &record)
+}
+
+// An occurrence has one source. Keep its paths separate until a consumer needs
+// the full record or must merge them with historical sources.
+type occurrenceRoots struct {
+	source manifest.NamedResource
+	paths  []string
+}
+
+func (c *admissionClosure) recordRoots(
+	id manifest.NamedResource, record *manifest.DiscoveryRecord, indexed bool,
+) occurrenceRoots {
 	var entry *admissionCatalogEntry
 	if c.catalog != nil {
 		entry = c.catalog.entries[id]
 	}
-	c.recordRoots(id, &record, indexed, entry)
 	if c.nativeExcluded(id, entry) {
 		record.ContentRoots = nil
+		return occurrenceRoots{}
 	}
-	return c.declarationRecord(id, &record)
+	if record.ContentRoots != nil {
+		return occurrenceRoots{}
+	}
+	if c.catalog != nil && indexed {
+		if entry != nil && entry.occurrence.CatalogKnown && len(entry.occurrence.Roots) != 0 {
+			record.ContentRoots = entry.contentRoots
+		}
+		return occurrenceRoots{}
+	}
+	source, roots := c.facts.OccurrenceRoots(id)
+	if source.Name == "" || source.Kind == "" {
+		source = manifest.BootstrapSourceID
+	}
+	return occurrenceRoots{source: source, paths: roots}
 }
 
 func (c *admissionClosure) declarationRecord(
@@ -316,33 +345,8 @@ func (c *admissionClosure) nativeExcluded(id manifest.NamedResource, entry *admi
 		if c.excludedNative == nil {
 			c.excludedNative = map[manifest.NamedResource]bool{}
 		}
-		owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
+		owner := manifest.EntryKustomizationID(manifest.BootstrapSourceID, root.Path)
 		c.excludedNative[owner] = true
 	}
 	return c.excludedNative[id]
-}
-
-func (c *admissionClosure) recordRoots(
-	id manifest.NamedResource,
-	record *manifest.DiscoveryRecord,
-	indexed bool,
-	entry *admissionCatalogEntry,
-) {
-	if record.ContentRoots != nil {
-		return
-	}
-	if c.catalog != nil && indexed {
-		if entry != nil && entry.occurrence.CatalogKnown && len(entry.occurrence.Roots) != 0 {
-			record.ContentRoots = entry.contentRoots
-		}
-		return
-	}
-	source, roots := c.facts.OccurrenceRoots(id)
-	if len(roots) == 0 {
-		return
-	}
-	if source.Name == "" || source.Kind == "" {
-		source = manifest.BootstrapSourceID
-	}
-	record.ContentRoots = map[manifest.NamedResource][]string{source: roots}
 }

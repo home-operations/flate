@@ -344,7 +344,14 @@ func (c *admissionClosure) declarationClaimed(
 		return rootClaimed(facts, owner, owner.claims)
 	}
 	coordinate, known := rootClaimCoordinate(facts, owner, root)
-	return known && claimContains(c.rootOwnerClaims(owner, root, scope), coordinate, facts.Identity, owner)
+	if !known {
+		return false
+	}
+	if scope == fullClaimScope {
+		c.fullOwnerClaims(root)
+		return claimContains(owner.claims, coordinate, facts.Identity, owner)
+	}
+	return c.ownerClaimsFile(owner, root, coordinate, facts.Identity)
 }
 
 func (c *admissionClosure) currentProductions(id manifest.NamedResource) []manifest.Production {
@@ -586,21 +593,6 @@ func (c *admissionClosure) checkDeclarationReferences(owner manifest.NamedResour
 	}
 }
 
-func (c *admissionClosure) checkDeclarationFiles(
-	source manifest.NamedResource,
-	stable *bool,
-	declared, record *manifest.DiscoveryRecord,
-) {
-	if *stable && (len(declared.Inputs) != 0 || len(record.Inputs) != 0) {
-		for file := range c.sourceFiles(source) {
-			if slices.Contains(declared.Inputs, file) || slices.Contains(record.Inputs, file) {
-				(*stable) = false
-				break
-			}
-		}
-	}
-}
-
 type declarationStability struct{ stable, known bool }
 
 func (c *admissionClosure) compareDeclarationFile(
@@ -671,6 +663,8 @@ type declarationEvidence struct {
 	qualification       bool
 	selectorPending     bool
 	independent         bool
+	bootstrapChecked    bool
+	bootstrap           bool
 }
 
 func (e *declarationEvidence) known() bool { return e.child.Obj != nil || e.authored }
@@ -702,7 +696,10 @@ func (c *admissionClosure) promoteReader(id manifest.NamedResource, role admissi
 
 func (c *admissionClosure) declarationEvidence(id manifest.NamedResource, root *RootResult) declarationEvidence {
 	record := c.record(id)
-	evidence := declarationEvidence{owner: c.declarationProductionOwner(id, record.Parent)}
+	evidence := declarationEvidence{
+		owner:       c.declarationProductionOwner(id, record.Parent),
+		independent: root != nil && root.Independent,
+	}
 	if incoming := c.incoming(id); incoming.Obj != nil {
 		evidence.child = incoming
 		evidence.accepted = c.acceptedDeclaration(id, evidence.owner, incoming.Obj)

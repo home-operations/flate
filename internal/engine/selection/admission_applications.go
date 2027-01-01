@@ -33,51 +33,60 @@ func (c *admissionClosure) applicationDeclaration(id manifest.NamedResource) ([]
 }
 
 func (c *admissionClosure) prepareApplicationDemand(route *EntryRoute, evidence entryChange) {
-	named := slices.ContainsFunc(c.session.request.Roots, func(id manifest.NamedResource) bool { return id.Name != "" })
+	request := c.session.request
+	lookup := request.RestrictedApplicationLookup()
 	switch {
-	case route.Bound && route.Winners == nil && (!evidence.projected || !c.session.request.Changed):
+	case route.Bound && route.Winners == nil && (!evidence.projected || !request.Changed):
 		return
-	case named:
+	case lookup:
 		if !route.possibleSelectedApplication() {
 			return
 		}
-	case !c.session.request.Changed || !c.session.request.Matches(manifest.NamedResource{}):
+	case !request.Changed || !request.Matches(manifest.NamedResource{}):
 		return
 	case evidence.literal || !route.Projected && !route.ProjectedPatches:
 		return
 	}
+	matches := request.Matches
+	if request.Changed {
+		matches = c.session.RequestsNamedRoot
+	}
 	for _, identity := range c.identities {
-		chain, query := c.applicationDemand(identity.id, route, named)
-		if query == (OccurrenceID{}) || !c.acquireApplication(chain, query, route, evidence.projected) {
-			continue
+		if !lookup || matches(identity.id) {
+			c.demandApplication(identity.id, route, evidence, lookup)
 		}
-		if c.entryPending == nil {
-			c.entryPending = map[manifest.NamedResource]bool{}
-		}
-		for _, owner := range chain {
-			c.entryPending[owner] = true
+	}
+	// A generated package can contain a requested child that has no indexed declaration yet.
+	if !request.Changed {
+		for _, owner := range c.proposal.lookups {
+			c.demandApplication(owner, route, evidence, true)
 		}
 	}
 }
 
-func (c *admissionClosure) applicationDemand(
-	id manifest.NamedResource, route *EntryRoute, named bool,
-) ([]manifest.NamedResource, OccurrenceID) {
-	if named && !c.session.RequestsNamedRoot(id) {
-		return nil, OccurrenceID{}
-	}
-	if !named && (!c.role(id).needed || !c.states[id].changed) {
-		return nil, OccurrenceID{}
+func (c *admissionClosure) demandApplication(
+	id manifest.NamedResource, route *EntryRoute, evidence entryChange, lookup bool,
+) {
+	if !lookup && (!c.role(id).needed || !c.states[id].changed) {
+		return
 	}
 	chain, query := c.applicationDeclaration(id)
-	if query == (OccurrenceID{}) || named {
-		return chain, query
+	if query == (OccurrenceID{}) {
+		return
 	}
-	if !containsPath(c.context.EntryPath, filepath.Join(query.Source, query.File)) ||
-		!route.ProjectedPatches && !c.fileChanged(c.boundSource(c.source(chain[len(chain)-1])), query.File).changed {
-		return nil, OccurrenceID{}
+	if !lookup && (!containsPath(c.context.EntryPath, filepath.Join(query.Source, query.File)) ||
+		!route.ProjectedPatches && !c.fileChanged(c.boundSource(c.source(chain[len(chain)-1])), query.File).changed) {
+		return
 	}
-	return chain, query
+	if !c.acquireApplication(chain, query, route, evidence.projected) {
+		return
+	}
+	if c.entryPending == nil {
+		c.entryPending = map[manifest.NamedResource]bool{}
+	}
+	for _, owner := range chain {
+		c.entryPending[owner] = true
+	}
 }
 
 func (r *EntryRoute) applicationChanged() bool {
@@ -125,7 +134,7 @@ func (c *admissionClosure) acquireEntryPath() bool {
 		return true
 	}
 	application := c.proposal.entry.Application
-	root := manifest.NewEntryKustomization(application.Source, application.Path, manifest.NamedResource{}).Named()
+	root := manifest.EntryKustomizationID(application.Source, application.Path)
 	_, acquired := c.acquire(Demand{Identity: root, Source: application.Source, Root: application.Path})
 	return !acquired
 }

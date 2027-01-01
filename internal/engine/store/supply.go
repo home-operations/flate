@@ -73,8 +73,8 @@ type Declaration struct {
 	Warnings  []manifest.Warning `json:"-"`
 }
 
-func (d *Declaration) child() Child {
-	return Child{
+func (d *Declaration) child() *Child {
+	return &Child{
 		Obj: d.Obj, Doc: d.Doc, Warnings: d.Warnings,
 		policy: DeclarationPolicy{role: d.Role, Reconcile: d.reconcile},
 	}

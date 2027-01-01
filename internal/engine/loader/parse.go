@@ -125,9 +125,11 @@ func (r documentReader) fileObjects(
 		}
 	}
 	if r.coordinate != nil {
-		out = slices.DeleteFunc(slices.Clone(out), func(child parsedObject) bool {
-			return child.outcome.Ordinal != r.coordinate.Document || child.item != r.coordinate.item
-		})
+		i, found := r.coordinate.objectIndex(out)
+		if !found {
+			return nil, nil
+		}
+		out = out[i : i+1 : i+1]
 	}
 	return applicationView(out, cached.coverage, r.intent), nil
 }

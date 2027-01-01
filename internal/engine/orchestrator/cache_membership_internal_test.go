@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"github.com/home-operations/flate/internal/engine/baseline"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/source/gittree"
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
@@ -37,7 +37,7 @@ func TestPrepareTreeInputs_UsesActualCacheDirectory(t *testing.T) {
 				directory = ""
 			}
 			owner := cachetest.New(t, directory, sourcecache.New)
-			input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+			input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 			assert.NoError(t, err)
 			if backing == "plain-filesystem" {
 				input.FS = os.DirFS(root)
@@ -46,7 +46,7 @@ func TestPrepareTreeInputs_UsesActualCacheDirectory(t *testing.T) {
 				{Input: input, BaseInput: input},
 				{Input: input, BaseInput: input},
 			}
-			err = prepareTreeInputs(t.Context(), trees, map[string]*store.SourceArtifact{}, &Config{
+			err = prepareTreeInputs(t.Context(), trees, &Config{
 				Cache: owner, CacheDir: filepath.Join(root, ".configured"),
 			})
 			assert.NoError(t, err)
@@ -68,4 +68,39 @@ func TestPrepareTreeInputs_UsesActualCacheDirectory(t *testing.T) {
 			assert.Equal(t, string(data), ".active/payload")
 		})
 	}
+}
+
+func TestPrepareTreeInputs_SharesCheckoutAcrossScans(t *testing.T) {
+	t.Parallel()
+	root := testutil.TempDir(t)
+	testutil.GitInit(t, root)
+	testutil.WriteFile(t, root, "one/input.yaml", "first")
+	testutil.WriteFile(t, root, "two/input.yaml", "second")
+	alias := filepath.Join(t.TempDir(), "alias")
+	assert.NoError(t, os.Symlink(root, alias))
+	trees := []Tree{
+		{ID: manifest.TreeID{Cluster: "first", Side: manifest.TreeHead}, Path: filepath.Join(root, "one")},
+		{
+			ID:       manifest.TreeID{Cluster: "second", Side: manifest.TreeHead},
+			Path:     filepath.Join(alias, "two"),
+			RepoRoot: alias,
+		},
+	}
+	err := prepareTreeInputs(t.Context(), trees, &Config{
+		Cache: cachetest.New(t, "", sourcecache.New), RecordWork: true,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, trees[0].Input, trees[1].Input)
+	assert.Equal(t, trees[0].Path, filepath.Join(trees[0].RepoRoot, "one"))
+	assert.Equal(t, trees[1].Path, filepath.Join(trees[1].RepoRoot, "two"))
+	for i, want := range []uint64{1, 0} {
+		work := trees[i].work.Scope().Snapshot(0)
+		counts := workCounts(work, manifest.NamedResource{}, manifest.WorkAcquisition)
+		assert.Equal(t, counts.LocalAcquisitions, want)
+	}
+	admitted := baseline.Directories{trees[0].RepoRoot: trees[0].Input}
+	missing := Tree{Path: filepath.Join(root, "missing"), RepoRoot: root}
+	assert.Equal(t, errors.Is(missing.prepareInput(t.Context(), admitted), fs.ErrNotExist), true)
+	outside := Tree{Path: t.TempDir(), RepoRoot: root}
+	assert.Equal(t, errors.Is(outside.prepareInput(t.Context(), admitted), manifest.ErrInput), true)
 }

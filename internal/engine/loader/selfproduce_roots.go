@@ -8,7 +8,6 @@ import (
 
 	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/source/safepath"
-	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
@@ -31,7 +30,7 @@ func (l *Loader) unreachedGeneratorRoots(repoRoot string, remaining map[string]s
 	return roots
 }
 
-func (l *Loader) packageRoots(repoRoot string, kss []store.Child) []string {
+func (l *Loader) packageRoots(repoRoot string, kss []*manifest.Kustomization) []string {
 	if len(l.documents.cache) == 0 {
 		return nil
 	}
@@ -40,10 +39,7 @@ func (l *Loader) packageRoots(repoRoot string, kss []store.Child) []string {
 	sourceRoot := new(l.documents).mountedRoot(repoRoot)
 	roots := map[string]bool{}
 	l.collectPackageRoots(repoRoot, sourceRoot, roots)
-	for i := range kss {
-		child := &kss[i]
-		//nolint:errcheck // Kustomization-only inputs must panic on an invalid object type.
-		ks := child.Obj.(*manifest.Kustomization)
+	for i, ks := range kss {
 		view := l.scopes.sources[l.scopes.inputs[i].source]
 		l.filterClaimedPackageRoots(repoRoot, roots, ks, &view)
 	}

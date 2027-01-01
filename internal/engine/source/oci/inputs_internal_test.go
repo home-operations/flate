@@ -235,6 +235,7 @@ func TestFetcher_InputsMachineCredentialsReuse(t *testing.T) {
 	defer sourceReads.Close()
 	_, err := fetchtest.Fetch(t.Context(), f.Fetch, repo, sourceReads, &cache.Policy{}, nil)
 	assert.NoError(t, err)
+	assert.Equal(t, heads.Load(), int32(0))
 	var original *store.SourceArtifact
 	for invocation := range 3 {
 		if invocation == 2 {
@@ -263,7 +264,7 @@ func TestFetcher_InputsMachineCredentialsReuse(t *testing.T) {
 		assert.Equal(t, string(data), strings.Repeat("called", invocation+2))
 	}
 	assert.Equal(t, lists.Load(), int32(2))
-	assert.Equal(t, heads.Load(), int32(3))
+	assert.Equal(t, heads.Load(), int32(2))
 }
 
 func TestFetcher_InputsRetry(t *testing.T) {

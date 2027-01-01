@@ -141,7 +141,7 @@ func TestContentFingerprint_AcquisitionRemovedAfterAdmission(t *testing.T) {
 	assert.Equal(t, included, false)
 	t.Run("git traversal", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		repo := testutil.GitInit(t, root)
 		testutil.WriteFile(t, root, "nested/object.yaml", "kept")
 		testutil.GitCommitAll(
@@ -185,7 +185,7 @@ func TestContentFingerprint_AcquisitionRemovedAfterAdmission(t *testing.T) {
 	})
 	t.Run("git acquisition", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		repo := testutil.GitInit(t, root)
 		testutil.WriteFile(t, root, "nested/!before-cache", "stable source bytes")
 		testutil.WriteFile(t, root, "nested/object.yaml", "kept")
@@ -248,7 +248,7 @@ func (f *cacheMembershipGateFS) Open(name string) (fs.File, error) {
 
 func TestFS_ExcludedDirectoryMembership(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	repo := testutil.GitInit(t, root)
 	for _, name := range []string{".cache/payload", ".cache-sibling/kept", ".hidden/kept", "nested/kept"} {
 		testutil.WriteFile(t, root, name, name)
@@ -269,9 +269,10 @@ func TestFS_ExcludedDirectoryMembership(t *testing.T) {
 	filtered := captured.FS.(*FS)
 	assert.Equal(t, ExcludeDirectory(captured, filepath.Join(root, ".cache")), captured)
 	for _, tc := range []struct {
-		name string
-		mode ViewMode
-	}{{"direct", Direct}, {"source", Source}} {
+		name    string
+		mode    ViewMode
+		entries int
+	}{{"direct", Direct, 4}, {"source", Source, 3}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			input, _, newErr := New(t.Context(), nil, plumbing.ZeroHash, ViewOptions{Mode: tc.mode, Current: filtered})
@@ -286,17 +287,13 @@ func TestFS_ExcludedDirectoryMembership(t *testing.T) {
 					assert.Equal(t, os.IsNotExist(regularErr), true)
 					entries, readErr := fs.ReadDir(view, ".")
 					assert.NoError(t, readErr)
-					want := 3
-					if tc.mode == Direct {
-						want++
-					}
-					assert.Equal(t, len(entries), want)
+					assert.Equal(t, len(entries), tc.entries)
 					directory, openErr := view.Open(".")
 					assert.NoError(t, openErr)
 					listed, listErr := directory.(fs.ReadDirFile).ReadDir(-1)
 					assert.NoError(t, listErr)
 					assert.NoError(t, directory.Close())
-					assert.Equal(t, len(listed), want)
+					assert.Equal(t, len(listed), tc.entries)
 					_, readErr = fs.ReadFile(view, "noise")
 					assert.Equal(t, os.IsNotExist(readErr), true)
 					for _, name := range []string{".cache-sibling/kept", ".hidden/kept", "nested/kept"} {
@@ -304,16 +301,14 @@ func TestFS_ExcludedDirectoryMembership(t *testing.T) {
 						assert.NoError(t, readErr)
 						assert.Equal(t, string(data), name)
 					}
-					observed, observeErr := view.FreshInputs(t.Context(), nil, nil)
+					observed, observeErr := view.FreshInputs(t.Context(), nil)
 					assert.NoError(t, observeErr)
 					assert.Equal(t, len(observed.Files), map[bool]int{true: 4, false: 3}[view.policy == nil])
-					captured, captureErr := view.FreshInputs(
-						t.Context(),
-						nil,
-						map[string]fs.FileMode{".cache/payload": 0, "noise": 0},
-					)
-					assert.NoError(t, captureErr)
-					assert.Equal(t, len(captured.Files), 0)
+					for _, name := range []string{".cache/payload", "noise"} {
+						captured, captureErr := view.FreshRegular(t.Context(), name)
+						assert.NoError(t, captureErr)
+						assert.Equal(t, captured, "")
+					}
 				}
 			}
 		})
@@ -432,7 +427,7 @@ func TestContentFingerprint_ExcludedGitReaders(t *testing.T) {
 	for _, route := range []string{"identity", "rules", "comparison"} {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			repo := testutil.GitInit(t, root)
 			testutil.WriteFile(t, root, "nested/object.yaml", "tracked")
 			testutil.WriteFile(t, root, "outside.yaml", "outside")
@@ -476,14 +471,14 @@ func TestContentFingerprint_ExcludedGitReaders(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Diff(t, refreshed.membership.excluded, excludedDirectories{".absolute-cache"})
 			assert.Equal(t, refreshed.excludes("new.fresh"), true)
-			observed, err := admitted.FreshInputs(t.Context(), nil, nil)
+			observed, err := admitted.FreshInputs(t.Context(), nil)
 			assert.NoError(t, err)
 			assert.Equal(t, observed.Files["object.yaml"] != "", true)
 			assert.Equal(t, observed.Files["new.fresh"], "")
 			assert.Equal(t, observed.Files[".absolute-cache/oci/acquire-witness"], "")
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, err = admitted.FreshInputs(ctx, nil, nil)
+			_, err = admitted.FreshInputs(ctx, nil)
 			assert.Equal(t, errors.Is(err, context.Canceled), true)
 			_, err = ContentFingerprint(ctx, admitted)
 			assert.Equal(t, errors.Is(err, context.Canceled), true)
@@ -506,7 +501,7 @@ func TestContentFingerprint_OuterExclusionSurvivesRefresh(t *testing.T) {
 	source = ExcludeDirectory(&store.SourceArtifact{FS: source, LocalPath: location.ContentRoot}, filepath.Join(location.ContentRoot, ".absolute-cache")).FS.(*FS)
 	witness.excluded.Store(0)
 	witness.allowExcluded = false
-	observed, err := source.FreshInputs(t.Context(), nil, nil)
+	observed, err := source.FreshInputs(t.Context(), nil)
 	assert.NoError(t, err)
 	assert.Equal(t, observed.Files["object.yaml"] != "", true)
 	assert.Equal(t, witness.excluded.Load(), int64(0))
@@ -530,7 +525,7 @@ func TestContentFingerprint_OuterExclusionSurvivesRefresh(t *testing.T) {
 		)
 		selected = ExcludeDirectory(selected, filepath.Join(deepRoot, ".absolute-cache-extra"))
 		view := selected.FS.(*FS)
-		before, err := view.FreshInputs(t.Context(), nil, nil)
+		before, err := view.FreshInputs(t.Context(), nil)
 		assert.NoError(t, err)
 		assert.Equal(t, len(before.Files), 1)
 		assert.Equal(t, before.Files["visible.yaml"] != "", true)
@@ -553,7 +548,7 @@ func TestContentFingerprint_OuterExclusionSurvivesRefresh(t *testing.T) {
 		assert.Equal(t, entries[0].Name(), "visible.yaml")
 		assert.Equal(t, witness.excluded.Load(), int64(0))
 
-		observed, err := view.FreshInputs(t.Context(), nil, nil)
+		observed, err := view.FreshInputs(t.Context(), nil)
 		assert.NoError(t, err)
 		digest := manifest.Fingerprint(testutil.GitBlobHash(t, []byte("excluded")))
 		assert.Diff(t, observed.Files, map[string]string{

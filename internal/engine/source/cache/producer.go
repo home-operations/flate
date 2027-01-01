@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -10,8 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
-	"slices"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
@@ -143,27 +143,38 @@ type ProducerResult struct {
 	Unchanged bool
 }
 
+func (s *payload) reserveRender(size int) error {
+	if s == nil || !s.key.render || s.file != nil {
+		return nil
+	}
+	if s.disk == nil {
+		s.memory.Grow(size)
+		return nil
+	}
+	if size > renderSpoolLimit-s.memory.Len() {
+		return s.stage()
+	}
+	buffered := s.memory.Bytes()
+	needed := len(buffered) + size
+	if needed > cap(buffered) {
+		grown := make([]byte, len(buffered), min(renderSpoolLimit, max(needed, cap(buffered)+cap(buffered))))
+		copy(grown, buffered)
+		s.memory = *bytes.NewBuffer(grown)
+	}
+	if s.writer == nil {
+		s.hash = digest.SHA256.Digester()
+		s.writer = io.MultiWriter(&s.memory, s.hash.Hash())
+	}
+	return nil
+}
+
 func (s *payload) Write(data []byte) (int, error) {
-	buffering := s.disk != nil && s.key.render && s.file == nil
-	if buffering && len(data) == 0 {
-		return 0, nil
-	}
-	if buffering && len(data) > renderSpoolLimit-s.memory.Len() {
-		if err := s.stage(); err != nil {
+	if s.disk != nil && s.key.render && s.file == nil {
+		if len(data) == 0 {
+			return 0, nil
+		}
+		if err := s.reserveRender(len(data)); err != nil {
 			return 0, &Error{err}
-		}
-	}
-	if buffering && s.file == nil {
-		buffered := s.memory.Bytes()
-		needed := len(buffered) + len(data)
-		if needed > cap(buffered) {
-			grown := make([]byte, len(buffered), min(renderSpoolLimit, max(needed, cap(buffered)+cap(buffered))))
-			copy(grown, buffered)
-			s.memory = *bytes.NewBuffer(grown)
-		}
-		if s.writer == nil {
-			s.hash = digest.SHA256.Digester()
-			s.writer = io.MultiWriter(&s.memory, s.hash.Hash())
 		}
 	}
 	if s.writer == nil {
@@ -313,18 +324,27 @@ func (p archiveProducer) produce(
 
 //nolint:gocritic // A value descriptor preserves its snapshot without allocating through the dynamic producer interface.
 func (p archiveProducer) restore(ctx context.Context, c *Cache, stored ocispec.Descriptor, e *entry) error {
+	// An archive indexes offsets in one acquisition. Keep its directory rooted for every section read.
+	blobs, err := c.blobRoot(stored.Digest.Algorithm())
+	if err != nil {
+		return err
+	}
+	current, err := blobs.matches(c.root)
+	if err != nil {
+		return err
+	}
+	root, name := blobs.Root, stored.Digest.Encoded()
+	if !current {
+		root, name = c.root, blobPath(stored.Digest)
+	}
 	if e.fs != nil {
 		index := e.fs.(*tarFS) //nolint:errcheck // archiveProducer restores *tarFS generations; corruption must panic.
-		index.digest = stored.Digest
-		if err := pruneArchive(index, index.nodes, p.key); err != nil {
-			return err
-		}
-		index.list()
-		return nil
+		index.root, index.name = root, name
+		return index.finish(p.key)
 	}
-	index := &tarFS{root: c.root, digest: stored.Digest}
+	index := &tarFS{root: root, name: name}
 	index.identify(stored.Digest, p.key)
-	file, err := c.root.Open(blobPath(stored.Digest))
+	file, err := index.root.Open(index.name)
 	if err != nil {
 		return err //nolint:wrapcheck // archiveProducer.restore forwards the rooted blob Open PathError.
 	}
@@ -416,17 +436,9 @@ func (p blobProducer) produce(
 
 //nolint:gocritic // A value descriptor preserves its snapshot without allocating through the dynamic producer interface.
 func (p blobProducer) restore(_ context.Context, c *Cache, stored ocispec.Descriptor, e *entry) error {
-	algorithm := stored.Digest.Algorithm()
-	root := &c.blobRoots[slices.Index(blobAlgorithms[:], algorithm)]
-	root.once.Do(func() {
-		root.path = filepath.Join(blobDir(), algorithm.String())
-		root.Root, root.err = c.root.OpenRoot(root.path)
-		if root.err == nil {
-			root.info, root.err = root.Stat(".")
-		}
-	})
-	if root.err != nil {
-		return root.err
+	root, err := c.blobRoot(stored.Digest.Algorithm())
+	if err != nil {
+		return err
 	}
 	name := stored.Digest.Encoded()
 	// ORAS verifies new pushes. A restored descriptor may serve metadata
@@ -451,12 +463,22 @@ func (p blobProducer) restore(_ context.Context, c *Cache, stored ocispec.Descri
 	return nil
 }
 
+var archiveReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, archiveBufferSize) }}
+
 func (p archiveProducer) readPayload(pr *io.PipeReader, index *tarFS) payloadErrors {
-	_, err := readArchive(pr, p.key, index)
+	reader := archiveReaders.Get().(*bufio.Reader) //nolint:errcheck // The pool stores only archive buffers.
+	reader.Reset(pr)
+	defer func() {
+		reader.Reset(nil)
+		archiveReaders.Put(reader)
+	}()
+	_, err := readArchive(reader, p.key, index)
 	if err == nil && p.key.Policy == extractPolicy {
 		_, err = io.Copy(io.Discard, pr)
 	} else if err == nil {
-		if n, copyErr := io.CopyN(io.Discard, pr, maxTrailingBytes+1); n > maxTrailingBytes {
+		// Count bytes already read past the tar end marker before draining the pipe.
+		remaining := maxTrailingBytes - int64(reader.Buffered())
+		if n, copyErr := io.CopyN(io.Discard, pr, remaining+1); n > remaining {
 			err = fmt.Errorf("archive has more than %d bytes after its end marker", maxTrailingBytes)
 		} else if !errors.Is(copyErr, io.EOF) {
 			err = copyErr

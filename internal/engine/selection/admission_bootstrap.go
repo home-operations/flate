@@ -12,6 +12,16 @@ type bootstrapInputTarget struct {
 	id, parent manifest.NamedResource
 }
 
+// A bootstrap lookup can enumerate every structural owner. Only resolve it when
+// independence can change the declaration's admission.
+func (c *admissionClosure) independentDeclaration(id manifest.NamedResource, evidence *declarationEvidence) bool {
+	if !evidence.independent && !evidence.bootstrapChecked {
+		evidence.independent = c.bootstrapPrerequisite(id)
+		evidence.bootstrapChecked = true
+	}
+	return evidence.independent
+}
+
 func (c *admissionClosure) bootstrapPrerequisite(
 	id manifest.NamedResource,
 ) bool {
@@ -25,7 +35,7 @@ func (c *admissionClosure) bootstrapPrerequisite(
 		if object != nil {
 			owner.Identity = object.Named()
 			if owner.Identity != record.Parent {
-				owner = rootOwnerFact(object, c.rootReader())
+				owner = c.prospectiveOwner(object)
 			}
 		}
 		return c.bootstrapInputRequired(&owner, &target)
@@ -57,64 +67,65 @@ func (c *admissionClosure) directBootstrap(id manifest.NamedResource) bool {
 func (c *admissionClosure) bootstrapInputRequired(
 	owner *RootCoveringOwner, target *bootstrapInputTarget,
 ) bool {
-	for id, input := range c.bootstrapInputs(owner.Object) {
-		if id == target.id && c.bootstrapOwnerCoversInput(owner, target, targetedClaimScope, &input) {
-			return true
+	for ref := range bootstrapReferences(owner.Object) {
+		if ref == target.id {
+			return c.bootstrapOwnerCoversInput(owner, target, targetedClaimScope)
+		}
+		for id, production := range c.bootstrapProducers(ref) {
+			if id == target.id && c.bootstrapProductionCurrent(ref, production) {
+				return c.bootstrapOwnerCoversInput(owner, target, targetedClaimScope)
+			}
 		}
 	}
 	return false
 }
 
 func (c *admissionClosure) bootstrapOwnerCoversInput(
-	owner *RootCoveringOwner, target *bootstrapInputTarget, scope ownerClaimScope, input *bootstrapOwnerInput,
+	owner *RootCoveringOwner, target *bootstrapInputTarget, scope ownerClaimScope,
 ) bool {
-	if input.production != nil && !c.bootstrapProductionCurrent(input.ref, input.production) {
-		return false
-	}
 	return target.parent == owner.Identity || c.coversDeclaration(owner, target.id, scope)
 }
 
-func (c *admissionClosure) bootstrapInputs(
-	object manifest.BaseManifest,
-) iter.Seq2[manifest.NamedResource, bootstrapOwnerInput] {
-	return func(yield func(manifest.NamedResource, bootstrapOwnerInput) bool) {
+func bootstrapReferences(object manifest.BaseManifest) iter.Seq[manifest.NamedResource] {
+	return func(yield func(manifest.NamedResource) bool) {
 		for ref := range manifest.References(object, manifest.ReferenceRelations) {
-			if !ref.Ordering && !ref.ContentInput() {
-				continue
-			}
-			id := ref.NamedResource
-			if !yield(id, bootstrapOwnerInput{}) || !c.yieldBootstrapProducers(id, yield) {
+			if (ref.Ordering || ref.ContentInput()) && !yield(ref.NamedResource) {
 				return
 			}
 		}
 	}
 }
 
-func (c *admissionClosure) yieldBootstrapProducers(
+func (c *admissionClosure) bootstrapProducers(
 	id manifest.NamedResource,
-	yield func(manifest.NamedResource, bootstrapOwnerInput) bool,
-) bool {
-	record := c.record(id)
-	productions := c.productions(id)
-	if len(productions) == 0 {
-		return len(record.Productions) != 0 || record.Parent.Name == "" || yield(record.Parent, bootstrapOwnerInput{})
-	}
-	for i := range productions {
-		production := &productions[i]
-		input := bootstrapOwnerInput{ref: id, production: production}
-		materializer := production.Materializer(id)
-		if materializer.Name != "" && materializer != id && !yield(materializer, input) {
-			return false
+) iter.Seq2[manifest.NamedResource, *manifest.Production] {
+	return func(yield func(manifest.NamedResource, *manifest.Production) bool) {
+		productions := c.productions(id)
+		if len(productions) == 0 {
+			record, _ := c.indexedRecord(id)
+			if len(record.Productions) == 0 && record.Parent.Name != "" {
+				yield(record.Parent, nil)
+			}
+			return
 		}
-		if declaration := production.Declaration; declaration.Name != "" && declaration != materializer &&
-			declaration != id && !yield(declaration, input) {
-			return false
+		for i := range productions {
+			production := &productions[i]
+			materializer := production.Materializer(id)
+			if materializer.Name != "" && materializer != id && !yield(materializer, production) {
+				return
+			}
+			if declaration := production.Declaration; declaration.Name != "" && declaration != materializer &&
+				declaration != id && !yield(declaration, production) {
+				return
+			}
 		}
 	}
-	return true
 }
 
 func (c *admissionClosure) bootstrapProductionCurrent(id manifest.NamedResource, production *manifest.Production) bool {
+	if production == nil {
+		return true
+	}
 	location := c.boundSource(production.Source)
 	if location.Pinned || location.External || escapedPath(production.File) {
 		return false
@@ -125,36 +136,63 @@ func (c *admissionClosure) bootstrapProductionCurrent(id manifest.NamedResource,
 	return c.producerInventoryAllows(id, production.Materializer(id))
 }
 
-type bootstrapOwnerInput struct {
-	owner      int
+type bootstrapReaders struct {
+	direct []*RootCoveringOwner
+	via    []bootstrapProducer
+}
+
+type bootstrapProducer struct {
 	ref        manifest.NamedResource
 	production *manifest.Production
 }
 
-func (c *admissionClosure) fullBootstrapInputRequired(target *bootstrapInputTarget) bool {
-	if c.bootstrapOwners == nil {
-		c.collectOwners()
-		c.bootstrapOwners = make(map[manifest.NamedResource][]bootstrapOwnerInput)
-		for i := range c.ownerCandidates {
-			owner := &c.ownerCandidates[i]
-			if owner.Object == nil || !manifest.KindOf(owner.Object).Structural {
+func (c *admissionClosure) indexBootstrapReaders() {
+	c.collectOwners()
+	c.bootstrapOwners = make(map[manifest.NamedResource]bootstrapReaders)
+	for i := range c.ownerCandidates {
+		owner := &c.ownerCandidates[i]
+		if owner.Object == nil || !manifest.KindOf(owner.Object).Structural {
+			continue
+		}
+		for ref := range bootstrapReferences(owner.Object) {
+			readers := c.bootstrapOwners[ref]
+			readers.direct = append(readers.direct, owner)
+			c.bootstrapOwners[ref] = readers
+			if len(readers.direct) > 1 {
 				continue
 			}
-			for target, input := range c.bootstrapInputs(owner.Object) {
-				input.owner = i
-				c.bootstrapOwners[target] = append(c.bootstrapOwners[target], input)
+			for id, production := range c.bootstrapProducers(ref) {
+				indirect := c.bootstrapOwners[id]
+				indirect.via = append(indirect.via, bootstrapProducer{ref: ref, production: production})
+				c.bootstrapOwners[id] = indirect
 			}
 		}
 	}
+}
+
+func (c *admissionClosure) fullBootstrapInputRequired(target *bootstrapInputTarget) bool {
+	if c.bootstrapOwners == nil {
+		c.indexBootstrapReaders()
+	}
 	// Publication authority MUST be read for this target after the input lookup.
-	inputs := c.bootstrapOwners[target.id]
-	for i := range inputs {
-		input := &inputs[i]
-		owner := &c.ownerCandidates[input.owner]
-		if c.bootstrapOwnerCoversInput(owner, target, fullClaimScope, input) &&
-			slices.ContainsFunc(c.productions(owner.Identity), func(p manifest.Production) bool {
-				return p.Owner != (manifest.NamedResource{}) && p.Owner != owner.Identity
-			}) {
+	required := func(owners []*RootCoveringOwner) bool {
+		for _, owner := range owners {
+			if c.bootstrapOwnerCoversInput(owner, target, fullClaimScope) &&
+				slices.ContainsFunc(c.productions(owner.Identity), func(p manifest.Production) bool {
+					return p.Owner != (manifest.NamedResource{}) && p.Owner != owner.Identity
+				}) {
+				return true
+			}
+		}
+		return false
+	}
+	readers := c.bootstrapOwners[target.id]
+	if required(readers.direct) {
+		return true
+	}
+	for _, producer := range readers.via {
+		if c.bootstrapProductionCurrent(producer.ref, producer.production) &&
+			required(c.bootstrapOwners[producer.ref].direct) {
 			return true
 		}
 	}

@@ -45,6 +45,8 @@ func TestAdmission_NarrowerSuccessorKeepsCompleteEvidence(t *testing.T) {
 	proposal, err := session.prepareTest(t.Context(), PrepareRequest{Invocation: true, Preparation: &preparation})
 	assert.NoError(t, err)
 	assert.Equal(t, preparation.closure.states[second.Named()].initialKnown, true)
+	assert.Equal(t, preparation.closure.states[input.Named()].consumer, 0)
+	assert.Equal(t, slices.Contains(slices.Collect(proposal.reads.Inputs()), input.Named()), true)
 	_, capturedDoc, captured := proposal.reads.GetEmission(second.Named())
 	assert.Diff(t, capturedDoc, content)
 	captured.Finish()
@@ -502,7 +504,7 @@ func (tc materializerCase) run(t *testing.T) {
 	if prepare {
 		want = []Demand{{Identity: id, Materialize: true}}
 	}
-	closure.demandPendingSources()
+	closure.demandPendingSources(nil)
 	assert.Diff(t, slices.Collect(closure.proposal.Demands()), want)
 	assert.Equal(t, counted.reads, len(want))
 	assert.Equal(t, closure.role(id).ordinary, prepare)

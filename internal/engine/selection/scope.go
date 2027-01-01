@@ -109,16 +109,16 @@ func (s *selectionSide) requiredClosure(
 	for _, id := range s.run.LookupFailures {
 		q.add(id)
 	}
-	children := s.run.childrenByParent()
-	if roots[0].Name != "" {
-		for _, kids := range children {
-			for _, id := range kids {
-				q.seed(id)
+	if roots[0].Name != "" || roots[0].Namespace != "" {
+		children := s.run.childrenByParent()
+		if roots[0].Name != "" {
+			for _, kids := range children {
+				for _, id := range kids {
+					q.seed(id)
+				}
 			}
 		}
-	}
-	// Prerequisites MUST NOT expand downward into unrelated siblings.
-	if roots[0].Name != "" || roots[0].Namespace != "" {
+		// Prerequisites MUST NOT expand downward into unrelated siblings.
 		q.expandChildren(children)
 	}
 	if id := s.run.Entry.Producer; id != (manifest.NamedResource{}) && s.run.Decision.restricted() &&
@@ -160,7 +160,7 @@ func (q *requiredSelection) seed(id manifest.NamedResource) {
 
 func (q *requiredSelection) seedRoots() {
 	s := q.side
-	for _, id := range s.roots {
+	for id := range s.roots() {
 		q.seed(id)
 	}
 	if s.run.Index != nil {
@@ -200,7 +200,7 @@ func (q *requiredSelection) selectedChild(child manifest.NamedResource) bool {
 
 func (q *requiredSelection) seedOther(other *selectionSide) {
 	s := q.side
-	for _, id := range other.roots {
+	for id := range other.roots() {
 		if s.run.Decision.restricted() {
 			if other.run.Decision.reportsFailure(id) {
 				q.add(id)
@@ -459,12 +459,10 @@ func (s *selectionSide) unrelatedWarningChildren(
 }
 
 func (s *selectionSide) prepareStatuses(name string) {
-	seen := make(map[manifest.NamedResource]bool)
 	blocked := make(map[manifest.NamedResource][]manifest.NamedResource)
 	add := func(id manifest.NamedResource, info store.StatusInfo) {
-		seen[id] = true
 		if s.result.Statuses == nil {
-			s.result.Statuses = make(map[manifest.NamedResource]store.StatusInfo)
+			s.result.Statuses = make(map[manifest.NamedResource]store.StatusInfo, len(s.result.Objects))
 		}
 		s.result.Statuses[id] = info
 		if info.Status == store.StatusFailed && info.IsDependencyFailure() {
@@ -481,25 +479,20 @@ func (s *selectionSide) prepareStatuses(name string) {
 			continue
 		}
 		if info.Status == "" {
-			var known bool
-			info, known = s.statusOf(id)
-			if !known {
-				info = s.status(id)
-			}
+			info = s.status(id)
 		}
 		add(id, info)
 	}
-	s.prepareFailedStatuses(name, seen, add)
-	s.describeBlockedStatuses(seen, blocked)
+	s.prepareFailedStatuses(name, add)
+	s.describeBlockedStatuses(blocked)
 }
 
 func (s *selectionSide) prepareFailedStatuses(
 	name string,
-	seen map[manifest.NamedResource]bool,
 	add func(manifest.NamedResource, store.StatusInfo),
 ) {
-	for id := range s.run.Failed {
-		if seen[id] {
+	for id, info := range s.run.Failed {
+		if _, included := s.result.Statuses[id]; included {
 			continue
 		}
 		_, live := s.run.Store.GetStatus(id)
@@ -511,16 +504,11 @@ func (s *selectionSide) prepareFailedStatuses(
 		} else if (name != "" && id.Name != name) || !s.includes(id.Namespace) {
 			continue
 		}
-		if info, known := s.statusOf(id); known {
-			add(id, info)
-		}
+		add(id, info)
 	}
 }
 
-func (s *selectionSide) describeBlockedStatuses(
-	seen map[manifest.NamedResource]bool,
-	blocked map[manifest.NamedResource][]manifest.NamedResource,
-) {
+func (s *selectionSide) describeBlockedStatuses(blocked map[manifest.NamedResource][]manifest.NamedResource) {
 	for victim, blockers := range blocked {
 		roots := rootsOf(victim, s.run.Blocked)
 		if len(roots) == 0 {
@@ -536,7 +524,7 @@ func (s *selectionSide) describeBlockedStatuses(
 			}
 			if info, known := s.run.Store.GetStatus(root); !known {
 				names[i] += " (not found)"
-			} else if !seen[root] && info.Status == store.StatusFailed {
+			} else if _, included := s.result.Statuses[root]; !included && info.Status == store.StatusFailed {
 				names[i] += ": " + info.String()
 			}
 		}

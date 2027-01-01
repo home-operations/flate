@@ -330,7 +330,7 @@ func TestCase_ReferenceReplay(t *testing.T) {
 					index := slices.IndexFunc(responses, func(r testfixture.Response) bool {
 						return r.Method == http.MethodGet &&
 							r.Headers["Content-Type"] == ocispec.MediaTypeImageManifest &&
-							path.Base(r.Path) == r.Headers["Docker-Content-Digest"]
+							path.Base(r.Path) != r.Headers["Docker-Content-Digest"]
 					})
 					assert.FatalIf(t, index < 0, "missing chart manifest response")
 					responses[index].Status = http.StatusBadRequest

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"path/filepath"
 
-	"github.com/home-operations/flate/internal/engine/selection"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/pkg/manifest"
 )
@@ -93,7 +92,7 @@ func (q *rootQuery) promoteChild(
 		return err
 	}
 	source := child.SourceSupport
-	if sibling.Builder == "" && !selection.Root(l.roots.get(id).view()).Independent {
+	if sibling.Builder == "" && !l.roots.get(id).independent() {
 		child.SourceSupport = manifest.NamedResource{}
 	}
 	reads.Admit(*child, source, manifest.NamedResource{})
@@ -123,7 +122,8 @@ func (q *rootQuery) ownedOrphan(
 		return false, nil
 	}
 	file := filepath.Join(l.SourceRoot, record.File)
-	visits := l.packageResources(source, application.Path, nil)
+	l.refreshSources(source)
+	visits := l.packageResources(source.LocalPath, application.Path, nil)
 	for i := range visits {
 		visit := &visits[i]
 		if !visit.throughComponent && visit.reaches(source, file) {

@@ -244,3 +244,42 @@ func testClassifyArtifactRequirementCase(t *testing.T, testCaseInput *struct {
 			message, wantErr,
 	)
 }
+
+func TestClassify_ArtifactReacquisition(t *testing.T) {
+	t.Parallel()
+	st := store.New()
+	source := &manifest.GitRepository{Name: "input", Namespace: "apps"}
+	origin := &manifest.GitRepository{Name: "parent", Namespace: "apps", URL: "https://first.test/repo"}
+	st.AddObject(source)
+	st.AddObject(origin)
+	var acquisition store.ReadSet
+	acquisition.Init(st, source.Named(), nil)
+	defer acquisition.Close()
+	acquisition.GetObject(origin.Named())
+	payload := &store.SourceArtifact{FS: fstest.MapFS{}, Reads: &acquisition}
+	st.SetArtifact(source.Named(), payload)
+	st.UpdateStatus(source.Named(), store.StatusInfo{Status: store.StatusReady})
+	replacement := new(*origin)
+	replacement.URL = "https://second.test/repo"
+	st.AddObject(replacement)
+	assert.Equal(t, acquisition.Valid(), false)
+	reads := captureState(t, st)
+	waiter := Waiter{Store: reads, Missing: NewMissingPolicy(nil)}
+	dep := manifest.DependencyRef{
+		NamedResource:       source.Named(),
+		Artifact:            true,
+		ArtifactOnly:        true,
+		RequiresDeclaration: true,
+	}
+	blocked := waiter.Classify(t.Context(), dep, 0)
+	assert.Equal(t, blocked.Kind, schedule.Blocked)
+	assert.NoError(t, blocked.Err)
+	failed := waiter.Classify(t.Context(), dep, manifest.DrainCascade)
+	assert.Equal(t, errors.Is(failed.Err, manifest.ErrInput), true)
+	st.SetArtifact(source.Named(), payload.WithReads(nil))
+	assert.Equal(t, reads.Valid(), false)
+	waiter.Store = captureState(t, st)
+	ready := waiter.Classify(t.Context(), dep, 0)
+	assert.Equal(t, ready.Kind, schedule.Terminal)
+	assert.NoError(t, ready.Err)
+}

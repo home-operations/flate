@@ -150,7 +150,7 @@ func TestRun_NoRepositoryUsesScanRoot(t *testing.T) {
 	for _, layout := range []string{"absent", "empty git directory"} {
 		t.Run(layout, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			dir := testutil.TempDir(t)
 			if layout == "empty git directory" {
 				{
 					err := os.Mkdir(filepath.Join(dir, ".git"), 0o750)
@@ -185,7 +185,7 @@ func TestRun_NoRepositoryUsesScanRoot(t *testing.T) {
 func TestRun_AliasesURLMatchedInTreeGitRepository(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 
 	repo := testutil.GitInit(t, dir)
 	testutil.WriteFile(t, dir, ".git/config", `[core]

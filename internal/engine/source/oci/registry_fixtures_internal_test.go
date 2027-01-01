@@ -54,6 +54,7 @@ func startFakeRegistry(t *testing.T, manifestBytes, configBytes []byte, layers .
 }
 
 type fakeOCIArtifact struct {
+	manifestType   string
 	manifest       []byte
 	config         []byte
 	layer          []byte
@@ -71,6 +72,7 @@ func newFakeOCIArtifact(t *testing.T, files map[string]string) fakeOCIArtifact {
 		manifestBlob{data: layer, mediaType: "application/vnd.cncf.flux.content.v1.tar+gzip"},
 	)
 	return fakeOCIArtifact{
+		manifestType:   ocispec.MediaTypeImageManifest,
 		manifest:       manifest,
 		config:         config,
 		layer:          layer,
@@ -89,7 +91,8 @@ func newMutableFakeRegistry(t *testing.T, artifacts ...fakeOCIArtifact) mutableR
 		current int
 		blobs   = map[string][]byte{}
 	)
-	for _, art := range artifacts {
+	for i := range artifacts {
+		art := &artifacts[i]
 		blobs[art.configDigest] = art.config
 		blobs[art.layerDigest] = art.layer
 	}
@@ -102,8 +105,10 @@ func newMutableFakeRegistry(t *testing.T, artifacts ...fakeOCIArtifact) mutableR
 			mu.RLock()
 			art := artifacts[current]
 			mu.RUnlock()
-			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
-			w.Header().Set("Docker-Content-Digest", art.manifestDigest)
+			w.Header().Set("Content-Type", art.manifestType)
+			if art.manifestDigest != "" {
+				w.Header().Set("Docker-Content-Digest", art.manifestDigest)
+			}
 			_, _ = w.Write(art.manifest)
 		case strings.Contains(r.URL.Path, "/blobs/"):
 			_, d, _ := strings.CutLast(r.URL.Path, "/")

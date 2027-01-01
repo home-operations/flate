@@ -29,6 +29,7 @@ func testFetcherRevalidationCase(t *testing.T, operation *string,
 
 	v1 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v1"})})
 	v2 := newFakeOCIArtifact(t, map[string]string{"app.yaml": manifesttest.YAML(map[string]string{"version": "v2"})})
+	v2.manifestType = "application/json"
 	registry := newMutableFakeRegistry(t, v1, v2)
 
 	var heads, manifests, layers atomic.Int32
@@ -60,7 +61,19 @@ func testFetcherRevalidationCase(t *testing.T, operation *string,
 		LayerSelector: &sourcev1.OCILayerSelector{Operation: (*operation)},
 	}
 	var identity string
-	for _, phase := range []string{"initial", "unchanged", "reopened", "changed", "missing", "truncated", "resolve failure"} {
+	for _, step := range []struct {
+		phase        string
+		heads, pulls int32
+	}{
+		{"initial", 0, 1},
+		{"unchanged", 1, 0},
+		{"reopened", 1, 0},
+		{"changed", 1, 1},
+		{"missing", 0, 1},
+		{"truncated", 0, 1},
+		{"resolve failure", 1, 0},
+	} {
+		phase := step.phase
 		if phase == "missing" || phase == "truncated" {
 			payload := v2.layer
 			payload = revalidationPayload(t, payload, operation)
@@ -97,6 +110,14 @@ func testFetcherRevalidationCase(t *testing.T, operation *string,
 			&sourcecache.Policy{MaxAge: repo.SourceInterval()},
 			nil,
 		)
+		h, m, l := heads.Load()-beforeHeads, manifests.Load()-beforeManifests, layers.Load()-beforeLayers
+		assert.FatalIf(
+			t,
+			h != step.heads || m != step.pulls || l != step.pulls,
+			"%s HEAD/manifest GET/layer GET=%d/%d/%d, want %d/%d/%d",
+			phase, h, m, l, step.heads, step.pulls, step.pulls,
+		)
+		t.Logf("%s HEAD/manifest GET/layer GET=%d/%d/%d", phase, h, m, l)
 		if phase == "resolve failure" {
 			assert.FatalIf(
 				t,
@@ -105,30 +126,10 @@ func testFetcherRevalidationCase(t *testing.T, operation *string,
 				art,
 				err,
 			)
-			assert.FatalIf(t, heads.Load()-beforeHeads != 1 || manifests.Load() != beforeManifests ||
-				layers.Load() != beforeLayers, "%s", "failed resolve requested content")
-
 			continue
 		}
 		assert.NoError(t, err)
 
-		wantLayers := int32(0)
-		if phase == "initial" || phase == "changed" || phase == "missing" || phase == "truncated" {
-			wantLayers = 1
-		}
-		h, m, l := heads.Load()-beforeHeads, manifests.Load()-beforeManifests, layers.Load()-beforeLayers
-		assert.FatalIf(
-			t,
-			h != 1 || m != wantLayers || l != wantLayers,
-			"%s HEAD/manifest GET/layer GET=%d/%d/%d, want 1/%d/%d",
-			phase,
-			h,
-			m,
-			l,
-			wantLayers,
-			wantLayers,
-		)
-		t.Logf("%s HEAD/manifest GET/layer GET=%d/%d/%d", phase, h, m, l)
 		got := sourcecache.AcquisitionIdentity(art.FS)
 		checkRevalidationIdentity(t, phase, &identity, got)
 

@@ -52,7 +52,7 @@ func operation(t *testing.T, input fs.FS, mode ViewMode) (*FS, string, error) {
 	return New(t.Context(), nil, plumbing.ZeroHash, ViewOptions{Mode: mode, Current: input})
 }
 
-func craftedCommit(t *testing.T, repo *git.Repository, entry object.TreeEntry) plumbing.Hash {
+func craftedCommit(t *testing.T, repo *git.Repository, entries ...object.TreeEntry) plumbing.Hash {
 	t.Helper()
 	blob := repo.Storer.NewEncodedObject()
 	blob.SetType(plumbing.BlobObject)
@@ -64,15 +64,19 @@ func craftedCommit(t *testing.T, repo *git.Repository, entry object.TreeEntry) p
 	}
 
 	assert.NoError(t, w.Close())
-	entry.Hash, err = repo.Storer.SetEncodedObject(blob)
+	hash, err := repo.Storer.SetEncodedObject(blob)
 	assert.NoError(t, err)
-	if entry.Mode == filemode.Dir {
+	for i := range entries {
+		entries[i].Hash = hash
+		if entries[i].Mode != filemode.Dir {
+			continue
+		}
 		child := repo.Storer.NewEncodedObject()
 		assert.NoError(t, (&object.Tree{}).Encode(child))
-		entry.Hash, err = repo.Storer.SetEncodedObject(child)
+		entries[i].Hash, err = repo.Storer.SetEncodedObject(child)
 		assert.NoError(t, err)
 	}
-	tree := &object.Tree{Entries: []object.TreeEntry{entry}}
+	tree := &object.Tree{Entries: entries}
 	var encoded plumbing.EncodedObject = testutil.GitMalformedTree(t, tree, 0)
 	treeHash, err := repo.Storer.SetEncodedObject(encoded)
 	assert.NoError(t, err)
@@ -82,9 +86,45 @@ func craftedCommit(t *testing.T, repo *git.Repository, entry object.TreeEntry) p
 	}
 	encoded = repo.Storer.NewEncodedObject()
 	assert.NoError(t, commit.Encode(encoded))
-	hash, err := repo.Storer.SetEncodedObject(encoded)
+	hash, err = repo.Storer.SetEncodedObject(encoded)
 	assert.NoError(t, err)
 	return hash
+}
+
+func TestGitView_DirectoryEntriesFollowSelectedNodes(t *testing.T) {
+	t.Parallel()
+	repo := testutil.GitInit(t, t.TempDir())
+	target := object.TreeEntry{Name: "malicious", Mode: filemode.Regular}
+	alias := object.TreeEntry{Name: "sibling", Mode: filemode.Symlink}
+	commit := craftedCommit(t, repo, target, target, alias)
+	backing := repo.Storer.(*filesystem.Storage).Filesystem()
+	checkout, _, err := New(t.Context(), backing, commit, ViewOptions{Mode: Checkout})
+	assert.NoError(t, err)
+	resolved, _, err := New(t.Context(), backing, plumbing.ZeroHash, ViewOptions{
+		Mode: RemoteBase, Current: checkout, Changes: []string{alias.Name},
+	})
+	assert.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		view *FS
+		mode fs.FileMode
+	}{
+		{"checkout", checkout, fs.ModeSymlink},
+		{"resolved", resolved, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entries, err := fs.ReadDir(tc.view, ".")
+			assert.NoError(t, err)
+			assert.FatalIf(t, len(entries) != 2, "got %d entries, want two unique names", len(entries))
+			assert.Equal(t, entries[0].Name(), target.Name)
+			assert.Equal(t, entries[1].Name(), alias.Name)
+			assert.Equal(t, entries[1].Type(), tc.mode)
+			info, err := entries[1].Info()
+			assert.NoError(t, err)
+			assert.Equal(t, info.Mode().Type(), tc.mode)
+		})
+	}
 }
 
 type admissionErrorFS struct{ err error }
@@ -338,7 +378,7 @@ func TestFS_GitContentEvidence(t *testing.T) {
 		selected := ExcludeDirectory(
 			&store.SourceArtifact{FS: input, LocalPath: root}, filepath.Join(root, ".cache"),
 		).FS.(*FS)
-		observed, err := selected.FreshInputs(t.Context(), nil, nil)
+		observed, err := selected.FreshInputs(t.Context(), nil)
 		assert.NoError(t, err)
 		assert.Equal(t, len(observed.Files), 1)
 		assert.Equal(t, observed.Files["object.yaml"] != "", true)
@@ -455,7 +495,7 @@ func testNewEntryPolicyWarningEvidenceReuse(t *testing.T) {
 func testNewEntryPolicyLocalReads(t *testing.T) {
 	t.Helper()
 
-	parent := t.TempDir()
+	parent := testutil.SocketDir(t)
 	root := filepath.Join(parent, "root")
 	testutil.WriteFile(t, root, "regular.txt", "content")
 	testutil.WriteFile(t, root, "nested/deeper/regular.txt", "nested content")
@@ -502,7 +542,7 @@ func testNewEntryPolicyLocalOperationObservations(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		view := newLocal(root, true, &localPolicy{}).view.(*localView)
-		view.observations.Store(root, "invalid observation")
+		view.observations.Store(".", "invalid observation")
 		defer func() {
 			_, ok := recover().(*runtime.TypeAssertionError)
 			assert.Equal(t, ok, true)
@@ -635,8 +675,8 @@ func testNewEntryPolicyLocalOperationObservations(t *testing.T) {
 	assert.Equal(t, os.RemoveAll(filepath.Join(root, "dir")), nil)
 	assert.Equal(t, os.Symlink(".", filepath.Join(root, "dir")), nil)
 	for _, name := range []string{"dir", "dir/arrived"} {
-		{
-			_, err := fs.Stat(input, name)
+		for _, stat := range []func(fs.FS, string) (fs.FileInfo, error){fs.Stat, fs.Lstat} {
+			_, err := stat(input, name)
 			assert.FatalIf(
 				t,
 				!errors.Is(err, fs.ErrPermission),
@@ -682,12 +722,14 @@ func testNewEntryPolicyCallerOwnedListing(t *testing.T) {
 				names = append(names, entry.Name())
 			}
 			assert.Diff(t, names, []string{"a", "child", "z"})
-			info, err := fs.Stat(view, "dir/a")
-			assert.NoError(t, err)
-			assert.Equal(t, info.Name(), want.Name())
-			assert.Equal(t, info.Mode(), want.Mode())
-			assert.Equal(t, info.Size(), want.Size())
-			assert.Equal(t, info.ModTime().Equal(want.ModTime()), true)
+			for _, stat := range []func(fs.FS, string) (fs.FileInfo, error){fs.Stat, fs.Lstat} {
+				info, err := stat(view, "dir/a")
+				assert.NoError(t, err)
+				assert.Equal(t, info.Name(), want.Name())
+				assert.Equal(t, info.Mode(), want.Mode())
+				assert.Equal(t, info.Size(), want.Size())
+				assert.Equal(t, info.ModTime().Equal(want.ModTime()), true)
+			}
 		})
 	}
 }

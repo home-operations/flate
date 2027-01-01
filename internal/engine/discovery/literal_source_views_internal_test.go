@@ -32,7 +32,7 @@ func TestBindEntry_LiteralSourceViews(t *testing.T) {
 	t.Parallel()
 	t.Run("alias recorded after freeze", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
+		root := testutil.TempDir(t)
 		testutil.WriteFile(t, root, "entry/file", "mapped input")
 		st := store.New()
 		d := Session{cfg: testConfig(t, Config{Path: root, Store: st}), loader: loader.New(st)}
@@ -137,7 +137,7 @@ func TestBindEntry_LiteralSourceViews(t *testing.T) {
 		t.Cleanup(l.Close)
 		d := Session{cfg: Config{Store: st}, loader: l, resolvedSources: sources}
 		assert.NoError(t, l.Admit(t.Context(), origin))
-		claims := d.pinnedWorkingTreeClaims(origin, l.PathObjects())
+		claims := d.pinnedWorkingTreeClaims(origin, l.PathObjects(nil))
 		assert.Diff(t, claims.index.Claims, map[string][]manifest.NamedResource{"projected/": {claim.Named()}})
 
 		for _, file := range []struct{ name, path string }{

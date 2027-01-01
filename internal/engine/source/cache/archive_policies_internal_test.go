@@ -422,17 +422,29 @@ func testAcquireArchiveFailuresAndLinksCaseCase(
 			"archive entries = %v",
 			entries,
 		)
-		for _, name := range []string{"link", "link/child", "hardlink", "hardlink/child", "dir/link", "dir/link/nested/child"} {
-			data, readFileErr2 := fs.ReadFile(reader, name)
+		for _, tc := range []struct {
+			name string
+			want error
+		}{
+			{"link", fs.ErrPermission},
+			{"link/child", fs.ErrPermission},
+			{"hardlink", fs.ErrPermission},
+			{"hardlink/child", fs.ErrPermission},
+			{"dir/link", fs.ErrPermission},
+			{"dir/link/nested/child", fs.ErrPermission},
+			{"absent", fs.ErrNotExist},
+			{"ignored", fs.ErrNotExist},
+			{"link/../file", fs.ErrInvalid},
+		} {
+			data, readErr := fs.ReadFile(reader, tc.name)
 			assert.Equal(t, len(data), 0)
-			assert.Equal(t, errors.Is(readFileErr2, fs.ErrPermission), true)
-			_, readFileErr2 = fs.Stat(reader, name)
-			assert.Equal(t, errors.Is(readFileErr2, fs.ErrPermission), true)
+			assert.FatalIf(t, !errors.Is(readErr, tc.want), "read %s: %v", tc.name, readErr)
+			info, statErr := fs.Stat(reader, tc.name)
+			assert.FatalIf(t, info != nil || !errors.Is(statErr, tc.want), "stat %s: %v, %v", tc.name, info, statErr)
 		}
-		for _, name := range []string{"absent", "ignored"} {
-			_, readFileErr3 := fs.ReadFile(reader, name)
-			assert.Equal(t, errors.Is(readFileErr3, fs.ErrNotExist), true)
-		}
+		info, err := fs.Stat(reader, "file")
+		assert.NoError(t, err)
+		assert.Equal(t, info.Size(), int64(len("content")))
 		data, err := fs.ReadFile(reader, "file")
 		assert.NoError(t, err)
 		assert.Equal(t, string(data), "content")

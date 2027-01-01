@@ -717,7 +717,7 @@ func TestAdmission_RecordProjectsOnlyConsumedContentRoots(t *testing.T) {
 	st := store.New()
 	id := (&manifest.Kustomization{Name: "child", Namespace: "apps"}).Named()
 	parent := (&manifest.Kustomization{Name: "parent", Namespace: "apps"}).Named()
-	source := manifest.BootstrapSourceID
+	source := (&manifest.GitRepository{Name: "declared", Namespace: "apps"}).Named()
 	facts := &solverFacts{store: st, occurrences: map[manifest.NamedResource]OccurrenceFacts{
 		id: {Identity: id, Authored: id, CatalogKnown: true, Source: source, Roots: []string{"apps/red"}},
 	}}
@@ -731,10 +731,17 @@ func TestAdmission_RecordProjectsOnlyConsumedContentRoots(t *testing.T) {
 	assert.Equal(t, record.Parent, parent)
 	assert.Diff(t, record.ContentRoots[source], []string{"apps/red"})
 	assert.Equal(t, counted.rootPaths[id], 1)
+	assert.Diff(t, slices.Collect(c.sources(id)), []manifest.NamedResource{source})
+	c.accepted = map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord{
+		parent: {id: {ContentRoots: map[manifest.NamedResource][]string{manifest.BootstrapSourceID: {"apps/blue"}}}},
+	}
+	assert.Diff(t, slices.SortedFunc(c.sources(id), manifest.NamedResource.Compare),
+		[]manifest.NamedResource{source, manifest.BootstrapSourceID})
+	assert.Equal(t, counted.rootPaths[id], 3)
 	c.generation = []store.Child{{Obj: &manifest.Kustomization{Name: "child", Namespace: "apps"}}}
 	c.states[id] = admissionState{incoming: 1}
-	assert.Diff(t, slices.Collect(c.sources(id)), []manifest.NamedResource{source})
-	assert.Equal(t, counted.rootPaths[id], 1)
+	assert.Diff(t, slices.Collect(c.sources(id)), []manifest.NamedResource{manifest.BootstrapSourceID})
+	assert.Equal(t, counted.rootPaths[id], 3)
 }
 
 func TestDecision_ReadinessDemand(t *testing.T) {

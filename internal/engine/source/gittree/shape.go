@@ -23,6 +23,12 @@ const DefaultSourcePolicyKey = "default"
 // ErrPrepareBlobs identifies an incomplete object store or a failed private blob fetch.
 var ErrPrepareBlobs = errors.New("prepare git blobs")
 
+func sortedPaths[T any](entries map[string]T) []string {
+	names := slices.AppendSeq(make([]string, 0, len(entries)), maps.Keys(entries))
+	slices.Sort(names)
+	return names
+}
+
 func (g *FS) finishGitView(
 	ctx context.Context,
 	commit plumbing.Hash,
@@ -35,10 +41,12 @@ func (g *FS) finishGitView(
 			return warningOnly(g), "", err
 		}
 	}
+	names := sortedPaths(v.nodes)
+	v.list(names)
 	if opts.Worktree == nil && (opts.CheckObjects || opts.PrepareBlobs != nil) {
 		prepare := opts.PrepareBlobs
 		opts.CheckObjects, opts.PrepareBlobs = false, nil
-		if err := g.prepareBlobs(ctx, opts, prepare); err != nil {
+		if err := g.prepareBlobs(ctx, opts, names, prepare); err != nil {
 			return warningOnly(g), "", err
 		}
 	}
@@ -71,18 +79,18 @@ func (g *FS) finishGitView(
 				)
 		}
 	}
-	if err := v.shape(ctx, new(*opts), g); err != nil {
+	if err := v.shape(ctx, opts, g, names); err != nil {
 		return warningOnly(g), "", err
 	}
 	return g, v.identity, nil
 }
 
 func (g *FS) prepareBlobs(
-	ctx context.Context, opts *ViewOptions, prepare func(context.Context, []plumbing.Hash) error,
+	ctx context.Context, opts *ViewOptions, names []string, prepare func(context.Context, []plumbing.Hash) error,
 ) error {
 	v := g.view.(*gitView) //nolint:errcheck // New prepares blobs only for the Git inventory it just constructed.
 	checkout := ViewOptions{Mode: Checkout, Sparse: NormalizeSparsePaths(opts.Sparse)}
-	kept, err := g.selectNodes(slices.Sorted(maps.Keys(v.nodes)), &checkout, nil, nil)
+	kept, err := g.selectNodes(names, &checkout, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -106,7 +114,7 @@ func (g *FS) prepareBlobs(
 	if err != nil && !errors.Is(err, fs.ErrInvalid) {
 		return err
 	}
-	wants := slices.Collect(maps.Keys(blobs))
+	wants := slices.AppendSeq(make([]plumbing.Hash, 0, len(blobs)), maps.Keys(blobs))
 	plumbing.HashesSort(wants)
 	missing, err := v.missingBlobs(ctx, wants)
 	if err != nil {
@@ -159,18 +167,18 @@ func (g *gitView) readFileNode(name string) (*gitNode, error) {
 	return node, err
 }
 
-func (g *gitView) shape(ctx context.Context, optsValue *ViewOptions, input *FS) error {
+func (g *gitView) shape(ctx context.Context, optsValue *ViewOptions, input *FS, names []string) error {
 	opts := *optsValue
 	mutable := g.identity == "" && (opts.Current != nil || opts.Worktree != nil)
 	routed := g.commit != plumbing.ZeroHash && opts.Current != nil
 	if mutable || routed {
 		refresh := opts
 		refresh.CurrentObserved = false
+		refresh.Trees = nil
 		refresh.policy = input.snapshot
 		refresh.Sparse, refresh.Changes = slices.Clone(opts.Sparse), slices.Clone(opts.Changes)
 		g.refresh = &refresh
 	}
-	names := slices.Sorted(maps.Keys(g.nodes))
 	matcher := input.policy
 	var links *tree.Builder
 	var err error
@@ -201,20 +209,19 @@ func (g *gitView) shape(ctx context.Context, optsValue *ViewOptions, input *FS) 
 	if err != nil {
 		return err
 	}
-	g.bindMembership(input, kept)
+	g.bindMembership(input, kept, names)
 	return nil
 }
 
-func (g *gitView) bindMembership(input *FS, kept map[string]bool) {
-	if len(kept) == len(g.nodes) && !g.pruned && input.sameFiles != nil {
-		if _, local := input.sameFiles.view.(*localView); local {
-			return
-		}
-	} else {
+func (g *gitView) bindMembership(input *FS, kept map[string]bool, names []string) {
+	filtered := len(kept) != len(g.nodes)
+	if g.pruned || filtered {
 		input.sameFiles = nil
 	}
-	maps.DeleteFunc(g.nodes, func(name string, _ *gitNode) bool { return !kept[name] })
-	g.list()
+	if filtered {
+		maps.DeleteFunc(g.nodes, func(name string, _ *gitNode) bool { return !kept[name] })
+		g.list(names)
+	}
 }
 
 func checkoutVisible(sparse []string, name string) bool {

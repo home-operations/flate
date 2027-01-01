@@ -96,20 +96,9 @@ func (w *qualificationWalk) rankEntryOperands(
 	if !w.q.changedOnly || len(operands) <= 1 {
 		return operands, nil
 	}
-	hints := make(map[manifest.NamedResource]int)
-	for i := range operands {
-		operand := &operands[i]
-		_, target, applies := operand.SourcePath()
-		if !applies || !operand.Identity.KindInfo().Structural {
-			continue
-		}
-		hint, err := w.q.loader.EntryProducerHint(ctx, w.admission.input, target)
-		if err != nil {
-			return nil, err
-		}
-		if hint {
-			hints[operand.Identity] = 1
-		}
+	hints, err := w.q.loader.EntryProducerHints(ctx, w.admission.input, operands)
+	if err != nil {
+		return nil, err
 	}
 	if len(hints) == 0 {
 		return operands, nil

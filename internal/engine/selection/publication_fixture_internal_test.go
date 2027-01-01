@@ -136,9 +136,9 @@ func (*publicationFacts) DeclarationContents() func(map[string]any) store.Declar
 }
 
 func (*publicationFacts) EntryFrontier(
-	context.Context, *store.SourceArtifact, string, *EntryFilter,
-) (bool, error) {
-	return true, nil
+	context.Context, *store.SourceArtifact, string, EntryFilter,
+) (EntryMatch, error) {
+	return EntryPossible, nil
 }
 
 func (*publicationFacts) ReadReference(context.Context, *SourceReadRequest) SourceReadPaths {

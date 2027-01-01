@@ -733,7 +733,7 @@ func TestDiscovery_PreparedIncludeAuthority(t *testing.T) {
 			assert.NoError(t, d.addLoadedSources(t.Context(), groups, true))
 			assert.Equal(t, groups[including], (*entrySourceGroup)(nil))
 			assert.Equal(t, groups[rawInput], (*entrySourceGroup)(nil))
-			pathObjects := d.loader.PathObjects()
+			pathObjects := d.loader.PathObjects(nil)
 			assert.Equal(t, len(pathObjects), 2)
 			for _, child := range pathObjects {
 				assert.Equal(t, child.RequiresBuild, true)

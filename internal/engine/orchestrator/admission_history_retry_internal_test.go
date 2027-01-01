@@ -17,6 +17,49 @@ import (
 	"github.com/home-operations/flate/pkg/manifest"
 )
 
+func TestDAGDispatcher_StaleEntryReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		replaying bool
+	}{
+		{name: "first probe"},
+		{name: "replay in progress", replaying: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := store.New()
+			hr := &manifest.HelmRelease{Name: "generator", Namespace: "apps"}
+			st.AddObject(hr)
+			session := new(selection.Session)
+			session.PublishEntry(&selection.EntryRoute{Replay: hr.Named()})
+			probe := &base.Execution{EntryReplay: true}
+			probe.InitProbe(&base.Controller{Store: st}, hr)
+			defer probe.Close()
+			probe.Reads.GetArtifact(manifest.BootstrapSourceID, store.ArtifactContent)
+			st.SetArtifact(manifest.BootstrapSourceID, &store.SourceArtifact{Key: "chart"})
+			controller := &historyProbeController{history: base.History{
+				Assessment: probe,
+				Replay: func(context.Context, manifest.DrainLevel) *base.Execution {
+					t.Fatal("replayed an obsolete chart capture")
+					return nil
+				},
+			}}
+			o := &Orchestrator{
+				store: st, selection: session, controllers: base.Controllers{HelmRelease: controller},
+			}
+			var previous schedule.Result
+			if tc.replaying {
+				previous.Assessment = &base.Execution{EntryReplay: true}
+			}
+			result := (dagDispatcher{o}).Dispatch(t.Context(), hr.Named(), manifest.DrainNone, previous)
+			assert.FatalIf(t, result.Assessment != probe, "stale replay must retry before ordinary dispatch")
+			assert.Equal(t, result.Assessment.Valid(), false)
+			assert.Equal(t, probe.EntryReplay, tc.replaying)
+		})
+	}
+}
+
 type publicationHistoryController struct {
 	historyProbeController
 

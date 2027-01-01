@@ -98,7 +98,6 @@ type Config struct {
 type Session struct {
 	bootstrapInput         *store.SourceArtifact
 	entryBuilder           entryBuilderLookup
-	plannedEntry           *Entry
 	aggregate              bool
 	aggregateRequiresBuild bool
 	entryPackagesToQualify [][]selection.OccurrenceFacts
@@ -114,6 +113,7 @@ type Session struct {
 	lookupSources          []selection.LookupSource
 	enclosingPlan          enclosingApplicationPlan
 	sourceGroups           map[manifest.NamedResource]*entrySourceGroup
+	pathScratch            []selection.OccurrenceFacts
 	loaded                 bool
 	built                  bool
 	finalized              bool
@@ -381,7 +381,8 @@ func newDiscoverer(config *Config) *Session {
 	d.entryPackagesToQualify = prepared.packagesToQualify
 	d.generatorPackages = prepared.generatorPackages
 	d.entryCoordinates = &entryCoordinates{
-		bootstrap: prepared.bootstrap, requestedPath: cfg.Path, partitioned: cfg.Entry.partitioned,
+		bootstrap: prepared.bootstrap, plannedInput: cfg.Entry.Input,
+		requestedPath: cfg.Path, partitioned: cfg.Entry.partitioned,
 	}
 	if cfg.Entry.packagePath != "" {
 		d.entryCoordinates.packagePath = filepath.Join(input.LocalPath, cfg.Entry.packagePath)
@@ -405,12 +406,7 @@ func (d *Session) loadManifests(ctx context.Context, repoRoot string, build bool
 	if err != nil {
 		return err
 	}
-	var (
-		pending                 []sourceExpansion
-		added                   int
-		loadErr                 error
-		indexedForQualification bool
-	)
+	indexedForQualification := false
 	for prepared := true; prepared; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -420,8 +416,8 @@ func (d *Session) loadManifests(ctx context.Context, repoRoot string, build bool
 			return err
 		}
 		kustomizations := d.loader.Kustomizations()
-		pending = d.enqueueExpansions(kustomizations, pending[:0])
-		pending, added, loadErr = d.loadExpansions(ctx, repoRoot, pending, &total)
+		added, loadErr := d.loadExpansions(ctx, repoRoot, kustomizations)
+		total += added
 		switch {
 		case loadErr != nil:
 			return loadErr
@@ -435,9 +431,10 @@ func (d *Session) loadManifests(ctx context.Context, repoRoot string, build bool
 		switch {
 		case err != nil:
 			return err
-		case missing != 0, !slices.EqualFunc(kustomizations, l.Kustomizations(), func(a, b store.Child) bool {
-			return manifest.Equal(a.Obj, b.Obj)
-		}):
+		case missing != 0,
+			!slices.EqualFunc(kustomizations, l.Kustomizations(), func(a, b *manifest.Kustomization) bool {
+				return manifest.Equal(a, b)
+			}):
 			continue
 		case !build:
 			prepared = false

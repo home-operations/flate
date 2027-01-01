@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -25,6 +26,7 @@ type Location struct {
 	URLs           []string
 	LookupErr      error
 	ConfigErr      error
+	readingIndex   atomic.Bool
 }
 
 // Locate resolves each distinct input coordinate once and finds its repository.

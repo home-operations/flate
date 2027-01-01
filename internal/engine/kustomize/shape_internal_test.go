@@ -389,10 +389,12 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 			shaping := PrepareShape(&request, docs)
 			before := manifest.Fingerprint(shaping.Content())
 			assert.Equal(t, encodings, 1)
+			prepared := preparation.shaping
+			assert.Equal(t, &shaping.inputs[0], &prepared.inputs[0])
 			shaping = PrepareShape(&request, docs)
 			assert.Equal(t, encodings, 1)
+			assert.Equal(t, &shaping.inputs[0], &prepared.inputs[0])
 			raw := string(shaping.inputs[0].data)
-			prepared := preparation.shaping
 			var originals map[int]map[string]any
 			assert.NoError(t, shaping.Apply(t.Context(), ShapeOptions{Strict: true, Originals: &originals}))
 			assert.Equal(t, preparation.shaping == nil, true)
@@ -421,6 +423,9 @@ func TestShaping_ReusesPreparedDocuments(t *testing.T) {
 			assert.Equal(t, string(again.inputs[0].data), raw)
 			again.Retire()
 			assert.Equal(t, preparation.shaping == nil && again.preparation == nil, true)
+			literal := PrepareShape(&request, docs[1:3])
+			assert.Equal(t, literal.inputs == nil, true)
+			literal.Retire()
 		})
 	}
 }

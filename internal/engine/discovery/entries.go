@@ -50,6 +50,7 @@ type entryBuilderLookup struct {
 
 type entryCoordinates struct {
 	bootstrap     *store.SourceArtifact
+	plannedInput  *store.SourceArtifact
 	requestedPath string
 	packagePath   string
 	partitioned   bool
@@ -121,10 +122,7 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := range entries {
-		if !entries[i].aggregate {
-			continue
-		}
+	if len(entries) == 1 && entries[0].aggregate {
 		relative, relErr := filepath.Rel(input.LocalPath, d.cfg.Path)
 		if relErr != nil {
 			return nil, fmt.Errorf("entry path: %w", relErr)
@@ -139,16 +137,19 @@ func (d *Session) Plan(ctx context.Context) ([]Entry, error) {
 			return nil, err
 		}
 		entry := aggregateEntry{requested: d.cfg.Path, directory: relative, authored: authored}
-		entries[i].Input, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
+		entries[0].Input, err = aggregateInput(input, entry, func() ([]loader.PackageEvidence, error) {
 			return d.packages, nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		entries[i].aggregate = entries[i].Input != input
+		entries[0].aggregate = entries[0].Input != input
 	}
 	if err := l.PersistInputs(ctx); err != nil {
 		return nil, err
+	}
+	if len(roots) == 1 && roots[0].parsed == nil {
+		roots[0].parsed = l.ParsedInputs()
 	}
 	for i := range entries {
 		if err := d.prepareEntry(ctx, &entries[i], roots); err != nil {
@@ -185,6 +186,8 @@ func (d *Session) prepareEntry(ctx context.Context, entry *Entry, roots []cluste
 		input: *input, projections: d.cfg.Projections, bootstrap: inputprojection.Authored(d.bootstrapInput),
 	}
 	if entry.aggregate {
+		// The aggregate projects its own checkout root but keeps the authored content identity.
+		prepared.input.LocalRoot = entry.Input.LocalRoot
 		prepared.unknown = aggregateRequiresBuild(entry, d.packages)
 	}
 	relative, err := filepath.Rel(input.LocalPath, cmp.Or(entry.target, entry.Path))
@@ -573,7 +576,7 @@ func aggregateInput(
 	}
 	const fileMode = 0o644
 	overlay := tree.NewBuilder(input.FS)
-	if err = overlay.AddFile(
+	if err = overlay.AddImmutableFile(
 		path.Join(directory, manifest.KustomizeBuilderFilenames[0]),
 		data,
 		fileMode,
@@ -686,10 +689,10 @@ func (a *Admission) requestedInventory(
 		return inventoryDocuments(frame.children, frame.failedDocuments), frame.children, frame.inventoryError()
 	}
 	requested := filepath.Join(input.LocalPath, filepath.FromSlash(owner.Path))
-	if planned := a.plannedEntry; planned != nil && planned.Path == requested &&
-		(planned.Input == input || input.SameMaterial(inputprojection.Authored(planned.Input),
+	if entry := a.entryCoordinates; entry != nil && entry.requestedPath == requested &&
+		(entry.plannedInput == input || input.SameMaterial(inputprojection.Authored(entry.plannedInput),
 			store.ArtifactContent|store.ArtifactRevision|store.ArtifactOrigin)) {
-		input = planned.Input
+		input = entry.plannedInput
 	} else {
 		file, err := a.session.lookupEntryBuilder(input, requested, owner.Path)
 		if err != nil {
@@ -749,17 +752,24 @@ func (d *Session) beginRootPlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	d.packages = slices.Clone(packages)
+	d.packages = packages
+	count := 0
+	for i := range packages {
+		count += len(packages[i].Occurrences)
+	}
 	d.planner = &entryPlanner{
 		directoryInventory: !authored,
+		catalog:            rootScope{occurrences: make([]selection.OccurrenceFacts, 0, count)},
 		session:            d,
 		inputs:             map[string]*store.SourceArtifact{d.cfg.Input.LocalPath: d.cfg.Input},
 		coordinates:        map[selection.OccurrenceID]bool{},
 		seen:               map[occurrenceKey]rootVisitState{},
 	}
 	for _, pkg := range packages {
+		runnable := false
 		for i := range pkg.Occurrences {
 			occurrence := pkg.Occurrences[i]
+			runnable = runnable || occurrence.HasPath || occurrence.Identity.KindInfo().Runnable
 			projected := occurrence.EffectiveObject()
 			// The catalog borrows finished path facts even when its manifest needs the effective namespace.
 			if occurrence.Object == nil {
@@ -769,16 +779,9 @@ func (d *Session) beginRootPlan(ctx context.Context) error {
 			}
 			d.planner.catalog.occurrences = append(d.planner.catalog.occurrences, occurrence)
 		}
-		if !pkg.Independent || !slices.ContainsFunc(pkg.Occurrences, func(o selection.OccurrenceFacts) bool {
-			_, _, applies := o.SourcePath()
-			return applies || o.Identity.KindInfo().Runnable
-		}) {
-			continue
+		if pkg.Independent && runnable {
+			d.planner.roots = append(d.planner.roots, clusterRoot{Path: pkg.Path, seeds: pkg.Occurrences})
 		}
-		d.planner.roots = append(
-			d.planner.roots,
-			clusterRoot{Path: pkg.Path, seeds: pkg.Occurrences},
-		)
 	}
 	return nil
 }

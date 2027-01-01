@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,6 +120,41 @@ func TestEvaluate_Canceled(t *testing.T) {
 	}
 }
 
+func TestCopyFile_MergeReadsInputOnce(t *testing.T) {
+	t.Parallel()
+	input := &compositionObservedFS{FS: fstest.MapFS{
+		"values": {Data: []byte(manifesttest.YAML(map[string]int{"a": 2}))},
+	}}
+	builder := tree.NewBuilder(nil)
+	assert.NoError(t, builder.AddFile("values", []byte(manifesttest.YAML(map[string]int{"a": 1})), 0o600))
+	job := composition{request: Composition{Inputs: []CompositionInput{{FS: input}}}}
+	assert.NoError(t, job.apply(t.Context(), builder, &Copy{From: "values", To: "values", Mode: MergeYAML}))
+	// fs.Stat opens the file once for its metadata.
+	assert.Equal(t, input.opens.Load(), int64(2))
+}
+
+func TestCopyPlan_SealedDirectory(t *testing.T) {
+	t.Parallel()
+	lower := &compositionObservedFS{FS: fstest.MapFS{"dir/file": {Data: []byte("lower"), Mode: 0o640}}}
+	source := tree.NewBuilder(lower)
+	assert.NoError(t, source.AddFile("target", []byte("target"), 0o600))
+	assert.NoError(t, source.AddSymlink("dir/alias", "../target"))
+	sealed, err := source.Build()
+	assert.NoError(t, err)
+	lower.opens.Store(0)
+	wrapped := struct{ *tree.Tree }{sealed}
+	job := composition{request: Composition{Inputs: []CompositionInput{{FS: wrapped}}}}
+	output := tree.NewBuilder(nil)
+	assert.NoError(t, job.apply(t.Context(), output, &Copy{From: "dir", To: "."}))
+	assert.Diff(t, compositionFiles(t, output), map[string]compositionFile{
+		"dir":       {Mode: fs.ModeDir | 0o755},
+		"dir/file":  {Data: "lower", Mode: 0o640},
+		"dir/alias": {Data: "target", Mode: 0o600},
+	})
+	// The lower filesystem opens the directory once, then checks and reads the regular file.
+	assert.Equal(t, lower.opens.Load(), int64(3))
+}
+
 func TestCopyFile_Canceled(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -137,11 +174,12 @@ func TestCopyFile_Canceled(t *testing.T) {
 		assert.FatalIf(t, err != nil, "%v", err)
 	}
 	{
-		err := copyFile(
+		plan := copyPlan{input: input}
+		err := plan.copyFile(
 			ctx,
-			input,
 			builder,
 			&Copy{From: "file", To: "existing", Mode: MergeYAML},
+			nil,
 		)
 		assert.FatalIf(t, !errors.Is(
 			err,
@@ -160,7 +198,7 @@ func TestCopyFile_Canceled(t *testing.T) {
 		)
 	}
 	{
-		_, err := loadYAML(ctx, input, "file")
+		_, err := loadYAML(ctx, strings.NewReader(""))
 		assert.FatalIf(t, !errors.Is(err, context.Canceled), "loadYAML() = %v", err)
 	}
 }
@@ -279,4 +317,68 @@ type compositionObservedFS struct {
 func (f *compositionObservedFS) Open(name string) (fs.File, error) {
 	f.opens.Add(1)
 	return f.FS.Open(name)
+}
+
+func BenchmarkComposition_Tree(b *testing.B) {
+	source := tree.NewBuilder(nil)
+	data := bytes.Repeat([]byte("x"), 1024)
+	for i := range 256 {
+		assert.NoError(b, source.AddFile("app/"+strconv.Itoa(i), data, 0o644))
+	}
+	input, err := source.Build()
+	assert.NoError(b, err)
+	job := composition{request: Composition{
+		Inputs: []CompositionInput{{FS: input}},
+		Copies: []Copy{{From: "app", To: "."}},
+	}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := job.produce(b.Context(), ProducerInput{Writer: io.Discard}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestCompose_StagedCopy(t *testing.T) {
+	t.Parallel()
+	e := composition{request: Composition{Inputs: []CompositionInput{{FS: fstest.MapFS{
+		"common/empty":       {Mode: fs.ModeDir | 0o755},
+		"common/nested/file": {Data: []byte("shared"), Mode: 0o640},
+	}}}}}
+	op := Copy{From: "common/**", To: "out/", Staged: &StagedCopy{}}
+	conflict := func() {
+		t.Helper()
+		builder := tree.NewBuilder(nil)
+		assert.NoError(t, builder.AddDirectory("out/nested/file"))
+		err := e.apply(t.Context(), builder, &op)
+		assert.FatalIf(t, !errors.Is(err, tree.ErrConflict), "expected directory conflict, got %v", err)
+		assert.Equal(t, err.Error(), "walkdir: addfile out/nested/file: file/directory conflict")
+	}
+	conflict()
+	for _, local := range []string{"first", "second"} {
+		builder := tree.NewBuilder(nil)
+		assert.NoError(t, builder.AddFile("out/nested/local", []byte(local), 0o644))
+		assert.NoError(t, builder.AddFile("out/nested/file", []byte("old"), 0o644))
+		assert.NoError(t, e.apply(t.Context(), builder, &op))
+		assert.Diff(t, compositionFiles(t, builder), map[string]compositionFile{
+			"out":              {Mode: fs.ModeDir | 0o755},
+			"out/empty":        {Mode: fs.ModeDir | 0o755},
+			"out/nested":       {Mode: fs.ModeDir | 0o755},
+			"out/nested/file":  {Data: "shared", Mode: 0o640},
+			"out/nested/local": {Data: local, Mode: 0o644},
+		})
+	}
+	conflict()
+	op.Exclude = []string{"nested"}
+	filtered := tree.NewBuilder(nil)
+	assert.NoError(t, e.apply(t.Context(), filtered, &op))
+	assert.Diff(t, compositionFiles(t, filtered), map[string]compositionFile{
+		"out":       {Mode: fs.ModeDir | 0o755},
+		"out/empty": {Mode: fs.ModeDir | 0o755},
+	})
+	optional := Copy{From: "missing/**", To: "out/", Optional: true, Staged: &StagedCopy{}}
+	assert.NoError(t, e.apply(t.Context(), tree.NewBuilder(nil), &optional))
+	optional.Optional = false
+	err := e.apply(t.Context(), tree.NewBuilder(nil), &optional)
+	assert.FatalIf(t, err == nil, "required copy accepted empty optional matches")
 }

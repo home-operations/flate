@@ -50,29 +50,29 @@ func (g *dependencyGraph) ReplaceEdges(id manifest.NamedResource, deps []manifes
 		return
 	}
 
-	newSet := make(map[manifest.NamedResource]struct{}, len(deps))
-	for _, d := range deps {
-		newSet[d] = struct{}{}
-	}
-	if len(newSet) == 0 {
+	var newSet map[manifest.NamedResource]struct{}
+	if len(deps) == 0 {
 		delete(g.outEdges, id)
 	} else {
+		newSet = make(map[manifest.NamedResource]struct{}, len(deps))
+		for _, d := range deps {
+			newSet[d] = struct{}{}
+		}
 		g.outEdges[id] = newSet
 	}
-
-	removed := false
+	if g.closesCycleLocked(id, oldSet) {
+		g.markCycleMembersLocked(id)
+		g.revalidateFailedLocked()
+		return
+	}
+	if len(g.failed) == 0 {
+		return
+	}
 	for dst := range oldSet {
 		if _, kept := newSet[dst]; !kept {
-			removed = true
-			break
+			g.revalidateFailedLocked()
+			return
 		}
-	}
-	found := g.closesCycleLocked(id, oldSet)
-	if found {
-		g.markCycleMembersLocked(id)
-	}
-	if len(g.failed) > 0 && (removed || found) {
-		g.revalidateFailedLocked()
 	}
 }
 
@@ -172,21 +172,18 @@ func (g *dependencyGraph) findPathLocked(
 	return nil, false
 }
 
-// edgeSetEqual reports whether the set of distinct entries in deps
-// equals the key set of oldSet, without allocating. Used by ReplaceEdges
-// to skip the newSet map build on the no-change fast path (the common
-// case on every post-Bootstrap reconcile replay).
-//
-// Correct even when deps contains duplicates: the first loop rejects any
-// dep missing from oldSet, and the second loop rejects any oldSet member
-// missing from deps. Both passing implies dedup(deps) == keys(oldSet)
-// regardless of repeats. deps lists are tiny (Flux dependsOn is a
-// handful of entries), so the inner linear scan over deps is cheap.
 func edgeSetEqual(oldSet map[manifest.NamedResource]struct{}, deps []manifest.NamedResource) bool {
+	if len(deps) < len(oldSet) {
+		return false
+	}
 	for _, d := range deps {
 		if _, ok := oldSet[d]; !ok {
 			return false
 		}
+	}
+	// Duplicates can hide a missing edge only when the old set has multiple targets.
+	if len(oldSet) <= 1 {
+		return true
 	}
 	for k := range oldSet {
 		if !slices.Contains(deps, k) {

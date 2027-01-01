@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -47,7 +48,6 @@ type document struct {
 	selected         bool
 	eligible         selection.RootEligibility
 	rootKnown        bool
-	rootAdmitted     bool
 	rootNative       bool
 	terminal         bool
 	loaded           bool
@@ -108,6 +108,8 @@ type documentReader struct {
 	configured  *store.SourceArtifact
 	projections *manifest.ProducerProjections
 	cache       map[string]document
+	recipes     map[string]builderDocument
+	borrowed    map[string]document
 	// Views MUST stay shared when discovery copies a reader.
 	views            map[string]fs.FS
 	artifacts        map[string]*store.SourceArtifact
@@ -124,6 +126,15 @@ type documentReader struct {
 	coordinate       *occurrenceID
 	changed          []string
 	bootstrap        string
+}
+
+func (r *documentReader) sortedFiles() []string {
+	files := make([]string, 0, len(r.cache))
+	for file := range r.cache {
+		files = append(files, file)
+	}
+	slices.Sort(files)
+	return files
 }
 
 func (r *documentReader) scanExcluded(file string) bool {
@@ -290,13 +301,9 @@ func (l *Loader) refreshSources(input *store.SourceArtifact, admitted ...manifes
 	if l.documents.projections == nil {
 		l.documents.projections = &l.projections
 	}
-	l.documents.parsed = nil
-	if inputs := l.Options.ParsedInputs; inputs != nil &&
-		inputs.compact == l.documents.compact {
-		l.documents.parsed = inputs
-	}
 	l.documents.configured = l.Options.ConfiguredInput
 	changed := l.documents.mountSources(l.Store, input, l.Index, admitted...)
+	l.documents.parsed = l.Options.ParsedInputs.visible(&l.documents)
 	if len(changed) == 0 {
 		return
 	}
@@ -320,6 +327,13 @@ func (l *Loader) refreshSources(input *store.SourceArtifact, admitted ...manifes
 	previous := l.scopes
 	l.scopes = nil
 	l.ensureScopes()
+	// Isolated package probes depend only on the immutable generated artifact.
+	l.scopes.recipes, l.scopes.frontiers = previous.recipes, previous.frontiers
+	for input := range l.scopes.frontiers {
+		if l.documents.artifacts[input.LocalPath] != input {
+			delete(l.scopes.frontiers, input)
+		}
+	}
 	{
 		scopeValues := previous.sources
 		for scopeIndex := range scopeValues {
@@ -364,9 +378,8 @@ type fileInput struct {
 // input binds source coordinates to their filesystem; an absent mounted file
 // MUST never fall through to the working tree.
 func (r *documentReader) input(file string) fileInput {
-	dr := *r
-	if root := new(dr).mountedRoot(file); root != "" {
-		input := dr.views[root]
+	if root := r.mountedRoot(file); root != "" {
+		input := r.views[root]
 		rel, _ := filepath.Rel(root, file)
 		if input == nil {
 			input = unavailableSource{}
@@ -407,7 +420,23 @@ type builderDocument struct {
 }
 
 func (r *documentReader) read(dir string) builderDocument {
-	cached := r.cache[dir]
+	cached, known := r.cache[dir]
+	if !known && r.borrowed != nil {
+		prior := r.borrowed[dir]
+		if (prior.body != nil || prior.pathState == pathFile) && prior.sourceRoot == r.mountedRoot(dir) {
+			// Qualification can borrow immutable inputs, never mutable admission state or owned documents.
+			cached = document{
+				body: prior.body, file: prior.file, recipe: prior.recipe,
+				sourceRoot: prior.sourceRoot, pathState: prior.pathState,
+				declarations: prior.declarations, declarationsData: prior.declarationsData,
+			}
+			if r.compact && !prior.unprepared {
+				cached.objects, cached.coverage, cached.deferred = prior.objects, prior.coverage, prior.deferred
+				cached.possible, cached.decodeErr = prior.possible, prior.decodeErr
+			}
+			r.cache[dir] = cached
+		}
+	}
 	complete := cached.body != nil || cached.searched ||
 		cached.pathState.excludesBuilder()
 	if !complete || cached.deferred != nil {
@@ -449,7 +478,7 @@ func (r *documentReader) readBuilder(dir string, cachedValue *document) builderD
 		return kustomizeinput.BuilderStat(info, err)
 	}) {
 		if found {
-			cached.recipe &^= recipeResourceOnly
+			cached.recipe &^= recipeKnownKinds
 			break
 		}
 		found = true
@@ -459,18 +488,11 @@ func (r *documentReader) readBuilder(dir string, cachedValue *document) builderD
 			data, err = io.ReadAll(builder)
 			err = errors.Join(err, builder.Close())
 		}
-		var k types.Kustomization
-		if err != nil || yaml.Unmarshal(data, &k) != nil {
-			cached.file, cached.pathState = file, pathDirectory
-			if r.cache != nil {
-				r.cache[dir] = cached
-			}
-			return builderDocument{body: nil, file: file}
+		cached.file, cached.pathState = file, pathDirectory
+		if err == nil {
+			cached.body, cached.recipe = r.decodeRecipe(dir, data)
 		}
-		cached.recipe = r.classifyRecipe(dir, data, &k)
-		normalizeKustomization(&k)
-		cached.body, cached.file, cached.pathState = &k, file, pathDirectory
-		if cached.recipe&recipeResourceOnly == 0 {
+		if cached.recipe&recipeKnownKinds == 0 {
 			break
 		}
 	}
@@ -489,6 +511,10 @@ const (
 	recipeDataGeneratorsOnly
 	recipeConfigurations
 	recipeGenerators
+	recipeMetadataOnly
+	recipePreservesKinds
+
+	recipeKnownKinds = recipeResourceOnly | recipeMetadataOnly | recipeDataGeneratorsOnly | recipePreservesKinds
 )
 
 const (
@@ -496,8 +522,46 @@ const (
 	kindKey       = "kind"
 )
 
-func (r *documentReader) classifyRecipe(dir string, data []byte, k *types.Kustomization) recipeClass {
-	class := r.classifyRecipeFields(dir, data, k)
+func (r *documentReader) decodeRecipe(dir string, data []byte) (*types.Kustomization, recipeClass) {
+	decoded, ok := r.recipes[string(data)]
+	if !ok {
+		decoded.body, decoded.recipe = decodeRecipe(data)
+		if r.recipes != nil && decoded.recipe&recipeKnownKinds != 0 {
+			r.recipes[string(data)] = decoded
+		}
+	}
+	k, class := decoded.body, decoded.recipe
+	if class&recipeKnownKinds != 0 && !r.localRecipe(dir, k) {
+		return k, class &^ recipeKnownKinds
+	}
+	return k, class
+}
+
+func (r *documentReader) localRecipe(dir string, k *types.Kustomization) bool {
+	root := r.mountedRoot(dir)
+	for _, refs := range [][]string{k.Resources, k.Components} {
+		for _, ref := range refs {
+			resolved, ok := kustpath.Resolve(dir, ref, kustpath.Dependency)
+			if !ok || root == "" || r.mountedRoot(resolved) != root {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func decodeRecipe(data []byte) (*types.Kustomization, recipeClass) {
+	var k types.Kustomization
+	strict, err := yaml.YAMLToJSONStrict(data)
+	if err != nil || json.Unmarshal(strict, &k) != nil {
+		// Duplicate keys invalidate classification, but discovery still needs the
+		// permissive body. Typed YAML also coerces numbers and booleans to strings.
+		k = types.Kustomization{}
+		if yaml.Unmarshal(data, &k) != nil {
+			return nil, 0
+		}
+	}
+	class := classifyRecipeFields(strict, &k)
 	if len(k.Transformers) != 0 {
 		class |= recipeTransformers
 	}
@@ -507,10 +571,11 @@ func (r *documentReader) classifyRecipe(dir string, data []byte, k *types.Kustom
 	if len(k.Generators) != 0 {
 		class |= recipeGenerators
 	}
-	if opaquePluginInputs(k) {
+	if opaquePluginInputs(&k) {
 		class |= recipeOpaquePluginInputs
 	}
-	return class
+	normalizeKustomization(&k)
+	return &k, class
 }
 
 func opaquePluginInputs(k *types.Kustomization) bool {
@@ -528,39 +593,64 @@ func opaquePluginInputs(k *types.Kustomization) bool {
 	return false
 }
 
-func (r *documentReader) classifyRecipeFields(dir string, data []byte, k *types.Kustomization) recipeClass {
-	if k.Kind != "" && k.Kind != types.KustomizationKind ||
+func classifyRecipeFields(strict []byte, k *types.Kustomization) recipeClass {
+	class := recipeResourceOnly | recipeDataGeneratorsOnly | recipeMetadataOnly
+	if k.Kind == types.ComponentKind && k.APIVersion == types.ComponentVersion {
+		class = recipeMetadataOnly
+	} else if k.Kind != "" && k.Kind != types.KustomizationKind ||
 		k.APIVersion != "" && k.APIVersion != types.KustomizationVersion {
 		return 0
 	}
 	var fields map[string]json.RawMessage
-	if err := yaml.UnmarshalStrict(data, &fields); err != nil {
+	if strict == nil || json.Unmarshal(strict, &fields) != nil {
 		return 0
 	}
-	class := recipeResourceOnly | recipeDataGeneratorsOnly
 	for field := range fields {
 		switch field {
 		case apiVersionKey, kindKey:
 		case "resources":
 			class &^= recipeDataGeneratorsOnly
+		case "components", "commonAnnotations", "commonLabels":
+			class &= recipeMetadataOnly
 		case "configMapGenerator", "secretGenerator", "generatorOptions":
-			class &^= recipeResourceOnly
+			class &= recipeDataGeneratorsOnly
+		case "patches":
+			class = 0
 		default:
 			return 0
 		}
 	}
-	if class&recipeResourceOnly == 0 {
-		return class
+	if class&recipeResourceOnly != 0 {
+		return recipeResourceOnly
 	}
-	root := r.mountedRoot(dir)
-	relative, _ := filepath.Rel(root, dir)
-	for _, ref := range k.Resources {
-		local, ok := kustomizeinput.Local(root, relative, ref)
-		if !ok || r.mountedRoot(filepath.Join(root, local)) != root {
-			return 0
+	if class == 0 {
+		for i := range k.Patches {
+			if !preservesSourceDeclarations(&k.Patches[i]) {
+				return 0
+			}
 		}
+		return recipePreservesKinds
 	}
-	return recipeResourceOnly
+	return class
+}
+
+// A selector is a regular expression. Even a same-kind patch on a Flux
+// object can rewrite its source, and JSON patches can change the kind.
+func preservesSourceDeclarations(p *types.Patch) bool {
+	if p.Target == nil || p.Path != "" || p.Options != nil || manifest.HasEnvsubstReference(p.Patch) {
+		return false
+	}
+	kind := p.Target.Kind
+	if kind == "" || regexp.QuoteMeta(kind) != kind || strings.HasSuffix(kind, "List") ||
+		manifest.GroupForKind(kind) != "" {
+		return false
+	}
+	docs, err := kustomizeinput.Resources([]byte(strings.TrimSpace(p.Patch)))
+	if err != nil || len(docs) != 1 || docs[0].GetKind() != kind {
+		return false
+	}
+	id := (&manifest.RawObject{APIVersion: docs[0].GetApiVersion(), Kind: kind}).Named()
+	return p.Target.Group == id.Group && !id.KindInfo().Tracked && !id.CanDeclareGeneratedEntry()
 }
 
 func normalizeKustomization(k *types.Kustomization) {
@@ -647,7 +737,16 @@ func (l *Loader) DiscardOccurrence(id manifest.NamedResource) {
 	l.retireFileDeclaration(id, artifact)
 }
 
+func (l *Loader) recordFileDeclaration(id manifest.NamedResource, record *manifest.DiscoveryRecord) {
+	if l.mountsCurrent &&
+		(len(record.Refs) != 0 || id.KindInfo().SourceArtifact || len(l.Index.Records[id].Refs) != 0) {
+		l.mountsCurrent = false
+	}
+	l.Index.Records[id] = *record
+}
+
 func (l *Loader) retireFileDeclaration(id manifest.NamedResource, artifact *store.SourceArtifact) {
+	l.mountsCurrent = false
 	// An indexed occurrence MUST NOT revoke the source that supplies its mounted files.
 	if artifact != nil && artifact.LocalPath == l.documents.bootstrap && artifact.SameMaterial(
 		l.documents.artifacts[artifact.LocalPath],

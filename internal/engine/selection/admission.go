@@ -64,6 +64,7 @@ type admissionClosure struct {
 	sourceReads        *store.ReadSet
 	candidates         [2][2][]*OccurrenceFacts
 	candidatesKnown    [2]bool
+	copyOwners         map[manifest.NamedResource]copyCandidate
 	deriving           bool
 	frozen, sideKnown  bool
 	side               manifest.TreeSide
@@ -90,15 +91,17 @@ type admissionClosure struct {
 	collecting         bool
 	ownerCandidates    []RootCoveringOwner
 	ownersKnown        bool
-	bootstrapOwners    map[manifest.NamedResource][]bootstrapOwnerInput
+	bootstrapOwners    map[manifest.NamedResource]bootstrapReaders
 	capturedRoots      map[manifest.NamedResource]*capturedRootEvidence
 	ownerClaims        ownerClaimCache
 	children           map[manifest.NamedResource]store.Child
 	hydrated           map[manifest.NamedResource]*occurrencePreparation
 	queue              []manifest.NamedResource
 	searched           map[materializerDemand]bool
+	dataOnly           map[dataPackage]bool
 	entryPending       map[manifest.NamedResource]bool
 	inputScratch       [1]manifest.NamedResource
+	sourceInputs       []manifest.NamedResource
 	accepted           map[manifest.NamedResource]map[manifest.NamedResource]manifest.DiscoveryRecord
 	historyProductions map[manifest.NamedResource][]manifest.Production
 	replace            map[manifest.NamedResource]bool
@@ -172,17 +175,20 @@ func (l *Session) Prepare(
 	closure.construction = closure.context.ConstructionRevision
 	proposal.Revision = closure.decision.version()
 	_, err := closure.evaluate(ctx, &request)
-	if err = closure.finishPreparation(ctx, err); err != nil {
+	if err = closure.finishPreparation(ctx, err); err == nil {
+		proposal.retainSourceEvidence(ctx)
+	}
+	// Root decisions and any errors they produce share one read set. Validate it before acquisition.
+	if canceled := ctx.Err(); canceled != nil {
+		err = canceled
+	} else if !proposal.reads.Valid() {
+		proposal.stale = true
+		return proposal, nil
+	}
+	if err != nil {
 		proposal.Retire()
 		return nil, err
 	}
-	//nolint:gocritic // Acquisition values MUST remain immutable while this preparation borrows them.
-	for key, result := range preparation.acquired {
-		if result.Reads != proposal.reads && !result.fixedOccurrence() {
-			delete(preparation.acquired, key)
-		}
-	}
-	proposal.captureSources(ctx)
 	return proposal, nil
 }
 
@@ -225,7 +231,7 @@ func (c *admissionClosure) refreshPrerequisites(
 	previous *store.ReadSet,
 	request *PrepareRequest,
 ) error {
-	if request.Invocation && !c.session.comparisonOnly {
+	if request.Invocation && !c.session.comparisonOnly || len(request.OrderingCandidates) != 0 {
 		c.proposal.reads.ReserveIndex(c.facts.SelectionIndex())
 	}
 	c.ownerCandidates, c.ownersKnown = c.ownerCandidates[:0], false
@@ -357,6 +363,8 @@ func (c *admissionClosure) resetDemand() {
 	c.counts = [6]int{}
 	c.collecting = false
 	c.candidatesKnown = [2]bool{}
+	clear(c.copyOwners)
+	c.sourceInputs = c.sourceInputs[:0]
 	c.queue = c.queue[:0]
 	clear(c.searched)
 	clear(c.entryPending)
@@ -374,23 +382,17 @@ func (c *admissionClosure) resetDemand() {
 	}
 }
 
-func (a *Admission) captureSources(ctx context.Context) {
+func (a *Admission) retainSourceEvidence(ctx context.Context) {
+	//nolint:gocritic // Acquisition values MUST remain immutable while this preparation borrows them.
+	for key, result := range a.preparation.acquired {
+		if result.Reads != a.reads && !result.fixedOccurrence() {
+			delete(a.preparation.acquired, key)
+		}
+	}
 	c := &a.preparation.closure
 	for i := range a.Objects {
 		child := &a.Objects[i]
-		source := child.SourceSupport
-		if source == (manifest.NamedResource{}) {
-			source = manifest.BootstrapSourceID
-			for j := range child.Productions {
-				production := &child.Productions[j]
-				if production.Source != (manifest.NamedResource{}) {
-					source = production.Source
-					break
-				}
-			}
-		}
-		a.reads.GetArtifact(source, store.ArtifactContent)
-		a.sources = append(a.sources, source)
+		a.reads.GetArtifact(store.AdmissionSource(child, manifest.BootstrapSourceID), store.ArtifactContent)
 		id := child.Obj.Named()
 		if hydrated := c.hydrated[id]; hydrated != nil && a.occurrences[id] != hydrated {
 			if a.preparation.occurrences[id] == hydrated {
@@ -418,7 +420,7 @@ func (c *admissionClosure) selectsChild(owner, id manifest.NamedResource) bool {
 func (c *admissionClosure) evaluate(
 	ctx context.Context, request *PrepareRequest,
 ) (*Admission, error) {
-	if request.Changes != nil {
+	if request.Changes != nil || len(c.session.request.Roots) != 0 {
 		c.evaluationContext = ctx
 		defer func() { c.evaluationContext = nil }()
 	}
@@ -575,8 +577,19 @@ func (c *admissionClosure) finishAdmission(
 	ctx context.Context,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) (*Admission, error) {
-	if err := c.walk(ctx, materializers); err != nil {
-		return nil, err
+	for first := 0; ; {
+		if err := c.walk(ctx, materializers); err != nil {
+			return nil, err
+		}
+		if first == len(c.sourceInputs) {
+			break
+		}
+		c.queue = c.queue[:0]
+		inputs := c.sourceInputs[first:]
+		first = len(c.sourceInputs)
+		if err := c.qualifySourceInputs(ctx, inputs); err != nil {
+			return nil, err
+		}
 	}
 	c.admitChangedRoots()
 	if !c.session.comparisonOnly {
@@ -615,7 +628,7 @@ func (c *admissionClosure) finishAdmission(
 	slices.Sort(c.proposal.Blocked)
 	c.proposal.Blocked = slices.Compact(c.proposal.Blocked)
 	for _, root := range c.proposal.Blocked {
-		owner := manifest.NewEntryKustomization(manifest.BootstrapSourceID, root, manifest.NamedResource{}).Named()
+		owner := manifest.EntryKustomizationID(manifest.BootstrapSourceID, root)
 		c.acquire(Demand{Identity: owner, Source: manifest.BootstrapSourceID, Root: root})
 	}
 	return c.proposal, ctx.Err()
@@ -645,11 +658,14 @@ func (c *admissionClosure) collectRoles() {
 }
 
 func (c *admissionClosure) collectProducerObligations(id manifest.NamedResource) {
+	productions := c.productions(id)
+	if len(productions) == 0 {
+		return
+	}
 	evidence := c.declarationEvidence(id, nil)
 	if evidence.known() && (!id.KindInfo().SourceArtifact || !c.producerPending(id)) {
 		return
 	}
-	productions := c.productions(id)
 	for i := range productions {
 		c.requestProducer(id, &productions[i])
 	}

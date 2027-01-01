@@ -140,12 +140,11 @@ func (p *generatorPublication) publish(
 		payloads = make(map[manifest.NamedResource]*store.SourceArtifact)
 		firstOrdinal := docs[0].Ordinal
 		for i := range parsed.Children {
-			child := &parsed.Children[i]
-			payload := sources[child.Ordinal-firstOrdinal]
+			payload := sources[parsed.Children[i].Ordinal-firstOrdinal]
 			if payload == nil {
 				continue
 			}
-			id := child.Obj.Named()
+			id := parsed.BindPayload(i, payload)
 			gittree.LabelPublication(payload, id)
 			payloads[id] = payload
 		}

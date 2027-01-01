@@ -79,7 +79,28 @@ func CopyTree(tb testing.TB, src, dst string) {
 // TempDir resolves temporary-directory aliases so artifact paths and source roots agree.
 func TempDir(tb testing.TB) string {
 	tb.Helper()
-	root, err := filepath.EvalSymlinks(tb.TempDir())
+	return resolvedDir(tb, tb.TempDir())
+}
+
+// SocketDir omits the test name because Unix socket paths have a fixed byte limit.
+func SocketDir(tb testing.TB) string {
+	tb.Helper()
+	//nolint:usetesting // TempDir includes the full subtest name in the path.
+	dir, err := os.MkdirTemp("", "flate-")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			tb.Error(err)
+		}
+	})
+	return resolvedDir(tb, dir)
+}
+
+func resolvedDir(tb testing.TB, dir string) string {
+	tb.Helper()
+	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		tb.Fatalf("evalsymlinks tempdir: %v", err)
 	}

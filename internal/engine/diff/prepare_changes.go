@@ -24,6 +24,7 @@ func (p *prepared) changes() iter.Seq[*pair] {
 }
 
 func (p *prepared) classify(useJSON bool) (int, error) {
+	p.changeCount = 0
 	for i := range p.Pairs {
 		pair := &p.Pairs[i]
 		side, err := pair.serialize(useJSON)
@@ -39,7 +40,10 @@ func (p *prepared) classify(useJSON bool) (int, error) {
 			pair.Status = StatusRemoved
 		case pair.ContentChanged || pair.ProducerChange != nil:
 			pair.Status = "changed"
+		default:
+			continue
 		}
+		p.changeCount++
 	}
 	return 0, nil
 }

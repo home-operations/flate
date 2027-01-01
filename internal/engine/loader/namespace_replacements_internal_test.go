@@ -80,8 +80,8 @@ func TestAdmit_UnloadedAncestorNamespace(t *testing.T) {
 	assert.NoError(t, l.Admit(t.Context(), root))
 	owners := l.Kustomizations()
 
-	assert.FatalIf(t, len(owners) != 1 || owners[0].Obj.(*manifest.Kustomization).TargetNamespace != "" ||
-		owners[0].Obj.(*manifest.Kustomization).Namespace != "apps", "unloaded ancestor injected namespace: %+v", owners)
+	assert.FatalIf(t, len(owners) != 1 || owners[0].TargetNamespace != "" ||
+		owners[0].Namespace != "apps", "unloaded ancestor injected namespace: %+v", owners)
 }
 
 func replaceTransformerMount(

@@ -29,6 +29,7 @@ type ReadSet struct {
 	capacity           int
 	localRegistration  registration
 	localRegistered    bool
+	localDetailsUsed   bool
 	spareRegistrations []registration
 	spareProductions   []manifest.Production
 	localDetails       inputDetails
@@ -55,8 +56,7 @@ type Input struct {
 	view            capture
 	details         atomic.Pointer[inputDetails]
 	production      atomic.Pointer[registration]
-	productions     atomic.Pointer[productionCapture]
-	productionData  productionCapture
+	productions     productionCapture
 	producer        uint64
 	settled         bool
 	watchProducer   bool
@@ -124,11 +124,9 @@ func (r *ReadSet) Init(s *Store, id manifest.NamedResource, inputs []Input) {
 	r.retired.Store(false)
 	r.local = Input{}
 	r.localRegistration = registration{}
-	r.localRegistered = false
+	r.localRegistered, r.localDetailsUsed = false, false
 	r.spareRegistrations, r.spareProductions = nil, nil
 	r.localDetails = inputDetails{}
-	r.local.details.Store(&r.localDetails)
-	r.local.productions.Store(&r.local.productionData)
 	clear(inputs)
 	r.store, r.id, r.capacity = s, id, len(inputs)
 	r.inputs, r.last, r.spare, r.warnings, r.produced = nil, nil, nil, nil, nil
@@ -268,46 +266,46 @@ func (r *ReadSet) capture(input *Input) manifest.BaseManifest {
 			return input.view.child.Obj
 		}
 	}
+	self := id == r.id
 	sh := r.store.shardFor(id)
 	sh.mu.RLock()
-	var view capture
+	view := &input.view
 	cell, present := sh.cells[id]
-	sh.captureLocked(id, new(cell), &view)
+	sh.captureLocked(id, &cell, view)
 	registration := &input.object
 	registration.generation.Store(view.generation)
 	registration.owner = r
 	// An execution's own capture MUST keep the authority it needs to accept an assessment.
-	if !present || input.declaration && id != r.id && view.presence() == objectMissing {
+	if !present || input.declaration && !self && view.presence() == objectMissing {
 		registration.generation.Store(0)
 		registration.absent = input
 		registration.head = &sh.absence
-		registration.link()
+		registration.linkLocked()
 	} else if cell.links != nil {
 		registration.head = cell.links
 		if cell.links.first.Load() == nil && !cell.links.detached.Load() {
 			cell.links.generation.Store(view.generation)
 		}
-		registration.link()
+		registration.linkLocked()
 	}
 	sh.mu.RUnlock()
-	if id == r.id && view.composed && view.payload != nil {
+	if self && view.composed && view.payload != nil {
 		r.sample(id, view.payloadOwner, view.payloadRecord, true)
 		r.activateProducers()
 	}
 	if registration.head == nil {
 		r.activate(input, objectFacet, view.generation)
 	}
-	input.view, input.derived = view, input.derived|capturedObject
-	if id == r.id && r.originHead == nil && registration.absent == nil && registration.head != nil {
+	input.derived |= capturedObject
+	if self && r.originHead == nil && registration.absent == nil && registration.head != nil {
 		r.originHead = registration.head
 		for i := range r.expected {
 			r.expected[i] = r.originHead.assessments[i].Load()
 		}
 	}
-	r.captureSourceAuthorities(&view)
-	input.view.record = nil
-	input.view.payloadInput = nil
-	input.view.payloadRecord = nil
+	r.captureSourceAuthorities(view)
+	view.record = nil
+	view.payloadRecord = nil
 	return input.view.child.Obj
 }
 
@@ -425,6 +423,22 @@ func (r *ReadSet) ReadableSourceArtifact(id manifest.NamedResource, read Artifac
 	return artifact, readable
 }
 
+// AwaitingReacquisition distinguishes invalidated content from a source published without content.
+func (r *ReadSet) AwaitingReacquisition(id manifest.NamedResource) bool {
+	input := r.findInput(id)
+	return input != nil && input.cell(acquisitionFacet) != nil
+}
+
+// ContentGeneration identifies captured source material within this store only.
+func (r *ReadSet) ContentGeneration(id manifest.NamedResource) uint64 {
+	if input := r.findInput(id); input != nil {
+		if details := input.details.Load(); details != nil && details.artifactRead&ArtifactContent != 0 {
+			return details.artifactGenerations[0]
+		}
+	}
+	return 0
+}
+
 func (r *ReadSet) captureArtifact(input *Input, details *inputDetails) uint64 {
 	id := input.Ref.NamedResource
 	if id == r.id && input.view.composed {
@@ -478,7 +492,7 @@ func (r *ReadSet) IncomingProductions(child Child, index *manifest.DiscoveryInde
 }
 
 func (r *ReadSet) productions(input *Input, index *manifest.DiscoveryIndex) []manifest.Production {
-	captured := input.productionDetails()
+	captured := &input.productions
 	if captured.items == nil {
 		captured.index = index
 		result := productionResult{reads: r, captureTarget: true, watch: true}
@@ -560,7 +574,7 @@ func (r *ReadSet) ListObjects(group, kind string) []manifest.BaseManifest {
 		for i, sh := range r.store.shards {
 			cell := &inventory[i]
 			cell.head, cell.absent, cell.owner = &sh.absence, input, r
-			cell.link()
+			cell.linkLocked()
 			for id := range sh.cells {
 				ids = append(ids, id)
 			}

@@ -22,27 +22,23 @@ func (e *Execution) ParseChildren(
 	docs []manifest.DocOccurrence,
 	opts manifest.ParseDocOptions,
 ) store.ChildDocuments {
-	parseChildrenResult1 := loader.ParseChildren(parent, docs, opts, e.SkipKinds)
-	children, visible, failures := parseChildrenResult1.Children, parseChildrenResult1.Visible, parseChildrenResult1.Failures
-	for _, doc := range docs {
-		for warningIndex := range doc.Warnings {
-			warning := doc.Warnings[warningIndex]
-			e.Reads.AddWarning(warning)
+	result := loader.ParseChildren(parent, docs, opts, e.SkipKinds)
+	for i := range docs {
+		warnings := docs[i].Warnings
+		for j := range warnings {
+			e.Reads.AddWarning(warnings[j])
 		}
 	}
-	if e.Store != nil {
-		childValues := children
-		for i := range childValues {
-			child := childValues[i]
-			if existing := e.Store.GetObject(
-				child.Obj.Named(),
-			); existing != nil &&
-				manifest.Equal(existing, child.Obj) {
-				children[i].Obj = existing
-			}
+	if e.Store == nil {
+		return result
+	}
+	for i := range result.Children {
+		child := &result.Children[i]
+		if existing := e.Store.GetObject(child.Obj.Named()); existing != nil && manifest.Equal(existing, child.Obj) {
+			child.Obj = existing
 		}
 	}
-	return store.ChildDocuments{Children: children, Visible: visible, Failures: failures}
+	return result
 }
 
 func (e *Execution) emit(

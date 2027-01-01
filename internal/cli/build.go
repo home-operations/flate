@@ -87,29 +87,22 @@ func collectRendered(res *selection.Result, b *buildFlags) ([]map[string]any, er
 	count := renderedDocumentCount(res)
 	out := make([]map[string]any, 0, count)
 	for j, batch := range res.Manifests {
-		_, err := batch.IdentityAccessor()
-		if err != nil {
+		if err := batch.Validate(); err != nil {
 			return nil, fmt.Errorf("batch %d: %w", j, err)
 		}
-		for _, i := range emissionOrder(batch.Documents, b) {
-			out = append(out, batch.Documents[i])
+		start := len(out)
+		if len(b.onlyKinds) == 0 {
+			out = append(out, batch.Documents...)
+		} else {
+			for _, doc := range batch.Documents {
+				if slices.Contains(b.onlyKinds, manifest.DocKind(doc)) {
+					out = append(out, doc)
+				}
+			}
 		}
+		slices.SortStableFunc(out[start:], compareDocs)
 	}
 	return out, nil
-}
-
-func emissionOrder(documents []map[string]any, b *buildFlags) []int {
-	order := make([]int, len(documents))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return compareDocs(documents[a], documents[b]) })
-	if len(b.onlyKinds) > 0 {
-		return slices.DeleteFunc(order, func(i int) bool {
-			return !slices.Contains(b.onlyKinds, manifest.DocKind(documents[i]))
-		})
-	}
-	return order
 }
 
 func compareDocs(a, b map[string]any) int {

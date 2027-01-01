@@ -275,7 +275,7 @@ func TestPlan_IndirectAnchorScopedSource(t *testing.T) {
 
 func TestEntryPlanner_ScopedTagOwnsCheckout(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	const namespace, sourceName = "apps", "fleet"
 	catalog := filepath.Join(root, "catalog")
 	testutil.WriteFile(

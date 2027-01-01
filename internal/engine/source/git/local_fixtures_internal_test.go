@@ -17,7 +17,7 @@ import (
 
 func localFixture(tb testing.TB) localRepository {
 	tb.Helper()
-	root := tb.TempDir()
+	root := testutil.TempDir(tb)
 	repo := testutil.GitInit(tb, root)
 	var hashes [2]plumbing.Hash
 	for i, value := range []string{"A", "B"} {

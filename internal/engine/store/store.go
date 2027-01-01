@@ -1,9 +1,9 @@
 package store
 
 import (
-	"cmp"
 	"hash/fnv"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -445,9 +445,6 @@ func (s *Store) addObject(update *objectUpdate) {
 	id := obj.Named()
 	sh := s.shardFor(id)
 	for {
-		if !update.reads.Valid() {
-			return
-		}
 		sh.mu.RLock()
 		index := s.index.Load()
 		cell := sh.cells[id]
@@ -610,8 +607,9 @@ func (sh *shard) deleteLocked(id manifest.NamedResource) bool {
 func (s *Store) GetObject(id manifest.NamedResource) manifest.BaseManifest {
 	sh := s.shardFor(id)
 	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return sh.objectLocked(id)
+	obj := sh.objectLocked(id)
+	sh.mu.RUnlock()
+	return obj
 }
 
 // Observation holds the requested readiness facts from a coherent Snapshot.
@@ -703,23 +701,40 @@ func (s *Store) ListObjects(group, kind string) []manifest.BaseManifest {
 	return out
 }
 
-//nolint:gocritic // The list and generation describe the same locked view.
+//nolint:gocritic // The sorted list and generation describe the same snapshot.
 func (s *Store) listKindObjects(group, kind string) ([]manifest.BaseManifest, uint64) {
+	objects, generation := s.KindObjects(group, kind, "")
+	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int {
+		an, bn := a.Named(), b.Named()
+		if an.Namespace != bn.Namespace {
+			return strings.Compare(an.Namespace, bn.Namespace)
+		}
+		return strings.Compare(an.Name, bn.Name)
+	})
+	return objects, generation
+}
+
+// KindObjects returns an unordered snapshot and the whole-kind generation even when a name limits the result.
+//
+//nolint:gocritic // The list and generation describe the same locked view.
+func (s *Store) KindObjects(group, kind, name string) ([]manifest.BaseManifest, uint64) {
 	sh := s.shardForKind(kind)
 	sh.mu.RLock()
 	key := kindID{group, kind}
 	bucket := sh.byName[key]
-	objects := make([]manifest.BaseManifest, 0, len(bucket.names))
+	var objects []manifest.BaseManifest
+	if name == "" {
+		objects = make([]manifest.BaseManifest, 0, len(bucket.names))
+	}
 	generation := bucket.visitIdentities(key, func(id manifest.NamedResource) {
+		if name != "" && name != id.Name {
+			return
+		}
 		if object := sh.objectLocked(id); object != nil {
 			objects = append(objects, object)
 		}
 	})
 	sh.mu.RUnlock()
-	slices.SortFunc(objects, func(a, b manifest.BaseManifest) int {
-		an, bn := a.Named(), b.Named()
-		return cmp.Or(cmp.Compare(an.Namespace, bn.Namespace), cmp.Compare(an.Name, bn.Name))
-	})
 	return objects, generation
 }
 

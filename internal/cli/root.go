@@ -26,7 +26,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	sourcegit "github.com/home-operations/flate/internal/engine/source/git"
 	"github.com/home-operations/flate/pkg/manifest"
@@ -45,9 +44,7 @@ type RunConfig struct {
 // New snapshots invocation transports before command execution.
 func New(version string, cfg RunConfig) *cobra.Command {
 	cfg.GitTransports = maps.Clone(cfg.GitTransports)
-	network := new(source.Network)
-	_, transportErr := sourcegit.NewClient(sourcegit.ClientConfig{Transports: cfg.GitTransports, Network: network})
-	network.Close()
+	_, transportErr := cfg.GitTransports.ValidatedSchemes()
 	root := &cobra.Command{
 		Use:           "flate",
 		Short:         "Render and compare Flux manifests offline",

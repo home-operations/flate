@@ -118,7 +118,7 @@ type SourceFacts struct {
 	ConfiguredInput      *store.SourceArtifact
 	Origin               string
 	Path                 string
-	Files                []SourceFile
+	Files                []SourceFile // Sorted by source-relative path.
 	Paired, InitialKnown bool
 	Pinned, External     bool
 	PendingGeneration    bool
@@ -178,14 +178,47 @@ type ProducerFacts struct {
 	Occurrence  OccurrenceFacts
 }
 
+// EntryMatch distinguishes a query-specific exclusion from a proof for every input.
+type EntryMatch uint8
+
+const (
+	// EntryPossible keeps incomplete evidence eligible for a build.
+	EntryPossible EntryMatch = iota
+	// EntryNoMatch excludes the package only for this filter.
+	EntryNoMatch
+	// EntryDataOnly excludes the same package unless the owner supplies additional inputs.
+	EntryDataOnly
+)
+
 // EntryFilter qualifies projected applications or readers of changed external inputs.
 type EntryFilter struct {
-	Projected func(manifest.BaseManifest) bool
-	Inputs    []manifest.NamedResource
+	// ProducerRoot confines the data-only proof to a generated artifact's contents.
+	ProducerRoot string
+	// A source producer can also come from a component supplied by the owner.
+	SourceOwner *manifest.Kustomization
+	Projected   func(manifest.BaseManifest) bool
+	Inputs      []manifest.NamedResource
+}
+
+// DocumentRole must retain source producers even when their names contain substitutions.
+func (f *EntryFilter) DocumentRole() manifest.DocumentRole {
+	switch {
+	case f.SourceOwner != nil:
+		return manifest.RequiredDocuments
+	case len(f.Inputs) > 0:
+		return manifest.IncidentalDocuments
+	default:
+		return manifest.ApplicationDocuments
+	}
+}
+
+// Empty means discovery must consider the whole package.
+func (f *EntryFilter) Empty() bool {
+	return f.SourceOwner == nil && f.ProducerRoot == "" && f.Projected == nil && len(f.Inputs) == 0
 }
 
 type census interface {
-	EntryFrontier(context.Context, *store.SourceArtifact, string, *EntryFilter) (bool, error)
+	EntryFrontier(context.Context, *store.SourceArtifact, string, EntryFilter) (EntryMatch, error)
 	ReadReference(context.Context, *SourceReadRequest) SourceReadPaths
 	DeclarationContents() func(map[string]any) store.DeclarationContent
 	ResolveRoot(context.Context, *store.ReadSet, manifest.NamedResource, string) (string, bool, error)

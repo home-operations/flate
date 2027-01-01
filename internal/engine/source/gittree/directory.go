@@ -12,6 +12,7 @@ import (
 	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/storage"
 
 	"github.com/home-operations/flate/internal/engine/source/gitrepo"
 	"github.com/home-operations/flate/internal/engine/store"
@@ -128,13 +129,17 @@ func (d *Directory) Worktree(current *FS) (*git.Worktree, error) {
 		Filesystem: d.observed, observed: d.observed, current: current,
 		content: filepath.ToSlash(prefix), selected: make(map[string]directorySelection),
 	}
-	repo, err := git.Open(d.location.Repository.Storer, input)
+	return openWorktree(d.location.Repository.Storer, input, "admitted")
+}
+
+func openWorktree(storer storage.Storer, input billy.Filesystem, purpose string) (*git.Worktree, error) {
+	repo, err := git.Open(storer, input)
 	if err != nil {
-		return nil, fmt.Errorf("open admitted repository: %w", err)
+		return nil, fmt.Errorf("open %s repository: %w", purpose, err)
 	}
 	worktree, err := repo.Worktree()
 	if err != nil {
-		return nil, fmt.Errorf("open admitted worktree: %w", err)
+		return nil, fmt.Errorf("open %s worktree: %w", purpose, err)
 	}
 	return worktree, nil
 }

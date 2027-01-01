@@ -71,8 +71,9 @@ func remoteReference(ref string) bool {
 	if strings.Contains(ref, "://") {
 		return true
 	}
+	lower := strings.ToLower(ref)
 	for _, prefix := range []string{"git::", "gh:", "git@", "github.com:", "github.com/"} {
-		if strings.HasPrefix(strings.ToLower(ref), prefix) {
+		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
 	}

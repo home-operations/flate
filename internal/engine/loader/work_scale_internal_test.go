@@ -81,7 +81,7 @@ func TestLoad_WorkCensusLifetime(t *testing.T) {
 		rows := l.Kustomizations()
 		assert.Equal(t, len(rows), 9)
 		for i := range rows {
-			target := filepath.Join(root, rows[i].Obj.Named().Name)
+			target := filepath.Join(root, rows[i].Name)
 			_, loadErr := l.Load(
 				t.Context(),
 				target,

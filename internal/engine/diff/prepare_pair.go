@@ -44,18 +44,26 @@ func prepare(left, right []Doc, opts *Options) prepared {
 		entries:    make([]pair, 0, len(left)+len(right)),
 		originals:  [2][]Doc{left, right},
 	}
-	normalizedLeft := normalizeDocs(left, opts.StripAttrs, opts.StripFields, opts.Normalize)
-	for i := range normalizedLeft {
-		index.add(0, &normalizedLeft[i], i, opts.subjects[0])
-	}
-	normalizedRight := normalizeDocs(right, opts.StripAttrs, opts.StripFields, opts.Normalize)
-	for i := range normalizedRight {
-		index.add(1, &normalizedRight[i], i, opts.subjects[1])
+	for side, docs := range index.originals {
+		normalized := normalizeDocs(docs, opts.StripAttrs, opts.StripFields, opts.Normalize)
+		for i := range docs {
+			doc := docs[i].Manifest
+			if normalized != nil {
+				doc = normalized[i]
+			}
+			index.add(side, i, doc, opts.subjects[side])
+		}
 	}
 	refineGenerated(index.byIdentity, index.entries, index.originals)
-	out := make([]pair, 0, len(index.byIdentity))
-	for _, entry := range index.byIdentity {
-		p := &index.entries[entry]
+	out := index.entries
+	if len(out) != len(index.byIdentity) {
+		out = slices.DeleteFunc(out, func(p pair) bool {
+			_, keep := index.byIdentity[p.Resource]
+			return !keep
+		})
+	}
+	for i := range out {
+		p := &out[i]
 		if p.Old != nil && p.New != nil {
 			from, to := left[p.OldPos].Producer, right[p.NewPos].Producer
 			if from.ID != to.ID {
@@ -66,7 +74,6 @@ func prepare(left, right []Doc, opts *Options) prepared {
 				p.Old, p.New = WithoutOwnerLabels(p.Old), WithoutOwnerLabels(p.New)
 			}
 		}
-		out = append(out, *p)
 	}
 	slices.SortFunc(out, func(a, b pair) int {
 		return cmp.Or(a.Parent.Compare(b.Parent.NamedResource), a.Resource.Compare(b.Resource))
@@ -80,12 +87,11 @@ func prepare(left, right []Doc, opts *Options) prepared {
 }
 
 func (ix *pairIndex) add(
-	sideIndex int,
-	d *Doc,
-	pos int,
+	sideIndex, pos int,
+	doc map[string]any,
 	subjects map[manifest.NamedResource]manifest.DiagnosticIdentity,
 ) {
-	resource := manifest.DocIdentity(d.Manifest)
+	resource := manifest.DocIdentity(doc)
 	entry, ok := ix.byIdentity[resource]
 	if !ok {
 		entry = len(ix.entries)
@@ -103,8 +109,8 @@ func (ix *pairIndex) add(
 	if *dst != nil {
 		prev, next := ix.originals[sideIndex][*dstPos].Producer.ID, original.Producer.ID
 		if prev == next || ix.seenCompetitor(sideIndex, entry, prev, next) {
-			parent := d.Parent.String()
-			if subject, found := subjects[d.Parent.NamedResource]; found {
+			parent := original.Parent.String()
+			if subject, found := subjects[original.Parent.NamedResource]; found {
 				parent = subject.String()
 			}
 			ix.warnings = append(ix.warnings, manifest.Warning{
@@ -112,7 +118,7 @@ func (ix *pairIndex) add(
 				Message: "duplicate document shadows an earlier document",
 				Detail: []string{
 					"side: " + string([2]side{sideOrig, sideCurrent}[sideIndex]), "parent: " + parent,
-					"parent path: " + d.Parent.Path, "apiVersion: " + manifest.DocAPIVersion(original.Manifest),
+					"parent path: " + original.Parent.Path, "apiVersion: " + manifest.DocAPIVersion(original.Manifest),
 				},
 			})
 		}
@@ -120,8 +126,8 @@ func (ix *pairIndex) add(
 			return
 		}
 	}
-	*dst, *chart, *dstPos = d.Manifest, chartLabel(original.Manifest), pos
-	p.Parent, p.APIVersion = d.Parent, manifest.DocAPIVersion(d.Manifest)
+	*dst, *chart, *dstPos = doc, chartLabel(original.Manifest), pos
+	p.Parent, p.APIVersion = original.Parent, manifest.DocAPIVersion(doc)
 }
 
 func (ix *pairIndex) seenCompetitor(side, entry int, previous, next manifest.NamedResource) bool {

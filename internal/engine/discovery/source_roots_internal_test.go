@@ -29,7 +29,7 @@ func TestSourceRoots_SettledDiscovery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			st := store.New()
 			id := manifest.NamedResource{
 				Group: manifest.SourceDomain, Kind: manifest.KindOCIRepository, Name: "app", Namespace: "apps",
@@ -279,7 +279,7 @@ func TestBootstrapRoot_OCIWithDigestKeepsConfiguredOrigin(t *testing.T) {
 
 func TestSourceRoots_Statements(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	testutil.WriteFile(t, root, "scan/placeholder.txt", "")
 	for _, tc := range []struct {
 		name, input string

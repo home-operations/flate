@@ -42,7 +42,7 @@ func (f fileFS) Open(name string) (fs.File, error) {
 			FileInfo: (&tar.Header{Name: ".", Mode: cacheDirectoryMode, Typeflag: tar.TypeDir}).FileInfo(),
 			children: []fs.DirEntry{node},
 		}
-		return &tarFile{tarNode: root, Reader: bytes.NewReader(nil)}, nil
+		return &tarDirectory{tarNode: root}, nil
 	}
 	if name != f.name {
 		return nil, &fs.PathError{Op: openOperation, Path: name, Err: fs.ErrNotExist}

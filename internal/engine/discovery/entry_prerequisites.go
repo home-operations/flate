@@ -3,8 +3,6 @@ package discovery
 import (
 	"slices"
 
-	"github.com/home-operations/flate/internal/engine/selection"
-
 	"github.com/home-operations/flate/internal/engine/loader"
 	"github.com/home-operations/flate/internal/engine/store"
 	"github.com/home-operations/flate/internal/engine/values"
@@ -17,7 +15,7 @@ type entryPrerequisites struct {
 	owner    *manifest.Kustomization
 	children []store.Child
 	batch    map[manifest.NamedResource]manifest.BaseManifest
-	roots    []selection.OccurrenceFacts
+	roots    []loader.EntryRoot
 	seen     map[manifest.NamedResource]bool
 	source   manifest.NamedResource
 }

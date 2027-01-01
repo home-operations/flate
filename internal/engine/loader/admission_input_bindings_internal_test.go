@@ -260,7 +260,7 @@ func TestAdmission_FrozenBindingsCaptureEachConsumer(t *testing.T) {
 
 	l.sideKnown, l.side = true, manifest.TreeHead
 	l.ensureScopes()
-	l.freezeConstruction()
+	assert.NoError(t, l.freezeConstruction(t.Context()))
 	input := stores[1].GetArtifact(source.Named(), store.ArtifactContent).(*store.SourceArtifact)
 	var captured [2]store.ReadSet
 	closers := make([]func(), 0, len(captured))

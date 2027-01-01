@@ -25,6 +25,13 @@ func (s Request) RestrictedPackageLookup() bool {
 	})
 }
 
+// RestrictedApplicationLookup includes named requests for non-rendered declarations.
+func (s Request) RestrictedApplicationLookup() bool {
+	return s.RestrictedPackageLookup() || slices.ContainsFunc(s.Roots, func(root manifest.NamedResource) bool {
+		return root.Name != ""
+	})
+}
+
 // Matches reports whether an identity is eligible under the requested roots.
 // Namespace restrictions retain cluster-scoped output; complete render-kind requests include standalone output.
 func (s Request) Matches(id manifest.NamedResource) bool {
@@ -63,11 +70,12 @@ func (s *Session) RequestsNamedRoot(id manifest.NamedResource) bool {
 }
 
 func rootMatchesIdentity(root, id manifest.NamedResource, named bool) bool {
-	groupAndKindMatch := root.Group == id.Group && root.Kind == id.Kind
-	nameMatches := !named || root.Name == "" || root.Name == id.Name
-	exactNamespace := named && root.Name != "" && id.KindInfo().Namespaced()
-	namespaceMatches := root.Namespace == "" || root.Namespace == id.Namespace || id.Namespace == "" && !exactNamespace
-	return groupAndKindMatch && nameMatches && namespaceMatches
+	matchName := named && root.Name != ""
+	if root.Group != id.Group || root.Kind != id.Kind || matchName && root.Name != id.Name {
+		return false
+	}
+	return root.Namespace == "" || root.Namespace == id.Namespace ||
+		id.Namespace == "" && (!matchName || !id.KindInfo().Namespaced())
 }
 
 func (s Request) includesRenderKinds(named bool) bool {

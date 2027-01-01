@@ -28,7 +28,7 @@ import (
 // An explicit base bypasses the auto-detection ladder.
 func TestAutoResolve_ExplicitBase(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	commitA := initRepoWithFile(t, dir, "a.yaml", "original")
 	writeAndCommit(t, dir, "a.yaml", "updated")
 
@@ -109,11 +109,11 @@ func TestResolvePaths_AncestorLookupError(t *testing.T) {
 	for _, side := range []string{"original", "current"} {
 		t.Run(side, func(t *testing.T) {
 			t.Parallel()
-			parent := t.TempDir()
+			parent := testutil.TempDir(t)
 			assert.Equal(t, os.Symlink(".git", filepath.Join(parent, ".git")), nil)
 			child := filepath.Join(parent, "exported")
 			assert.Equal(t, os.Mkdir(child, 0o750), nil)
-			current, original := t.TempDir(), child
+			current, original := testutil.TempDir(t), child
 			if side == "current" {
 				current, original = original, current
 			}
@@ -477,7 +477,7 @@ func TestAutoResolve_PathOutsideRepo(t *testing.T) {
 
 func TestAutoResolve_PathOrigMappedToSubdir(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	commit := initRepoWithFile(t, dir, "kubernetes/flux/cluster/cluster.yaml", "x")
 	cluster := filepath.Join(dir, "kubernetes", "flux", "cluster")
 	link := filepath.Join(t.TempDir(), "cluster")

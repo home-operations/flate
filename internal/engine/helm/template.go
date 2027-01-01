@@ -723,7 +723,7 @@ func (e *chartValuesEntry) merge(
 	names []string,
 	ignoreMissing bool,
 ) (map[string]any, error) {
-	merged := map[string]any{}
+	var merged map[string]any
 	for i, name := range names {
 		var file chartValuesFile
 		if e.inputs != nil {
@@ -731,10 +731,7 @@ func (e *chartValuesEntry) merge(
 		} else {
 			var err error
 			file, err = loaded.readValuesFile(ctx, name, e.names[i])
-			if file.Missing && ignoreMissing {
-				err = nil
-			}
-			if err != nil {
+			if err != nil && (!ignoreMissing || !file.Missing) {
 				return nil, err
 			}
 		}
@@ -747,7 +744,14 @@ func (e *chartValuesEntry) merge(
 				return nil, manifest.NewError(manifest.ErrInput, fmt.Errorf("parse values file %q: %w", name, err), "")
 			}
 		}
-		merged = values.DeepMergeInto(merged, m)
+		if merged == nil {
+			merged = m
+		} else {
+			merged = values.DeepMergeInto(merged, m)
+		}
+	}
+	if merged == nil {
+		merged = map[string]any{}
 	}
 	return merged, nil
 }

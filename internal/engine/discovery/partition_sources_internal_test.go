@@ -372,35 +372,38 @@ func TestLoadExpansions_SourceContent(t *testing.T) {
 						Name: source.Name,
 					},
 				}
-				var artifact *store.SourceArtifact
 				if fetched {
-					artifact = &store.SourceArtifact{LocalPath: mount, FS: fstest.MapFS{
+					artifact := &store.SourceArtifact{LocalPath: mount, FS: fstest.MapFS{
 						"apps/b/child.yaml": manifesttest.ManifestFile(
 							manifesttest.Kustomization("apps", "remote-only", "./payload"),
 						),
 					}}
 					st.SetArtifact(source.Named(), artifact)
 				}
-				d := newDiscoverer(&Config{Path: root, Store: st})
+				var recorder manifest.WorkRecorder
+				work := recorder.Scope()
+				d := newDiscoverer(&Config{Path: root, Store: st, Work: work})
 				t.Cleanup(d.Close)
 				d.loader.SourceRoot = root
-				total := 0
-				pending, _, err := d.loadExpansions(
-					t.Context(),
-					root,
-					[]sourceExpansion{{ks: ks, source: artifact}},
-					&total,
-				)
+				other := *ks
+				other.Name = "same-path"
+				owners := []*manifest.Kustomization{ks, &other}
+				added, err := d.loadExpansions(t.Context(), root, owners)
 				assert.NoError(t, err)
 				_, local := d.loader.Index.Lookup(testutil.KustomizationID("apps", "local-only"))
 				_, remote := d.loader.Index.Lookup(testutil.KustomizationID("apps", "remote-only"))
 				assert.Equal(t, local, false)
 				assert.Equal(t, remote, fetched)
-				wantPending := 1
+				want := 0
 				if fetched {
-					wantPending = 0
+					want = 1
 				}
-				assert.Equal(t, len(pending), wantPending)
+				assert.Equal(t, added, want)
+				added, err = d.loadExpansions(t.Context(), root, owners)
+				assert.NoError(t, err)
+				assert.Equal(t, added, 0)
+				record := work.Source(source.Named()).Record(manifest.WorkPreparation, filepath.Join(mount, path))
+				assert.Equal(t, record.Counts.OwnerPrepares, uint64(want))
 			})
 		}
 	}

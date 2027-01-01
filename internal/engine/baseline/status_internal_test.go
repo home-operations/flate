@@ -43,7 +43,7 @@ func TestStatus_MetadataObservation(t *testing.T) {
 	assert.NoError(t, err)
 	commit, err := repo.CommitObject(head.Hash())
 	assert.NoError(t, err)
-	_, base, err := treeEntries(t.Context(), repo.Storer, commit.TreeHash)
+	_, base, err := treeEntries(t.Context(), repo.Storer, commit.TreeHash, nil)
 	assert.NoError(t, err)
 	compare := func() map[string]git.StatusCode {
 		t.Helper()
@@ -181,7 +181,7 @@ func TestSelection_IdenticalTreeMetadata(t *testing.T) {
 	repo := openHelper(t, root)
 	reads := &testutil.GitReads{}
 	repo.Storer = &testutil.CountingStorer{Storer: repo.Storer, Reads: reads}
-	input, _, err := AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	input, _, err := Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	s := selection{
 		repo:     repo,

@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"maps"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -51,10 +50,7 @@ func scanTree(
 	work *manifest.WorkRecord,
 ) (fileScan, error) {
 	input, opposite := inputs[0], inputs[1]
-	oppositeName, err := filepath.Rel(input.LocalPath, opposite.LocalPath)
-	if err == nil {
-		oppositeName = filepath.ToSlash(oppositeName)
-	}
+	oppositeName := nestedCheckout(input, opposite)
 	if evidence.digests != nil || evidence.candidates != nil && !evidence.full {
 		return evidence.observeFiles(ctx, input.FS, oppositeName, work)
 	}

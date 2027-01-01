@@ -54,7 +54,7 @@ func testRenderTreesSuppliedViewsCase(t *testing.T, testCaseInput testRenderTree
 		assert.NoError(t, err)
 		testutil.WriteFile(t, root, "flux/"+name, string(data))
 	}
-	input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	cfg := treeConfig{
 		RecordWork:  true,
@@ -142,7 +142,7 @@ func testRenderTreesSuppliedViewsSameInputOverrideCase(
 
 	root := testutil.TempDir(t)
 	writeCluster(t, root, "same", "same")
-	input, _, err := baseline.AdmitDirectory(t.Context(), root, root, manifest.WorkScope{})
+	input, _, err := baseline.Directories{}.Admit(t.Context(), root, root, manifest.WorkScope{})
 	assert.NoError(t, err)
 	paths := []string{"apps/app-a/cm.yaml"}
 	if *testCaseInput.empty {

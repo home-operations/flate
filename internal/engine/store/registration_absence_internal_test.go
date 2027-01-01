@@ -94,6 +94,9 @@ func testRepresentativeCapture(t *testing.T, name string) {
 		assert.Equal(t, full.generation, cell.generation)
 		assert.Equal(t, full.demand, uint8(demandUnrestricted))
 		if plain {
+			obj, policy := sh.captureLocked(id, &cell, nil)
+			assert.Equal(t, obj, wanted.Obj)
+			assert.Equal(t, policy, wanted.policy)
 			assert.Equal(t, short.generation, 0)
 			assert.Equal(t, short.demand, 0)
 		}

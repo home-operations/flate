@@ -9,6 +9,7 @@ import (
 	"github.com/home-operations/flate/internal/engine/source"
 	sourcecache "github.com/home-operations/flate/internal/engine/source/cache"
 	"github.com/home-operations/flate/internal/engine/store"
+	"github.com/home-operations/flate/internal/testutil"
 	"github.com/home-operations/flate/internal/testutil/assert"
 	"github.com/home-operations/flate/internal/testutil/cachetest"
 	"github.com/home-operations/flate/internal/testutil/fetchtest"
@@ -31,9 +32,10 @@ func testSSHAcquisitions(t *testing.T, mode string) {
 	url, authenticated := localGitSSH(t, root, signer.PublicKey())
 	knownHosts, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts"))
 	assert.NoError(t, err)
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "absent"))
 	if mode == "agent" {
 		acquisitionAgent(t, identity)
+	} else {
+		t.Setenv("SSH_AUTH_SOCK", filepath.Join(testutil.SocketDir(t), "absent"))
 	}
 	for _, side := range []string{"orig", "current"} {
 		repo := gitRepoWithSecret(side, url, "credentials")

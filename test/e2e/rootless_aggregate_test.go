@@ -25,3 +25,8 @@ func FuzzEntryAssembly(f *testing.F) {
 		harness.CheckRepository(t, seed, harness.ExplorationCutoff(t), fluxgen.GenerateEntryAssembly(alias))
 	})
 }
+
+//nolint:paralleltest // CLI fixtures change process-wide state.
+func TestE2E_EntryPackages(t *testing.T) {
+	harness.RunAcquisitions(t, fluxgen.EntryPackageLayouts, fluxgen.GenerateEntryPackages)
+}

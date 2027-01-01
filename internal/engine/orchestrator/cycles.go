@@ -36,7 +36,7 @@ func (o *Orchestrator) updateDependencyGraphFor(ctx context.Context, id manifest
 }
 
 func (o *Orchestrator) syncPreflightFailures(ctx context.Context) error {
-	var previous map[manifest.NamedResource]string
+	var stale map[manifest.NamedResource]string
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -55,7 +55,8 @@ func (o *Orchestrator) syncPreflightFailures(ctx context.Context) error {
 			unique[cycle] = struct{}{}
 		}
 		o.preflightMu.Lock()
-		cleared := o.replacePreflightFailures(failures)
+		replaced := o.preflightFailures
+		o.preflightFailures = failures
 		o.preflightMu.Unlock()
 		for cycle := range unique {
 			o.store.AddWarning(
@@ -71,17 +72,21 @@ func (o *Orchestrator) syncPreflightFailures(ctx context.Context) error {
 		for id, message := range failures {
 			o.store.SetPreflight(id, store.PreflightFailure{Message: message, DependencyCycle: paths[id] != nil})
 		}
-		for _, id := range cleared {
-			o.store.SetPreflight(id, store.PreflightFailure{})
-		}
+		o.clearResolvedFailures(replaced, failures)
 		// A newer publisher can clear the shared map before these stale writes finish.
-		for id := range previous {
-			o.store.SetPreflight(id, store.PreflightFailure{Message: failures[id], DependencyCycle: paths[id] != nil})
-		}
+		o.clearResolvedFailures(stale, failures)
 		if o.depGraph.failuresCurrent(paths) {
 			return nil
 		}
-		previous = failures
+		stale = failures
+	}
+}
+
+func (o *Orchestrator) clearResolvedFailures(previous, current map[manifest.NamedResource]string) {
+	for id := range previous {
+		if _, stillFailed := current[id]; !stillFailed {
+			o.store.SetPreflight(id, store.PreflightFailure{})
+		}
 	}
 }
 

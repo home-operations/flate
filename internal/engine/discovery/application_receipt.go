@@ -29,16 +29,11 @@ func (d *Session) entryReceipt(ctx context.Context, a *Admission, input *store.S
 	}
 	q.receiptRead = true
 	relative, _ := filepath.Rel(input.LocalPath, d.cfg.Path)
-	root := manifest.NewEntryKustomization(
-		manifest.BootstrapSourceID,
-		filepath.ToSlash(relative),
-		manifest.NamedResource{},
-	)
 	a.entryRequest = kustomize.RenderRequest{
 		Work:                d.cfg.Work.RenderWork(),
 		EntryOccurrences:    a.entryOccurrences,
 		Source:              input,
-		SubPath:             root.Path,
+		SubPath:             filepath.ToSlash(relative),
 		StrictSubstitutions: d.cfg.StrictSubstitutions,
 		SkipKinds:           d.cfg.SkipKinds,
 		Preparation:         &a.entryPreparation,

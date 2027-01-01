@@ -145,12 +145,10 @@ func BenchmarkFreshInputs_FileSize(b *testing.B) {
 			input := directory.Artifact()
 			assert.NoError(b, directory.Close())
 			selected := input.FS.(*FS)
-			kinds := map[string]fs.FileMode{"file": 0}
-			requested := []string{"file"}
 			b.ReportAllocs()
 			b.SetBytes(int64(size))
 			for b.Loop() {
-				_, err := selected.FreshInputs(b.Context(), requested, kinds)
+				_, err := selected.FreshRegular(b.Context(), "file")
 				assert.NoError(b, err)
 			}
 		})

@@ -25,10 +25,9 @@ func MountReferences(source *store.SourceArtifact, input fs.FS, roots []string) 
 	if !ok || !source.CheckoutView() {
 		return nil, nil //nolint:nilnil // Other sources have no checkout to extend.
 	}
-	var view *gitView
-	subdir, origin, checkout := ".", ".", ""
-	g.fingerprintOrigin(&view, &subdir, &origin, &checkout)
-	if checkout == "" || source.Content != "" && (view == nil || view.mode != Direct) {
+	origin := g.fingerprintOrigin()
+	checkout := origin.root
+	if checkout == "" || source.Content != "" && (origin.git == nil || origin.git.mode != Direct) {
 		return nil, nil //nolint:nilnil // No local checkout backs this view.
 	}
 	root := checkout

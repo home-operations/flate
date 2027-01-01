@@ -38,6 +38,26 @@ func TestEncoder_Documents_Bytes(t *testing.T) {
 		{name: "yaml_empty_stream", format: FormatYAML},
 		{name: "json_nil", format: FormatJSON, want: "null\n"},
 		{name: "json_empty", format: FormatJSON, docs: []map[string]any{}, want: "[]\n"},
+		{
+			name:   "json_nested",
+			format: FormatJSON,
+			docs: []map[string]any{{
+				"spec": map[string]any{"items": []any{nil, uint64(1 << 63)}},
+				"kind": "Example",
+			}},
+			want: `[
+  {
+    "kind": "Example",
+    "spec": {
+      "items": [
+        null,
+        9223372036854775808
+      ]
+    }
+  }
+]
+`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

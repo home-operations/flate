@@ -259,6 +259,10 @@ func (w *Waiter) artifactReady(dep *manifest.DependencyRef, level manifest.Drain
 		return Classification{Kind: schedule.Terminal}
 	}
 	if dep.ArtifactOnly {
+		// A ready source may still be replacing an invalidated acquisition.
+		if level < manifest.DrainCascade && w.Store.AwaitingReacquisition(id) {
+			return Classification{Kind: schedule.Blocked}
+		}
 		return Classification{
 			Err: manifest.NewError(
 				manifest.ErrInput,

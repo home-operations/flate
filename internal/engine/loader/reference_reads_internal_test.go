@@ -35,6 +35,14 @@ func TestPreparedLocalReads_ReusesAcceptedMaterial(t *testing.T) {
 	request := source.WithReads(&requester)
 	declaration := spec.Clone()
 	assert.Equal(t, loader.PreparedLocalReads(declaration, request), captured)
+	declaration.Labels = map[string]string{
+		manifest.FluxKustomizeDomain + "/name":      "parent",
+		manifest.FluxKustomizeDomain + "/namespace": "apps",
+	}
+	assert.Equal(t, loader.PreparedLocalReads(declaration, request), captured)
+	changed := declaration.Clone()
+	changed.Labels["team"] = "apps"
+	assert.Equal(t, loader.PreparedLocalReads(changed, request), nil)
 
 	st.SetArtifact(sourceID, &store.SourceArtifact{Content: "replacement", FS: source.FS})
 	assert.Equal(t, requester.Valid(), false)

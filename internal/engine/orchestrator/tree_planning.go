@@ -26,26 +26,29 @@ func (r *Invocation) prepareTrees(
 ) ([]Tree, error) {
 	trees = slices.Clone(trees)
 	slices.SortFunc(trees, func(a, b Tree) int { return a.ID.Compare(b.ID) })
-	admitted := make(map[string]*store.SourceArtifact)
-	if err := prepareTreeInputs(ctx, trees, admitted, r.Config); err != nil {
+	if err := prepareTreeInputs(ctx, trees, r.Config); err != nil {
 		return trees, err
 	}
-	changes := make(map[[2]*store.SourceArtifact]*change.Set)
-	for i, tree := range trees {
-		for _, opposite := range trees {
-			if opposite.ID.Cluster == tree.ID.Cluster && opposite.ID.Side != tree.ID.Side {
-				tree.BaseInput = opposite.Input
-				root := cmp.Or(tree.Input.LocalRoot, tree.Input.LocalPath)
-				peer := cmp.Or(opposite.Input.LocalRoot, opposite.Input.LocalPath)
-				if root != peer {
-					tree.Input = gittree.ExcludeDirectory(tree.Input, peer)
-				}
-			}
+	// Each cluster has at most one adjacent base/head pair. Both sides must
+	// compare the same filtered inputs, even when one checkout contains the other.
+	for i := 1; i < len(trees); i++ {
+		baseTree, headTree := &trees[i-1], &trees[i]
+		if baseTree.ID.Cluster != headTree.ID.Cluster {
+			continue
 		}
-		if err := prepareTreeChanges(ctx, &tree, changes); err != nil {
+		baseRoot := cmp.Or(baseTree.Input.LocalRoot, baseTree.Input.LocalPath)
+		headRoot := cmp.Or(headTree.Input.LocalRoot, headTree.Input.LocalPath)
+		if baseRoot != headRoot {
+			baseTree.Input = gittree.ExcludeDirectory(baseTree.Input, headRoot)
+			headTree.Input = gittree.ExcludeDirectory(headTree.Input, baseRoot)
+		}
+		baseTree.BaseInput, headTree.BaseInput = headTree.Input, baseTree.Input
+	}
+	changes := make(map[[2]*store.SourceArtifact]*change.Set)
+	for i := range trees {
+		if err := prepareTreeChanges(ctx, &trees[i], changes); err != nil {
 			return trees, err
 		}
-		trees[i] = tree
 	}
 	expanded, err := r.prepareTreeEntries(ctx, trees, inputs)
 	if err != nil {
@@ -58,10 +61,7 @@ func (r *Invocation) prepareTrees(
 			err.Error()+"; select distinct input paths for the entry directories",
 		)
 	}
-	trees = expanded
-	trees = pairTreeSides(trees)
-	slices.SortFunc(trees, func(a, b Tree) int { return a.ID.Compare(b.ID) })
-	return trees, nil
+	return pairTreeSides(expanded), nil
 }
 
 func prepareTreeSourceRoots(trees []Tree, input []string) (map[manifest.TreeID]*discovery.PreparedSourceRoots, error) {

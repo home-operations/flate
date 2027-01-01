@@ -9,9 +9,29 @@ import (
 
 // Projection must retain selector evidence even for inputs without a published declaration.
 type Projection struct {
-	Selector manifest.BaseManifest
-	Content  any
-	Inputs   map[manifest.NamedResource]manifest.Data
+	Selector      manifest.BaseManifest
+	Substitutions *Substitutions
+	Inputs        []Binding
+}
+
+// Binding retains the original availability evidence without a live store.
+type Binding struct {
+	Reference manifest.Reference
+	Facts     store.ReferenceFacts
+}
+
+// Substitutions must still belong to the same owner and index at comparison time.
+type Substitutions struct {
+	Owner    manifest.NamedResource
+	Declared *manifest.Kustomization
+	Roots    []Root
+}
+
+// Root binds borrowed file names to the material that established their membership.
+type Root struct {
+	Source   manifest.NamedResource
+	Material store.MaterialKey
+	Files    []string
 }
 
 // Overlay MUST keep render-only files outside the authored discovery inventory.

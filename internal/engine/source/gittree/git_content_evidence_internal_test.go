@@ -154,15 +154,11 @@ func testFSGitContentEvidenceCaseCompletion(t *testing.T, captures *testFSGitCon
 		}
 	}
 	if (*(*captures.mode)) == "routed" {
-		observed, observeErr := selected.FreshInputs(
-			t.Context(),
-			[]string{(*captures.name)},
-			map[string]fs.FileMode{(*captures.name): 0},
-		)
+		observed, observeErr := selected.FreshRegular(t.Context(), *captures.name)
 		assert.NoError(t, observeErr)
 		assert.Equal(
 			t,
-			observed.Files[(*captures.name)],
+			observed,
 			manifest.Fingerprint(testutil.GitBlobHash(t, []byte((*captures.want)))),
 		)
 		assert.Equal(t, (*captures.objects).reads.Load(), int64(0))
@@ -192,10 +188,13 @@ func testFSGitContentEvidenceCaseCompletion(t *testing.T, captures *testFSGitCon
 	assert.NoError(t, (*captures.err))
 	assert.Equal(t, (*captures.reader).reads.Load(), reads)
 	if (*(*captures.mode)) == "immutable" || (*(*captures.mode)) == "direct_immutable" {
+		missing, err := selected.FreshRegular(t.Context(), "dir/missing")
+		assert.NoError(t, err)
+		assert.Equal(t, missing, "")
 		var group sync.WaitGroup
 		for _, requested := range [][]string{nil, {(*captures.name)}} {
 			group.Go(func() {
-				observed, err := selected.FreshInputs(t.Context(), requested, nil)
+				observed, err := selected.FreshInputs(t.Context(), requested)
 				assert.NoError(t, err)
 				assert.Equal(t, observed.Files[(*captures.name)], selected.FileDigests()[(*captures.name)])
 				assert.Equal(t, observed.Types["dir"].IsDir(), true)

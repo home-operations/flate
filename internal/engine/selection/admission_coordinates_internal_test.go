@@ -28,11 +28,15 @@ func TestAdmission_SourceCoordinates(t *testing.T) {
 			if origin != root {
 				file = "selected/input.txt"
 			}
+			other := filepath.ToSlash(filepath.Join(filepath.Dir(file), "other.txt"))
 			var sources [2]*store.SourceArtifact
 			for side := range sources {
 				sources[side] = &store.SourceArtifact{
 					LocalPath: "/mounted", LocalRoot: origin, Provider: store.ProviderAlias,
-					FS: fstest.MapFS{file: {Data: fmt.Appendf(nil, "%d", side)}},
+					FS: fstest.MapFS{
+						file:  {Data: fmt.Appendf(nil, "%d", side)},
+						other: {Data: fmt.Appendf(nil, "%d", side)},
+					},
 				}
 			}
 			changes, err := change.Detect(t.Context(), sources[0], sources[1], change.DetectConfig{})
@@ -47,7 +51,7 @@ func TestAdmission_SourceCoordinates(t *testing.T) {
 						Delta:   changes,
 						Input:   sources[1],
 						Origin:  origin,
-						Files:   []SourceFile{{Path: file, Indexed: "input.txt"}},
+						Files:   []SourceFile{{Path: file, Indexed: "input.txt"}, {Path: other, Indexed: "other.txt"}},
 						Paired:  true,
 					},
 				},
@@ -79,9 +83,11 @@ func TestAdmission_SourceCoordinates(t *testing.T) {
 			)
 			assert.Equal(t, c.comparisonIndexedFile(file, sources[1], true), indexed)
 			assert.Equal(t, c.fileChanged(c.boundSource(manifest.BootstrapSourceID), "input.txt").changed, true)
-			evidence := facts.sources[manifest.BootstrapSourceID]
-			assert.Equal(t, c.comparisonInputLocal(&evidence, changes, indexed), origin == root)
-			assert.Diff(t, slices.Collect(c.sourceFiles(manifest.BootstrapSourceID)), []string{"input.txt"})
+			evidence := c.boundSource(manifest.BootstrapSourceID)
+			assert.Equal(t, c.inputsChanged(manifest.BootstrapSourceID, []string{"other.txt"}), true)
+			assert.Equal(t, c.inputsChanged(manifest.BootstrapSourceID, []string{"../selected/input.txt"}), false)
+			assert.Equal(t, c.comparisonInputLocal(evidence, changes, indexed), origin == root)
+			assert.Diff(t, slices.Collect(evidence.indexedFiles(nil)), []string{"input.txt", "other.txt"})
 		})
 	}
 	t.Run("failed_production_mapping", func(t *testing.T) {
@@ -190,7 +196,7 @@ func TestAdmission_SourceCoordinateClaims(t *testing.T) {
 			if !tc.failed {
 				wantFiles = append(wantFiles, tc.indexed)
 			}
-			assert.Diff(t, slices.Collect(c.sourceFiles(source)), wantFiles)
+			assert.Diff(t, slices.Collect(c.boundSource(source).indexedFiles(nil)), wantFiles)
 			assert.Equal(t, c.comparisonIndexedFile(tc.file, input, true), tc.indexed)
 			pairedLocation, unpairedLocation := affectedLocation{}, affectedLocation{}
 			if !tc.failed {
@@ -211,12 +217,9 @@ func TestAdmission_SourceCoordinateClaims(t *testing.T) {
 			if !tc.failed {
 				file = tc.indexed
 			}
-			contentChanged := func(manifest.FileReader) bool { return true }
-			assert.Equal(t, c.completeChangedClaim(&completeChangedClaimState{
-				reader: reader, file: &file, delta: &delta, input: &input, contentChanged: &contentChanged,
-			}), !tc.failed)
+			assert.Equal(t, c.changedClaim(reader, file, false), !tc.failed)
 			if !tc.failed {
-				assert.Equal(t, file, tc.file)
+				assert.Equal(t, c.fileChanged(&evidence, file).path, tc.file)
 			}
 		})
 	}
@@ -237,7 +240,7 @@ func TestAdmission_SourceCoordinateClaims(t *testing.T) {
 		}}
 		c := solverClosure(t, store.New(), facts)
 		c.context.Root = "/workspace"
-		assert.Equal(t, len(slices.Collect(c.sourceFiles(source))), 0)
+		assert.Equal(t, len(slices.Collect(c.boundSource(source).indexedFiles(nil))), 0)
 		assert.Equal(
 			t,
 			c.affectedCoordinates(".", facts.sources[source].Input, true),

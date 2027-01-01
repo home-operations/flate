@@ -169,13 +169,13 @@ func testInputCacheNewMountMatchesCold(t *testing.T, testCase mountedInputCase) 
 		"right/kustomization.yaml": {Data: []byte(manifesttest.Resources("object.yaml"))},
 		"right/object.yaml":        manifesttest.ManifestFile(manifesttest.ConfigMap("", "right", nil)),
 	}
-	key := func(dir string) physicalContext {
-		return physicalContext{root: root, dir: dir, role: kustomizeinput.Resource, sourceRoot: root}
+	key := func(dir string) graphContext {
+		return graphContext{root: root, dir: dir, role: kustomizeinput.Resource}
 	}
 	first := cachedFixtureLoader(t, root, files, owner)
 	first.ensureScopes()
 	for _, dir := range []string{".", "right"} {
-		first.scopeWalk(&graphVisit{graphContext: key(dir).graphContext})
+		first.scopeWalk(&graphVisit{graphContext: key(dir)})
 	}
 	assert.NoError(t, first.PersistInputs(t.Context()))
 	first.Close()
@@ -243,7 +243,7 @@ func testInputCacheNewMountMatchesCold(t *testing.T, testCase mountedInputCase) 
 	for _, l := range []*Loader{cold, warm} {
 		l.ensureScopes()
 	}
-	visit := graphVisit{graphContext: key(".").graphContext}
+	visit := graphVisit{graphContext: key(".")}
 	got, want := warm.scopeWalk(&visit), cold.scopeWalk(&visit)
 	if diff := cmp.Diff(want, got, cmp.AllowUnexported(graphVisit{}, graphContext{})); diff != "" {
 		t.Fatal(diff)

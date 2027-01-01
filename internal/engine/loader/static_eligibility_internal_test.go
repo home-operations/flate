@@ -26,7 +26,7 @@ func TestReduceStatic_PublishesBorrowedConstruction(t *testing.T) {
 	child := filepath.Join(root, "child", "object.yaml")
 	terminal := filepath.Join(root, "patch.yaml")
 	l.Index.Records[owner] = manifest.DiscoveryRecord{Path: file}
-	l.documents.cache[file] = document{objects: []parsedObject{{}}, rootKnown: true, rootAdmitted: true, terminal: true}
+	l.documents.cache[file] = document{objects: []parsedObject{{}}, rootKnown: true, terminal: true}
 	l.documents.cache[child] = document{objects: []parsedObject{{}}}
 	l.documents.cache[terminal] = document{objects: []parsedObject{{}}}
 	graph := graphContext{root: root, dir: "child"}
@@ -49,7 +49,6 @@ func TestReduceStatic_PublishesBorrowedConstruction(t *testing.T) {
 	assert.Equal(t, selection.RootEligible, l.documents.cache[child].eligible)
 	assert.Equal(t, selection.RootInactive, l.documents.cache[terminal].eligible)
 	assert.Equal(t, false, l.documents.cache[file].rootKnown)
-	assert.Equal(t, false, l.documents.cache[file].rootAdmitted)
 	assert.Equal(t, false, l.documents.cache[file].terminal)
 	assert.Equal(t, true, l.scopes.walks[graph].controlled)
 	assert.Equal(t, selection.RootEligible, l.scopes.walks[graph].reached)

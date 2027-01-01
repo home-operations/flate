@@ -1,6 +1,8 @@
 package selection
 
 import (
+	"cmp"
+	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -221,6 +223,79 @@ func TestEntryRoute_DemandUsesDistinctCheckout(t *testing.T) {
 	}
 }
 
+func TestEntryRoute_ChangedDeclarationFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const first, second = "entry/first.yaml", "entry/second.yaml"
+	files := sourceFilesForTest([]string{first, second})
+	application := (&manifest.Kustomization{Name: "app"}).Named()
+	release := (&manifest.HelmRelease{Name: "release"}).Named()
+	settings := (&manifest.ConfigMap{Name: "settings"}).Named()
+	local := manifest.DiscoveryRecord{File: second, Path: filepath.Join(root, second)}
+	outside := manifest.DiscoveryRecord{File: second, Path: filepath.Join(root, "other", "second.yaml")}
+	type declarations map[manifest.NamedResource]manifest.DiscoveryRecord
+	for _, tc := range []struct {
+		name, entry        string
+		records            declarations
+		native, read, want bool
+	}{
+		{name: "only runnable", records: declarations{release: local}},
+		{name: "mixed", records: declarations{release: local, settings: local}, want: true},
+		{name: "missing file", want: true},
+		{name: "generated", records: declarations{release: {File: second}}, want: true},
+		{name: "checkout root", entry: ".", want: true},
+		{name: "entry above checkout", entry: "..", want: true},
+		{name: "sibling with common prefix", entry: "ent"},
+		{name: "native declaration", native: true, records: declarations{release: local}, want: true},
+		{name: "outside native entry", native: true, records: declarations{release: outside}},
+		{name: "native reader", native: true, read: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			index := manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				application: {File: first, Path: filepath.Join(root, "other", "first.yaml")},
+			}}
+			maps.Copy(index.Records, tc.records)
+			if tc.read {
+				index.Readers = map[string][]manifest.FileReader{second: {{Reader: application}}}
+			}
+			c := admissionClosure{
+				proposal: &Admission{},
+				facts:    &solverFacts{index: index},
+				context: SourceContext{
+					Root: root, EntryPath: filepath.Join(root, cmp.Or(tc.entry, "entry")), NativeEntry: tc.native,
+				},
+			}
+			assert.Equal(t, c.entryFilesChanged(files), tc.want)
+		})
+	}
+}
+
+func TestEntryRoute_ProjectedReaderOutsideEntry(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	producer := (&manifest.ResourceSet{Name: "factory", Namespace: "apps"}).Named()
+	application := &manifest.Kustomization{Name: "outside", Namespace: "apps", Path: "./outside"}
+	c := admissionClosure{
+		proposal:   &Admission{},
+		identities: []admissionIdentity{{id: producer}},
+		facts: &solverFacts{
+			sources: map[manifest.NamedResource]SourceFacts{manifest.BootstrapSourceID: {Origin: root}},
+			index: manifest.DiscoveryIndex{Records: map[manifest.NamedResource]manifest.DiscoveryRecord{
+				producer: {File: "entry/factory.yaml"},
+			}},
+		},
+		context: SourceContext{
+			Root: root, EntryPath: filepath.Join(root, "entry"), NativeEntry: true,
+			TemplateProjections: map[manifest.NamedResource]manifest.TemplateProjection{
+				producer: {Objects: []manifest.BaseManifest{application}},
+			},
+		},
+	}
+	assert.Equal(t, c.entryFilesChanged([]SourceFile{{Path: "outside/data.yaml"}}), true)
+	assert.Equal(t, c.entryFilesChanged([]SourceFile{{Path: "unrelated/data.yaml"}}), false)
+}
+
 func TestEntryRoute_ChangedNativeEntryUnderNamespaceFilter(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -409,8 +484,11 @@ func TestCompareEntryApplications_DeclarationEvidence(t *testing.T) {
 		name            string
 		edit            string
 		deferComparison bool
+		generatedPath   string
 	}{
 		{name: "descendant"},
+		{name: "generated descendant", generatedPath: "./apps", deferComparison: true},
+		{name: "different generated subtree", generatedPath: "./app"},
 		{name: "producer document", edit: ownerFile, deferComparison: true},
 		{name: "patch input", deferComparison: true},
 		{name: "declaration absent", edit: ownerFile, deferComparison: true},
@@ -420,6 +498,17 @@ func TestCompareEntryApplications_DeclarationEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			projection := ProjectedEntryApplication{
+				Owner: owner.Named(), Object: owner, Location: OccurrenceID{File: ownerFile},
+				SourceDocument: source, SourceLocation: OccurrenceID{File: sourceFile}, Patched: true,
+			}
+			if tc.generatedPath != "" {
+				projection = ProjectedEntryApplication{
+					Owner:         (&manifest.HelmRelease{Name: "installer", Namespace: "apps"}).Named(),
+					GeneratedPath: tc.generatedPath,
+					Patched:       true,
+				}
+			}
 			var projections [2]EntryApplicationProjections
 			for side := range projections {
 				index := &manifest.DiscoveryIndex{
@@ -442,10 +531,6 @@ func TestCompareEntryApplications_DeclarationEvidence(t *testing.T) {
 						},
 					},
 				}
-				projection := ProjectedEntryApplication{
-					Owner: owner.Named(), Object: owner, Location: OccurrenceID{File: ownerFile},
-					SourceDocument: source, SourceLocation: OccurrenceID{File: sourceFile}, Patched: true,
-				}
 				projections[side] = EntryApplicationProjections{
 					Index:        index,
 					Applications: []ProjectedEntryApplication{projection},
@@ -466,10 +551,7 @@ func TestCompareEntryApplications_DeclarationEvidence(t *testing.T) {
 					}
 				}
 			}
-			edit := tc.edit
-			if edit == "" {
-				edit = file
-			}
+			edit := cmp.Or(tc.edit, file)
 			changes := detectChanges(t, []string{edit}, []string{edit})
 			for range 2 {
 				pair := CompareEntryApplications(changes, projections)

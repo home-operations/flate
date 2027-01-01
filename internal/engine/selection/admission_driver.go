@@ -252,11 +252,32 @@ func (d *admissionDriver) prepare(ctx context.Context) error {
 	return err
 }
 
+func (d *Demand) requiresAcquisition(stage CommitStage) bool {
+	return stage == Execution || d.History ||
+		d.Application == (OccurrenceID{}) && d.Occurrence.Identity != (manifest.NamedResource{})
+}
+
 func (d *admissionDriver) acquire(ctx context.Context) error {
 	d.request = d.proposal.Request
 	d.request.Acquired = nil
-	for i := range d.proposal.demands {
-		demand := &d.proposal.demands[i]
+	demands, stage := d.proposal.demands, d.options.Stage
+	count := len(demands)
+	if stage == Construction {
+		for i := range demands {
+			if !demands[i].requiresAcquisition(stage) {
+				count--
+			}
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	d.request.Acquired = make([]Acquisition, 0, count)
+	for i := range demands {
+		demand := &demands[i]
+		if !demand.requiresAcquisition(stage) {
+			continue
+		}
 		result := Acquisition{Demand: *demand, Reads: demand.Reads}
 		var err error
 		switch {
@@ -271,14 +292,9 @@ func (d *admissionDriver) acquire(ctx context.Context) error {
 			result.Root, result.Available, err = d.session.facts.ResolveRoot(
 				ctx, demand.Reads, demand.Source, demand.Root,
 			)
-		case demand.Application != (OccurrenceID{}) && d.options.Stage == Construction:
-			continue
 		case demand.Occurrence.Identity != (manifest.NamedResource{}):
 			result.Child, err = d.session.facts.OccurrenceObject(ctx, &demand.Occurrence, demand.Artifact)
 			result.Available = result.Child.Obj != nil
-		case d.options.Stage == Execution:
-		default:
-			continue
 		}
 		if err != nil {
 			return err
@@ -350,6 +366,11 @@ func (s *Session) publishAdmission(ctx context.Context, proposal *Admission, sta
 		proposal.Revision = current.version()
 	}
 	next, included := current.include(proposal, stage == Execution)
+	if next.execution && !current.execution {
+		// Transfer the construction proofs before concurrent readers can see the decision.
+		closure := &proposal.preparation.closure
+		next.dataOnly, closure.dataOnly = closure.dataOnly, nil
+	}
 	if !s.publish(proposal, current, next) {
 		return nil, false
 	}

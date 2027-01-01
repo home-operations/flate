@@ -21,7 +21,11 @@ func (c *admissionClosure) start(
 	objects := c.session.store.Objects()
 	c.indexStartObjects(objects)
 
-	edges := make([]admissionStartEdge, 0, len(c.identities))
+	compare := c.proposal.Request.Changes != nil
+	var edges []admissionStartEdge
+	if compare {
+		edges = make([]admissionStartEdge, 0, len(c.identities))
+	}
 	link := func(from, to manifest.NamedResource, ordering bool) {
 		state := c.states[from]
 		edges = append(
@@ -49,8 +53,10 @@ func (c *admissionClosure) start(
 		c.states[id] = state
 	}
 	for source := range c.proposal.Request.Changes.Sources() {
-		for file := range c.sourceFiles(source) {
-			c.seedChangedReaders(file)
+		evidence := c.boundSource(source)
+		work := c.objects.WorkScope().Admission()
+		for file := range evidence.indexedFiles(work) {
+			c.seedChangedReaders(file, work)
 			index := *c.facts.SelectionIndex()
 			index.Readers = nil
 			ownership := index.OwnersOfFile(file)
@@ -65,9 +71,14 @@ func (c *admissionClosure) start(
 	known := make([]bool, len(c.session.request.Roots))
 	scan := func(id manifest.NamedResource) {
 		obj, record, changed := c.prepareInitialIdentity(id)
-		seeds.scanReferences(c, id, obj, link)
-		c.linkInitialParent(id, &record, obj, link)
-		productions := seeds.scanProductions(c, id, obj, link)
+		var productions []manifest.Production
+		if compare {
+			seeds.scanReferences(c, id, obj, link)
+			c.linkInitialParent(id, &record, obj, link)
+			productions = seeds.scanProductions(c, id, obj, link)
+		} else {
+			productions = c.productions(id)
+		}
 		c.recordDirectState(id, &record, changed, claims)
 		c.noteKnownSelection(id, obj, productions, known)
 	}
@@ -77,10 +88,12 @@ func (c *admissionClosure) start(
 			return err
 		}
 		scan(id)
-		restorations = c.recordInitialRestorations(id, restorations)
+		if compare {
+			restorations = c.recordInitialRestorations(id, restorations)
+		}
 	}
 	c.queue = slices.Grow(c.queue, len(c.states))
-	for {
+	for compare {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -104,7 +117,7 @@ func (c *admissionClosure) start(
 		return nil
 	}
 	c.admitInitialStates(claims)
-	if err := c.qualifyPossibleContentReaders(ctx); err != nil {
+	if err := c.qualifyPossibleContentReaders(ctx, edges); err != nil {
 		return err
 	}
 	c.qualifySelectionProducers()
@@ -116,7 +129,7 @@ func (c *admissionClosure) start(
 			c.add(owner, admissionRole{needed: true, ordinary: true, dirty: true})
 		}
 	}
-	c.finishStart(known, materializers)
+	c.finishStart(known, edges, materializers)
 
 	return nil
 }
@@ -168,7 +181,7 @@ func (c *admissionClosure) admitChangedRoots() {
 		}
 		id := entry.owner
 		if !entryRoot {
-			id = manifest.NewEntryKustomization(manifest.BootstrapSourceID, root.Path, manifest.NamedResource{}).Named()
+			id = manifest.EntryKustomizationID(manifest.BootstrapSourceID, root.Path)
 		} else {
 			evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
 		}
@@ -179,26 +192,9 @@ func (c *admissionClosure) admitChangedRoots() {
 	c.admitUnboundEntry(evidence)
 }
 
-func (c *admissionClosure) admitUnboundEntry(evidence *entryChange) {
-	route := c.proposal.entry
-	unbound := route != nil && !route.Bound
-	if c.session.comparisonOnly || !c.session.request.Changed || !unbound {
-		return
-	}
-	entryPath := c.nativeEntryCoordinate().path
-	if slices.ContainsFunc(c.context.Roots, func(root NativeRootFacts) bool { return root.Path == entryPath }) {
-		return
-	}
-	if evidence == nil {
-		evidence = new(c.compareEntry(manifest.NamedResource{}, nil))
-	}
-	if evidence.indexed {
-		c.proposal.Blocked = append(c.proposal.Blocked, entryPath)
-	}
-}
-
 func (c *admissionClosure) finishStart(
 	known []bool,
+	edges []admissionStartEdge,
 	materializers func(materializerDemand, manifest.NamedResource) bool,
 ) {
 	slices.Sort(c.proposal.Namespaces)
@@ -218,7 +214,7 @@ func (c *admissionClosure) finishStart(
 	}
 	c.prepareEntryStart()
 
-	c.demandPendingSources()
+	c.demandPendingSources(edges)
 
 	for _, id := range slices.SortedFunc(maps.Keys(c.historyOwners), manifest.NamedResource.Compare) {
 		if c.historyOwnerRequired(id) {
@@ -240,26 +236,22 @@ func (c *admissionClosure) finishStart(
 	}
 }
 
-func (c *admissionClosure) demandPendingSources() {
+func (c *admissionClosure) demandPendingSources(edges []admissionStartEdge) {
 	if !c.proposal.Request.construction {
 		return
 	}
+	var filter EntryFilter
 	for _, identity := range c.identities {
 		id := identity.id
 		state := c.states[id]
-		if !state.listed || !c.session.request.MatchesScope(id) {
+		if !state.listed {
 			continue
 		}
-		if kind := id.KindInfo(); state.changed && kind.Runnable && !kind.Render {
-			occurrence, _ := c.occurrenceFacts(id)
-			if occurrence.NeedsCandidates ||
-				slices.ContainsFunc(occurrence.Targets, func(target manifest.ProducerTarget) bool {
-					return target.KindInfo().SourceArtifact
-				}) {
-				c.prepareMaterializer(id, change.Comparison{}, true)
-			}
+		inScope := c.session.request.MatchesScope(id)
+		if c.publishesNeededSource(id, edges, inScope, &filter) {
+			c.prepareMaterializer(id, change.Comparison{}, true)
 		}
-		if state.affectedKnown {
+		if !inScope || state.affectedKnown || !c.context.SideKnown || !c.proposal.Request.Changes.Paired() {
 			continue
 		}
 		for ref := range c.references(id, c.object(id)) {
@@ -561,6 +553,20 @@ func (c *admissionClosure) noteKnownSelection(
 	}
 }
 
+func (c *admissionClosure) hasInitialConsumer(next int, edges []admissionStartEdge, requireReader bool) bool {
+	for next != 0 {
+		edge := edges[next-1]
+		state := c.states[edge.consumer]
+		// A selected child can depend on its package before the child is indexed.
+		reader := state.eligible || state.role.ordinary && edge.consumer.KindInfo().Structural
+		if edge.generation == state.generation && (!requireReader || !edge.ordering && reader) {
+			return true
+		}
+		next = edge.next
+	}
+	return false
+}
+
 func (c *admissionClosure) activateInitialSeeds(seeds admissionSeeds, edges []admissionStartEdge) {
 	{
 		seedValues := seeds
@@ -570,16 +576,8 @@ func (c *admissionClosure) activateInitialSeeds(seeds admissionSeeds, edges []ad
 			if seed.generation != state.generation {
 				continue
 			}
-			if !seed.requiresConsumer {
+			if !seed.requiresConsumer || c.hasInitialConsumer(state.consumer, edges, false) {
 				c.markChanged(seed.target)
-				continue
-			}
-			for next := state.consumer; next != 0; next = edges[next-1].next {
-				edge := edges[next-1]
-				if edge.generation == c.states[edge.consumer].generation {
-					c.markChanged(seed.target)
-					break
-				}
 			}
 		}
 	}

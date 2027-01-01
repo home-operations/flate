@@ -7,7 +7,11 @@ import (
 )
 
 func documents(snapshot Snapshot) []Doc {
-	out := make([]Doc, 0, len(snapshot.Manifests))
+	count := 0
+	for i := range snapshot.Manifests {
+		count += len(snapshot.Manifests[i].Documents)
+	}
+	out := make([]Doc, 0, count)
 	for i, batch := range snapshot.Manifests {
 		parent := objectParent(batch.Parent)
 		defaultProducer := manifest.DiagnosticFor(parent.NamedResource, batch.Parent)

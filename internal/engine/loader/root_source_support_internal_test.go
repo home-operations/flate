@@ -48,7 +48,7 @@ func TestRootSupport_SuppliedDeclarationRetainsRepositoryAuthority(t *testing.T)
 	}
 	evidence = selection.CaptureRoot(evidence, &reads, index)
 	assert.Equal(t, evidence.Supplied, true)
-	assert.Equal(t, evidence.Sources[0].Source, source)
+	assert.Equal(t, evidence.Sources[0].Path, input.LocalPath)
 	assert.Equal(t, evidence.Sources[0].Available, true)
 	assert.Equal(t, reads.Valid(), true)
 	replacement := *input

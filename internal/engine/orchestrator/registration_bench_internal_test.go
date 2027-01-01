@@ -134,7 +134,7 @@ func benchmarkDirtyRerunDynamicEmissionChainCase(b *testing.B, root *string, wor
 	var renders int64
 	b.ReportAllocs()
 	for b.Loop() {
-		input, path, err := baseline.AdmitDirectory(b.Context(), cfg.Path, cfg.RepoRoot, manifest.WorkScope{})
+		input, path, err := baseline.Directories{}.Admit(b.Context(), cfg.Path, cfg.RepoRoot, manifest.WorkScope{})
 		if err != nil {
 			b.Fatal(err)
 		}

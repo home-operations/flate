@@ -431,6 +431,8 @@ func TestWithReaders_UnchangedAncestorOutput(t *testing.T) {
 				manifest.WorkScope{},
 			)
 			assert.NoError(t, err)
+			_, retained := changes.declarations[comparisonKey{source: manifest.BootstrapSourceID, owner: child, input: child}]
+			assert.Equal(t, retained, false)
 			changes, err = changes.WithDeclarations(
 				t.Context(), &DeclarationInputs{Stores: [2]*store.Store{
 					stores[0],
@@ -457,15 +459,13 @@ func TestWithReaders_UnchangedAncestorOutput(t *testing.T) {
 
 func TestWithDeclarations_EffectiveInputApplicability(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"unused", "used", "missing projection", "invalidated"} {
+	for _, scenario := range []string{
+		"unchanged", "unused", "used", "missing projection", "withdrawn projection", "invalidated", "replaced reader",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
-			testWithDeclarationsEffectiveInputApplicabilityCase(
-				t,
-				&scenario,
-			)
-		},
-		)
+			testWithDeclarationsEffectiveInputApplicabilityCase(t, scenario)
+		})
 	}
 }
 
@@ -491,21 +491,22 @@ func newDeclarationInputFixture(t *testing.T, scenario string) declarationInputF
 		f.owners[side].PostBuild = &kustomizev1.PostBuild{
 			SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: inputID.Kind, Name: inputID.Name}},
 		}
+		value := []string{"old", "new"}[side]
+		if scenario == "unchanged" {
+			value = "old"
+		}
 		f.inputs[side] = &manifest.ConfigMap{
 			Name: inputID.Name, Namespace: inputID.Namespace,
-			Data: map[string]any{"OTHER": "same", "CHANGED": []string{"old", "new"}[side]},
+			Data: map[string]any{"OTHER": "same", "CHANGED": value},
 		}
 		st.AddObject(f.inputs[side])
 		st.AddObject(f.owners[side])
-		prepared := f.owners[side].Clone()
-		prepared.PostBuild.Substitute = map[string]string{"OTHER": "same", "CHANGED": []string{"old", "new"}[side]}
-		name := "OTHER"
-		if scenario == "used" {
-			name = "CHANGED"
-		}
 		projection := inputprojection.Projection{
-			Content: prepared.Content(nil, map[string]struct{}{name: {}}, true),
-			Inputs:  map[manifest.NamedResource]manifest.Data{inputID: f.inputs[side]},
+			Substitutions: &inputprojection.Substitutions{Declared: f.owners[side]},
+			Inputs: []inputprojection.Binding{{
+				Reference: manifest.Reference{NamedResource: inputID},
+				Facts:     store.ReferenceFacts{Data: f.inputs[side]},
+			}},
 		}
 		if scenario != "missing projection" || side != 1 {
 			f.projections[side] = map[manifest.NamedResource]inputprojection.Projection{
@@ -681,40 +682,66 @@ func testWithDeclarationsPreparedProductionCase(
 	}
 }
 
-func testWithDeclarationsEffectiveInputApplicabilityCase(
-	t *testing.T,
-	testCaseInput *string,
-) {
+func testWithDeclarationsEffectiveInputApplicabilityCase(t *testing.T, scenario string) {
 	t.Helper()
 
-	f := newDeclarationInputFixture(t, (*testCaseInput))
+	f := newDeclarationInputFixture(t, scenario)
 	inputID := f.inputs[0].Named()
+	raw := &Set{}
+	if scenario != "unused" && scenario != "withdrawn projection" {
+		raw.paths = map[string][2]filePresence{"settings.yaml": {}}
+	}
 	changes, err := Qualify(
 		t.Context(),
-		&Set{paths: map[string][2]filePresence{"settings.yaml": {}}},
+		raw,
 		SourcePair{Stores: [2]*store.Store{f.stores[0], f.stores[1]}},
 		manifest.WorkScope{},
 	)
 	assert.NoError(t, err)
-	changes, err = changes.WithReaders(
-		t.Context(),
-		[2]*manifest.DiscoveryIndex{f.indexes[0], f.indexes[1]},
-		f.projections,
-		manifest.WorkScope{},
-	)
+	changes, err = changes.WithReaders(t.Context(), f.indexes, f.projections, manifest.WorkScope{})
 	assert.NoError(t, err)
+	switch scenario {
+	case "replaced reader":
+		inputID.Name = "different-settings"
+		for side, owner := range f.owners {
+			replacement := *owner
+			replacement.PostBuild = &kustomizev1.PostBuild{
+				SubstituteFrom: []kustomizev1.SubstituteReference{{Kind: inputID.Kind, Name: inputID.Name}},
+			}
+			f.owners[side] = &replacement
+			f.stores[side].AddObject(&replacement)
+			f.stores[side].AddObject(&manifest.ConfigMap{
+				Name: inputID.Name, Namespace: inputID.Namespace, Data: f.inputs[side].Data,
+			})
+		}
+	case "withdrawn projection":
+		var refreshed [2]*manifest.DiscoveryIndex
+		for side, index := range f.indexes {
+			refreshed[side] = &manifest.DiscoveryIndex{CompleteSources: index.CompleteSources}
+		}
+		changes, err = changes.WithReaders(t.Context(), refreshed,
+			[2]map[manifest.NamedResource]inputprojection.Projection{}, manifest.WorkScope{})
+		assert.NoError(t, err)
+	}
 	var frozen *Set
+	var reads int
+	resolve := func(_ context.Context, side int, plan *inputprojection.Substitutions) (any, error) {
+		reads++
+		assert.Equal(t, plan, f.projections[side][f.owners[side].Named()].Substitutions)
+		name := "OTHER"
+		if scenario == "used" {
+			name = "CHANGED"
+		}
+		return f.inputs[side].Value(name)
+	}
 	freeze := func(ctx context.Context) {
 		var err error
 		frozen, err = changes.WithDeclarations(
-			ctx, &DeclarationInputs{Stores: [2]*store.Store{
-				f.stores[0],
-				f.stores[1],
-			}, Prepared: [2]map[manifest.NamedResource]store.Child{}},
+			ctx, &DeclarationInputs{Stores: f.stores, Resolve: resolve},
 		)
 		assert.NoError(t, err)
 	}
-	if (*testCaseInput) == "invalidated" {
+	if scenario == "invalidated" {
 		captured, invalidated := make(chan struct{}), make(chan struct{})
 		tasks := task.NewBounded(2)
 		tasks.Go(t.Context(), "freeze", func(ctx context.Context) {
@@ -735,20 +762,24 @@ func testWithDeclarationsEffectiveInputApplicabilityCase(
 	} else {
 		freeze(t.Context())
 	}
+	wantReads := 0
+	if scenario == "used" || scenario == "unused" {
+		wantReads = 2
+	}
+	assert.Equal(t, reads, wantReads)
 	for side, owner := range f.owners {
 		for ref := range manifest.References(owner, manifest.ReferenceRelations) {
 			if ref.NamedResource != inputID {
 				continue
 			}
-			comparison8 := frozen.OutputChanged(
+			comparison := frozen.OutputChanged(
 				manifest.TreeSide(side),
 				manifest.BootstrapSourceID,
 				ref,
 				owner,
 			)
-			changed, known := comparison8.Changed, comparison8.Known
-			assert.Equal(t, known, true)
-			assert.Equal(t, changed, (*testCaseInput) != "unused")
+			assert.Equal(t, comparison.Known, true)
+			assert.Equal(t, comparison.Changed, scenario != "unused" && scenario != "unchanged")
 		}
 	}
 }
@@ -773,7 +804,7 @@ func TestReferenceChanged_EncryptedSelectedKey(t *testing.T) {
 			for _, kind := range []string{manifest.KindSecret, manifest.KindConfigMap} {
 				t.Run(kind, func(t *testing.T) {
 					t.Parallel()
-					var inputs [2]store.Child
+					var inputs [2]declaration
 					for side, value := range tc.values {
 						var data manifest.BaseManifest = &manifest.ConfigMap{Name: "input", Namespace: "apps", Data: map[string]any{"chosen": value}}
 						if kind == manifest.KindSecret {
@@ -783,7 +814,7 @@ func TestReferenceChanged_EncryptedSelectedKey(t *testing.T) {
 								StringData: map[string]any{"chosen": value},
 							}
 						}
-						inputs[side].Obj = data
+						inputs[side].object = data
 					}
 					comparison, err := referenceChanged(&manifest.Reference{Key: "chosen"}, &inputs)
 					assert.NoError(t, err)

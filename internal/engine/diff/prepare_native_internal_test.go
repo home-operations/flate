@@ -32,8 +32,9 @@ func TestPrepared_NativeInputs(t *testing.T) {
 	})
 	t.Run("one-sided bodies", func(t *testing.T) {
 		t.Parallel()
-		right := right
-		right.Manifest = preparedCM("new", "greeting", "same").Manifest
+		left, right := left, right
+		left.Manifest = preparedCM("old", "greeting", "---\nkey: value\n...\n").Manifest
+		right.Manifest = preparedCM("new", "greeting", "true").Manifest
 		report, err := prepareFixtureDocs([]Doc{left}, []Doc{right}, &Options{}).native()
 		assert.NoError(t, err)
 		assert.FatalIf(t, len(report.Diffs) != 2, "want two report diffs, got %+v", report.Diffs)
@@ -65,6 +66,7 @@ func TestPrepared_NativeInputs(t *testing.T) {
 		empty.Manifest["metadata"].(map[string]any)["namespace"] = ""
 		report, err := prepareFixtureDocs([]Doc{absent, empty}, nil, &Options{}).native()
 		assert.NoError(t, err)
+		assert.Equal(t, len(report.To.Documents), 0)
 		assert.Equal(t, report.Diffs[0].Path.RootDescription(), "v1/ConfigMap/cluster")
 		assert.Equal(t, report.Diffs[1].Path.RootDescription(), "v1/ConfigMap//empty")
 	})

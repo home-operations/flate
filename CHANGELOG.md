@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.5](https://github.com/home-operations/flate/compare/v0.8.4...v0.8.5) (2027-01-01)
+
+
+### Miscellaneous Chores
+
+* **go:** update module charm.land/bubbletea/v2 (v2.4.2 → v2.5.0) ([#1895](https://github.com/home-operations/flate/issues/1895)) ([c607472](https://github.com/home-operations/flate/commit/c607472d2b0c1f07b292d030692e225416adcdf9))
+* **go:** update module github.com/homeport/dyff (v1.13.0 → v1.14.0) ([#1889](https://github.com/home-operations/flate/issues/1889)) ([6cf9375](https://github.com/home-operations/flate/commit/6cf937532c829613c7d4f83aa0aa96288034c5d4))
+* **mise:** update tool github:oxc-project/oxc (0.84.0 → 0.85.0) ([#1890](https://github.com/home-operations/flate/issues/1890)) ([979d635](https://github.com/home-operations/flate/commit/979d635bdbfebc047f49b75c7e5d9d2c9e8a0cec))
+* **mise:** update tool zizmor (1.33.1 → 1.34.0) ([#1897](https://github.com/home-operations/flate/issues/1897)) ([132e676](https://github.com/home-operations/flate/commit/132e67630d7fa7b03e2fe93ddbfc8ed4c98c90dd))
+
 ## [0.8.4](https://github.com/home-operations/flate/compare/v0.8.3...v0.8.4) (2027-01-01)
 
 
